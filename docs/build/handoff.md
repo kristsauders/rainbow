@@ -610,3 +610,18 @@ against 127.0.0.1:9292: model
 answered in ~17s, citations kept.
 Packet left queued: offline replay
 of both strategies.
+
+## E05 live model enrichment (2026-12-30)
+figures_for_story now calls a local
+model when agent.figures.strategy
+is model and budget allows; only
+model-proposed sentences appearing
+verbatim in the stored body/summary
+are kept. figures@1 prompt added.
+Live check in a temp home with real
+ingest (87 stories): figure blocks
+render on story pages, budget
+claims first pages then extractive
+fallback. Packet left queued:
+false-balance fixture / timeline
+acceptance audit remains.

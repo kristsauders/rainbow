@@ -1451,7 +1451,6 @@ fn enrich_figures(body: &str, summary: &str) -> Vec<Figure> {
 /// only claimed when a local provider is configured and the daily
 /// budget allows; otherwise the honest answer is the extractive
 /// fallback (the same figures enrichment produces today).
-#[allow(dead_code)] // seam: model enrichment execution lands with live providers
 fn figures_source(entries: &[(String, String)], conn: &Connection, now: i64) -> &'static str {
     if effective_strategy(entries, "figures") != "model" || !provider_available(entries, "figures")
     {
@@ -1468,6 +1467,52 @@ fn figures_source(entries: &[(String, String)], conn: &Connection, now: i64) -> 
     } else {
         "extractive (budget exhausted)"
     }
+}
+
+/// E05 live enrichment: extractive figures first, then, only when a
+/// local model provider is configured for `figures` and budget is
+/// claimed, model-proposed sentences. A proposed sentence is kept
+/// only if it appears verbatim in the stored body or summary, so
+/// enrichment can never invent a number.
+fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
+    let mut out = enrich_figures(&s.body, &s.summary);
+    let entries = config_entries();
+    if figures_source(&entries, conn, now()) != "model" {
+        return out;
+    }
+    let Some(pr) = provider_for(&entries, "figures") else {
+        return out;
+    };
+    let Some((_, sys)) = prompt_for("figures") else {
+        return out;
+    };
+    let Some(reply) = chat_completion(
+        &pr.endpoint,
+        &pr.model,
+        sys,
+        &format!(
+            "Story {} (revision {}): {}\n\nText:\n{}",
+            s.id, s.revision, s.title, s.body
+        ),
+    ) else {
+        return out;
+    };
+    let mut accepted = String::new();
+    for line in reply.lines() {
+        let line = line.trim().trim_start_matches("- ").trim();
+        if line.chars().any(|c| c.is_ascii_digit())
+            && (s.body.contains(line) || s.summary.contains(line))
+        {
+            accepted.push_str(line);
+            accepted.push_str(". ");
+        }
+    }
+    for f in extract_figures(&accepted) {
+        if !out.iter().any(|g| g.sentence == f.sentence) {
+            out.push(f);
+        }
+    }
+    out
 }
 
 fn figures_from(figures: &[Figure]) -> String {
@@ -2033,7 +2078,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     assets = assets_html(&conn, s.id),
                     timeline = timeline_html(&s.body),
                     why = why(&s),
-                    figures = figures_from(&enrich_figures(&s.body, &s.summary)),
+                    figures = figures_from(&figures_for_story(&conn, &s)),
                     id = s.id,
                     script = script
                 ),
@@ -2502,6 +2547,10 @@ fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
         "research" => Some((
             "research@1",
             "Gather evidence first, then write. Every claim needs a validated passage. Stop within step and token limits.",
+        )),
+        "figures" => Some((
+            "figures@1",
+            "List sentences from the supplied text that contain a number and a unit, one per line, copied verbatim. Add nothing that is not in the text.",
         )),
         _ => None,
     }
@@ -4681,6 +4730,34 @@ mod tests {
         let entries = parse_config("agent.figures.strategy = \"model\"\n").0;
         assert_eq!(figures_source(&entries, &conn, 100), "extractive");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn e05_figures_for_story_without_provider_is_extractive() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let s = Story {
+            id: 1,
+            url: "https://example.invalid/1".into(),
+            title: "T".into(),
+            summary: "Exports hit 40 percent of output.".into(),
+            body: "Sales rose $1.2 million last year.".into(),
+            source: "s".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        // No figures provider in the default config: extractive only.
+        let figs = figures_for_story(&conn, &s);
+        assert_eq!(figs.len(), 2);
+        assert!(
+            figs.iter()
+                .all(|f| s.body.contains(&f.sentence) || s.summary.contains(&f.sentence))
+        );
     }
 
     #[test]
