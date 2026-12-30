@@ -385,3 +385,37 @@ answer. The first four change what he will experience or something he decided.
   would change the head; move it into the pager row. Both still cost first-screen
   space and duplicate what a reload now does.
 - **Status:** accepted (owner).
+
+# Owner direction 2026-12-30: synthesis, article fetch and retention
+
+## 2026-12-30: Fact-focused summaries and source framing (owner)
+- **Decision:** Build grounded, fact-focused summaries for stories, and for
+  stories covered by more than one independent outlet, show how each source
+  leans in its opinion on that story: what it emphasizes, what is agreed,
+  disputed or single-source. The reader can still open the full story from any
+  source. Specced in `synthesis.md`; packets S01-S04.
+- **Settles:** the pending proposals "Summaries must be grounded or absent"
+  and "Compare claims, not political sides" (v0.3), with the owner's specifics.
+- **Bounds kept:** no permanent ideology ratings of publishers; framing is
+  per story and grounded in stored text; every sentence cites a passage; thin
+  sources are not summarized; no false balance; fetched text is data, never
+  instructions; generation happens in the job worker, never on the read path.
+- **Status:** accepted (owner).
+
+## 2026-12-30: Full-article fetch is enabled (owner)
+- **Decision:** Download full article text where a publisher's feed does not
+  carry it, so summaries and comparisons rest on the whole article. Owner:
+  "We can download full articles for this as long as the services allow it."
+- **How:** `fetch.articles.enabled = true` in the live config; the existing
+  guards are unchanged (1 MB cap, SSRF block, per-ingest limit, no logged-in
+  sessions, no bypassing refusals).
+- **Status:** accepted (owner).
+
+## 2026-12-30: Storage stays bounded (owner)
+- **Decision:** "Make sure we don't grow local storage space use infinitely,
+  remove old stories." Retention prunes stories older than a window daily,
+  saved stories kept, and cascades to regeneratable derived rows.
+- **How:** `retention.story_days` config; default 30 when unset (this changes
+  default behaviour, which is why it is recorded here); `0` disables. The
+  scheduler runs the prune once a day; `rainbow maintain prune/audit` stay.
+- **Status:** accepted (owner).

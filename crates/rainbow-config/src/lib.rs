@@ -10,6 +10,9 @@ pub const KNOWN_KEYS: &[&str] = &[
     "ingest.interval_secs",
     "ingest.head_refresh_secs",
     "scheduler.enabled",
+    // S01: owner-directed retention (2026-12-30). Default 30 days when the
+    // key is absent; 0 disables pruning.
+    "retention.story_days",
     // R01: anonymous browser harvesting, opt-in.
     "fetch.articles.enabled",
     "fetch.articles.max_per_ingest",

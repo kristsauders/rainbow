@@ -90,7 +90,7 @@ and restore. The full review task list lives in `docs/review-2026-12-30-full.md`
 cargo build --release -p rainbow-cli
 export RAINBOW_HOME="$HOME/.local/share/rainbow"   # or any folder
 ./target/release/rainbow init                       # scaffolds config, db and fixture corpus
-./target/release/rainbow sources install            # 30 verified starter feeds
+./target/release/rainbow sources install            # 34 verified starter feeds
 ./target/release/rainbow ingest                     # fetch first stories
 ./target/release/rainbow serve 0.0.0.0:8181         # open http://127.0.0.1:8181
 ```

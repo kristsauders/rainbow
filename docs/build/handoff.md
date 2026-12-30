@@ -1111,3 +1111,30 @@ the normal feed). Facts worth keeping: research jobs run on spawn_job_worker
 Origin header matching the base or they are rejected as cross-site; the
 fixture corpus (12 stories) fits one sealed page, so anchors always resolve
 to page 1 in tests.
+
+## Synthesis direction + S01 retention, 2026-12-30
+
+Owner direction (decisions.md): build grounded fact-focused story summaries and
+a per-story "how coverage differs" note, download full articles where services
+allow, and keep storage bounded by removing old stories. Specced in
+docs/synthesis.md; packets S01-S04 in work.md (registry now 44 packets).
+
+S01 (done): automatic retention.
+- `retention.story_days` config (default 30 when unset, 0 disables; added to
+  KNOWN_KEYS in rainbow-config, parse path tested).
+- `prune_old_at` now cascades to article_texts, research_runs, embeddings and
+  orphan feedback. story_revisions stay (citations point at them; L04 audit).
+- `auto_prune_if_due` runs at most once a day (maintenance-table state key
+  `last_auto_prune`), called from the scheduler loop after maintenance_tick.
+- DEFAULT_CONFIG_TEMPLATE ships `[retention] story_days = 30`.
+- Verified end-to-end in a temp home via the real CLI (fixture corpus uses a
+  fixed past clock, so a prune 30 pass removes all unsaved fixtures; cascade
+  and saved-keep confirmed).
+- Live config (data/config.toml) now carries the explicit retention section.
+
+S02-S04 next, in order: story gists (job worker + summary task), how-coverage-
+differs comparison, live rollout with the model. Also open: README polish task
+(improvements.md ## Open, owner 2026-12-30: product-page quality).
+
+Deploy note: the scheduler prunes on its next tick after deploy; the live DB's
+stories are all from 2026-12-29 onward, so a 30-day window removes nothing yet.

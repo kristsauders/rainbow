@@ -68,3 +68,12 @@ as part of the current one. All references are relative to `docs/` unless noted.
 | R02 | Broader source discovery and longer-running preference experiments (learning §§2–6) | Candidate quality and coverage improve against a control; rollback and private-only feedback; missing data leaves policy unchanged. |
 | R03 | Real-phone benchmark and follow-up to the in-app design study (UI §§9,14) | Record physical hardware and results if available. Document comparisons; owner feedback is welcome but does not block other work. |
 | R04 | Audit extensibility for culture (architecture §4) | A test-only non-news subject crosses ingest-to-feed without news assumptions; only plan real integrations when wanted. |
+
+## Synthesis (owner-directed 2026-12-30, synthesis.md)
+
+| ID | Scope and reading | Acceptance evidence |
+|---|---|---|
+| S01 | Automatic retention (synthesis §6): retention.story_days, daily scheduler prune, cascade to regeneratable derived rows | Old unsaved stories and their article_texts/research_runs/embeddings/orphan feedback disappear; saved stories and story_revisions kept; prune runs at most once a day; 0 disables; manual prune/audit unchanged. |
+| S02 | Story gist (synthesis §4): story_summaries table, summary task, background job, read-page panel | Gist pinned to its revision; every sentence validated at exact offsets or dropped; thin sources get no gist; extractive fallback without a provider; no model work on the read path; daily budget respected. |
+| S03 | How coverage differs (synthesis §5): story_comparisons table, comparison task, story-view section | Only with >=1 independent related version; one source means one source, no manufactured balance; per-source framing cites passages; no ideology labels; grounded or absent. |
+| S04 | Live rollout (synthesis §7): enable article fetch and the model tasks in live config; real-story sample | Articles fetched within the unchanged guards; gists/comparisons generated on real stories; hand-checked sample recorded in build/improvements.md; storage stays bounded. |

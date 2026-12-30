@@ -3345,7 +3345,10 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
                 false,
             );
             let upkeep = maintenance_tick(&conn, now());
-            println!("scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}");
+            let pruned = auto_prune_if_due(&conn, now());
+            println!(
+                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}"
+            );
         }
     });
 }
@@ -3382,7 +3385,7 @@ fn serve(bind: &str) {
     }
 }
 /// T14: safe default config with an opt-in local model example.
-const DEFAULT_CONFIG_TEMPLATE: &str = "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n\n# Optional local model provider (loopback only; extractive fallback stays when unreachable or the daily budget is spent).\n# [agent]\n# ask.strategy = \"model\"\n# research.strategy = \"model\"\n# [model.ask]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.research]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n";
+const DEFAULT_CONFIG_TEMPLATE: &str = "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n\n# Retention: stories older than this many days are pruned once a day (saved kept). 0 disables.\n[retention]\nstory_days = 30\n\n# Optional local model provider (loopback only; extractive fallback stays when unreachable or the daily budget is spent).\n# [agent]\n# ask.strategy = \"model\"\n# research.strategy = \"model\"\n# [model.ask]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.research]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n";
 
 fn cmd_init() {
     let conn = open_db();
@@ -4700,13 +4703,64 @@ fn prune_old(conn: &Connection, days: i64) -> i64 {
 
 fn prune_old_at(conn: &Connection, days: i64, at: i64) -> i64 {
     let cutoff = at - days * 86_400;
-    conn.execute(
-        "DELETE FROM stories WHERE published < ?1 AND id NOT IN (SELECT story_id FROM saved)",
-        [cutoff],
-    )
-    .unwrap_or(0)
-    .try_into()
-    .unwrap_or(0)
+    let n = conn
+        .execute(
+            "DELETE FROM stories WHERE published < ?1 AND id NOT IN (SELECT story_id FROM saved)",
+            [cutoff],
+        )
+        .unwrap_or(0)
+        .try_into()
+        .unwrap_or(0);
+    // S01: cascade to regeneratable derived rows so the data folder cannot
+    // grow from corpses. story_revisions are kept on purpose: citations
+    // point at them and the L04 audit counts the orphans.
+    for table in ["article_texts", "research_runs", "embeddings"] {
+        let _ = conn.execute(
+            &format!("DELETE FROM {table} WHERE story_id NOT IN (SELECT id FROM stories)"),
+            [],
+        );
+    }
+    let _ = conn.execute(
+        "DELETE FROM feedback WHERE story_id IS NOT NULL AND story_id NOT IN (SELECT id FROM stories)",
+        [],
+    );
+    n
+}
+
+/// S01: retention window in days. Owner decision 2026-12-30: default 30 so
+/// storage stays bounded; `retention.story_days = 0` (or negative) disables
+/// pruning.
+fn retention_days(entries: &[(String, String)]) -> Option<i64> {
+    let days = entries
+        .iter()
+        .find(|(k, _)| k == "retention.story_days")
+        .and_then(|(_, v)| v.parse::<i64>().ok())
+        .unwrap_or(30);
+    (days > 0).then_some(days)
+}
+
+/// S01: prune at most once a day; pure so the gate is testable without a
+/// config file or clock.
+fn auto_prune_due(last_prune: i64, now_ts: i64) -> bool {
+    now_ts - last_prune >= 86_400
+}
+
+/// S01: prune at most once a day, gated by the maintenance table so restarts
+/// and frequent scheduler ticks cannot churn the DELETEs. Returns the number
+/// of stories removed.
+fn auto_prune_if_due(conn: &Connection, now_ts: i64) -> i64 {
+    let Some(days) = retention_days(&config_entries()) else {
+        return 0;
+    };
+    let last = maintenance_value(conn, "last_auto_prune")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    if !auto_prune_due(last, now_ts) {
+        return 0;
+    }
+    let n = prune_old(conn, days);
+    set_maintenance_value(conn, "last_auto_prune", &now_ts.to_string());
+    n
 }
 
 /// L04 cited-passage retention audit: counts stories older than
@@ -6253,6 +6307,119 @@ mod tests {
             retention_audit(&conn, start + 30 * 86_400, 14).0,
             1,
             "only the saved story is older than 14 days"
+        );
+    }
+
+    #[test]
+    fn s01_retention_days_defaults_to_30_and_zero_disables() {
+        assert_eq!(retention_days(&[]), Some(30));
+        let off = vec![("retention.story_days".to_string(), "0".to_string())];
+        assert_eq!(retention_days(&off), None);
+        let neg = vec![("retention.story_days".to_string(), "-5".to_string())];
+        assert_eq!(retention_days(&neg), None);
+        let on = vec![("retention.story_days".to_string(), "7".to_string())];
+        assert_eq!(retention_days(&on), Some(7));
+        // The config parser must accept the key, or it never reaches the code.
+        let (entries, unknown) = parse_config("[retention]\nstory_days = 30\n");
+        assert!(unknown.is_empty(), "retention.story_days must be known");
+        assert_eq!(retention_days(&entries), Some(30));
+        let (entries, _) = parse_config("[retention]\nstory_days = 0\n");
+        assert_eq!(retention_days(&entries), None);
+    }
+
+    #[test]
+    fn s01_auto_prune_gate_is_once_a_day() {
+        let day: i64 = 86_400;
+        assert!(auto_prune_due(0, day), "the first run is due");
+        assert!(!auto_prune_due(day, day + day - 1), "not due within 24h");
+        assert!(auto_prune_due(day, day + day), "due after 24h");
+    }
+
+    #[test]
+    fn s01_prune_cascades_to_derived_tables_and_keeps_saved() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now: i64 = 1_000_000;
+        let old = now - 100 * 86_400;
+        conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/old','Old','world',1,?1)", [old]).unwrap();
+        let old_id = conn.last_insert_rowid();
+        conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/saved','Saved','world',1,?1)", [old]).unwrap();
+        let saved_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+            params![saved_id, now],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/new','New','world',1,?1)", [now]).unwrap();
+        let new_id = conn.last_insert_rowid();
+        for id in [old_id, saved_id, new_id] {
+            conn.execute("INSERT INTO article_texts(story_id,body,url,fetched) VALUES(?1,'body','https://ex.com/x',?2)", params![id, now]).unwrap();
+            conn.execute("INSERT INTO research_runs(story_id,status,answer,updated) VALUES(?1,'done','ans',?2)", params![id, now]).unwrap();
+            conn.execute("INSERT INTO embeddings(model,story_id,revision,vector,dim,created) VALUES('m',?1,1,'[0]',1,?2)", params![id, now]).unwrap();
+            conn.execute(
+                "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+                params![id, now],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            prune_old_at(&conn, 30, now),
+            1,
+            "only the old unsaved story goes"
+        );
+        let stories: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stories, 2, "saved and recent stories survive");
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM article_texts WHERE story_id = {old_id}"
+            )),
+            0,
+            "article text cascades with the story"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM article_texts WHERE story_id = {saved_id}"
+            )),
+            1,
+            "saved story keeps its article text"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM article_texts WHERE story_id = {new_id}"
+            )),
+            1,
+            "recent story keeps its article text"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM research_runs WHERE story_id = {old_id}"
+            )),
+            0,
+            "research runs cascade"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM embeddings WHERE story_id = {old_id}"
+            )),
+            0,
+            "embeddings cascade"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM feedback WHERE story_id = {old_id}"
+            )),
+            0,
+            "orphan feedback is removed"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT COUNT(*) FROM feedback WHERE story_id = {saved_id}"
+            )),
+            1,
+            "saved feedback stays"
         );
     }
 

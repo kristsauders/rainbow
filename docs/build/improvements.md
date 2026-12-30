@@ -54,20 +54,30 @@ decision entry.
 
 ## Open
 
-- Thin topics: community (1 source) and math (1) still need more verified
-  feeds that stay under the 1 MB fetch guard and fit the news model.
-  Education was filled 2026-12-30 (added The Hechinger Report and BBC
-  Education, both verified through the real ingest path; starter pack now 30).
-  Acceptance: each candidate probed with curl AND re-fetched through the real
-  ingest path in a temp home; only then added to the starter pack.
+- README polish (owner 2026-12-30): make the README read like one of the best
+  on GitHub, polished like a product page rather than a dev project. Concise
+  explanations, a demo (screenshot or short capture of the feed and a story),
+  clear value proposition up front, still honest about what it is. Acceptance:
+  a stranger understands what Rainbow is and how it works within a minute of
+  reading; the page renders well on GitHub; demo assets are the project's own
+  (no copyrighted article content).
+- Thin topics: community (1 source) and math (1 source) still need more
+  verified feeds that stay under the 1 MB fetch guard and fit the news model.
+  Culture was filled 2026-12-30 (Boing Boing, Longreads, Aeon, Colossal, all
+  verified through the real ingest path; starter pack now 34). Acceptance:
+  each candidate probed with curl AND re-fetched through the real ingest path
+  in a temp home; only then added to the starter pack. Reddit .rss (404) and
+  Atlas Obscura (403) are rejected; do not retry without a new reason.
 - T34 seam: the remaining main.rs bulk (HTTP handler, job queue, maintenance,
   rendering) needs a store/context seam before it can move into
   rainbow-server/rainbow-engine cleanly. Paused at a safe committed state
   (8 domain crates extracted, main.rs ~9.0k lines). See handoff.
-- More e2e: topic-weight adjust, the sources/add SSRF guard, saved+trends
-  and feedback were added 2026-12-30 (11 e2e tests). Still uncovered:
-  settings POST, anchor resume after restart, and the ask/research API
-  paths (they fall back to extractive without a provider).
+- Synthesis packets S01-S04 (docs/synthesis.md): retention, story gists,
+  how-coverage-differs, live rollout. Build in order, full gates per packet.
+- More e2e: ask, research job lifecycle and anchor resume were added
+  2026-12-30 (15 e2e tests). Settings has no POST API (theme/layout live in
+  the client), so there is nothing left to cover there; revisit if a settings
+  endpoint is ever added.
 - UI polish: header grouping and spacing are taste-sensitive; the card already
   dedupes metadata and the design study ships. Any change needs light/dark
   screenshots and owner taste feedback before it is called an improvement.
