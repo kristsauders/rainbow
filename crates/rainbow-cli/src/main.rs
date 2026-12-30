@@ -2671,7 +2671,7 @@ fn related_html(conn: &Connection, s: &Story) -> String {
     for o in &rel {
         let _ = write!(
             items,
-            "<li><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a><span class=\"src\">{source} · revision {rev}{corr}</span></li>",
+            "<li><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a><span class=\"src\">{source} · revision {rev}{corr}</span></li>",
             id = o.id,
             title = esc(&o.title),
             source = esc(&o.source),
@@ -2872,25 +2872,19 @@ fn correction_notice(conn: &Connection, s: &Story) -> String {
     )
 }
 
-fn layout_script() -> &'static str {
-    "<script>(function(){var c=window.__rbConfig||{};var t=localStorage.getItem('rainbow-theme')||c.theme||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';var q=new URLSearchParams(location.search).get('layout');if(q==='index'||q==='reading'){localStorage.setItem('rainbow-layout',q);document.documentElement.dataset.layout=q;}else{document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||c.layout||'reading';}})();</script>"
+fn layout_script() -> String {
+    // Pre-paint boot JS, served from /assets/boot.js (T32: no inline scripts).
+    format!(
+        "window.__rbConfig={{theme:\"{theme}\",layout:\"{layout}\"}};(function(){{var c=window.__rbConfig||{{}};var t=localStorage.getItem('rainbow-theme')||c.theme||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';var q=new URLSearchParams(location.search).get('layout');if(q==='index'||q==='reading'){{localStorage.setItem('rainbow-layout',q);document.documentElement.dataset.layout=q;}}else{{document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||c.layout||'reading';}}}})();",
+        theme = ui_defaults_from(&config_entries()).0,
+        layout = ui_defaults_from(&config_entries()).1
+    )
 }
 fn page(title: &str, body: &str) -> String {
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title>{script}<style>{css}</style></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script>{js}</script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="stylesheet" href="/assets/ui.css"><script src="/assets/boot.js"></script></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script src="/assets/ui.js" defer></script></body></html>"#,
         title = esc(title),
-        script = {
-            let (theme, layout) = ui_defaults_from(&config_entries());
-            format!(
-                "<script>window.__rbConfig={{theme:\"{}\",layout:\"{}\"}};</script>{}",
-                theme,
-                layout,
-                layout_script()
-            )
-        },
-        css = CSS,
-        body = body,
-        js = JS
+        body = body
     )
 }
 
@@ -2988,17 +2982,17 @@ fn card_inner(s: &Story, now_ts: i64, lead: bool, saved: bool) -> String {
     };
     let save_btn = if saved {
         format!(
-            "<button class=\"ghost\" onclick=\"unsave({},this)\">Remove</button>",
+            "<button class=\"ghost\" data-action=\"unsave\" data-id=\"{}\">Remove</button>",
             s.id
         )
     } else {
         format!(
-            "<button class=\"ghost\" onclick=\"save({},this)\">Save</button>",
+            "<button class=\"ghost\" data-action=\"save\" data-id=\"{}\">Save</button>",
             s.id
         )
     };
     format!(
-        "<article class=\"card{lead_cls}\" id=\"story-{id}\"><h2><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" onclick=\"speakStory({id})\">Listen</button></div></article>",
+        "<article class=\"card{lead_cls}\" id=\"story-{id}\"><h2><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" data-action=\"listen\" data-id=\"{id}\">Listen</button></div></article>",
         lead_cls = if lead { " lead" } else { "" },
         id = s.id,
         title = esc(&s.title),
@@ -3115,11 +3109,11 @@ fn status_reason(status: u16) -> &'static str {
     }
 }
 
-/// I07: all responses carry a CSP and nosniff. Inline script/style
-/// are used by the single-page views, so script-src keeps 'unsafe-inline'
-/// for now; the policy still blocks object/embed, framing and remote
-/// sources, which is the meaningful boundary for a local reader.
-const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\n";
+/// I07/T32: all responses carry a CSP and nosniff. No 'unsafe-inline':
+/// CSS/JS are external assets under /assets/, all actions use
+/// data-action delegation in ui.js, and the pre-paint boot script is
+/// served from /assets/boot.js.
+const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\n";
 
 fn respond_redirect(stream: &mut TcpStream, location: &str) {
     let header = format!(
@@ -3325,6 +3319,23 @@ fn handle(stream: &mut TcpStream) {
     // readers and short writes proceed while a model call is in flight.
     let conn = open_db();
     if method == "GET" || method == "HEAD" {
+        if path == "/assets/ui.css" {
+            respond(stream, 200, "text/css; charset=utf-8", CSS);
+            return;
+        }
+        if path == "/assets/ui.js" {
+            respond(stream, 200, "text/javascript; charset=utf-8", JS);
+            return;
+        }
+        if path == "/assets/boot.js" {
+            respond(
+                stream,
+                200,
+                "text/javascript; charset=utf-8",
+                &layout_script(),
+            );
+            return;
+        }
         if path == "/healthz" {
             respond(stream, 200, "text/plain", "ok");
             return;
@@ -3576,10 +3587,6 @@ fn handle(stream: &mut TcpStream) {
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
         {
-            let script = format!(
-                r"<script>var segs=[],idx=0;async function speak(){{if(speechSynthesis.speaking){{speechSynthesis.cancel();localStorage.setItem('rb-listen',idx);return;}}if(!segs.length){{var r=await fetch('/api/listen/{__ID__}');var d=await r.json();segs=d.segments;idx=parseInt(localStorage.getItem('rb-listen')||'0',10)||0;}}var u=new SpeechSynthesisUtterance(segs[idx]);u.onend=function(){{idx++;localStorage.setItem('rb-listen',idx);if(idx<segs.length)speak();else localStorage.removeItem('rb-listen');}};speechSynthesis.speak(u);}}var __askCtl=null;async function ask(e){{e.preventDefault();if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('ans').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}async function research(){{if(__askCtl)__askCtl.abort();__askCtl=new AbortController();var el=document.getElementById('res');try{{await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}}),signal:__askCtl.signal}});for(var i=0;i<25;i++){{await new Promise(function(ok){{setTimeout(ok,1000);}});if(__askCtl.signal.aborted)return;var g=await fetch('/api/research/{__ID__}',{{signal:__askCtl.signal}});var d=await g.json();if(d.status==='done'){{el.textContent=d.answer;return;}}}}el.textContent='Still researching; check back shortly.';}}catch(err){{if(err.name!=='AbortError')throw err;}}}}</script>",
-                __ID__ = s.id
-            );
             let full_body = display_body(&conn, &s);
             let desc_notice = if has_full_article(&conn, s.id) {
                 String::new()
@@ -3612,7 +3619,7 @@ fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" onclick=\"feedback({id},'useful',this)\">More like this</button><button class=\"btn\" onclick=\"feedback({id},'not-useful',this)\">Less like this</button><button class=\"btn\" onclick=\"feedback({id},'too-many',this)\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" onclick=\"topicWeight('{topic_js}',1)\">Weight up</button> <button class=\"ghost\" onclick=\"topicWeight('{topic_js}',-1)\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>{script}",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">Weight up</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -3635,7 +3642,6 @@ fn handle(stream: &mut TcpStream) {
                         .unwrap_or(""))),
                     topic_js = esc_js(&s.topic),
                     id = s.id,
-                    script = script
                 ),
             );
             respond(stream, 200, "text/html; charset=utf-8", &html);
@@ -5363,7 +5369,7 @@ fn sources_html(conn: &Connection) -> String {
                     String::new()
                 };
                 Ok(format!(
-                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{name}</strong><span class=\"src-url\">{url}</span></div><div class=\"src-meta\"><span class=\"tag\">{topic}</span><span class=\"health{ok}\" title=\"Last check\">{state}{when_part}</span><button class=\"ghost\" onclick=\"toggleSource({id})\">{toggle}</button><button class=\"ghost danger\" onclick=\"deleteSource({id})\">Remove</button></div></li>",
+                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{name}</strong><span class=\"src-url\">{url}</span></div><div class=\"src-meta\"><span class=\"tag\">{topic}</span><span class=\"health{ok}\" title=\"Last check\">{state}{when_part}</span><button class=\"ghost\" data-action=\"toggle-source\" data-id=\"{id}\">{toggle}</button><button class=\"ghost danger\" data-action=\"delete-source\" data-id=\"{id}\">Remove</button></div></li>",
                     name = esc(&name),
                     url = esc(&url),
                     topic = esc(&topic),
@@ -5379,7 +5385,7 @@ fn sources_html(conn: &Connection) -> String {
     };
     let count = rows.len();
     format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Sources</h1><p>{count} configured</p></div><div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><h2>Add a source</h2><form class=\"inline-form\" onsubmit=\"return addSource(event)\"><input id=\"src-name\" placeholder=\"Name\" aria-label=\"Source name\" required><input id=\"src-url\" placeholder=\"https://example.com/feed.xml\" aria-label=\"Feed URL\" required><input id=\"src-topic\" placeholder=\"Topic (world)\" aria-label=\"Topic\"><button>Add source</button></form><p class=\"note\">Feeds are checked before saving: only public http(s) URLs are accepted.</p></div><ul class=\"sources-list\">{rows}</ul><div class=\"pager\"><a class=\"btn\" href=\"/sources/export\">Export OPML</a><label class=\"btn\">Import OPML<input type=\"file\" id=\"opml-file\" accept=\".opml,.xml,text/xml\" hidden onchange=\"importOpml(this)\"></label></div>",
+        "<div class=\"page-head\"><h1 class=\"page-title\">Sources</h1><p>{count} configured</p></div><div class=\"panel panel-flush\"><h2>Add a source</h2><form class=\"inline-form\" data-action=\"add-source\"><input id=\"src-name\" placeholder=\"Name\" aria-label=\"Source name\" required><input id=\"src-url\" placeholder=\"https://example.com/feed.xml\" aria-label=\"Feed URL\" required><input id=\"src-topic\" placeholder=\"Topic (world)\" aria-label=\"Topic\"><button>Add source</button></form><p class=\"note\">Feeds are checked before saving: only public http(s) URLs are accepted.</p></div><ul class=\"sources-list\">{rows}</ul><div class=\"pager\"><a class=\"btn\" href=\"/sources/export\">Export OPML</a><label class=\"btn\">Import OPML<input type=\"file\" id=\"opml-file\" accept=\".opml,.xml,text/xml\" hidden data-action=\"import-opml\"></label></div>",
         rows = if rows.is_empty() {
             "<li class=\"empty\">No sources yet. Add one above or import an OPML file.</li>"
                 .to_string()
@@ -5398,7 +5404,7 @@ fn preferences_html(conn: &Connection) -> String {
                 let topic: String = r.get(0)?;
                 let weight: i64 = r.get(1)?;
                 Ok(format!(
-                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{topic}</strong><span class=\"src-url\">weight {weight} (range -5 to 5)</span></div><div class=\"src-meta\"><button class=\"ghost\" onclick=\"removePreference('{topic_js}')\">Remove</button></div></li>",
+                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{topic}</strong><span class=\"src-url\">weight {weight} (range -5 to 5)</span></div><div class=\"src-meta\"><button class=\"ghost\" data-action=\"remove-preference\" data-topic=\"{topic_js}\">Remove</button></div></li>",
                     topic = esc(&topic),
                     topic_js = esc_js(&topic),
                     weight = weight
@@ -5418,7 +5424,7 @@ fn preferences_html(conn: &Connection) -> String {
         );
     }
     format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><h2>Set a topic weight</h2><form class=\"inline-form\" onsubmit=\"return addPreference(event)\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>. Learned nudges from feedback can be reset without losing explicit weights: <button class=\"ghost\" onclick=\"resetLearning()\">Reset learned state</button></p></div><ul class=\"sources-list\">{rows}</ul>{worth}",
+        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel panel-flush\"><h2>Set a topic weight</h2><form class=\"inline-form\" data-action=\"add-preference\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>. Learned nudges from feedback can be reset without losing explicit weights: <button class=\"ghost\" data-action=\"reset-learning\">Reset learned state</button></p></div><ul class=\"sources-list\">{rows}</ul>{worth}",
         rows = if rows.is_empty() {
             "<li class=\"empty\">No explicit preferences yet.</li>".to_string()
         } else {
@@ -6679,7 +6685,7 @@ fn issue_session(conn: &Connection) -> String {
 
 fn pair_page_html() -> String {
     "<div class=\"page-head\"><h1 class=\"page-title\">Pair this device</h1><p>LAN media access</p></div>\
-<div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><p class=\"note\">Run <code>rainbow pair phone</code> on the server, then enter the 15-minute code here. Pairing enables media on this device for 30 days. Use HTTPS for pairing on networks you do not fully trust.</p><form class=\"inline-form\" onsubmit=\"return pairDevice(event)\"><input id=\"pair-code\" placeholder=\"Pairing code\" aria-label=\"Pairing code\" autocomplete=\"off\" required><button>Pair device</button></form><div id=\"pair-ans\"></div></div>".to_string()
+<div class=\"panel panel-flush\"><p class=\"note\">Run <code>rainbow pair phone</code> on the server, then enter the 15-minute code here. Pairing enables media on this device for 30 days. Use HTTPS for pairing on networks you do not fully trust.</p><form class=\"inline-form\" data-action=\"pair\"><input id=\"pair-code\" placeholder=\"Pairing code\" aria-label=\"Pairing code\" autocomplete=\"off\" required><button>Pair device</button></form><div id=\"pair-ans\"></div></div>".to_string()
 }
 
 fn pairing_valid(conn: &Connection, code: &str) -> bool {
@@ -7061,7 +7067,7 @@ fn worth_it_html(conn: &Connection, now_ts: i64) -> String {
         return String::new();
     };
     format!(
-        "<section class=\"panel\"><h2>Was this worth your time?</h2><p class=\"note\">One older story, picked at random. Answering is optional.</p><p><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a></p><div class=\"feedback-row\"><button class=\"btn\" onclick=\"feedback({id},'worth-it',this)\">Worth it</button><button class=\"btn\" onclick=\"feedback({id},'not-worth-it',this)\">Not worth it</button></div></section>",
+        "<section class=\"panel\"><h2>Was this worth your time?</h2><p class=\"note\">One older story, picked at random. Answering is optional.</p><p><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></p><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"worth-it\">Worth it</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-worth-it\">Not worth it</button></div></section>",
         title = esc(&s.title)
     )
 }
@@ -7492,7 +7498,7 @@ fn diary_html(conn: &Connection) -> String {
                 let undone: i64 = r.get(5)?;
                 let id: i64 = r.get(0)?;
                 let undo = if kind == "preference" && undone == 0 {
-                    format!(" <button class=\"ghost\" onclick=\"undoDiary({id})\">Undo</button>")
+                    format!(" <button class=\"ghost\" data-action=\"undo-diary\" data-id=\"{id}\">Undo</button>")
                 } else {
                     String::new()
                 };
@@ -8649,8 +8655,10 @@ mod tests {
         assert!(!lead.contains("revision") && !lead.contains("topicname"));
         assert!(!lead.contains("Ranked by significance"));
         assert!(!lead.contains(">Read<"));
-        assert!(lead.contains("openSheet") && lead.contains("save(1,this)"));
-        assert!(lead.contains("onclick=\"speakStory(1)\""));
+        assert!(
+            lead.contains("data-action=\"open-sheet\"") && lead.contains("data-action=\"save\"")
+        );
+        assert!(lead.contains("data-action=\"listen\""));
         let fixed = card_with(
             &Story {
                 corrected: true,
@@ -9487,6 +9495,45 @@ mod tests {
         assert_eq!(err, "blocked");
     }
     #[test]
+    fn t32_csp_has_no_unsafe_inline_and_assets_carry_behaviour() {
+        assert!(!SECURITY_HEADERS.contains("unsafe-inline"));
+        assert!(SECURITY_HEADERS.contains("script-src 'self'"));
+        let html = page("T", "<p>x</p>");
+        assert!(
+            !html.contains("onclick")
+                && !html.contains("<style>")
+                && !html.contains("<script>(function")
+        );
+        assert!(
+            html.contains("/assets/ui.css")
+                && html.contains("/assets/ui.js")
+                && html.contains("/assets/boot.js")
+        );
+        assert!(layout_script().contains("rainbow-theme"));
+        for a in [
+            "open-sheet",
+            "save",
+            "unsave",
+            "listen",
+            "feedback",
+            "topic-weight",
+            "ask",
+            "research",
+            "toggle-source",
+            "delete-source",
+            "add-source",
+            "import-opml",
+            "remove-preference",
+            "add-preference",
+            "reset-learning",
+            "pair",
+            "undo-diary",
+        ] {
+            assert!(JS.contains(a), "missing handler {a}");
+        }
+        assert!(JS.contains("data-action"));
+    }
+    #[test]
     fn t11_save_validates_story_and_unsave_removes() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
@@ -9503,7 +9550,10 @@ mod tests {
         assert!(save_story(&conn, id));
         assert!(save_story(&conn, id), "save is idempotent");
         assert_eq!(saved_ids(&conn), vec![id]);
-        assert!(card_inner(&get_story(&conn, id).unwrap(), 0, false, true).contains("unsave("));
+        assert!(
+            card_inner(&get_story(&conn, id).unwrap(), 0, false, true)
+                .contains("data-action=\"unsave\"")
+        );
         unsave_story(&conn, id);
         assert_eq!(saved_ids(&conn), Vec::<i64>::new());
         assert!(JS.contains("function unsave") && JS.contains("'/api/saved'"));
@@ -10156,10 +10206,12 @@ mod tests {
 
     #[test]
     fn u03_theme_before_paint_and_layout_preserves_anchor() {
-        // Theme/layout script sits in <head> before the stylesheet, so
-        // dark mode applies before first paint on reload.
+        // Boot script is an external /assets/boot.js in <head>, so
+        // dark mode applies before first paint on reload (T32).
         let html = page("T", "<p>x</p>");
-        assert!(html.find("<script>(function()").unwrap() < html.find("<style>").unwrap());
+        assert!(html.find("/assets/boot.js").unwrap() < html.find("/assets/ui.js").unwrap());
+        assert!(html.contains("/assets/ui.css"));
+        assert!(!html.contains("<style>") && !html.contains("<script>(function()"));
         assert!(layout_script().contains("prefers-color-scheme: dark"));
         // System changes are listened to; layout switches keep the
         // current URL (page + anchor hash) instead of resetting it.
@@ -10659,7 +10711,7 @@ mod tests {
             revision: 1,
             corrected: false,
         };
-        assert!(card_with(&s, 0, false).contains("onclick=\"speakStory(7)\""));
+        assert!(card_with(&s, 0, false).contains("data-action=\"listen\" data-id=\"7\""));
     }
     #[test]
     fn e01_correction_notice_warns_and_lists_prior_revisions() {

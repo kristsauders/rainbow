@@ -912,3 +912,21 @@ instead (third review, docs/review-2026-12-30-third-full-review.md,
 tasks T32-T44), then review again and create more tasks.
 Never push unless asked. Never restart llama-swap or
 factory-agents. Never touch ~/factory/private.
+
+## T32 CSP hardening built 2026-12-30 (not a status packet; committed locally, not pushed)
+SECURITY_HEADERS no longer uses 'unsafe-inline' for script-src or
+style-src. CSS/JS are served as /assets/ui.css and /assets/ui.js from
+rainbow-ui, the pre-paint boot script as /assets/boot.js (layout_script
+now returns the config-injected JS). All generated HTML uses
+data-action/data-id/data-kind delegation in ui.js (click, submit and
+change handlers); story-page ask/research/speak now live there too.
+Three inline style= attributes became .panel-flush. New test
+t32_csp_has_no_unsafe_inline_and_assets_carry_behaviour; stale
+onclick assertions updated. Evidence: E2E /tmp/opencode/e2e-t32
+(release binary, seeded temp home) - CSP header strict, all three
+assets 200, feed and story pages 0 inline markers, data-action
+present, POST /api/save 200. Gates: fmt clean, clippy -D warnings
+clean, 116 tests pass, validate_build ok.
+Next buildable: T33 is subsumed by T32 (no inline scripts remain);
+next is T34/T35 (crate split + HTTP integration tests) per third
+review, or UI redesign. Phase 5 packets still blocked as above.
