@@ -2377,3 +2377,17 @@ real CLI, drains it with `rainbow worker run`, and asserts the SSRF guard
 refused the fetch (empty body, failure reason recorded) and the job
 committed. Deterministic (synchronous worker drain, no polling). e2e
 count 23 -> 24; workspace tests 206 -> 207.
+
+Integration verification (2026-12-30, after the drain + fixture fix):
+- Gist coverage on the sealed head page is 20/20 (every page-1 story has
+  a current-revision gist; mix of strata-qwen4 model gists and extractive
+  fallbacks). Story 1578 (the furniture-guard case) carries its clean
+  extractive gist.
+- Drain extraction quality: zero junk markers (script/cookie/CTA) across
+  all enriched bodies; head/tail spot-checks (Gödel's Lost Letter 12K,
+  BBC 9.8K, ABC7 1.7K) show clean article prose. The only tails are the
+  documented low-harm publisher furniture (BBC related-headline questions,
+  ABC7 CTA footer), already assessed and deferred in improvements.md.
+- Backup timer enabled (next 03:15); low-disk write floor is 10 MiB and
+  75 GB is free, so the 92%-used system disk does not threaten Rainbow
+  (system-level observation for the owner, not a code issue).
