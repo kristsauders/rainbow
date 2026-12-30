@@ -17,6 +17,35 @@ fn is_boilerplate(sentence: &str) -> bool {
         || low.contains("this rss feed")
 }
 
+/// A figure value must have a number shape: optional `$` prefix and `%`
+/// suffix, digits with at most one interior `.` (never leading or
+/// trailing). This drops DOI fragments (".1095"), joined decimals
+/// ("1.553.09") and scraped currency noise ("$222$") without touching
+/// "$1.2"/"40"/"0.4%"/"2026" shapes. A clean "10.1095" DOI prefix would
+/// still pass shape; excluding those needs sentence context, left to the
+/// same review that owns the remaining figure-quality decisions.
+fn is_figure_shaped(v: &str) -> bool {
+    let v = v.trim_start_matches('$').trim_end_matches('%');
+    if v.is_empty() || v.starts_with('.') || v.ends_with('.') {
+        return false;
+    }
+    let mut digits = 0;
+    let mut dots = 0;
+    for c in v.chars() {
+        if c.is_ascii_digit() {
+            digits += 1;
+        } else if c == '.' {
+            dots += 1;
+            if dots > 1 {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    digits > 0
+}
+
 pub fn extract_figures(text: &str) -> Vec<Figure> {
     let mut out = Vec::new();
     for sentence in text.split(". ") {
@@ -32,22 +61,28 @@ pub fn extract_figures(text: &str) -> Vec<Figure> {
             // A sentence period after the number is punctuation, not part
             // of the value ("met in 2024." yields 2024, not "2024.").
             let num = num.trim_end_matches('.');
-            if num.chars().any(|c| c.is_ascii_digit()) {
-                let unit = words
-                    .get(i + 1)
-                    .copied()
-                    .unwrap_or("")
-                    .trim_end_matches([',', ';']);
-                let s = sentence.trim().trim_end_matches('.').to_string();
-                if !s.is_empty() {
-                    out.push(Figure {
-                        value: num.to_string(),
-                        unit: unit.to_string(),
-                        sentence: s,
-                    });
-                }
-                break; // one figure per sentence keeps figures typed and sourced
+            if !num.chars().any(|c| c.is_ascii_digit()) {
+                continue;
             }
+            if !is_figure_shaped(num) {
+                // Not a number shape: not a figure; keep scanning the
+                // sentence for a real one.
+                continue;
+            }
+            let unit = words
+                .get(i + 1)
+                .copied()
+                .unwrap_or("")
+                .trim_end_matches([',', ';']);
+            let s = sentence.trim().trim_end_matches('.').to_string();
+            if !s.is_empty() {
+                out.push(Figure {
+                    value: num.to_string(),
+                    unit: unit.to_string(),
+                    sentence: s,
+                });
+            }
+            break; // one figure per sentence keeps figures typed and sourced
         }
     }
     out
@@ -108,5 +143,28 @@ mod tests {
         let figs3 = extract_figures(legit);
         assert_eq!(figs3.len(), 1);
         assert_eq!(figs3[0].value, "40");
+    }
+
+    #[test]
+    fn figure_values_must_have_a_number_shape() {
+        // DOI fragments, joined decimals and scraped currency noise are
+        // not figures; a well-shaped number later in the sentence still
+        // is (the scan continues past a malformed token).
+        let text = "The DOI fragment .1095 and joined 1.553.09 plus $222$ noise are not figures. Sales rose 5 percent.";
+        let figs = extract_figures(text);
+        assert_eq!(figs.len(), 1, "only the real figure survives");
+        assert_eq!(figs[0].value, "5");
+        // Legitimate shapes survive unchanged.
+        let figs2 = extract_figures(
+            "Costs were $1.2 million. 40 buses ran. Inflation hit 0.4%. The year was 2026.",
+        );
+        let got: Vec<&str> = figs2.iter().map(|f| f.value.as_str()).collect();
+        assert!(
+            got.contains(&"$1.2")
+                && got.contains(&"40")
+                && got.contains(&"0.4%")
+                && got.contains(&"2026"),
+            "legitimate shapes kept: {got:?}"
+        );
     }
 }

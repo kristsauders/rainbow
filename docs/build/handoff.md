@@ -1779,3 +1779,31 @@ before wiring.
 Next: the figures number-shape review, or continue improvements.md ## Open
 (local-agent stages, thin topics, T34 seam), or a fresh whole-system
 review.
+
+## Figures: value-shape check 2026-12-30
+
+The measured remainder of the figures item, built and verified: figure
+values must now have a number shape (optional `$` prefix, `%` suffix,
+digits with at most one interior dot, never leading/trailing). The scan
+continues past a malformed token, so a real figure later in the sentence
+still renders. This drops DOI fragments, joined decimals, URL blobs and
+scraped currency noise ("$222$", "$1$", "1.40$$") — 32 of 2440 live values
+were odd shapes; measured preview first, then wired.
+
+Evidence: 1 new unit test (malformed tokens skipped, real figure survives
+in the same sentence, legitimate shapes kept); gates green (159 unit + 23
+e2e + 2 core, fmt/clippy -D warnings clean, validate_build ok). Deployed
+(release rebuilt, service restarted, feed 200). Live: 0 odd-shape values
+remain, figure count 2440 -> 2420 (only junk sentences with no valid
+figure dropped; 486's URL blob replaced by its real "14 feet" figure;
+974/131/144 render no figures panel instead of noise), legitimate shapes
+untouched.
+
+Remainder (improvements.md ## Open, measured): numbers from leaked markup
+inside well-shaped values (754's "119670" from a srcset= run), clean DOI
+prefixes ("10.1095" passes shape; none live today), garbage units from
+leaked markup. Context-based, grounding-pipeline adjacent, own review
+before wiring.
+
+Next: continue improvements.md ## Open (figures remainder, local-agent
+stages, thin topics, T34 seam) or a fresh whole-system review.

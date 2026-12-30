@@ -9,6 +9,19 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Figures: figure values must have a number shape. The digit
+  extractor yielded figures from DOI fragments (".1095"), joined decimals
+  ("1.553.09"), URL-encoded blobs and scraped currency noise ("$222$",
+  "$1$", "1.40$$") — 32 of 2440 live values were odd shapes.
+  `extract_figures` now requires a number shape (optional `$` prefix, `%`
+  suffix, digits with at most one interior dot, never leading/trailing)
+  and keeps scanning the sentence past a malformed token, so a real figure
+  later in the sentence still renders. Verified live: 0 odd-shape values
+  remain, figure count 2440 -> 2420 (only junk sentences with no valid
+  figure dropped; story 486's URL blob replaced by its real "14 feet"
+  figure), legitimate shapes ("$1.2", "40", "0.4%", "2026") untouched.
+  1 new unit test; gates green (159 unit + 23 e2e + 2 core, fmt/clippy
+  clean, validate_build ok).
 - 2026-12-30 Figures: provenance/citation sentences no longer yield
   figures, and sentence periods no longer stick to figure values.
   `figures_for_story` extracts from the raw stored body, so an EarthSky
@@ -323,17 +336,14 @@ decision entry.
 
 ## Open
 
-- Figures quality, remainder (measured 2026-12-30): the digit extractor
-  still yields figures from non-statistical number contexts — 18 of 2440
-  live figure values are odd shapes: DOI fragments (".1095", ".4035",
-  "2002..4"), joined-decimal runs ("1.553.09", "9.215.9", "..50"), and
-  one URL-encoded DOI blob (story 486, a "%22…%28" run rendered as a
-  figure). The provenance/citation part is fixed (see ## Done); what
-  remains is deciding which digit contexts count as figures: a
-  conservative number-shape check (optional $/%, digits with at most one
-  interior dot, no leading/trailing dots) would drop these 18 without
-  touching "$1.2"/"40"/"0.4%"/"2026" shapes, but it changes what renders
-  and touches the grounding-guarded figure pipeline, so it needs its own
+- Figures quality, remainder (measured 2026-12-30): the value-shape check
+  and provenance filter are done (## Done). What remains needs sentence
+  context, not value shape: numbers from leaked markup inside otherwise
+  well-shaped values (story 754 renders "119670" from a `srcset=` URL run,
+  unit "srcset=&quot;https:/…"), clean-looking DOI prefixes ("10.1095"
+  passes shape; none live today), and garbage units from leaked markup
+  (unit is "the next word" by E05 design). Each changes what renders and
+  touches the grounding-guarded figure pipeline, so they need their own
   review and regression tests before wiring. Do not batch with display
   cleanup.
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
