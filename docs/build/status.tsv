@@ -38,4 +38,4 @@ R00	U03,E06,M04,X01,X03,X04	done	-	scripts/release_receipt.py runs fmt/clippy/te
 R01	R00	queued	-	-
 R02	R00	queued	-	-
 R03	R00	queued	-	-
-R04	R00	queued	-	-
+R04	R00	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; r04_non_news_subject_crosses_ingest_to_feed test covers music.album SubjectRef crossing ingest-to-feed without news assumptions (no date/significance requirement); generic feed query surfaces non-news subjects like any other story
