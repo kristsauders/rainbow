@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: thin feed descriptions no longer block a coverage
+  comparison forever. When article fetch is opt-in on, the comparison path
+  fills a thin cluster member's full text first through the same guarded path
+  ingest uses (SSRF check, size cap, no sessions, no bypassing refusals),
+  bounded to 2 fetches per call and tried once per story (a stored failure is
+  not retried). Unit test covers the guarded failure path (blocked URL
+  records the refusal, no retry); temp-home e2e: worker fetched the thin
+  member once, recorded the DNS failure, and the comparison still abstained
+  honestly. Gates: fmt/clippy -D warnings clean, 135 unit + 17 e2e pass,
+  validate_build ok.
 - 2026-12-30 README polish (owner 2026-12-30): the README is now a
   self-contained product page: value proposition up front, four screenshots
   (feed + story, light and dark, from the synthetic fixture corpus — no

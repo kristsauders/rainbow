@@ -1798,6 +1798,38 @@ fn comparison_cluster(conn: &Connection, s: &Story) -> Option<Vec<Story>> {
     Some(cluster)
 }
 
+/// A thin feed description would otherwise block a comparison forever.
+/// When article fetch is opt-in on, fill a thin member's full text first
+/// through the same guarded path ingest uses (SSRF check, size cap, no
+/// sessions, no bypassing refusals). Bounded (2 per call) and tried once
+/// per story: a stored failure is not retried.
+fn fill_thin_members(conn: &Connection, cluster: &[Story], articles_enabled: bool) {
+    if !articles_enabled {
+        return;
+    }
+    let mut fetches_left = 2;
+    for c in cluster {
+        if fetches_left == 0 {
+            break;
+        }
+        if display_body(conn, c).chars().count() >= 160 || has_full_article(conn, c.id) {
+            continue;
+        }
+        let tried: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM article_texts WHERE story_id=?1",
+                [c.id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if tried > 0 {
+            continue;
+        }
+        fetches_left -= 1;
+        let _ = maybe_fetch_article(conn, c.id, &c.url);
+    }
+}
+
 /// S03: produce the comparison for a story, pinned to its current
 /// revision. Grounded only in the stored texts of the cluster's sources.
 /// The model path keeps only guard-passing lines; any failure falls back
@@ -1806,6 +1838,7 @@ fn comparison_cluster(conn: &Connection, s: &Story) -> Option<Vec<Story>> {
 fn generate_comparison(conn: &Connection, s: &Story) -> Option<(String, String, String)> {
     use std::fmt::Write as _;
     let cluster = comparison_cluster(conn, s)?;
+    fill_thin_members(conn, &cluster, article_fetch_config(&config_entries()).0);
     let mut texts: Vec<(String, String, Story)> = Vec::new();
     for c in &cluster {
         let body = display_body(conn, c);
@@ -7289,6 +7322,58 @@ mod tests {
         .unwrap();
         let c = get_story(&conn, conn.last_insert_rowid()).unwrap();
         assert_eq!(comparison_html(&conn, &c), "");
+    }
+
+    #[test]
+    fn fill_thin_members_fetches_once_through_the_guarded_path() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let title = "Bridge opens after long crossing debate";
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/a',?1,'Alpha',?2,'world',1,8,1)",
+            params![title, "The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region. The debate covered cost and safety for many months before the final decision was made."],
+        )
+        .unwrap();
+        // Thin member whose URL fails the SSRF guard before any network.
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('http://127.0.0.1/blocked',?1,'Beta','thin','world',1,8,1)",
+            params![title],
+        )
+        .unwrap();
+        let cluster = comparison_cluster(&conn, &get_story(&conn, 1).unwrap()).unwrap();
+        // Disabled: nothing happens.
+        fill_thin_members(&conn, &cluster, false);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM article_texts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "fetch opt-in off: no fetch");
+        // Enabled: the blocked URL stores a failure once, no retry, no crash.
+        fill_thin_members(&conn, &cluster, true);
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM article_texts WHERE story_id=2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let err: String = conn
+            .query_row(
+                "SELECT COALESCE(MAX(error),'') FROM article_texts WHERE story_id=2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "one stored attempt: {n}");
+        assert!(!err.is_empty(), "the guard's refusal is recorded: {err}");
+        fill_thin_members(&conn, &cluster, true);
+        let n2: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM article_texts WHERE story_id=2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n2, 1, "a stored failure is not retried");
     }
 
     #[test]

@@ -1278,6 +1278,19 @@ screenshots verified by reading them back in both themes.
 Next: review the whole system for more work per the standing direction
 (sources, processing, e2e coverage, UI, performance).
 
+## Thin-member auto-fill closed 2026-12-30
+
+`fill_thin_members` (called from generate_comparison): when article fetch is
+opt-in on, a thin cluster member's full text is fetched through the same
+guarded path ingest uses, max 2 per call, tried once per story (stored
+failures not retried). Unit test (guarded failure, no retry) + temp-home e2e
+(worker fetched once, recorded DNS failure, comparison abstained honestly).
+Gates green (135 unit + 17 e2e). Deployed with the next commit.
+
+Next candidates from the system review: more verified sources for the thin
+topics (math, community), an e2e test that renders the comparison panel with
+citations, gist backfill for saved stories.
+
 ## esc_md rendering fix closed 2026-12-30
 
 Model-generated gist/comparison text showed literal `**` asterisks on the
