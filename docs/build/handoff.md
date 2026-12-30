@@ -383,3 +383,17 @@ refuses LAN fixtures; public .jpg URLs
 are the intended path. Packet left
 queued: video import and asset-auth
 acceptance not yet exercised.
+
+## E03 feed-level listening (2026-12-29)
+Feed cards now carry a Listen
+button; shared page script
+`speakStory(id)` fetches
+/api/listen/<id>, speaks
+segments in order, stops on
+tap and resumes from a
+per-story `rb-listen-<id>`
+localStorage key. Test
+`e03_feed_cards_have_per_story_listen_with_resume`.
+Packet left queued: real
+offline audio / system TTS
+smoke not yet run.

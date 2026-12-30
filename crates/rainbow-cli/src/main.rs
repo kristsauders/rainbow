@@ -1505,11 +1505,12 @@ document.getElementById('layout').addEventListener('change',e=>{localStorage.set
 document.getElementById('theme').addEventListener('change',e=>{localStorage.setItem('rainbow-theme',e.target.value);var t=e.target.value;document.documentElement.dataset.theme=(t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches))?'dark':'light';});
 if(location.hash){var el=document.getElementById(location.hash.slice(1));if(el){el.setAttribute('tabindex','-1');el.focus();}}
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if((localStorage.getItem('rainbow-theme')||'system')==='system')document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';});
+var __speakState={};async function speakStory(id){if(!('speechSynthesis' in window))return;var key='rb-listen-'+id;if(speechSynthesis.speaking){speechSynthesis.cancel();localStorage.setItem(key,__speakState[id]||0);return;}if(!__speakState[id]){var r=await fetch('/api/listen/'+id);var d=await r.json();__speakState[id]={segs:d.segments,idx:parseInt(localStorage.getItem(key)||'0',10)||0};}var st=__speakState[id];if(st.idx>=st.segs.length){localStorage.removeItem(key);delete __speakState[id];return;}var u=new SpeechSynthesisUtterance(st.segs[st.idx]);u.onend=function(){st.idx++;localStorage.setItem(key,st.idx);if(st.idx<st.segs.length)speakStory(id);else{localStorage.removeItem(key);delete __speakState[id];}};speechSynthesis.speak(u);}
 ";
 
 fn card(s: &Story) -> String {
     format!(
-        "<article class=\"card\" id=\"story-{id}\"><h2><a href=\"/story/{id}\">{title}</a></h2><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p class=\"lede\">{summary}</p><p class=\"why\">{why}</p><a class=\"btn\" href=\"/story/{id}\">Read</a> <button onclick=\"save({id})\">Save</button></article>",
+        "<article class=\"card\" id=\"story-{id}\"><h2><a href=\"/story/{id}\">{title}</a></h2><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p class=\"lede\">{summary}</p><p class=\"why\">{why}</p><a class=\"btn\" href=\"/story/{id}\">Read</a> <button onclick=\"save({id})\">Save</button> <button onclick=\"speakStory({id})\">Listen</button></article>",
         id = s.id,
         title = esc(&s.title),
         source = esc(&s.source),
@@ -4490,5 +4491,27 @@ mod tests {
         assert!(!html.contains("<b>math</b>"), "diary text must be escaped");
         assert!(html.contains("&lt;b&gt;math&lt;/b&gt;"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn e03_feed_cards_have_per_story_listen_with_resume() {
+        assert!(JS.contains("function speakStory(id)"));
+        assert!(JS.contains("'rb-listen-'+id"));
+        assert!(JS.contains("fetch('/api/listen/'+id)"));
+        let s = Story {
+            id: 7,
+            url: "https://ex.com".into(),
+            title: "T".into(),
+            summary: "S".into(),
+            body: String::new(),
+            source: "Src".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        assert!(card(&s).contains("onclick=\"speakStory(7)\""));
     }
 }
