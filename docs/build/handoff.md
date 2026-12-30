@@ -322,3 +322,17 @@ with no news assumptions. Packet left
 queued: real non-news integrations are
 out of scope until wanted; R00 full
 profile still open.
+
+## W06 seam (2026-12-29)
+Seed corpus expanded 8 -> 12
+fixtures with per-story source/lang:
+wire copy (independent=0), different-
+event same-topic pair, thin text,
+French cross-language story, stable
+fixture clock (1_760_000_000 base).
+Manifest lists 8 cases with license
+CC0-1.0. Test
+`w06_fixture_corpus_covers_required_cases`.
+Packet left queued: reference scenarios
+for UI §14 acceptance not yet exercised
+end to end (dedupe/correction flows).

@@ -1,12 +1,50 @@
 {
   "provenance": "All stories in the built-in seed corpus are fictional, synthetic fixtures. No real articles, wire copy or personal data. URLs use the reserved .local domain.",
-  "labels": ["synthetic", "fixture"],
+  "labels": [
+    "synthetic",
+    "fixture"
+  ],
   "cases": [
-    {"id": "baseline-world", "kind": "single-event", "description": "Ordinary world story"},
-    {"id": "same-event-pair", "kind": "same-event-two-sources", "description": "Same event reported by two independent fixture sources; must stay two stories until I04 merging"},
-    {"id": "wire-copy", "kind": "syndication", "description": "Wire-style copy reposted by a second outlet; must not count as independent corroboration"},
-    {"id": "correction", "kind": "correction", "description": "Correction story linked by topic to the original bus story"},
-    {"id": "cross-language", "kind": "non-english", "description": "French-language fixture story"},
-    {"id": "uncertainty", "kind": "unverified-claim", "description": "Unconfirmed claim; specialists caution checking will take months"}
-  ]
+    {
+      "id": "baseline-world",
+      "kind": "single-event",
+      "description": "Ordinary world story (bus fleet)"
+    },
+    {
+      "id": "same-event-pair",
+      "kind": "same-event-two-sources",
+      "description": "Moon story from two fixture sources; distinct URLs stay separate"
+    },
+    {
+      "id": "different-event-pair",
+      "kind": "different-event-same-topic",
+      "description": "Bus fleet vs river festival: same topic, different events, must not merge"
+    },
+    {
+      "id": "wire-copy",
+      "kind": "syndication",
+      "description": "Moon story reposted by Fixture Copy; independent=0, not corroboration"
+    },
+    {
+      "id": "thin-text",
+      "kind": "thin",
+      "description": "Orchestra story with a two-word body; must not be padded"
+    },
+    {
+      "id": "correction",
+      "kind": "correction",
+      "description": "Correction linked by topic to the original bus story"
+    },
+    {
+      "id": "cross-language",
+      "kind": "non-english",
+      "description": "French-language market story, lang=fr"
+    },
+    {
+      "id": "uncertainty",
+      "kind": "unverified-claim",
+      "description": "Prime conjecture proof sketch; specialists caution checking will take months"
+    }
+  ],
+  "license": "CC0-1.0 (fictional fixtures, no real material)"
 }

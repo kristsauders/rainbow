@@ -842,6 +842,7 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
 }
 
 // ---- seed fictional corpus (clearly labelled fixtures, no real articles) ----
+#[allow(clippy::too_many_lines)]
 fn seed(conn: &Connection) {
     let n: i64 = conn
         .query_row("SELECT COUNT(*) FROM stories", [], |r| {
@@ -851,57 +852,106 @@ fn seed(conn: &Connection) {
     if n > 0 {
         return;
     }
-    let fixtures: Vec<(&str, &str, &str, i64)> = vec![
+    // (title, body, topic, significance, source, lang)
+    let fixtures: Vec<(&str, &str, &str, i64, &str, &str)> = vec![
         (
             "Moon landing anniversary prompts new look at lunar samples",
             "A fictional fixture story. Researchers describe a fresh analysis of archived lunar material, and what it could still teach about the early solar system.",
             "science",
             4,
+            "Fixture Wire (synthetic)",
+            "en",
+        ),
+        (
+            "Moon landing anniversary prompts new look at lunar samples",
+            "A fictional fixture story. Researchers describe a fresh analysis of archived lunar material, and what it could still teach about the early solar system.",
+            "science",
+            4,
+            "Fixture Copy (synthetic)",
+            "en",
         ),
         (
             "City unveils quieter bus fleet after neighbourhood trial",
             "A fictional fixture story. A city says overnight noise complaints fell during a six-week trial of electric buses on two residential routes.",
             "world",
             3,
+            "Fixture Wire (synthetic)",
+            "en",
+        ),
+        (
+            "River festival draws record crowds",
+            "A fictional fixture story. Organisers say the weekend festival along the river drew record crowds and no major incidents.",
+            "world",
+            1,
+            "Fixture Wire (synthetic)",
+            "en",
         ),
         (
             "Mathematicians close in on a stubborn prime conjecture",
             "A fictional fixture story. A new proof sketch has been posted for review; specialists caution that checking it will take months.",
             "math",
             3,
+            "Fixture Wire (synthetic)",
+            "en",
         ),
         (
             "Astronomers spot a fast-moving object near the Sun",
             "A fictional fixture story. Observers report a bright object whose orbit does not match the usual asteroid pattern. More tracking is under way.",
             "astronomy",
             3,
+            "Fixture Wire (synthetic)",
+            "en",
         ),
         (
             "Schools trial longer reading periods instead of extra homework",
             "A fictional fixture story. Teachers in three districts report calmer afternoons and similar test results after shifting time from homework to guided reading.",
             "education",
             2,
+            "Fixture Wire (synthetic)",
+            "en",
         ),
         (
             "Correction: earlier bus story overstated savings",
             "Correction to the bus fixture: the initial savings figure included depot upgrades and is revised down. The noise result is unchanged.",
             "world",
             2,
+            "Fixture Wire (synthetic)",
+            "en",
         ),
         (
             "Local orchestra opens free community rehearsals",
-            "A fictional fixture story. Musicians say the open sessions are aimed at people who have never played in an ensemble.",
+            "Brief fixture.",
             "culture",
             1,
+            "Fixture Wire (synthetic)",
+            "en",
         ),
         (
             "New telescope image shows a spiral galaxy in unusual detail",
             "A fictional fixture story. The released image resolves dust lanes that earlier surveys blurred together.",
             "astronomy",
             2,
+            "Fixture Wire (synthetic)",
+            "en",
+        ),
+        (
+            "Le marche du matin attire des habitants",
+            "Histoire fictive. Le marche du matin attire de nombreux habitants et les vendeurs signalent des ventes solides.",
+            "world",
+            1,
+            "Fixture Wire (synthetic)",
+            "fr",
+        ),
+        (
+            "Harvest report: grain yields above forecast",
+            "A fictional fixture story. Farmers report grain yields above the seasonal forecast after steady rain.",
+            "world",
+            1,
+            "Fixture Wire (synthetic)",
+            "en",
         ),
     ];
-    for (i, (t, b, topic, sig)) in fixtures.into_iter().enumerate() {
+    for (i, (t, b, topic, sig, src, lang)) in fixtures.into_iter().enumerate() {
         insert_story(
             conn,
             &Story {
@@ -910,12 +960,12 @@ fn seed(conn: &Connection) {
                 title: t.to_string(),
                 summary: String::new(),
                 body: b.to_string(),
-                source: "Fixture Wire (synthetic)".into(),
+                source: src.to_string(),
                 topic: topic.to_string(),
-                lang: "en".into(),
-                published: now() - i64::try_from(i).unwrap_or(0) * 3600,
+                lang: lang.to_string(),
+                published: 1_760_000_000 - i64::try_from(i).unwrap_or(0) * 3600, // stable fixture clock
                 significance: sig,
-                independent: 1,
+                independent: i64::from(i != 1),
                 revision: 1,
                 corrected: t.starts_with("Correction"),
             },
@@ -4263,6 +4313,30 @@ mod tests {
         assert_eq!(stories.len(), 1);
         assert_eq!(stories[0].title, "New album release");
         assert!(stories[0].body.contains("album release"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn w06_fixture_corpus_covers_required_cases() {
+        let dir = std::env::temp_dir().join(format!("rb-w06-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        seed(&conn);
+        let rows: Vec<(String, String, String, i64)> = conn
+            .prepare("SELECT title, source, lang, independent FROM stories ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(rows.len(), 12);
+        assert!(rows.iter().any(|r| r.2 == "fr"), "cross-language case");
+        assert!(rows.iter().any(|r| r.3 == 0), "wire copy not independent");
+        let first: i64 = conn
+            .query_row("SELECT published FROM stories WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(first, 1_760_000_000, "stable fixture clock");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
