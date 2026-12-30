@@ -4904,9 +4904,15 @@ fn enqueue_thin_article_fetches(conn: &Connection, budget: usize) -> i64 {
         return 0;
     }
     let mut enqueued = 0;
+    // The synthetic fixture source is excluded: its stories are the learning
+    // yardstick with non-resolvable fixture.rainbow.local URLs, so a fetch
+    // could only ever fail and would just pollute article_texts with failure
+    // rows for fake URLs. Same source-name filter the yardstick comparison
+    // uses.
     if let Ok(mut st) = conn.prepare(
         "SELECT id FROM stories
          WHERE LENGTH(body) < 160 AND significance > 0
+           AND source <> 'Fixture Wire (synthetic)'
            AND id NOT IN (SELECT story_id FROM article_texts)
          ORDER BY significance DESC, published DESC, id DESC
          LIMIT ?1",
@@ -9053,11 +9059,12 @@ mod tests {
         conn.execute_batch(SCHEMA).unwrap();
         let long = "x".repeat(160);
         conn.execute(
-            "INSERT INTO stories(url,title,topic,significance,published,body) VALUES
-             ('https://ex.com/a','A','world',30,100,'short body here'),
-             ('https://ex.com/b','B','world',0,100,'thin but filler'),
-             ('https://ex.com/c','C','world',30,101,?1),
-             ('https://ex.com/d','D','world',30,99,'short body again')",
+            "INSERT INTO stories(url,title,topic,source,significance,published,body) VALUES
+             ('https://ex.com/a','A','world','TestWire',30,100,'short body here'),
+             ('https://ex.com/b','B','world','TestWire',0,100,'thin but filler'),
+             ('https://ex.com/c','C','world','TestWire',30,101,?1),
+             ('https://ex.com/d','D','world','TestWire',30,99,'short body again'),
+             ('https://fixture.rainbow.local/e','E','world','Fixture Wire (synthetic)',30,102,'fixture thin body')",
             params![long],
         )
         .unwrap();
@@ -9067,6 +9074,8 @@ mod tests {
             [],
         )
         .unwrap();
+        // The fixture story (id 5) outranks story 1 on published, but the
+        // synthetic source is excluded, so only story 1 is selected.
         assert_eq!(enqueue_thin_article_fetches(&conn, 5), 1);
         let payload: String = conn
             .query_row("SELECT payload FROM jobs WHERE kind='article'", [], |r| {

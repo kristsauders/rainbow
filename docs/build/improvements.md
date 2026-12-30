@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: the article backlog drain excludes the synthetic
+  Fixture Wire source. The first live drain queued 8 fixture stories with
+  non-resolvable fixture.rainbow.local URLs that could only fail; the
+  drain query now filters them out (same source-name filter the
+  learning-yardstick comparison uses). Test updated so a fixture story
+  outranking the real candidate is skipped. Gates: fmt/clippy clean, 206
+  tests, validate_build ok, check_packet pass.
 - 2026-12-30 Processing: article backlog drain for visible thin stories.
   Measured 711 thin stories, 678 never fetched (the per-ingest budget is
   first-come first-served per run); 125 visible (sig > 0) stories had no

@@ -677,6 +677,10 @@ answer. The first four change what he will experience or something he decided.
   article jobs per tick for stories with a < 160-char feed body,
   significance > 0, and no `article_texts` row yet, most significant
   first. The drain rides the `fetch.articles.enabled` master switch.
+  The synthetic `Fixture Wire (synthetic)` source is excluded (added
+  2026-12-30 after the first drain queued its fake fixture.rainbow.local
+  URLs, which could only ever fail and would pollute article_texts with
+  failure rows for synthetic data).
 - **Why:** measured 2026-12-30: 711 thin stories (< 160 chars), only 32
   with a full article, 678 never attempted. The per-ingest budget
   (max_per_ingest = 5) is first-come first-served over stories inserted

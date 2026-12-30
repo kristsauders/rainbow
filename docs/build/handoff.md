@@ -2359,3 +2359,12 @@ News 123-char feed -> 5025 chars, Al Jazeera 86 -> 338, ABC7 NY 136 ->
 1720); two hit "no clean article text found" and recorded failure rows
 that exclude them from future drains. article_texts 44 -> 47 with text.
 No re-enqueue. The drain works end to end in production.
+
+Fixture exclusion for the drain (2026-12-30): the first live drain run
+queued the synthetic Fixture Wire stories too (8 thin visible, URLs at
+fixture.rainbow.local that cannot resolve), so every attempt would only
+ever fail and add failure rows for fake URLs. The drain query now
+excludes source 'Fixture Wire (synthetic)' — the same source-name filter
+the learning-yardstick comparison uses. Test updated: a fixture story
+that outranks the real candidate on published is skipped, so a regression
+would flip the asserted payload. Gates green (206 tests).
