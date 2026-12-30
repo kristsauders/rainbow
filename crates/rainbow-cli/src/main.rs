@@ -4407,4 +4407,31 @@ mod tests {
         assert_eq!(status, "done");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn i07_untrusted_story_text_is_escaped() {
+        let dirty = "<script>alert(1)</script> & \"quoted\"";
+        let out = esc(dirty);
+        assert!(!out.contains("<script>"));
+        assert!(out.contains("&lt;script&gt;"));
+        assert!(out.contains("&amp;") && out.contains("&quot;"));
+        // Card and story-page renders both route text through esc().
+        assert!(
+            card(&Story {
+                id: 1,
+                url: "https://ex.com".into(),
+                title: "<b>x</b>".into(),
+                summary: "<i>s</i>".into(),
+                body: String::new(),
+                source: "S".into(),
+                topic: "t".into(),
+                lang: "en".into(),
+                published: 0,
+                significance: 1,
+                independent: 1,
+                revision: 1,
+                corrected: false
+            })
+            .contains("&lt;b&gt;x&lt;/b&gt;")
+        );
+    }
 }

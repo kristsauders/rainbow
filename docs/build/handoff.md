@@ -349,3 +349,12 @@ done -> no jobs. Test
 Packet left queued: kill-between-
 claim-and-commit / retry loop evidence
 and a long-running worker not yet run.
+
+## I07 safe-text audit (2026-12-29)
+Audited all HTML render paths: card,
+story page, figures, assets, why and
+page title all route untrusted text
+through esc(). Regression test
+`i07_untrusted_story_text_is_escaped`.
+Packet left queued: protected-asset
+auth check not yet exercised end to end.
