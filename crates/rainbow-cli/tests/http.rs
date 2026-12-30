@@ -955,3 +955,27 @@ fn x02_local_media_fixtures_import_reencode_and_serve() {
         media.headers
     );
 }
+
+#[test]
+fn design_study_assets_serve_under_the_strict_csp() {
+    // The study must not inline styles or scripts: the CSP allows only
+    // same-origin assets. Both must serve with the right content type.
+    let srv = start();
+    let page = req(&srv.base, "GET", "/design", &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("/assets/design.css"),
+        "links external css"
+    );
+    assert!(!page.body.contains("<style"), "no inline styles");
+    let css = req(&srv.base, "GET", "/assets/design.css", &[], None).unwrap();
+    assert_eq!(css.status, 200);
+    assert!(
+        css.headers
+            .to_lowercase()
+            .contains("content-type: text/css"),
+        "css content type: {}",
+        css.headers
+    );
+    assert!(css.body.contains(".opt-b"), "study styles present");
+}

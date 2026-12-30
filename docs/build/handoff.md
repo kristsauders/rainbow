@@ -1353,3 +1353,26 @@ Applied to the gist body and comparison lines; live page verified. Gates:
 fmt/clippy clean, 134 unit + 17 e2e pass. Committed with the improvements.md
 record.
 
+
+## Design study fixed + directions made distinct 2026-12-30
+
+Owner reported /design broken. Cause: the app's strict CSP (style-src
+'self', T32) silently blocked the study's inline <style>, so the page
+rendered unstyled with all panels stacked. Fix: styles moved to a
+same-origin /assets/design.css (same external-asset pattern as ui.css and
+design.js), tabs deep-link via #a/#b/#c, e2e asserts the assets serve with
+the right content types. Directions made truly distinct: A Broadsheet
+(warm paper, serif) unchanged; B Wire (Index) now has its own surface in
+both the study and the shipped ui.css — cool paper, steel accent, sans
+display, tabular meta — light and dark palettes; C Night desk stays the
+explored warm-dark alternative. contrast_check.py now measures all four
+palettes; the first run failed two muted-text pairs and the tokens were
+adjusted until all pass 7:1/4.5:1. Docs ui.md (§4, §13, §14) and
+design-study.md rewritten to match. Evidence: screenshots of /design tabs
+A/B/C and the shipped Index feed (temp home, port 18181); 137 unit + 21
+e2e pass; fmt/clippy clean; validate_build ok; contrast script exits 0.
+Committed d2cd9ab was the gist-lede UI commit; this change commits after.
+
+Queue state: every registry packet is done except E03 (TTS, deferred by
+owner) and R03 (blocked, needs a physical phone). Next improvement work
+comes from docs/build/improvements.md ## Open and fresh system review.

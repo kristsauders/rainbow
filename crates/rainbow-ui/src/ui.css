@@ -11,6 +11,18 @@
   --accent:#e0a85e;--accent-text:#1d1a16;--focus:#8ec3ff;
   --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.4);
 }
+/* ── Index direction (B · Wire, docs/design-study.html): the layout
+   switch is also a surface switch — cool paper, steel accent, sans
+   display and tabular meta. Reading keeps the warm paper and serif
+   above; the reader sheet stays serif prose in both. ── */
+[data-layout=index]{
+  --bg:#f5f6f8;--fg:#171a1e;--mut:#4a515a;--card:#fff;--line:#dfe3e8;
+  --accent:#2f5fa8;--accent-text:#fff;--focus:#1d6fd1;
+}
+[data-layout=index][data-theme=dark]{
+  --bg:#12151a;--fg:#e7eaee;--mut:#a6b0bb;--card:#1a1e24;--line:#2b313a;
+  --accent:#7fb0e8;--accent-text:#10141a;--focus:#8ec3ff;
+}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
 html,body{overflow-x:hidden}
@@ -74,9 +86,9 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 [data-layout=index] main{padding-top:.25rem}
 [data-layout=index] .card{padding:.62rem 0}
 [data-layout=index] .card.lead{padding-top:.62rem}
-[data-layout=index] .card h2,[data-layout=index] .card.lead h2{font-size:1.02rem;line-height:1.34;letter-spacing:-.003em;margin-bottom:.12rem}
+[data-layout=index] .card h2,[data-layout=index] .card.lead h2{font-family:var(--sans);font-size:1.02rem;line-height:1.34;letter-spacing:-.011em;margin-bottom:.12rem}
 [data-layout=index] .lede{display:none}
-[data-layout=index] .meta{font-size:.78rem;margin-bottom:.05rem}
+[data-layout=index] .meta{font-size:.78rem;margin-bottom:.05rem;font-variant-numeric:tabular-nums}
 [data-layout=index] .acts{margin-top:0}
 [data-layout=index] .ghost{min-height:36px;padding:.2rem .45rem;font-size:.8rem}
 [data-layout=index] main>h1,[data-layout=index] main>form{margin-top:1rem}

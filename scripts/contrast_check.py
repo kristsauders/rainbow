@@ -19,6 +19,9 @@ def palette(block):
 
 light = palette(re.search(r":root\{(.*?)\}", CSS, re.S).group(1))
 dark = palette(re.search(r"\[data-theme=dark\]\{(.*?)\}", CSS, re.S).group(1))
+# Index direction (B · Wire): cool paper light, cool dark.
+index_light = palette(re.search(r"\[data-layout=index\]\{(.*?)\}", CSS, re.S).group(1))
+index_dark = palette(re.search(r"\[data-layout=index\]\[data-theme=dark\]\{(.*?)\}", CSS, re.S).group(1))
 
 def lum(hexc):
     def f(v):
@@ -46,7 +49,12 @@ PAIRS = [
 ]
 
 bad = 0
-for name, pal in [("light", light), ("dark", dark)]:
+for name, pal in [
+    ("light", light),
+    ("dark", dark),
+    ("index-light", index_light),
+    ("index-dark", index_dark),
+]:
     print(f"== {name} ==")
     for label, fg, bg, minimum, kind in PAIRS:
         r = ratio(pal[fg], pal[bg])

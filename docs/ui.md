@@ -84,6 +84,11 @@ users never see a flash of light content. Both dark layouts cover the whole app,
 including story sheets, settings, charts, focus rings and media controls. Check
 contrast in each combination.
 
+Index is not a density variant of Reading: it carries its own cool paper
+surface and steel-blue accent (the Wire direction of the design study), while
+Reading keeps warm paper and serif. Each layout has a light and a dark
+palette; `scripts/contrast_check.py` measures all four.
+
 Starting tokens, in OKLCH:
 
 | Token | Light | Dark |
@@ -273,9 +278,11 @@ without breaking. Alt text comes from the publisher; if a model describes an ima
 it says so.
 
 Contrast, measured 2026-12-30 by `scripts/contrast_check.py` (WCAG 2.2
-relative-luminance formula, parsing the live `:root` / `[data-theme=dark]`
-palettes in `crates/rainbow-ui/src/ui.css`). Re-run after any palette
-change; the script exits 1 on any failure.
+relative-luminance formula, parsing the live palettes in
+`crates/rainbow-ui/src/ui.css`: `:root`, `[data-theme=dark]`, and the two
+Index-direction blocks `[data-layout=index]` and
+`[data-layout=index][data-theme=dark]`). Re-run after any palette change;
+the script exits 1 on any failure.
 
 | Pair | Light | Dark | Minimum |
 |---|---|---|---|
@@ -296,11 +303,13 @@ change should be re-checked before shipping.
 
 ## 14. The design study ships in the app
 
-**Reading** is the default: generous space, one story at a time, occasional
-full-width photographs and quiet metadata. **Index** is a compact editorial
-layout: a running margin on wide screens, smaller inset pictures and tighter
-grouping. On phones it stays single-column. The contrast is about pace and
-hierarchy, with no rainbow motifs, color-coded viewpoints or gimmicks in either.
+**Reading** is the default: warm paper, serif display and prose, generous
+space, one story at a time. **Index** is the Wire direction: cool paper,
+sans headlines and tabular metadata, a dense two-column scan. The switch
+changes pace and mood together, but the markup, order, actions and the
+serif reader prose stay the same in both. On phones Index stays
+single-column. No rainbow motifs, color-coded viewpoints or gimmicks in
+either.
 
 - Design against the **fixture day**: one frozen, realistic day including grave
   news, a long name, a missing image, a dull day's worth of briefs and a correction.

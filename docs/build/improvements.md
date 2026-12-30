@@ -9,6 +9,20 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 UI: design study fixed and the two shipped directions made
+  truly distinct. Owner reported /design broken: the app's strict CSP
+  (style-src 'self') silently blocked the study's inline <style>, so it
+  rendered unstyled with all three panels stacked. Styles moved to a
+  same-origin /assets/design.css (external-asset pattern already used for
+  ui.css/design.js); tabs deep-link via #a/#b/#c. Directions: A Broadsheet
+  keeps warm paper + serif; B Wire (Index) is now its own surface — cool
+  paper, steel accent, sans display, tabular meta — in both the study and
+  the shipped ui.css, with light and dark palettes; C Night desk unchanged
+  as the explored warm-dark alternative. contrast_check.py now measures
+  all four palettes (first run caught two muted-text failures; tokens
+  adjusted to pass 7:1). Docs ui.md §4/§13/§14 and design-study.md
+  rewritten to match. Evidence: screenshots of /design (all tabs), shipped
+  Index feed; 137 unit + 21 e2e pass; contrast script exits 0.
 - 2026-12-30 Processing: saved stories now get a gist too. The scheduler
   enqueues summaries for newest-saved stories without a current-revision
   gist (cap 5/tick, skipping summarized/pending/thin), and both enqueue
@@ -156,5 +170,6 @@ decision entry.
   the client), so there is nothing left to cover there; revisit if a settings
   endpoint is ever added.
 - UI polish: header grouping and spacing are taste-sensitive; the card already
-  dedupes metadata and the design study ships. Any change needs light/dark
-  screenshots and owner taste feedback before it is called an improvement.
+  dedupes metadata and the design study ships (fixed 2026-12-30, Index given
+  its own cool wire direction). Any further change needs light/dark screenshots
+  and owner taste feedback before it is called an improvement.

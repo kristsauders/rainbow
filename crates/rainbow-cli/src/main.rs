@@ -2538,6 +2538,7 @@ fn relative_time(published: i64, now_ts: i64) -> String {
 const CSS: &str = rainbow_ui::CSS;
 const JS: &str = rainbow_ui::JS;
 const DESIGN_JS: &str = rainbow_ui::DESIGN_JS;
+const DESIGN_CSS: &str = rainbow_ui::DESIGN_CSS;
 const DESIGN_STUDY: &str = include_str!("../../../docs/design-study.html");
 
 /// U01: render stored body as real paragraphs (blank-line split;
@@ -2996,6 +2997,16 @@ fn handle(stream: &mut TcpStream) {
                 200,
                 "text/javascript; charset=utf-8",
                 DESIGN_JS,
+                "Cache-Control: public, max-age=300\r\n",
+            );
+            return;
+        }
+        if path == "/assets/design.css" {
+            respond_with_extra(
+                stream,
+                200,
+                "text/css; charset=utf-8",
+                DESIGN_CSS,
                 "Cache-Control: public, max-age=300\r\n",
             );
             return;
@@ -8290,6 +8301,15 @@ mod tests {
         );
         assert!(CSS.contains("[data-layout=index] main{max-width:1100px"));
         assert!(CSS.contains("[data-layout=reading] main{max-width:680px"));
+        // Index is its own direction: cool surface, steel accent, sans
+        // display and tabular meta; Reading keeps warm paper and serif.
+        assert!(CSS.contains("[data-layout=index]{"));
+        assert!(CSS.contains("--accent:#2f5fa8"));
+        assert!(CSS.contains("[data-layout=index][data-theme=dark]"));
+        assert!(CSS.contains(
+            "[data-layout=index] .card h2,[data-layout=index] .card.lead h2{font-family:var(--sans)"
+        ));
+        assert!(CSS.contains("[data-layout=index] .meta{font-size:.78rem;margin-bottom:.05rem;font-variant-numeric:tabular-nums}"));
         assert!(
             layout_script().contains("URLSearchParams")
                 && layout_script().contains("rainbow-layout")
@@ -9203,6 +9223,12 @@ mod tests {
             !DESIGN_STUDY.contains("<script>"),
             "no inline script blocks"
         );
+        // The strict CSP (style-src 'self') silently blocked an inline
+        // <style> and the page rendered unstyled; styles and behaviour
+        // must both be external assets.
+        assert!(!DESIGN_STUDY.contains("<style"), "no inline styles");
+        assert!(DESIGN_STUDY.contains("/assets/design.css"));
+        assert!(DESIGN_CSS.contains(".opt-a") && DESIGN_CSS.contains(".opt-b"));
         assert!(DESIGN_STUDY.contains("/assets/design.js"));
         assert!(DESIGN_JS.contains("data-action=\"pick\""));
     }

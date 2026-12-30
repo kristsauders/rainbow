@@ -8,3 +8,5 @@ pub const CSS: &str = include_str!("ui.css");
 pub const JS: &str = include_str!("ui.js");
 /// Design-study tab switching for /design (T41).
 pub const DESIGN_JS: &str = include_str!("design.js");
+/// Styles for the /design study (external: the CSP allows no inline styles).
+pub const DESIGN_CSS: &str = include_str!("design.css");

@@ -45,12 +45,15 @@ Index; C is preserved as an explored alternative for owner feedback.
 | | A · Broadsheet (Reading) | B · Wire (Index) | C · Night desk |
 | --- | --- | --- | --- |
 | Intent | daily reading comfort | scanning many stories | evening dark reading |
-| Feed | one column, lead story enlarged | two columns, compact rows | story list beside a metadata rail |
-| Reader | full-screen 680 px article | same | same with warm dark palette |
+| Feed | warm paper, serif, one column, lead story enlarged | cool paper, sans headlines, tabular meta, two columns | story list beside a metadata rail |
+| Reader | full-screen 680 px article, serif prose | same serif prose on the cool surface | same with warm dark palette |
 | Status | shipped, default | shipped, selectable | explored, not default |
 
-C was rejected as a default because the rail adds chrome the feed does not
-need; its warm dark tones informed the shipped dark theme.
+A and B share markup, order and actions but never share a surface: the
+layout switch is also a shift of mood, from warm paper and serif to cool
+paper and sans. C was rejected as a default because the rail adds chrome
+the feed does not need; its warm dark tones informed the shipped dark
+theme.
 
 ## Re-checked against the shipped build (2026-12-30, T41)
 
@@ -67,7 +70,10 @@ with these additions from the T10–T32 work:
 - All behaviour is external assets (`/assets/ui.css`, `ui.js`,
   `boot.js`, and `design.js` for this page) under a strict CSP with no
   `unsafe-inline` (T32/T41); this page's tabs were converted from
-  inline `onclick` handlers to `data-action` delegation.
+  inline `onclick` handlers to `data-action` delegation. The study's
+  styles were inlined at first, which the CSP silently blocked and the
+  page rendered unstyled; they now ship as `/assets/design.css`
+  (2026-12-30 fix), and the page deep-links tabs via `#a`/`#b`/`#c`.
 - The reader shows an honest "Publisher description only" note when no
   full text was fetched (verified live in T40).
 
@@ -88,8 +94,15 @@ stays single-column and unbroken. No design changes were needed.
 | Dark muted on card `#1d1a17` | 7.83:1 | metadata on panels |
 | Dark accent `#e0a85e` with `#1d1a16` text | 8.20:1 | primary buttons |
 | Dark focus ring `#8ec3ff` on bg | 10.15:1 | keyboard focus |
+| Index light muted `#4a515a` on bg `#f5f6f8` | 7.42:1 | Index metadata |
+| Index light muted on card `#fff` | 8.03:1 | Index metadata on panels |
+| Index light accent `#2f5fa8` with white text | 6.32:1 | Index primary buttons |
+| Index dark muted `#a6b0bb` on bg `#12151a` | 8.32:1 | Index metadata |
+| Index dark muted on card `#1a1e24` | 7.61:1 | Index metadata on panels |
+| Index dark accent `#7fb0e8` with `#10141a` text | 8.16:1 | Index primary buttons |
 
-Every text pair clears 7:1 for body/muted copy and 4.5:1 for UI/focus.
+Every text pair clears 7:1 for body/muted copy and 4.5:1 for UI/focus,
+in all four palettes (Reading light/dark, Index light/dark).
 The full 10-pair × 2-theme table (including card backgrounds and
 focus rings on cards) is measured by `scripts/contrast_check.py` and
 recorded in `docs/ui.md` §13 (T38).
