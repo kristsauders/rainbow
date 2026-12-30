@@ -1523,6 +1523,15 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             );
             return;
         }
+        if path == "/api/trends" {
+            let stories = load_stories(&conn);
+            let trends: Vec<Value> = detect_trends(&stories)
+                .iter()
+                .map(|(t, n, srcs)| json!({"topic": t, "stories": n, "sources": srcs}))
+                .collect();
+            respond(stream, 200, "application/json", &json!({"trends": trends}).to_string());
+            return;
+        }
         respond(stream, 404, "text/plain", "not found");
         return;
     }
@@ -1584,19 +1593,6 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     400,
                     "application/json",
                     "{\"error\":\"topic and weight required\"}",
-                );
-            }
-            "/api/trends" => {
-                let stories = load_stories(&conn);
-                let trends: Vec<Value> = detect_trends(&stories)
-                    .iter()
-                    .map(|(t, n, srcs)| json!({"topic": t, "stories": n, "sources": srcs}))
-                    .collect();
-                respond(
-                    stream,
-                    200,
-                    "application/json",
-                    &json!({"trends": trends}).to_string(),
                 );
             }
             "/api/ask" => {
