@@ -44,6 +44,13 @@ decision entry.
   story, job queued, worker completes it, result served, "none" when never
   queued), and anchor resume (302 to the sealed page, page still holds the
   story, unknown anchor falls through). 135 total (120 unit + 15 e2e).
+- 2026-12-30 Sources: added 4 verified culture feeds (Boing Boing, Longreads,
+  Aeon, Colossal) after probing with the same guards the fetch layer uses
+  (UA, 1 MB cap). Culture went from 1 story to 85; all four verified through
+  the real ingest path (85 items in one run), each source reports ok. Reddit
+  .rss is 404/blocked and Atlas Obscura 403s, so neither is included. Starter
+  pack is now 34 sources; opml_roundtrip asserts the count and the culture
+  topic.
 
 ## Open
 

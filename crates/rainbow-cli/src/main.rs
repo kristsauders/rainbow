@@ -3789,6 +3789,10 @@ const STARTER_OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <outline text="NASA" title="NASA" type="rss" xmlUrl="https://www.nasa.gov/feed/" topic="astronomy"/>
 <outline text="Sky &amp; Telescope" title="Sky &amp; Telescope" type="rss" xmlUrl="https://skyandtelescope.org/astronomy-news/feed/" topic="astronomy"/>
 <outline text="EarthSky" title="EarthSky" type="rss" xmlUrl="https://earthsky.org/feed/" topic="astronomy"/>
+<outline text="Boing Boing" title="Boing Boing" type="rss" xmlUrl="https://boingboing.net/feed/" topic="culture"/>
+<outline text="Longreads" title="Longreads" type="rss" xmlUrl="https://longreads.com/feed/" topic="culture"/>
+<outline text="Aeon" title="Aeon" type="rss" xmlUrl="https://aeon.co/feed" topic="culture"/>
+<outline text="Colossal" title="Colossal" type="rss" xmlUrl="https://www.thisiscolossal.com/feed/" topic="culture"/>
 <outline text="Lemmy.world" title="Lemmy.world" type="rss" xmlUrl="https://lemmy.world/feeds/all.xml" topic="community"/>
 </body></opml>"#;
 
@@ -8287,7 +8291,7 @@ mod tests {
                 .iter()
                 .any(|(n, u, _)| n == "BBC World News" && u.contains("bbci"))
         );
-        assert_eq!(sources.len(), 30);
+        assert_eq!(sources.len(), 34);
         assert!(
             sources
                 .iter()
@@ -8304,6 +8308,7 @@ mod tests {
             "math",
             "astronomy",
             "community",
+            "culture",
         ] {
             assert!(
                 topics.contains(needed),
