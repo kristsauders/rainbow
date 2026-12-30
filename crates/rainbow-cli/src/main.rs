@@ -2094,29 +2094,31 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    cases.sort_by_key(|c| c.get("id").and_then(Value::as_str).unwrap_or(""));
-    let results: Vec<Value> = cases
-        .iter()
-        .flat_map(|c| {
-            let id = c.get("id").and_then(Value::as_str).unwrap_or("");
-            candidates
-                .get("candidates")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .map(move |cand| {
-                    json!({
-                        "case": id,
-                        "role": c.get("role").and_then(Value::as_str).unwrap_or(""),
-                        "split": c.get("split").and_then(Value::as_str).unwrap_or(""),
-                        "candidate": cand.get("model").and_then(Value::as_str).unwrap_or(""),
-                        "provider": cand.get("provider").and_then(Value::as_str).unwrap_or(""),
-                        "output": recorded_response(id),
-                    })
-                })
-        })
-        .collect();
+    cases.sort_by(|a, b| {
+        a.get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .cmp(b.get("id").and_then(Value::as_str).unwrap_or(""))
+    });
+    let cands: Vec<Value> = candidates
+        .get("candidates")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut results = Vec::new();
+    for c in &cases {
+        let id = c.get("id").and_then(Value::as_str).unwrap_or("");
+        for cand in &cands {
+            results.push(json!({
+                "case": id,
+                "role": c.get("role").and_then(Value::as_str).unwrap_or(""),
+                "split": c.get("split").and_then(Value::as_str).unwrap_or(""),
+                "candidate": cand.get("model").and_then(Value::as_str).unwrap_or(""),
+                "provider": cand.get("provider").and_then(Value::as_str).unwrap_or(""),
+                "output": recorded_response(id),
+            }));
+        }
+    }
     json!({
         "suite": suite.get("name").and_then(Value::as_str).unwrap_or(""),
         "prompt_version": suite.get("prompt_version").and_then(Value::as_str).unwrap_or(""),
