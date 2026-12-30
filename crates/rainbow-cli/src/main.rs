@@ -618,6 +618,73 @@ fn cmd_experiment(args: &[String]) {
     }
 }
 
+/// Distinct topics with live story counts, busiest first.
+fn topic_counts(conn: &Connection) -> Vec<(String, i64)> {
+    let mut out = Vec::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT topic, COUNT(*) FROM stories GROUP BY topic ORDER BY COUNT(*) DESC, topic ASC",
+    ) && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+    {
+        out = rows.flatten().collect();
+    }
+    out
+}
+
+/// Minimal percent-encoder for href values built from user data.
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// Topic browse view: one topic's stories in the same learned order as
+/// the feed, paginated by offset. A browse list like search, not a
+/// sealed feed: the pinning invariant belongs to the main feed only.
+fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts: i64) -> String {
+    let ordered: Vec<Story> =
+        feed_order_with(load_stories_lite(conn), |t| topic_delta_live(conn, t))
+            .into_iter()
+            .filter(|s| s.topic == topic)
+            .collect();
+    let total = ordered.len();
+    let ids: Vec<i64> = ordered.iter().map(|s| s.id).collect();
+    let gists = gists_for(conn, &ids);
+    let mut cards = String::new();
+    for (i, s) in ordered
+        .iter()
+        .skip((pg - 1) * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .enumerate()
+    {
+        cards.push_str(&card_with_gist(
+            s,
+            now_ts,
+            i == 0 && pg == 1,
+            gists.get(&s.id).map(String::as_str),
+        ));
+    }
+    if total == 0 {
+        cards = format!(
+            "<p class=\"empty\">No stories tagged {} yet. They appear here as sources publish them.</p>",
+            esc(topic)
+        );
+    }
+    let head = format!(
+        "<div class=\"page-head\"><h1 class=\"page-title\">{}</h1><p>{} {} · <a href=\"/topics\">all topics</a> · <a href=\"/feed\">full feed</a></p></div>",
+        esc(topic),
+        total,
+        if total == 1 { "story" } else { "stories" }
+    );
+    format!("{head}{cards}{}", pager_html(pg, total > pg * PAGE_SIZE))
+}
+
 fn feed_order_with<F: Fn(&str) -> i64>(mut stories: Vec<Story>, delta: F) -> Vec<Story> {
     stories.sort_by(|a, b| {
         // Bounded delta: at most 5, so a major event (high
@@ -2485,7 +2552,7 @@ fn layout_script() -> String {
 }
 fn page(title: &str, body: &str) -> String {
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%2327272a'/%3E%3Crect%20x='8'%20y='10'%20width='16'%20height='4'%20rx='2'%20fill='%23fafafa'/%3E%3Crect%20x='8'%20y='18'%20width='10'%20height='4'%20rx='2'%20fill='%23a1a1aa'/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/ui.css?v={cssv}"><script src="/assets/boot.js"></script></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script src="/assets/ui.js?v={jsv}" defer></script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%2327272a'/%3E%3Crect%20x='8'%20y='10'%20width='16'%20height='4'%20rx='2'%20fill='%23fafafa'/%3E%3Crect%20x='8'%20y='18'%20width='10'%20height='4'%20rx='2'%20fill='%23a1a1aa'/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/ui.css?v={cssv}"><script src="/assets/boot.js"></script></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/topics">Topics</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script src="/assets/ui.js?v={jsv}" defer></script></body></html>"#,
         title = esc(title),
         cssv = css_version(),
         jsv = js_version(),
@@ -3027,6 +3094,21 @@ fn handle(stream: &mut TcpStream) {
         }
         if path == "/" || path == "/feed" {
             let params = query_params(&target);
+            // Topic browse view (improvements task): ?topic=<t> lists one
+            // topic in the learned feed order; a browse list, not sealed.
+            if let Some(topic) = params.get("topic").filter(|t| !t.is_empty()) {
+                let pg = params
+                    .get("page")
+                    .and_then(|p| p.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                let html = page(
+                    &format!("Feed · {topic}"),
+                    &topic_feed_html(&conn, topic, pg, now()),
+                );
+                respond(stream, 200, "text/html; charset=utf-8", &html);
+                return;
+            }
             // T03: explicit refresh recomposes the head page now; anchors
             // and later pages stay pinned.
             if params.contains_key("refresh") && params.get("page").is_none_or(|p| p == "1") {
@@ -3344,6 +3426,35 @@ fn handle(stream: &mut TcpStream) {
                 ),
             );
             respond(stream, 200, "text/html; charset=utf-8", &html);
+            return;
+        }
+        if path == "/topics" {
+            let counts = topic_counts(&conn);
+            let mut rows = String::new();
+            for (t, n) in &counts {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    rows,
+                    "<li class=\"src-row\"><div class=\"src-main\"><strong><a href=\"/feed?topic={}\">{}</a></strong></div><div class=\"src-meta\"><span class=\"tag\">{} {}</span></div></li>",
+                    url_encode(t),
+                    esc(t),
+                    n,
+                    if *n == 1 { "story" } else { "stories" }
+                );
+            }
+            let body = if rows.is_empty() {
+                "<p class=\"empty\">No topics yet. Add sources, then ingest.</p>".to_string()
+            } else {
+                format!(
+                    "<div class=\"page-head\"><h1 class=\"page-title\">Topics</h1><p>one line per topic; counts are live stories</p></div><ul class=\"sources-list\">{rows}</ul>"
+                )
+            };
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Topics", &body),
+            );
             return;
         }
         if path == "/search" {
@@ -10570,6 +10681,42 @@ mod tests {
         // An empty gist falls back rather than rendering an empty lede.
         let empty = card_with_gist(&s, 0, false, Some("   "));
         assert!(empty.contains("publisher's own summary"), "{empty}");
+    }
+
+    #[test]
+    fn topic_browse_lists_one_topic_in_learned_order() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let seed = |url: &str, title: &str, topic: &str, sig: i64, pub_: i64| {
+            conn.execute(
+                "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,?2,'S',?3,?4,?5,?6,1)",
+                params![url, title, format!("body for {title}"), topic, pub_, sig],
+            )
+            .unwrap();
+        };
+        seed("https://ex.com/w1", "World one", "world", 5, 100);
+        seed("https://ex.com/w2", "World two", "world", 1, 200);
+        seed("https://ex.com/m1", "Math one", "math", 3, 300);
+        let counts = topic_counts(&conn);
+        assert_eq!(
+            counts,
+            vec![("world".to_string(), 2), ("math".to_string(), 1)]
+        );
+        let world = topic_feed_html(&conn, "world", 1, 0);
+        assert!(world.contains("World one") && world.contains("World two"));
+        assert!(!world.contains("Math one"), "other topics stay out");
+        // Learned order: higher significance first.
+        let p1 = world.find("World one").unwrap();
+        let p2 = world.find("World two").unwrap();
+        assert!(p1 < p2);
+        assert!(world.contains("2 stories"));
+        let math = topic_feed_html(&conn, "math", 1, 0);
+        assert!(math.contains("Math one") && !math.contains("World one"));
+        assert!(math.contains("1 story "), "singular reads right");
+        let none = topic_feed_html(&conn, "sports", 1, 0);
+        assert!(none.contains("No stories tagged sports"), "{none}");
+        // hrefs percent-encode; the title is escaped.
+        assert_eq!(url_encode("a b/c"), "a%20b%2Fc");
     }
     #[test]
     fn e01_correction_notice_warns_and_lists_prior_revisions() {

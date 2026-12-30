@@ -979,3 +979,37 @@ fn design_study_assets_serve_under_the_strict_csp() {
     );
     assert!(css.body.contains(".opt-b"), "study styles present");
 }
+
+#[test]
+fn topics_index_and_topic_feed_browse() {
+    let srv = start();
+    // Pick a topic that actually exists in the fixture corpus.
+    let (topic, title) = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.query_row(
+            "SELECT topic, title FROM stories ORDER BY topic, id LIMIT 1",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .unwrap()
+    };
+    let topics = req(&srv.base, "GET", "/topics", &[], None).unwrap();
+    assert_eq!(topics.status, 200);
+    assert!(
+        topics
+            .body
+            .contains(&format!("href=\"/feed?topic={topic}\"")),
+        "topic links present"
+    );
+    assert!(topics.body.contains("Topics"));
+    let feed = req(&srv.base, "GET", &format!("/feed?topic={topic}"), &[], None).unwrap();
+    assert_eq!(feed.status, 200);
+    assert!(feed.body.contains(&title), "the topic's stories list");
+    assert!(
+        feed.body.contains("href=\"/topics\""),
+        "nav carries Topics on every page"
+    );
+    let none = req(&srv.base, "GET", "/feed?topic=not-a-topic", &[], None).unwrap();
+    assert_eq!(none.status, 200);
+    assert!(none.body.contains("No stories tagged not-a-topic"));
+}

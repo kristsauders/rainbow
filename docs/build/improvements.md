@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Features: topic browse. /topics lists every topic with live
+  story counts; /feed?topic=<t> shows that topic's stories in the same
+  learned order as the main feed, paginated. A browse list like search,
+  explicitly not sealed (the pinning invariant stays with the main feed).
+  Topics join the global nav. Unit test covers counts, filtering, learned
+  order, singular/plural and the empty state; e2e covers /topics, the
+  topic feed, an unknown topic and the nav link. Screenshots of both
+  pages archived in docs/shots/topics/. Gates: fmt/clippy clean, 138 unit
+  + 22 e2e, validate ok.
 - 2026-12-30 UI: design study fixed and the two shipped directions made
   truly distinct. Owner reported /design broken: the app's strict CSP
   (style-src 'self') silently blocked the study's inline <style>, so it

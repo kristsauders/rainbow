@@ -1376,3 +1376,16 @@ Committed d2cd9ab was the gist-lede UI commit; this change commits after.
 Queue state: every registry packet is done except E03 (TTS, deferred by
 owner) and R03 (blocked, needs a physical phone). Next improvement work
 comes from docs/build/improvements.md ## Open and fresh system review.
+
+## Topic browse shipped 2026-12-30
+
+New /topics page (every topic with live counts) and /feed?topic=<t>
+(one topic, learned feed order, offset pagination, browse list like
+search — explicitly not sealed). Topics added to the global nav.
+Unit + e2e coverage; screenshots in docs/shots/topics/. Committed and
+deployed; live /topics and /feed?topic=world verified 200.
+
+Remaining queue: only E03 (deferred TTS) and R03 (blocked, physical
+phone) in the registry. Improvement candidates still open in
+improvements.md ## Open: local-agent stages (LLM-assisted clustering
+evaluation is the biggest), thin topics, T34 seam.
