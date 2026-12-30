@@ -171,3 +171,14 @@ pairs for a promote-candidate verdict (else inconclusive).
 Test `m03_compare_pairs_cases_and_requires_heldout_evidence`
 (30 tests green, clippy clean). Packet left queued: warm/cold
 separation and live endpoint runs.
+
+## M04 seam (2026-12-29)
+`eval recommend` proposes routes only for
+promote-candidate roles (else no-promotion); `eval
+promote --route` refuses non-local/empty models and
+non-proposed routes, preserves previous routes as
+last-known-good and publishes via temp+rename; `eval
+rollback` restores it atomically. Test
+`m04_recommend_only_promotes_proven_roles` (31 tests
+green, clippy clean). Packet left queued: canary
+shadow runs and per-role version pinning in live config.

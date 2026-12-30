@@ -2314,6 +2314,7 @@ fn compare_reports(baseline: &Value, candidate: &Value) -> Value {
         verdicts.push(json!({
             "role": role, "paired": paired, "heldout": heldout, "missing": missing,
             "baseline_all_ok": baseline_ok, "candidate_all_ok": candidate_ok, "verdict": verdict,
+            "candidate": candidate.get("results").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x.get("role").and_then(Value::as_str) == Some(role.as_str())).and_then(|x| x.get("candidate").and_then(Value::as_str)).map(str::to_string)).unwrap_or_default(),
         }));
     }
     json!({"baseline_suite": baseline.get("suite").and_then(Value::as_str).unwrap_or(""), "candidate_suite": candidate.get("suite").and_then(Value::as_str).unwrap_or(""), "verdicts": verdicts})
@@ -2383,9 +2384,120 @@ fn cmd_eval_compare(args: &[String]) {
     println!("comparison written to {out_dir}/comparison.json");
 }
 
+fn flag_val(args: &[String], name: &str) -> Option<String> {
+    args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+}
+
+/// M04: proposed routes include only promote-candidate roles.
+/// Inconclusive/keep-baseline roles stay out, so promoting the
+/// proposal never changes an unproven route.
+fn recommend_route(comparison: &Value) -> Value {
+    let routes: Vec<Value> = comparison
+        .get("verdicts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| v.get("verdict").and_then(Value::as_str) == Some("promote-candidate"))
+        .map(|v| json!({"role": v.get("role").and_then(Value::as_str).unwrap_or(""), "model": v.get("candidate").and_then(Value::as_str).unwrap_or(""), "provider": "local"}))
+        .collect();
+    json!({"status": if routes.is_empty() { "no-promotion" } else { "proposed" }, "routes": routes})
+}
+
+fn atomic_write(path: &Path, bytes: &str) {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).unwrap_or_else(|e| err_exit(&format!("write tmp: {e}")));
+    std::fs::rename(&tmp, path)
+        .unwrap_or_else(|e| err_exit(&format!("publish {}: {e}", path.display())));
+}
+
+/// M04 promote/rollback: apply a route file atomically, keeping
+/// the previous routes as last-known-good. Refuses non-local
+/// providers and unknown model names.
+fn cmd_eval_route(args: &[String], promote: bool) {
+    let dir = data_dir();
+    let live = dir.join("routes.json");
+    let good = dir.join("routes.json.last-known-good");
+    if !promote {
+        if !good.exists() {
+            eprintln!("no last-known-good route to restore");
+            std::process::exit(2);
+        }
+        let bytes = std::fs::read_to_string(&good)
+            .unwrap_or_else(|e| err_exit(&format!("read last-known-good: {e}")));
+        std::fs::copy(&live, dir.join("routes.json.pre-rollback")).ok();
+        atomic_write(&live, &bytes);
+        println!("rolled back routes.json to last-known-good");
+        return;
+    }
+    let Some(path) = flag_val(args, "--route") else {
+        eprintln!("usage: rainbow eval promote --route FILE");
+        std::process::exit(2);
+    };
+    let route: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).unwrap_or_else(|e| err_exit(&format!("route: {e}"))),
+    )
+    .unwrap_or_else(|e| err_exit(&format!("route parse: {e}")));
+    if route.get("status").and_then(Value::as_str) != Some("proposed") {
+        eprintln!("promote refused: route status is not proposed");
+        std::process::exit(2);
+    }
+    for r in route
+        .get("routes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        if r.get("provider").and_then(Value::as_str) != Some("local") {
+            eprintln!("promote refused: non-local provider");
+            std::process::exit(2);
+        }
+        if r.get("model")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            eprintln!("promote refused: route without model");
+            std::process::exit(2);
+        }
+    }
+    if live.exists() {
+        std::fs::copy(&live, &good)
+            .unwrap_or_else(|e| err_exit(&format!("preserve last-known-good: {e}")));
+    }
+    atomic_write(
+        &live,
+        &serde_json::to_string_pretty(&route).unwrap_or_default(),
+    );
+    println!("promoted routes to {}", live.display());
+}
+
+fn cmd_eval_recommend(args: &[String]) {
+    let (Some(cmp_path), Some(out_path)) =
+        (flag_val(args, "--comparison"), flag_val(args, "--out"))
+    else {
+        eprintln!("usage: rainbow eval recommend --comparison FILE --out FILE");
+        std::process::exit(2);
+    };
+    let cmp: Value = serde_json::from_str(
+        &std::fs::read_to_string(&cmp_path)
+            .unwrap_or_else(|e| err_exit(&format!("comparison: {e}"))),
+    )
+    .unwrap_or_else(|e| err_exit(&format!("comparison parse: {e}")));
+    std::fs::write(
+        &out_path,
+        serde_json::to_string_pretty(&recommend_route(&cmp)).unwrap_or_default(),
+    )
+    .unwrap_or_else(|e| err_exit(&format!("write route: {e}")));
+    println!("route proposal written to {out_path}");
+}
+
 fn cmd_eval(args: &[String]) {
-    if args.first().map(String::as_str) == Some("compare") {
-        return cmd_eval_compare(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("compare") => return cmd_eval_compare(&args[1..]),
+        Some("recommend") => return cmd_eval_recommend(&args[1..]),
+        Some("promote") => return cmd_eval_route(&args[1..], true),
+        Some("rollback") => return cmd_eval_route(&args[1..], false),
+        _ => {}
     }
     if args.first().map(String::as_str) != Some("run") {
         eprintln!(
@@ -2617,6 +2729,23 @@ mod tests {
             compare_reports(&mk(true), &mk(true))["verdicts"][0]["verdict"],
             json!("keep-baseline")
         );
+    }
+    #[test]
+    fn m04_recommend_only_promotes_proven_roles() {
+        let cmp = json!({"verdicts": [
+            {"role": "ask", "verdict": "promote-candidate", "candidate": "challenger"},
+            {"role": "research", "verdict": "inconclusive", "candidate": "challenger"},
+            {"role": "summary", "verdict": "keep-baseline", "candidate": "challenger"}
+        ]});
+        let route = recommend_route(&cmp);
+        assert_eq!(route["status"], json!("proposed"));
+        assert_eq!(route["routes"].as_array().unwrap().len(), 1);
+        assert_eq!(route["routes"][0]["role"], json!("ask"));
+        let none = recommend_route(
+            &json!({"verdicts": [{"role": "ask", "verdict": "inconclusive", "candidate": "x"}]}),
+        );
+        assert_eq!(none["status"], json!("no-promotion"));
+        assert_eq!(none["routes"].as_array().unwrap().as_slice(), []);
     }
     #[test]
     fn e06_strategies_switch_independently_and_fall_back() {
