@@ -7,5 +7,6 @@ set -euo pipefail
 stamp=$(date +%Y%m%d-%H%M%S)
 dest="${RAINBOW_HOME:?RAINBOW_HOME must be set}/backups/rainbow-$stamp.sqlite3"
 mkdir -p "$(dirname "$dest")"
-rainbow backup "$dest"
-rainbow drill
+BIN="${RAINBOW_BIN:-rainbow}"
+"$BIN" backup "$dest"
+"$BIN" drill

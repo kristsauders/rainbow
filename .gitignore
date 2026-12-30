@@ -8,3 +8,4 @@ secrets.toml
 /dist/
 node_modules/
 .DS_Store
+rainbow-release.tar.gz

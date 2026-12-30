@@ -680,3 +680,40 @@ outputs from case annotations (keywords, citations, should_abstain),
 so both strategies produce the same replayable output without calling
 the model endpoint. Packet left queued: live model conformance and
 canary shadow runs remain.
+
+## R01 browser harvesting (2026-12-30)
+`browser_policy` + `browser_fetch` + `rainbow browse <url>`: opt-in
+(`fetch.browser.enabled`), allow-listed sites only, credentials in URLs
+refused, shared SSRF guard still applies, a configured http(s) proxy is
+required (the browser does its own lookups, so the proxy must apply the
+same rules upstream), every navigation logged in `browser_log`, and
+every denial is final with no fallback to curl or any other path.
+`fetch.browser.{enabled,allow,proxy}` accepted by validate. Test
+`r01_browser_is_opt_in_isolated_and_no_fallback` (75 tests green).
+Live smoke: `browse` refuses while off. Gap: no rules-enforcing proxy
+component exists yet, so a live proxied navigation has not been run;
+the OpenAPI/declarative mapping and remaining community kinds stay
+separate child packets per work.md.
+
+## R02 scout sweep + tuner experiments (2026-12-30)
+`rainbow scout sweep` measures each candidate against the control
+(current sources): new-topic coverage and track-record story count;
+transitions stay explicit. `rainbow experiment start|status|evaluate|
+finalize|undo`: one bounded variation live at a time (delta clamped
+-2..2), kept only after two weeks if it wins on the frozen fixture
+yardstick AND >= 3 recent positive signals without failing any
+fixture; otherwise undone. Missing data proves nothing, so policy
+stays exactly as it was; kept experiments remain rollable-back;
+feedback and experiments never enter the sanitized export. `scout add`
+now records the candidate topic so sweep coverage is meaningful.
+Tests: `r02_experiment_missing_data_changes_no_policy`,
+`r02_experiment_win_and_loss_paths`, `r02_sweep_measures_coverage_
+against_control`, `r02_export_never_includes_feedback_or_experiments`
+(75 tests green, clippy clean). CLI verified live in a temp home.
+
+## Queue state (2026-12-30)
+All packets done except R03 (real-phone benchmark), which is blocked
+on physical phone hardware and marked blocked in status.tsv. Nothing
+eligible remains; the next step needs the owner (a phone) or new
+child-packet decisions (R01 follow-ups: OpenAPI mapping, community
+kinds, rules-enforcing proxy).

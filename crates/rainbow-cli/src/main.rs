@@ -124,6 +124,9 @@ CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT N
             .map_err(|e| format!("story_revisions table: {e}"))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(task, day));")
             .map_err(|e| format!("budget_claims table: {e}"))?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);")
+            .map_err(|e| format!("R01/R02 tables: {e}"))?;
         return Ok(());
     }
     if path.exists() {
@@ -182,6 +185,8 @@ CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT 
 CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(task, day));
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
 
@@ -573,6 +578,143 @@ fn record_source_health(
         params![now, status, etag, last_modified, url]);
 }
 
+/// R01: anonymous browser harvesting (architecture §6). Every denial is
+/// final: there is no fallback to another fetch path, because silently
+/// switching paths would hide a refusal the owner is entitled to see.
+/// - opt-in: off unless `fetch.browser.enabled = true`
+/// - no credentials: URLs with userinfo are refused, nothing is submitted
+/// - isolated: its own empty throwaway profile per navigation
+/// - allow-listed: only sites named in `fetch.browser.allow`
+/// - proxied: `fetch.browser.proxy` is required and must be http(s); the
+///   proxy is expected to apply the same SSRF rules upstream, since the
+///   browser does its own lookups. A local proxy is the intended shape.
+/// - logged: every navigation attempt is recorded in `browser_log`.
+fn browser_policy(entries: &[(String, String)], url: &str) -> Result<String, String> {
+    let enabled = entries
+        .iter()
+        .any(|(k, v)| k == "fetch.browser.enabled" && v == "true");
+    if !enabled {
+        return Err(
+            "browser harvesting is off by default (opt-in via fetch.browser.enabled)".into(),
+        );
+    }
+    let u = url.trim();
+    let rest = u
+        .strip_prefix("http://")
+        .or_else(|| u.strip_prefix("https://"))
+        .ok_or("only http/https URLs")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err("credentials in URLs are never sent".into());
+    }
+    // Same SSRF guard as every other fetch path.
+    check_url(u)?;
+    let host = authority.split(':').next().unwrap_or("");
+    let allow = entries
+        .iter()
+        .find(|(k, _)| k == "fetch.browser.allow")
+        .map_or_default(|(_, v)| v.clone());
+    let allowed = allow.split(',').any(|a| {
+        let a = a.trim().trim_start_matches('.');
+        !a.is_empty() && (host == a || host.ends_with(&format!(".{a}")))
+    });
+    if !allowed {
+        return Err(format!("{host} is not in fetch.browser.allow"));
+    }
+    let proxy = entries
+        .iter()
+        .find(|(k, _)| k == "fetch.browser.proxy")
+        .map(|(_, v)| v.clone())
+        .ok_or("browser harvesting requires fetch.browser.proxy")?;
+    if !(proxy.starts_with("http://") || proxy.starts_with("https://")) {
+        return Err("fetch.browser.proxy must be an http(s) URL".into());
+    }
+    Ok(proxy)
+}
+
+fn browser_binary() -> Option<String> {
+    [
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "google-chrome-stable",
+    ]
+    .into_iter()
+    .find(|bin| {
+        Command::new(bin)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+    .map(str::to_string)
+}
+
+/// One anonymous navigation in a throwaway profile through the
+/// configured proxy. Returns the rendered text or an error; never
+/// falls back to curl or any other path.
+fn browser_fetch(
+    conn: &Connection,
+    entries: &[(String, String)],
+    url: &str,
+) -> Result<String, String> {
+    let proxy = browser_policy(entries, url)?;
+    let Some(bin) = browser_binary() else {
+        return Err(
+            "no chromium/google-chrome binary found; browser harvesting unavailable (no fallback)"
+                .into(),
+        );
+    };
+    let profile = std::env::temp_dir().join(format!("rb-browser-{}-{}", std::process::id(), now()));
+    let _ = std::fs::create_dir_all(&profile);
+    let _ = conn.execute(
+        "INSERT INTO browser_log(url,ok,created) VALUES(?1,0,?2)",
+        params![url, now()],
+    );
+    let log_id = conn.last_insert_rowid();
+    let out = Command::new(bin)
+        .args([
+            "--headless=new",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--virtual-time-budget=15000",
+            &format!("--user-data-dir={}", profile.to_string_lossy()),
+            &format!("--proxy-server={proxy}"),
+            "--dump-dom",
+            url,
+        ])
+        .output();
+    let _ = std::fs::remove_dir_all(&profile);
+    let out = out.map_err(|e| format!("browser navigation failed: {e}; no fallback"))?;
+    let ok = out.status.success() && !out.stdout.is_empty();
+    let _ = conn.execute(
+        "UPDATE browser_log SET ok=?2 WHERE id=?1",
+        params![log_id, i64::from(ok)],
+    );
+    if !ok {
+        return Err(format!(
+            "browser navigation failed (exit {:?}); no fallback",
+            out.status.code()
+        ));
+    }
+    Ok(strip_tags(&String::from_utf8_lossy(&out.stdout)))
+}
+
+fn cmd_browse(args: &[String]) {
+    let Some(url) = args.first() else {
+        eprintln!("usage: rainbow browse <url>   # anonymous, opt-in, allow-listed only");
+        std::process::exit(2);
+    };
+    let conn = open_db();
+    match browser_fetch(&conn, &config_entries(), url) {
+        Ok(text) => println!("{}", text.chars().take(2000).collect::<String>()),
+        Err(e) => err_exit(&e),
+    }
+}
+
 /// I05: personalization-free significance baseline. Major-event markers raise
 /// the score, capped at 100; nothing here reads taste or preferences.
 fn score_significance(title: &str, body: &str) -> i64 {
@@ -689,6 +831,244 @@ fn undo_diary(conn: &Connection, id: i64) -> bool {
     true
 }
 
+/// R02 (learning §3): bounded Tuner experiments. One variation is
+/// live at a time; it must win on the frozen fixture yardstick *and*
+/// on recent explicit signals, without failing any fixture. After two
+/// weeks it is kept or undone; until then nothing changes. Missing
+/// data proves nothing, so the policy stays exactly as it was.
+fn start_experiment(conn: &Connection, topic: &str, delta: i64, when: i64) -> Result<i64, String> {
+    let live: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM experiments WHERE state='live'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if live > 0 {
+        return Err("an experiment is already live; only one change at a time".into());
+    }
+    if topic.is_empty()
+        || !topic
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '.' || c == '-' || c == '_')
+    {
+        return Err("topic must be a simple token".into());
+    }
+    let delta = delta.clamp(-2, 2); // bounded: small variations only
+    conn.execute(
+        "INSERT INTO experiments(topic,delta,started,created) VALUES(?1,?2,?3,?3)",
+        params![topic, delta, when],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    let _ = conn.execute(
+        "INSERT INTO diary(version,kind,topic,prev,new,text,created) VALUES((SELECT COALESCE(MAX(version),0)+1 FROM diary),'experiment',?1,'',?2,?3,?3)",
+        params![topic, delta.to_string(), format!("Experiment: boost {topic} by {delta} for two weeks; kept only if it wins on frozen days and recent signals")],
+    );
+    Ok(id)
+}
+
+/// The boost currently in effect: live or kept experiments only.
+fn live_boost(conn: &Connection, topic: &str) -> i64 {
+    conn.query_row(
+        "SELECT delta FROM experiments WHERE state IN ('live','kept') AND topic=?1",
+        [topic],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+}
+
+/// Learned delta plus any live experiment boost, still clamped to
+/// -5..=5 so a major event can never be pushed below lesser news
+/// (learning §4).
+fn topic_delta_live(conn: &Connection, topic: &str) -> i64 {
+    (topic_delta(conn, topic) + live_boost(conn, topic)).clamp(-5, 5)
+}
+
+/// R02: the frozen yardstick (learning §6). Fixture stories rank
+/// under control and under the variation; the variation fails the
+/// fixture if any control top-10 story drops out of the top 10.
+/// No fixtures means no yardstick: nothing can be proven.
+fn frozen_day_check(conn: &Connection, topic: &str, delta: i64) -> bool {
+    let fixtures: Vec<Story> = load_stories_sorted(conn)
+        .into_iter()
+        .filter(|s| s.source == "Fixture Wire (synthetic)")
+        .collect();
+    if fixtures.is_empty() {
+        return false;
+    }
+    let control: Vec<i64> = feed_order(fixtures.clone())
+        .iter()
+        .take(10)
+        .map(|s| s.id)
+        .collect();
+    let tuned = feed_order_with(fixtures, |t| if t == topic { delta } else { 0 });
+    let tuned_ids: std::collections::HashSet<i64> = tuned.iter().take(10).map(|s| s.id).collect();
+    control.iter().all(|id| tuned_ids.contains(id))
+}
+
+/// Recent explicit signals on a topic (last two weeks). `None` only
+/// on a query failure; an absent topic yields (0, 0), which proves
+/// nothing either way.
+fn recent_signals(conn: &Connection, topic: &str, when: i64) -> Option<(i64, i64)> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN kind IN ('useful','worth-it') THEN 1 ELSE 0 END),0), \
+         COALESCE(SUM(CASE WHEN kind IN ('not-useful','too-many','not-worth-it') THEN 1 ELSE 0 END),0) \
+         FROM feedback JOIN stories ON stories.id=feedback.story_id \
+         WHERE stories.topic=?1 AND feedback.created>=?2",
+        params![topic, when - 14 * 86_400],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .ok()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Win,
+    Loss,
+    Inconclusive,
+}
+
+fn evaluate_experiment(conn: &Connection, id: i64, when: i64) -> Result<Verdict, String> {
+    let Ok((topic, delta)) = conn.query_row(
+        "SELECT topic,delta FROM experiments WHERE id=?1",
+        [id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    ) else {
+        return Err(format!("no experiment {id}"));
+    };
+    if !frozen_day_check(conn, &topic, delta) {
+        return Ok(Verdict::Inconclusive);
+    }
+    match recent_signals(conn, &topic, when) {
+        None | Some((0, 0)) => Ok(Verdict::Inconclusive),
+        Some((pos, neg)) if pos + neg >= 3 && pos > neg => Ok(Verdict::Win),
+        Some(_) => Ok(Verdict::Loss),
+    }
+}
+
+/// Two-week finalize: kept only on a clear win, otherwise undone.
+/// Before two weeks the experiment keeps running; nothing changes.
+fn finalize_experiment(conn: &Connection, id: i64, when: i64) -> Result<String, String> {
+    let Ok((state, started)) = conn.query_row(
+        "SELECT state,started FROM experiments WHERE id=?1",
+        [id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    ) else {
+        return Err(format!("no experiment {id}"));
+    };
+    if state != "live" {
+        return Ok(format!("experiment {id} is {state}"));
+    }
+    if when - started < 14 * 86_400 {
+        return Ok(format!("experiment {id} still running (two-week window)"));
+    }
+    if evaluate_experiment(conn, id, when)? == Verdict::Win {
+        conn.execute(
+            "UPDATE experiments SET state='kept', evaluated=?2 WHERE id=?1",
+            params![id, when],
+        )
+        .map_err(|e| e.to_string())?;
+        let _ = conn.execute(
+            "INSERT INTO diary(version,kind,topic,prev,new,text,created) VALUES((SELECT COALESCE(MAX(version),0)+1 FROM diary),'experiment','','','kept','Experiment kept: it won on frozen days and recent signals',?1)",
+            params![when],
+        );
+        Ok(format!(
+            "experiment {id} kept: won on frozen days and recent signals"
+        ))
+    } else {
+        undo_experiment(conn, id, when)?;
+        Ok(format!(
+            "experiment {id} undone: no clear win; policy unchanged"
+        ))
+    }
+}
+
+/// Rollback: restores the baseline for live *and* kept experiments,
+/// so an owner can always take a variation back down.
+fn undo_experiment(conn: &Connection, id: i64, when: i64) -> Result<String, String> {
+    let changed = conn
+        .execute(
+            "UPDATE experiments SET state='undone', evaluated=?2 WHERE id=?1 AND state IN ('live','kept')",
+            params![id, when],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("experiment {id} is not live or kept"));
+    }
+    let _ = conn.execute(
+        "INSERT INTO diary(version,kind,topic,prev,new,text,created) VALUES((SELECT COALESCE(MAX(version),0)+1 FROM diary),'experiment','','','undone','Experiment undone: the variation did not clearly win; learned policy is unchanged',?1)",
+        params![when],
+    );
+    Ok(format!("experiment {id} undone"))
+}
+
+fn cmd_experiment(args: &[String]) {
+    let conn = open_db();
+    match args.first().map(String::as_str) {
+        Some("start") => {
+            let (Some(topic), Some(delta_s)) = (args.get(1), args.get(2)) else {
+                eprintln!("usage: rainbow experiment start <topic> <delta -2..2>");
+                std::process::exit(2);
+            };
+            let Ok(delta) = delta_s.parse::<i64>() else {
+                eprintln!("delta must be an integer");
+                std::process::exit(2);
+            };
+            match start_experiment(&conn, topic, delta, now()) {
+                Ok(id) => println!(
+                    "experiment {id} live: boost {topic} by {delta} (two weeks; kept only on a clear win)"
+                ),
+                Err(e) => err_exit(&e),
+            }
+        }
+        Some("status") => {
+            if let Ok(mut st) =
+                conn.prepare("SELECT id,topic,delta,state,started FROM experiments ORDER BY id")
+                && let Ok(rows) = st.query_map([], |r| {
+                    Ok(format!(
+                        "#{} {} delta={} state={} started={}",
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?
+                    ))
+                })
+            {
+                for row in rows.flatten() {
+                    println!("{row}");
+                }
+            }
+        }
+        Some("evaluate" | "finalize" | "undo") => {
+            let Some(id_s) = args.get(1) else {
+                eprintln!("usage: rainbow experiment evaluate|finalize|undo <id>");
+                std::process::exit(2);
+            };
+            let Ok(id) = id_s.parse::<i64>() else {
+                eprintln!("id must be an integer");
+                std::process::exit(2);
+            };
+            let result = match args[0].as_str() {
+                "evaluate" => {
+                    evaluate_experiment(&conn, id, now()).map(|v| format!("experiment {id}: {v:?}"))
+                }
+                "finalize" => finalize_experiment(&conn, id, now()),
+                _ => undo_experiment(&conn, id, now()),
+            };
+            match result {
+                Ok(msg) => println!("{msg}"),
+                Err(e) => err_exit(&e),
+            }
+        }
+        _ => {
+            eprintln!("usage: rainbow experiment start|status|evaluate|finalize|undo [args]");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn feed_order_with<F: Fn(&str) -> i64>(mut stories: Vec<Story>, delta: F) -> Vec<Story> {
     stories.sort_by(|a, b| {
         // Bounded delta: at most 5, so a major event (high
@@ -732,7 +1112,7 @@ fn feed_order(stories: Vec<Story>) -> Vec<Story> {
 }
 
 fn load_stories_learned(conn: &Connection) -> Vec<Story> {
-    feed_order_with(load_stories_sorted(conn), |t| topic_delta(conn, t))
+    feed_order_with(load_stories_sorted(conn), |t| topic_delta_live(conn, t))
 }
 
 /// Control ranking: significance only, no learned or explicit
@@ -2414,6 +2794,10 @@ const KNOWN_KEYS: &[&str] = &[
     "ui.layout",
     "ingest.max_per_feed",
     "ingest.timeout_secs",
+    // R01: anonymous browser harvesting, opt-in.
+    "fetch.browser.enabled",
+    "fetch.browser.allow",
+    "fetch.browser.proxy",
 ];
 
 /// E04: provider adapters are config-driven; no default remote endpoint.
@@ -3710,17 +4094,66 @@ fn scout_transition(conn: &Connection, id: i64, to: &str) -> Result<String, Stri
     Ok(format!("{from} -> {to}"))
 }
 
+/// R02 (learning §2): a discovery sweep measures each candidate
+/// against the control (the current sources): which topics would it
+/// add to coverage, and does it already have a track record? It
+/// reports; transitions stay explicit (`scout promote|rest`).
+fn scout_sweep(conn: &Connection) -> Vec<(i64, String, String, String, bool, i64)> {
+    let mut covered: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(mut st) = conn.prepare("SELECT topic FROM sources WHERE enabled=1")
+        && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+    {
+        covered.extend(rows.flatten());
+    }
+    let mut out = Vec::new();
+    if let Ok(mut st) = conn.prepare("SELECT id,name,url,topic,stage FROM candidates ORDER BY id")
+        && let Ok(rows) = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })
+    {
+        for row in rows.flatten() {
+            let (id, name, url, topic, stage) = row;
+            let new_topic = !covered.contains(&topic);
+            let stories: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM stories WHERE url LIKE ?1",
+                    [format!("{url}%")],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            out.push((id, name, topic, stage, new_topic, stories));
+        }
+    }
+    out
+}
+
 fn cmd_scout(args: &[String]) {
     let conn = open_db();
     match args.first().map(String::as_str) {
+        Some("sweep") => {
+            for (id, name, topic, stage, new_topic, stories) in scout_sweep(&conn) {
+                println!(
+                    "#{id} {name} stage={stage} topic={topic} coverage={} stories={stories}",
+                    if new_topic { "+new" } else { "dup" }
+                );
+            }
+        }
         Some("add") => {
             let (Some(name), Some(url)) = (args.get(1), args.get(2)) else {
-                eprintln!("usage: rainbow scout add <name> <url> [provenance]");
+                eprintln!("usage: rainbow scout add <name> <url> [topic] [provenance]");
                 std::process::exit(2);
             };
+            let topic = args.get(3).map_or("world", String::as_str);
+            let provenance = args.get(4).map_or("", String::as_str);
             match conn.execute(
-                "INSERT OR IGNORE INTO candidates(name,url,provenance,created,updated) VALUES(?1,?2,?3,?4,?4)",
-                params![name, url, args.get(3).map_or("", String::as_str), now()],
+                "INSERT OR IGNORE INTO candidates(name,url,topic,provenance,created,updated) VALUES(?1,?2,?3,?4,?5,?5)",
+                params![name, url, topic, provenance, now()],
             ) {
                 Ok(_) => println!("candidate recorded: {name}"),
                 Err(e) => err_exit(&format!("scout add: {e}")),
@@ -4353,6 +4786,8 @@ fn main() {
         Some("export-data") => cmd_export_data(),
         Some("maintain") => cmd_maintain(&args[1..]),
         Some("scout") => cmd_scout(&args[1..]),
+        Some("experiment") => cmd_experiment(&args[1..]),
+        Some("browse") => cmd_browse(&args[1..]),
         Some("reindex") => cmd_reindex(&args[1..]),
         Some("budget") => cmd_budget(&args[1..]),
         Some("prefer") => cmd_prefer(&args[1..]),
@@ -5674,6 +6109,187 @@ mod tests {
         assert_eq!(stories[0].title, "New album release");
         assert!(stories[0].body.contains("album release"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn r01_browser_is_opt_in_isolated_and_no_fallback() {
+        // Off by default: nothing runs, nothing is logged.
+        let entries: Vec<(String, String)> = vec![];
+        assert!(browser_policy(&entries, "https://news.example.com/").is_err());
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        assert!(browser_fetch(&conn, &entries, "https://news.example.com/").is_err());
+        let logged: i64 = conn
+            .query_row("SELECT COUNT(*) FROM browser_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(logged, 0, "denied navigations are never attempted");
+        // Enabled but not allow-listed, and no proxy: denied, no fallback.
+        let mut on = vec![("fetch.browser.enabled".to_string(), "true".to_string())];
+        assert!(browser_policy(&on, "https://news.example.com/").is_err());
+        on.push(("fetch.browser.allow".to_string(), "news.example.com".into()));
+        // Credentials in the URL are never sent.
+        assert!(browser_policy(&on, "https://user:pass@news.example.com/").is_err());
+        // The shared SSRF guard still applies even to allow-listed hosts.
+        on.push((
+            "fetch.browser.allow".to_string(),
+            "news.example.com,127.0.0.1".into(),
+        ));
+        assert!(browser_policy(&on, "https://127.0.0.1/x").is_err());
+        // No proxy configured: denied.
+        on.pop();
+        assert!(browser_policy(&on, "https://news.example.com/").is_err());
+        // A valid http(s) proxy plus an allow-listed public site: allowed.
+        on.push((
+            "fetch.browser.proxy".to_string(),
+            "http://127.0.0.1:8888".into(),
+        ));
+        assert!(browser_policy(&on, "https://news.example.com/").is_ok());
+        // Subdomains of an allowed site are allowed.
+        assert!(browser_policy(&on, "https://www.news.example.com/a").is_ok());
+        // A site that is not listed stays denied.
+        assert!(browser_policy(&on, "https://evil.example.org/").is_err());
+        // A non-http proxy scheme is refused.
+        let bad_proxy = vec![
+            ("fetch.browser.enabled".to_string(), "true".to_string()),
+            ("fetch.browser.allow".to_string(), "news.example.com".into()),
+            ("fetch.browser.proxy".to_string(), "socks5://x".into()),
+        ];
+        assert!(browser_policy(&bad_proxy, "https://news.example.com/").is_err());
+    }
+    #[test]
+    fn r02_experiment_missing_data_changes_no_policy() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        // No frozen yardstick and no signals: nothing can be proven.
+        let id = start_experiment(&conn, "volcanology", 2, 1000).unwrap();
+        assert_eq!(
+            evaluate_experiment(&conn, id, 1000 + 15 * 86_400),
+            Ok(Verdict::Inconclusive)
+        );
+        let msg = finalize_experiment(&conn, id, 1000 + 15 * 86_400).unwrap();
+        assert!(msg.contains("undone"), "{msg}");
+        assert_eq!(live_boost(&conn, "volcanology"), 0, "policy unchanged");
+        assert_eq!(topic_delta_live(&conn, "volcanology"), 0);
+        // Before the two-week window the experiment keeps running and
+        // the bounded boost applies while live.
+        let id3 = start_experiment(&conn, "rivers", 1, 5000).unwrap();
+        let msg = finalize_experiment(&conn, id3, 5000 + 86_400).unwrap();
+        assert!(msg.contains("still running"), "{msg}");
+        assert_eq!(live_boost(&conn, "rivers"), 1);
+        // Only one live change at a time.
+        assert!(start_experiment(&conn, "space", -1, 6000).is_err());
+        // Rollback works and is idempotent.
+        assert!(undo_experiment(&conn, id3, 7000).is_ok());
+        assert!(undo_experiment(&conn, id3, 7000).is_err());
+        assert_eq!(live_boost(&conn, "rivers"), 0);
+    }
+    #[test]
+    fn r02_experiment_win_and_loss_paths() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        seed(&conn); // fixture yardstick exists
+        // A topic with no fixture stories cannot disturb the frozen
+        // days; three positive signals make it a clear win.
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/o1','Ocean story','ocean',5,1_700_000_000)",
+            [],
+        )
+        .unwrap();
+        let sid = conn.last_insert_rowid();
+        for _ in 0..3 {
+            conn.execute(
+                "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+                params![sid, 1_700_000_000 + 10 * 86_400],
+            )
+            .unwrap();
+        }
+        let id = start_experiment(&conn, "ocean", 2, 1_700_000_000).unwrap();
+        let msg = finalize_experiment(&conn, id, 1_700_000_000 + 15 * 86_400).unwrap();
+        assert!(msg.contains("kept"), "{msg}");
+        assert_eq!(live_boost(&conn, "ocean"), 2, "kept variation persists");
+        // A loss is undone: learned policy returns to baseline.
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/r1','River story','rivers',5,1_700_000_000)",
+            [],
+        )
+        .unwrap();
+        let rid = conn.last_insert_rowid();
+        for _ in 0..3 {
+            conn.execute(
+                "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'not-useful',?2)",
+                params![rid, 1_700_000_000 + 10 * 86_400],
+            )
+            .unwrap();
+        }
+        let id2 = start_experiment(&conn, "rivers", 2, 1_700_000_000).unwrap();
+        let msg2 = finalize_experiment(&conn, id2, 1_700_000_000 + 15 * 86_400).unwrap();
+        assert!(msg2.contains("undone"), "{msg2}");
+        assert_eq!(
+            topic_delta_live(&conn, "rivers"),
+            topic_delta(&conn, "rivers"),
+            "undone leaves learned policy untouched"
+        );
+        // Kept experiments can still be rolled back by the owner.
+        assert!(undo_experiment(&conn, id, 1_700_000_000 + 20 * 86_400).is_ok());
+        assert_eq!(live_boost(&conn, "ocean"), 0);
+    }
+    #[test]
+    fn r02_sweep_measures_coverage_against_control() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO sources(name,url,topic) VALUES('World Wire','https://world.example/feed','world')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO candidates(name,url,topic,stage,created,updated) VALUES('Volcano Blog','https://volcano.example/feed','volcanology','found',1,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO candidates(name,url,topic,stage,created,updated) VALUES('World Dup','https://world2.example/feed','world','found',1,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,source) VALUES('https://volcano.example/feed/1','Eruption','volcanology','Volcano Blog')",
+            [],
+        )
+        .unwrap();
+        let report = scout_sweep(&conn);
+        assert_eq!(report.len(), 2);
+        let volcano = report.iter().find(|r| r.1 == "Volcano Blog").unwrap();
+        assert!(volcano.4, "a topic no source covers is new coverage");
+        assert_eq!(volcano.5, 1, "track record counts its stories");
+        let dup = report.iter().find(|r| r.1 == "World Dup").unwrap();
+        assert!(!dup.4, "an already-covered topic adds nothing");
+    }
+    #[test]
+    fn r02_export_never_includes_feedback_or_experiments() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic) VALUES('https://ex.com/1','T','t')",
+            [],
+        )
+        .unwrap();
+        let sid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',1)",
+            params![sid],
+        )
+        .unwrap();
+        start_experiment(&conn, "t", 1, 2).unwrap();
+        let out = sanitized_export(&conn);
+        assert!(
+            !out.contains("feedback") && !out.contains("experiment"),
+            "private-only feedback stays in the data folder: {out}"
+        );
+        assert!(
+            out.contains("\"sources\"")
+                && out.contains("\"saved\"")
+                && out.contains("\"preferences\"")
+        );
     }
     #[test]
     fn w06_fixture_corpus_covers_required_cases() {
