@@ -635,3 +635,11 @@ the real DB: 0 old, 0 revisions.
 Packet left queued: simulated
 month and scheduled backup/drill
 remain.
+
+## L04 simulated month (2026-12-30)
+prune_old_at clock-parameterized; 40
+daily stories pruned daily for 30 days
+over a 14-day window: 25 remain
+(days 16..=39 plus the saved day-0
+story). Packet left queued: scheduled
+backup/drill remains.

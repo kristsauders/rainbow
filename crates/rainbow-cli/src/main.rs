@@ -3748,7 +3748,11 @@ fn detect_trends(stories: &[Story]) -> Vec<(String, usize, usize)> {
 /// L04: retention prune. Stories older than `days` are removed
 /// unless saved. Saved stories and their revisions are retained.
 fn prune_old(conn: &Connection, days: i64) -> i64 {
-    let cutoff = now() - days * 86_400;
+    prune_old_at(conn, days, now())
+}
+
+fn prune_old_at(conn: &Connection, days: i64, at: i64) -> i64 {
+    let cutoff = at - days * 86_400;
     conn.execute(
         "DELETE FROM stories WHERE published < ?1 AND id NOT IN (SELECT story_id FROM saved)",
         [cutoff],
@@ -4565,6 +4569,54 @@ mod tests {
         conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,body,saved_at) VALUES(999,1,'https://ex.com/gone','G','lost passage',?1)", [now]).unwrap();
         assert_eq!(retention_audit(&conn, now, 90), (2, 1, 2, 1));
         assert_eq!(retention_audit(&conn, now, 200), (0, 0, 2, 1));
+    }
+
+    #[test]
+    fn l04_simulated_month_ages_out_unsaved_keeps_saved() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let start = 1_000_000;
+        // One story per day for 40 days, plus one saved from day 1.
+        let mut saved_id = 0;
+        for day in 0..40 {
+            let pub_at = start + day * 86_400;
+            conn.execute(
+                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'T','world',1,?2)",
+                params![format!("https://ex.com/d{day}"), pub_at],
+            )
+            .unwrap();
+            if day == 0 {
+                saved_id = conn.last_insert_rowid();
+            }
+        }
+        conn.execute(
+            "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+            params![saved_id, start],
+        )
+        .unwrap();
+        // Simulate 30 days passing: prune a 14-day window daily.
+        for day in 1..=30 {
+            prune_old_at(&conn, 14, start + day * 86_400);
+        }
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        // Days 16..=39 (24 stories; day 16 is exactly 14 days old,
+        // so the strict cutoff keeps it) plus the saved day-0 story.
+        assert_eq!(remaining, 25);
+        let saved_kept: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stories WHERE id = ?1",
+                [saved_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved_kept, 1);
+        assert_eq!(
+            retention_audit(&conn, start + 30 * 86_400, 14).0,
+            1,
+            "only the saved story is older than 14 days"
+        );
     }
 
     #[test]
