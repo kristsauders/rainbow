@@ -847,3 +847,6 @@ Feedback controls in story page/sheet, topic adjust, diary undo, reset learned s
 
 ## Task T13 fixed 2026-12-30
 Starter pack expanded to 19 verified feeds covering world, us, ai-tech, science, education, math, astronomy, community; per-topic counts shown on install. 107 tests, clippy clean, E2E /tmp/opencode/e2e-t13.
+
+## Task T14 fixed 2026-12-30
+Init template includes local provider example; validate reports per-task strategy; live config enables ask/research model strategy against 127.0.0.1:9292 (extractive fallback intact, figures extractive). 108 tests, clippy clean, E2E /tmp/opencode/e2e-t14.

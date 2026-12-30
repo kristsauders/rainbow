@@ -4433,14 +4433,14 @@ fn serve(bind: &str) {
         });
     }
 }
+/// T14: safe default config with an opt-in local model example.
+const DEFAULT_CONFIG_TEMPLATE: &str = "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n\n# Optional local model provider (loopback only; extractive fallback stays when unreachable or the daily budget is spent).\n# [agent]\n# ask.strategy = \"model\"\n# research.strategy = \"model\"\n# [model.ask]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.research]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n";
+
 fn cmd_init() {
     let conn = open_db();
     seed(&conn);
     if !data_dir().join("config.toml").exists() {
-        let _ = std::fs::write(
-            data_dir().join("config.toml"),
-            "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n",
-        );
+        let _ = std::fs::write(data_dir().join("config.toml"), DEFAULT_CONFIG_TEMPLATE);
     }
     println!(
         "Initialized {} (idempotent). Seeded fixture corpus if empty.",
@@ -4785,14 +4785,22 @@ fn cmd_validate() {
             pr.policy
         );
     }
-    for task in ["ask", "research"] {
+    for task in ["ask", "research", "figures"] {
         if let Some((v, _)) = prompt_for(task) {
+            let model_on =
+                strategy_for(&entries, task) == "model" && provider_available(&entries, task);
             println!(
-                "prompt {task}: {v} (provider {} => model output, else extractive fallback)",
+                "prompt {task}: {v} (provider {}; strategy {} => {})",
                 if provider_available(&entries, task) {
                     "available"
                 } else {
                     "unavailable"
+                },
+                strategy_for(&entries, task),
+                if model_on {
+                    "model output with extractive fallback"
+                } else {
+                    "extractive only"
                 }
             );
         }
@@ -8351,6 +8359,25 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t14_default_config_offers_local_model_and_tasks_report_strategy() {
+        assert!(DEFAULT_CONFIG_TEMPLATE.contains("[ui]"));
+        assert!(DEFAULT_CONFIG_TEMPLATE.contains("# [model.ask]"));
+        assert!(DEFAULT_CONFIG_TEMPLATE.contains("http://127.0.0.1:9292/v1"));
+        // Uncommenting the example parses as a valid local provider config.
+        let text = "[agent]\nask.strategy = \"model\"\n[model.ask]\nendpoint = \"http://127.0.0.1:9292/v1\"\n";
+        let (entries, unknown) = parse_config(text);
+        assert!(unknown.is_empty(), "unknown: {unknown:?}");
+        assert!(provider_available(&entries, "ask"));
+        assert!(provider_available(&entries, "ask") && strategy_for(&entries, "ask") == "model");
+        assert_eq!(strategy_for(&entries, "research"), "extractive");
+        assert!(prompt_for("figures").is_some());
+        // A remote endpoint is never reported as an available model provider.
+        let (remote, _) = parse_config(
+            "[agent]\nask.strategy = \"model\"\n[model.ask]\nendpoint = \"https://api.example.com/v1\"\n",
+        );
+        assert!(!provider_available(&remote, "ask"));
+    }
     #[test]
     fn t12_pair_issues_session_cookie_and_session_validates() {
         let conn = Connection::open_in_memory().unwrap();

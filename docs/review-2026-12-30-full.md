@@ -150,7 +150,7 @@ feed refresh), not instantly.
   Expand and verify packs per topic (with per-topic coverage report), and
   wire Scout to actually discover new candidates on a schedule instead of
   only sweeping manually added ones.
-- [ ] **T14 Live install runs extractive-only; model paths are not active.**
+- [x] **T14 Live install runs extractive-only; model paths are not active.** FIXED 2026-12-30: `init` template documents the opt-in local provider example; `validate` reports strategy/fallback per task (ask, research, figures); live `data/config.toml` now has ask and research pointing at local llama-swap (backup `data/config.toml.bak-2026-12-30-t14`), figures stays extractive unless configured. Test `t14_default_config_offers_local_model_and_tasks_report_strategy`. E2E `/tmp/opencode/e2e-t14` and live validate print available model strategy for ask/research.
   `data/config.toml` has no `[model.*]` entries, so Ask, Research and
   Figures always fall back to extractive output. The daily config template
   should include an opt-in local provider example (llama-swap loopback),
