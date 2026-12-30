@@ -1993,3 +1993,45 @@ scheduler next ingests the feed (revision bump); no manual re-ingest.
 Next: improvements.md ## Open — EarthSky full digest split (if it still
 reads badly after refresh), figures DOI remainder, new verified sources,
 local-agent boilerplate evaluation.
+
+## ask() full-pool + content-keyword fix (2026-12-30, committed)
+
+Whole-system review found ask() answering "what happened with the Google
+AI model theft" with an unrelated AI book review. Two causes, both
+measured with a pinned 14-question set (scripts/eval_ask.py,
+docs/eval-ask-2026-12-30.md):
+
+1. ask() inherited the feed-display pool: feed_order_with drops every
+   significance-0 story once >= 5 substantive ones exist. The Gemini
+   breach stories score 0 (no I05 marker words), so they were never
+   candidates.
+2. keywords() keeps stopwords; "with" matches nearly every story, and
+   significance tie-breaks let high-significance distractors (story 84,
+   the book review) win.
+
+Results: current 7/14 top-1; full pool 14/14; full pool + stopword
+filter 14/14 (the three stricter-set "misses" were correct cluster
+answers — 808 Meta slur, 248 Gucci cows, 459 Riemann essay). Shipped
+full pool + stopword filter (no regression, removes the noise that
+produced the distractor wins). Decision entry recorded before wiring;
+revert path documented.
+
+How: `content_keywords()` in rainbow-core (keywords minus a 77-word
+stopword list, kept in sync with scripts/eval_ask.py); ask() uses it
+with load_stories_sorted. Search/embeddings/feed order untouched.
+Significance still breaks ties. 2 new unit tests; gates green
+(166 unit + 23 e2e + 3 core + 2 = 194, fmt/clippy clean, validate_build
+ok, check_packet pass). Deployed; live-verified: the question now
+answers with story 640 (FBI investigating the Google breach) + related
+citations 997/519.
+
+Also this session: STAT News added as source 52 (health; curl probe +
+temp-home re-fetch passed, committed 2c8f5e4). Its first live ingest and
+the EarthSky body refresh (ingest-side "Read more" strip) land on the
+next scheduler tick (~10 min after the 15:21 restart) — verify stories
+from STAT and revision bumps on 742/744 after that.
+
+Next: verify the tick results, then improvements.md ## Open — EarthSky
+full digest split (if still needed), figures DOI remainder (preemptive,
+no live DOI content found), more verified sources, local-agent
+boilerplate evaluation.

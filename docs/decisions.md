@@ -504,3 +504,29 @@ answer. The first four change what he will experience or something he decided.
   blocked sites (out of scope; would change fetch identity and needs licensing).
 - **Status:** accepted (reversible implementation decision within the build
   profile; reopen only with new evidence or an owner-directed allow-list).
+
+## 2026-12-30: ask() searches the full story pool with content keywords
+- **Decision:** `ask()` (CLI and /api/ask) selects its answer story from
+  every stored story (`load_stories_sorted`), not the feed-display pool,
+  and ranks with content keywords (a small English stopword list removed
+  from `keywords()` output). Significance still breaks equal-score ties.
+- **Why:** Measured: on a pinned 14-question set (scripts/eval_ask.py,
+  docs/eval-ask-2026-12-30.md) the current pipeline answered 7/14
+  questions with the wrong story. Two causes: `feed_order_with` drops
+  significance-0 stories once >= 5 substantive ones exist (a display
+  rule ask() should not inherit — the Gemini breach stories score 0 and
+  were never candidates), and stopwords ("with" matches nearly every
+  story) let high-significance distractors outrank the true answer.
+  Full pool + stopword filtering scored 14/14 top-1 with no regression.
+- **How:** `content_keywords()` added next to `keywords()` in
+  rainbow-core (same len>2 rule minus a stopword list); `ask()` uses it
+  and the full pool. Search (`search_fts`), embeddings (`embed_text`)
+  and feed ordering keep current behaviour — they would need their own
+  evaluation before a similar change.
+- **Alternatives considered:** Full pool only (ties on the set but keeps
+  stopword noise that produced the current distractor wins); stopword
+  filtering inside `keywords()` (rejected: would change embeddings,
+  search and clustering too, without evaluation).
+- **Status:** accepted (reversible implementation decision within the
+  build profile on the recorded evaluation; revert path: ask() back to
+  `load_stories` + raw `keywords`).

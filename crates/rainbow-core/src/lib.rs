@@ -338,6 +338,31 @@ pub fn keywords(q: &str) -> Vec<String> {
         .collect()
 }
 
+/// Small English stopword list for question-driven ranking. These words
+/// carry no topic signal and, as substring matches, hit nearly every
+/// story ("with" especially), drowning out content terms. Mirrors the
+/// list evaluated in `scripts/eval_ask.py`; keep the two in sync.
+const STOPWORDS: [&str; 77] = [
+    "about", "after", "all", "also", "and", "any", "are", "before", "been", "becomes", "being",
+    "but", "can", "could", "did", "do", "does", "each", "for", "from", "gets", "gives", "had",
+    "has", "have", "happened", "here", "how", "into", "just", "many", "more", "most", "much",
+    "not", "now", "one", "only", "other", "out", "over", "own", "per", "said", "same", "should",
+    "says", "some", "such", "than", "that", "the", "their", "them", "then", "there", "they",
+    "this", "tell", "told", "too", "very", "via", "was", "were", "what", "when", "where", "which",
+    "who", "why", "will", "with", "would", "you", "your", "yours",
+];
+
+/// `keywords()` minus English stopwords: the terms a question should
+/// actually be ranked on (`docs/eval-ask-2026-12-30.md`). The len>2 rule
+/// stays, so short content words ("ai", "us") are still dropped — a
+/// known, measured limitation, not a regression.
+pub fn content_keywords(q: &str) -> Vec<String> {
+    keywords(q)
+        .into_iter()
+        .filter(|w| !STOPWORDS.contains(&w.as_str()))
+        .collect()
+}
+
 /// E03: split stored text into ordered, ear-friendly script segments.
 /// URLs and citation marks are removed; no voice impersonation.
 pub fn fnv(s: &str) -> u64 {
@@ -352,6 +377,30 @@ pub fn fnv(s: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_keywords_drops_english_stopwords() {
+        // Question terms lose stopwords, keep content words; the len>2
+        // rule stays (docs/eval-ask-2026-12-30.md).
+        let q = "What happened with the Google AI model theft?";
+        assert_eq!(
+            content_keywords(q),
+            vec![
+                "google".to_string(),
+                "model".to_string(),
+                "theft".to_string()
+            ]
+        );
+        // keywords() itself is unchanged (embeddings/search rely on it).
+        assert_eq!(
+            keywords(q),
+            vec![
+                "what", "happened", "with", "the", "google", "model", "theft"
+            ]
+        );
+        // Punctuation trimming and stopword filtering compose.
+        assert_eq!(content_keywords("The, who, did!"), Vec::<String>::new());
+    }
 
     #[test]
     fn truncate_lead_keeps_whole_sentences_when_a_boundary_fits() {

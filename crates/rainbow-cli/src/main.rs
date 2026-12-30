@@ -10,9 +10,9 @@ use rainbow_config::{
 };
 #[allow(unused_imports)]
 use rainbow_core::{
-    Figure, MONTHS, Story, cdata, days_from_civil, decode, decode_numeric, esc, esc_js, esc_md,
-    fnv, keywords, parse_date, plain_text, split_blocks, strip_tags, tag_inner, truncate_lead,
-    truncate_words,
+    Figure, MONTHS, Story, cdata, content_keywords, days_from_civil, decode, decode_numeric, esc,
+    esc_js, esc_md, fnv, keywords, parse_date, plain_text, split_blocks, strip_tags, tag_inner,
+    truncate_lead, truncate_words,
 };
 #[allow(unused_imports)]
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
@@ -2646,8 +2646,13 @@ fn best_sentence(body: &str, terms: &[String]) -> Option<String> {
 }
 
 fn ask(conn: &Connection, q: &str) -> Value {
-    let terms = keywords(q);
-    let mut scored: Vec<(usize, Story)> = load_stories(conn)
+    // M-eval (docs/eval-ask-2026-12-30.md): search EVERY stored story,
+    // not the feed-display pool — feed_order drops significance-0 filler
+    // once >= 5 substantive stories exist, and real answers (the Gemini
+    // breach stories) can score 0. Rank on content keywords so stopwords
+    // ("with" matches nearly everything) cannot drown out the question.
+    let terms = content_keywords(q);
+    let mut scored: Vec<(usize, Story)> = load_stories_sorted(conn)
         .into_iter()
         .map(|s| {
             let hay = format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
@@ -12135,6 +12140,84 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+    }
+    #[test]
+    fn ask_searches_the_full_pool_and_ranks_on_content_keywords() {
+        // Regression (docs/eval-ask-2026-12-30.md): ask() used the
+        // feed-display pool, which drops significance-0 stories once >= 5
+        // substantive ones exist, and ranked with stopwords. A real
+        // answer with significance 0 was never a candidate, and "with"/
+        // "the" noise let high-significance distractors win.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for i in 0..6 {
+            insert_story(
+                &conn,
+                &Story {
+                    id: 0,
+                    url: format!("https://ex.com/d{i}"),
+                    title: format!("General news item {i}"),
+                    summary: String::new(),
+                    body: "A general news story with plenty of common words in it the editor saw."
+                        .into(),
+                    source: "T".into(),
+                    topic: "world".into(),
+                    lang: "en".into(),
+                    published: 1,
+                    significance: 40,
+                    independent: 1,
+                    revision: 1,
+                    corrected: false,
+                },
+            )
+            .unwrap();
+        }
+        insert_story(
+            &conn,
+            &Story {
+                id: 0,
+                url: "https://ex.com/true".into(),
+                title: "Registry breach disclosed".into(),
+                summary: String::new(),
+                body: "The company disclosed a data breach affecting customers.".into(),
+                source: "T".into(),
+                topic: "tech".into(),
+                lang: "en".into(),
+                published: 1,
+                significance: 0,
+                independent: 1,
+                revision: 1,
+                corrected: false,
+            },
+        )
+        .unwrap();
+        // The true story is significance 0, so feed_order would drop it
+        // from the display pool; ask must still find it, and the
+        // stopword-heavy question must rank on "data"/"breach" only.
+        let ans = ask(&conn, "what happened with the data breach");
+        let cites = ans
+            .get("citations")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(cites.len(), 1, "one verified citation: {ans}");
+        let sid = cites[0].get("story_id").and_then(Value::as_i64);
+        let url = conn
+            .query_row::<String, _, _>("SELECT url FROM stories WHERE significance = 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            url.ends_with("/true"),
+            "the significance-0 story must answer: {url}"
+        );
+        assert_eq!(
+            conn.query_row::<i64, _, _>("SELECT id FROM stories WHERE url = ?1", [url], |r| r
+                .get(0))
+                .unwrap(),
+            sid.unwrap(),
+            "citation points at the true story"
         );
     }
     #[test]

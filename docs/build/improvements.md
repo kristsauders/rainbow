@@ -9,6 +9,27 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Ask: searches the full story pool, ranks on content
+  keywords. `ask()` answered "what happened with the Google AI model
+  theft" with an unrelated AI book review: it inherited the feed-display
+  pool (`feed_order_with` drops significance-0 stories once >= 5
+  substantive ones exist — the Gemini breach stories score 0 and were
+  never candidates) and ranked with stopwords ("with" matches nearly
+  every story, letting high-significance distractors win). Measured with
+  a pinned 14-question set (scripts/eval_ask.py,
+  docs/eval-ask-2026-12-30.md): current 7/14 top-1, full pool 14/14,
+  full pool + stopword filter 14/14. Shipped the latter (decision entry
+  in docs/decisions.md): `content_keywords()` added in rainbow-core
+  (keywords minus a 77-word English stopword list, mirroring the eval
+  script), `ask()` uses it with `load_stories_sorted`. Search,
+  embeddings and feed ordering keep their behaviour (they would need
+  their own evaluation). Significance still breaks equal-score ties.
+  2 new unit tests (stopword filter incl. keywords() unchanged,
+  full-pool regression with a significance-0 true answer among 6
+  substantive distractors); gates green (166 unit + 23 e2e + 3 core + 2
+  = 194, fmt/clippy -D warnings clean, validate_build ok, check_packet
+  pass). Live-verified: the question now answers with the breach story
+  (640) and related citations (997, 519).
 - 2026-12-30 Ingest: navigational "Read more" labels drop at parse time.
   EarthSky digest items carry related-link labels two ways: anchor text
   ("…<a>Read more: Spica, the bright beacon of Virgo</a>…", the
