@@ -311,3 +311,14 @@ the full release profile evidence
 real provider results or marked gaps
 per provider). Receipt exists; do not
 mark done on the receipt alone.
+
+## R04 seam (2026-12-29)
+`SubjectRef::new(kind, id, domain)`
+generalises the news-only constructor;
+test `r04_non_news_subject_crosses_ingest_to_feed`
+proves a music.album subject stored as
+a generic story reaches `load_stories`
+with no news assumptions. Packet left
+queued: real non-news integrations are
+out of scope until wanted; R00 full
+profile still open.

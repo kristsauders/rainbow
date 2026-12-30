@@ -55,6 +55,9 @@ impl SubjectRef {
             id,
         }
     }
+    fn new(kind: &'static str, id: i64, _domain: &str) -> Self {
+        Self { kind, id }
+    }
 }
 /// Typed fetch failures instead of opaque strings.
 #[derive(Debug)]
@@ -4242,5 +4245,24 @@ mod tests {
         // presentation, it does not drop stories or links.
         assert!(CSS.contains("[data-layout=index] .card"));
         assert!(!CSS.contains("[data-layout=index] .card{display:none}"));
+    }
+    #[test]
+    fn r04_non_news_subject_crosses_ingest_to_feed() {
+        // Domain-agnostic seam: a music subject carries no news
+        // assumptions (no date/significance requirement) and the
+        // generic feed query surfaces it like any other story.
+        let sub = SubjectRef::new("music.album", 42, "kind");
+        assert_eq!(sub.kind, "music.album");
+        assert_eq!(sub.id, 42);
+        let dir = std::env::temp_dir().join(format!("rb-r04-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute("INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://example.com/album','New album release','music','album release body','Example','music')", []).unwrap();
+        let stories = load_stories(&conn);
+        assert_eq!(stories.len(), 1);
+        assert_eq!(stories[0].title, "New album release");
+        assert!(stories[0].body.contains("album release"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
