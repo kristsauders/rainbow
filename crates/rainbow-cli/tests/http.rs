@@ -1,0 +1,281 @@
+//! T35: HTTP integration tests over a real socket. Spawns the release/debug
+//! binary on an ephemeral port with a temp home and speaks raw HTTP, so
+//! status lines, headers, sealed-page pinning and pairing are exercised
+//! exactly as a browser sees them.
+
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct Server {
+    child: Child,
+    base: String,
+    home: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn run(home: &PathBuf, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(args)
+        .env("RAINBOW_HOME", home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .output()
+        .expect("run rainbow");
+    assert!(
+        out.status.success(),
+        "args {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn start() -> Server {
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-http-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    let port = free_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["serve", &format!("127.0.0.1:{port}")])
+        .env("RAINBOW_HOME", &home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let base = format!("http://127.0.0.1:{port}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if req(&base, "GET", "/healthz", &[], None).is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Server { child, base, home }
+}
+
+struct Resp {
+    status: u16,
+    headers: String,
+    body: String,
+}
+
+fn req(
+    base: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> std::io::Result<Resp> {
+    let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", port))?;
+    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut head =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    for (k, v) in headers {
+        let _ = write!(head, "{k}: {v}\r\n");
+    }
+    if let Some(b) = body {
+        let _ = write!(
+            head,
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            b.len()
+        );
+    }
+    head.push_str("\r\n");
+    s.write_all(head.as_bytes())?;
+    if let Some(b) = body {
+        s.write_all(b.as_bytes())?;
+    }
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw)?;
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (h, b) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let status: u16 = h
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("0")
+        .parse()
+        .unwrap_or(0);
+    Ok(Resp {
+        status,
+        headers: h.to_ascii_lowercase(),
+        body: b.to_string(),
+    })
+}
+
+fn first_story_id(feed: &str) -> i64 {
+    feed.split_once("/story/")
+        .expect("feed has a story link")
+        .1
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn http_route_table_statuses_and_csp() {
+    let srv = start();
+    for path in [
+        "/",
+        "/feed",
+        "/search",
+        "/saved",
+        "/sources",
+        "/preferences",
+        "/settings",
+        "/design",
+        "/what-changed",
+        "/pair",
+        "/healthz",
+        "/assets/ui.css",
+        "/assets/ui.js",
+        "/assets/boot.js",
+    ] {
+        let r = req(&srv.base, "GET", path, &[], None).unwrap();
+        assert_eq!(
+            r.status,
+            200,
+            "{path}: {}",
+            r.headers.lines().next().unwrap_or("")
+        );
+        assert!(
+            r.headers.contains("content-security-policy"),
+            "{path} missing CSP"
+        );
+        assert!(
+            !r.headers.contains("unsafe-inline"),
+            "{path} CSP still allows unsafe-inline"
+        );
+        assert!(
+            r.headers.contains("x-content-type-options: nosniff"),
+            "{path} missing nosniff"
+        );
+    }
+    assert_eq!(
+        req(&srv.base, "GET", "/no-such-page", &[], None)
+            .unwrap()
+            .status,
+        404
+    );
+    let api = req(&srv.base, "GET", "/api/sources", &[], None).unwrap();
+    assert_eq!(api.status, 200);
+    assert!(
+        api.body.contains("\"sources\"") || api.body.contains("sources"),
+        "api/sources body: {}",
+        api.body
+    );
+}
+
+#[test]
+fn http_cross_site_post_rejected_and_save_works() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    let bad = req(
+        &srv.base,
+        "POST",
+        "/api/save",
+        &[("Origin", "http://evil.example")],
+        Some(&format!("{{\"story_id\":{id}}}")),
+    )
+    .unwrap();
+    assert_eq!(bad.status, 403, "cross-site POST must be rejected");
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/save",
+        &[("Origin", &srv.base)],
+        Some(&format!("{{\"story_id\":{id}}}")),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    let saved = req(&srv.base, "GET", "/saved", &[], None).unwrap();
+    assert_eq!(saved.status, 200);
+    assert!(
+        saved.body.contains(&format!("data-id=\"{id}\"")),
+        "saved page lists story {id}"
+    );
+}
+
+#[test]
+fn http_pairing_flow_issues_cookie() {
+    let srv = start();
+    let out = run(&srv.home, &["pair", "phone"]);
+    let code = out
+        .split_whitespace()
+        .nth(3)
+        .expect("pair output has code: {out}");
+    let bad = req(
+        &srv.base,
+        "POST",
+        "/api/pair",
+        &[],
+        Some(r#"{"code":"0000000000000000"}"#),
+    )
+    .unwrap();
+    assert_eq!(bad.status, 403);
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/pair",
+        &[],
+        Some(&format!(r#"{{"code":"{code}"}}"#)),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    assert!(
+        ok.headers.contains("set-cookie: rainbow_pair="),
+        "pairing must set session cookie"
+    );
+    assert!(
+        ok.headers.contains("httponly"),
+        "session cookie must be HttpOnly"
+    );
+}
+
+#[test]
+fn http_sealed_page_byte_identical_on_repeat() {
+    let srv = start();
+    let first = req(&srv.base, "GET", "/feed?page=1", &[], None).unwrap();
+    let second = req(&srv.base, "GET", "/feed?page=1", &[], None).unwrap();
+    assert_eq!(first.status, 200);
+    assert_eq!(
+        first.body, second.body,
+        "sealed page 1 must be byte-identical"
+    );
+    // Beyond-the-end pages are not sealed and return 200 with no story links.
+    let beyond = req(&srv.base, "GET", "/feed?page=99", &[], None).unwrap();
+    assert_eq!(beyond.status, 200);
+    assert!(
+        !beyond.body.contains("/story/"),
+        "beyond-end page must not invent stories"
+    );
+}

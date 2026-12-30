@@ -930,3 +930,16 @@ clean, 116 tests pass, validate_build ok.
 Next buildable: T33 is subsumed by T32 (no inline scripts remain);
 next is T34/T35 (crate split + HTTP integration tests) per third
 review, or UI redesign. Phase 5 packets still blocked as above.
+
+## T35 HTTP integration tests built 2026-12-30 (not a status packet; committed locally, not pushed)
+crates/rainbow-cli/tests/http.rs: spawns the real binary on an ephemeral
+port with a temp home, speaks raw HTTP. Four tests: route table statuses
++ CSP/nosniff on every route (and no unsafe-inline, T32 regression guard),
+cross-site POST 403 vs same-origin save 200, pairing flow (bad code 403,
+good code 200 + HttpOnly rainbow_pair cookie), sealed page byte-identical
+on repeat + beyond-end page 200 with no story links. Self-review caught
+two clippy format_push_string / items_after_statements issues, fixed.
+Gates: fmt clean, clippy -D warnings clean, 120 tests total
+(116 unit + 4 HTTP), validate_build ok.
+Next buildable: T34 crate split (guarded by these tests), then T36-T44
+per third review, or the UI redesign. Phase 5 packets still blocked.
