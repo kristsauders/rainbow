@@ -2543,3 +2543,12 @@ honestly (3 of 6 Lemmy attempts). Three other keyword flags (stories 14/
 comment-detection guard is fragile and source-specific, disproportionate
 for one story with 1 Lemmy item left in the backlog - watch item, not
 built. No code changed; the drain continues autonomously.
+
+Production-size perf confirmation (2026-12-30): timed the live endpoints
+against the real store (1738 stories), not just the 500-story perf fixture.
+/feed median 1.5 ms (the 10 ms server-produced-feed budget is the only
+hard 10 ms budget and perf_check enforces it on /feed only); /search?q=
+president 6.6 ms; /story/906 27.7 ms, inside the 50 ms tap-to-visible
+budget (the story page carries a model gist, a comparison and related
+stories). No budget breaches at production size. System healthy; drain
+continuing autonomously (~104 thin stories left, 5/tick).
