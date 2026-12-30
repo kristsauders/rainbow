@@ -9,6 +9,22 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Figures: provenance/citation sentences no longer yield
+  figures, and sentence periods no longer stick to figure values.
+  `figures_for_story` extracts from the raw stored body, so an EarthSky
+  "Source: Detection of CH 2 NH …" citation line both became a bogus
+  "2 NH" figure and had its whole citation quoted in the figure's
+  screen-reader source sentence. `is_boilerplate` in rainbow-enrich now
+  also skips sentences starting with "source:" or "from … via" (the same
+  provenance rule the display filter uses, so figures and prose stay
+  consistent; sentences stay verbatim substrings, so the e05 guard
+  holds). And a sentence period after a number is punctuation, not part
+  of the value ("met in 2024." yields 2024, not "2024." — live examples
+  "11.", "2027.", "30." existed). Verified live: 741/748 citation-source
+  figures gone, whole-store figure values 0 trailing-dot, total figure
+  count 2442 -> 2440 (only the two citation figures dropped, legitimate
+  figures kept). 1 new unit test; gates green (158 unit + 23 e2e + 2
+  core, fmt/clippy clean, validate_build ok).
 - 2026-12-30 Processing: the trailing feed-placeholder variants are gone
   (the cousins of the bare-"Comments" fix, each with its own false-positive
   review). `readable_body` now: (a) drops a Politico video item's whole
@@ -307,17 +323,19 @@ decision entry.
 
 ## Open
 
-- Figures quality (found 2026-12-30 while verifying the placeholder cleanup):
-  `figures_for_story` extracts from the raw stored body, so a figure's
-  screen-reader source sentence can quote a provenance/citation sentence
-  (EarthSky 741/748: "Figure from source: Source: Detection of CH 2 NH on
-  Titan Via ALMA …"), and the digit extractor picks numbers out of chemical
-  formulas ("2 NH" from CH2NH) as bogus figures. Both are pre-existing,
-  low-impact (sr-only text / one odd figure per story), and touch the
-  grounding-guarded figure pipeline, so they need their own review before
-  wiring: clean provenance sentences out of the extractive input (the
-  sentences stay verbatim substrings, so the e05 guard holds) and decide
-  which digit contexts count as figures. Do not batch with display cleanup.
+- Figures quality, remainder (measured 2026-12-30): the digit extractor
+  still yields figures from non-statistical number contexts — 18 of 2440
+  live figure values are odd shapes: DOI fragments (".1095", ".4035",
+  "2002..4"), joined-decimal runs ("1.553.09", "9.215.9", "..50"), and
+  one URL-encoded DOI blob (story 486, a "%22…%28" run rendered as a
+  figure). The provenance/citation part is fixed (see ## Done); what
+  remains is deciding which digit contexts count as figures: a
+  conservative number-shape check (optional $/%, digits with at most one
+  interior dot, no leading/trailing dots) would drop these 18 without
+  touching "$1.2"/"40"/"0.4%"/"2026" shapes, but it changes what renders
+  and touches the grounding-guarded figure pipeline, so it needs its own
+  review and regression tests before wiring. Do not batch with display
+  cleanup.
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
   LLM-assisted event clustering is WIRED (S05, 2026-12-30): conservative seam

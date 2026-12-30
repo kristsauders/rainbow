@@ -1743,3 +1743,39 @@ adjacent; needs its own review before wiring.
 
 Next: continue improvements.md ## Open (figures quality, local-agent
 stages, thin topics, T34 seam) or a fresh whole-system review.
+
+## Figures: provenance out, trailing dots off 2026-12-30
+
+First increment of the figures-quality item, built and verified:
+
+- `is_boilerplate` (rainbow-enrich) now also skips sentences starting
+  with "source:" or "from … via" — the same provenance rule the display
+  filter uses — so a citation line no longer becomes a figure and no
+  figure's screen-reader source sentence quotes a citation. The EarthSky
+  "Source: Detection of CH 2 NH …" lines that yielded a bogus "2 NH"
+  figure (741/748) are gone from the figures panels.
+- A sentence period after a number is punctuation, not part of the value:
+  "met in 2024." yields 2024, not "2024." (live "11.", "2027.", "30."
+  existed). One-line trim in extract_figures.
+
+Sentences stay verbatim substrings of the stored text (the filter only
+removes whole sentences), so the e05 grounding guard is unaffected; the
+model path in figures_for_story is untouched.
+
+Evidence: 1 new unit test (citation, from-via, mid-sentence mention);
+gates green (158 unit + 23 e2e + 2 core, fmt/clippy -D warnings clean,
+validate_build ok). Deployed (release rebuilt, service restarted, feed
+200). Live: 741/748 citation-source figures 0; whole-store sweep 0
+trailing-dot figure values; total figure count 2442 -> 2440 (only the two
+citation figures dropped, legitimate figures kept).
+
+Remainder recorded in improvements.md ## Open with fresh measurements:
+18 of 2440 figure values are odd shapes (DOI fragments ".1095"/"2002..4",
+joined decimals "1.553.09", one URL-encoded DOI blob on story 486). A
+conservative number-shape check would drop them, but it changes what
+renders and touches the grounding pipeline, so it needs its own review
+before wiring.
+
+Next: the figures number-shape review, or continue improvements.md ## Open
+(local-agent stages, thin topics, T34 seam), or a fresh whole-system
+review.

@@ -3,11 +3,15 @@
 
 use rainbow_core::{Figure, esc};
 
-/// Feed metadata never yields figures: "submitted by x to y 5 points |
-/// 0 comments" and RSS provenance lines are not content numbers.
+/// Feed metadata and provenance never yield figures: "submitted by x to y
+/// 5 points | 0 comments", RSS provenance lines, and "Source: …" /
+/// "From X via Y" citations are not content numbers. A citation can carry
+/// a number (a chemical formula, a paper title) without being a figure.
 fn is_boilerplate(sentence: &str) -> bool {
-    let low = sentence.to_lowercase();
-    low.contains("submitted by")
+    let low = sentence.trim_start().to_lowercase();
+    low.starts_with("source:")
+        || (low.starts_with("from ") && low.contains("via"))
+        || low.contains("submitted by")
         || low.contains("points |")
         || low.contains("comments http")
         || low.contains("this rss feed")
@@ -25,6 +29,9 @@ pub fn extract_figures(text: &str) -> Vec<Figure> {
                 .chars()
                 .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '$' || *c == '%')
                 .collect();
+            // A sentence period after the number is punctuation, not part
+            // of the value ("met in 2024." yields 2024, not "2024.").
+            let num = num.trim_end_matches('.');
             if num.chars().any(|c| c.is_ascii_digit()) {
                 let unit = words
                     .get(i + 1)
@@ -34,7 +41,7 @@ pub fn extract_figures(text: &str) -> Vec<Figure> {
                 let s = sentence.trim().trim_end_matches('.').to_string();
                 if !s.is_empty() {
                     out.push(Figure {
-                        value: num,
+                        value: num.to_string(),
                         unit: unit.to_string(),
                         sentence: s,
                     });
@@ -75,4 +82,31 @@ pub fn figures_from(figures: &[Figure]) -> String {
         );
     }
     html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provenance_sentences_never_yield_figures() {
+        // A citation sentence is not content, even when it carries a number
+        // (an EarthSky "Source: Detection of CH 2 NH …" line once yielded a
+        // "2 NH" figure from the chemical formula, and its source sentence
+        // quoted the whole citation).
+        let cite = "Methanimine helps build life. Source: Detection of CH 2 NH on Titan Via ALMA Via Astrobiology. The board met in 2024.";
+        let figs = extract_figures(cite);
+        assert_eq!(figs.len(), 1, "only the content figure survives");
+        assert_eq!(figs[0].value, "2024");
+        // "From X via Y" provenance drops too.
+        let from = "Sales rose 5 percent. From the bureau via the feed, a summary line.";
+        let figs2 = extract_figures(from);
+        assert_eq!(figs2.len(), 1);
+        assert_eq!(figs2[0].value, "5");
+        // A sentence that merely mentions sources mid-sentence is content.
+        let legit = "The report's author cited 40 studies.";
+        let figs3 = extract_figures(legit);
+        assert_eq!(figs3.len(), 1);
+        assert_eq!(figs3[0].value, "40");
+    }
 }
