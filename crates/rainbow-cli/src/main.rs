@@ -620,12 +620,26 @@ fn cmd_experiment(args: &[String]) {
 }
 
 /// Distinct topics with live story counts, busiest first.
-fn topic_counts(conn: &Connection) -> Vec<(String, i64)> {
+/// Topic tiles for /topics: each topic with its live story count and the
+/// newest headline (id + title), so the page shows what is inside a topic at
+/// a glance instead of a bare list. Ordered by count, then name.
+fn topic_tiles(conn: &Connection) -> Vec<(String, i64, i64, String)> {
     let mut out = Vec::new();
     if let Ok(mut st) = conn.prepare(
-        "SELECT topic, COUNT(*) FROM stories GROUP BY topic ORDER BY COUNT(*) DESC, topic ASC",
-    ) && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-    {
+        "SELECT s1.topic, COUNT(*) AS n,
+                (SELECT s2.id FROM stories s2 WHERE s2.topic = s1.topic
+                 ORDER BY s2.published DESC, s2.id DESC LIMIT 1) AS latest_id,
+                (SELECT s2.title FROM stories s2 WHERE s2.topic = s1.topic
+                 ORDER BY s2.published DESC, s2.id DESC LIMIT 1) AS latest_title
+         FROM stories s1 GROUP BY s1.topic ORDER BY n DESC, s1.topic ASC",
+    ) && let Ok(rows) = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        ))
+    }) {
         out = rows.flatten().collect();
     }
     out
@@ -2778,8 +2792,48 @@ const DESIGN_STUDY: &str = include_str!("../../../docs/design-study.html");
 /// drop feed boilerplate (submitted-by lead-ins and trailing source or
 /// provenance sentences) and, for single-line blobs, group sentences
 /// into readable paragraphs. Deterministic; no model.
+/// Drop HTML attribute residue that some content streams leak as plain text.
+/// A few publishers emit runs like `data-chronoton-post-id="1153980"`
+/// (MIT Tech Review) or an image attribute such as `data-large-file`
+/// inside the text between sentences. The shape matched here, a
+/// `data-<name>="<value>"` run at a word boundary, does not occur in
+/// legitimate prose, so dropping it is safe; everything else is kept
+/// untouched. Unquoted values are left alone (conservative).
+fn strip_attr_residue(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let at_boundary = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if at_boundary && s[i..].starts_with("data-") {
+            // Parse `data-<name>="<value>"`: name is [a-z0-9-]+, then `="`.
+            let mut j = i + 5;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_lowercase() || bytes[j].is_ascii_digit() || bytes[j] == b'-')
+            {
+                j += 1;
+            }
+            let quoted =
+                j > i + 5 && j + 1 < bytes.len() && bytes[j] == b'=' && bytes[j + 1] == b'"';
+            if quoted && let Some(close) = s[j + 2..].find('"') {
+                // Skip past the closing quote and one following space so
+                // the surrounding text does not end up double-spaced.
+                i = j + 2 + close + 1;
+                if i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn readable_body(body: &str) -> String {
-    let mut b = body.trim().to_string();
+    let mut b = strip_attr_residue(body).trim().to_string();
     // Reddit/HN-style lead-in: "submitted by x to y 5 points | 0 comments".
     if b.to_lowercase().starts_with("submitted by")
         && let Some(i) = b.to_lowercase().find(" comments")
@@ -3720,24 +3774,33 @@ fn handle(stream: &mut TcpStream) {
             return;
         }
         if path == "/topics" {
-            let counts = topic_counts(&conn);
-            let mut rows = String::new();
-            for (t, n) in &counts {
+            let tiles = topic_tiles(&conn);
+            let mut cards = String::new();
+            for (t, n, latest_id, latest) in &tiles {
                 use std::fmt::Write as _;
                 let _ = write!(
-                    rows,
-                    "<li class=\"src-row\"><div class=\"src-main\"><strong><a href=\"/feed?topic={}\">{}</a></strong></div><div class=\"src-meta\"><span class=\"tag\">{} {}</span></div></li>",
+                    cards,
+                    "<div class=\"topic-tile\"><a class=\"t-name\" href=\"/feed?topic={}\">{}</a><span class=\"t-count\">{} {}</span>{}",
                     url_encode(t),
                     esc(t),
                     n,
-                    if *n == 1 { "story" } else { "stories" }
+                    if *n == 1 { "story" } else { "stories" },
+                    if *latest_id > 0 && !latest.is_empty() {
+                        format!(
+                            "<a class=\"t-latest\" href=\"/story/{latest_id}\">{}</a>",
+                            esc(latest)
+                        )
+                    } else {
+                        String::new()
+                    }
                 );
+                cards.push_str("</div>");
             }
-            let body = if rows.is_empty() {
+            let body = if cards.is_empty() {
                 "<p class=\"empty\">No topics yet. Add sources, then ingest.</p>".to_string()
             } else {
                 format!(
-                    "<div class=\"page-head\"><h1 class=\"page-title\">Topics</h1><p>one line per topic; counts are live stories</p></div><ul class=\"sources-list\">{rows}</ul>"
+                    "<div class=\"page-head\"><h1 class=\"page-title\">Topics</h1><p>browse the feed by topic; counts are live stories</p></div><div class=\"topic-grid\">{cards}</div>"
                 )
             };
             respond(
@@ -9192,6 +9255,29 @@ mod tests {
         );
     }
     #[test]
+    fn readable_body_strips_html_attribute_residue() {
+        // MIT Tech Review leaks chronoton attribute runs between sentences.
+        let mit = "Emissions may be turning a corner, the report found. Meanwhile, corn- and soy-derived fuels.\" data-chronoton-post-id=\"1153980\" data-chronoton-expand-collapse=\"1\" data-chronoton-analytics-enabled=\"1\" Jet fuel prices have basically stabilised.";
+        let out = readable_body(mit);
+        assert!(!out.contains("data-chronoton"), "{out}");
+        assert!(!out.contains("1153980"), "{out}");
+        assert!(
+            out.contains("soy-derived fuels.") && out.contains("Jet fuel prices"),
+            "both sentences survive: {out}"
+        );
+        // No double space where the run used to be.
+        assert!(!out.contains("  "), "no double space left: {out}");
+        // WordPress image-tag attributes drop too.
+        let wp = "The report covers California. \" data-large-file=\"https://i0.wp.com/hechingerreport.org/wp-content/upload/x.png\" Two years on, the deficit grew.";
+        let out2 = readable_body(wp);
+        assert!(!out2.contains("data-large-file"), "{out2}");
+        assert!(!out2.contains("hechingerreport.org/wp-content"), "{out2}");
+        // Legitimate prose that merely contains "data-" is untouched, and
+        // unquoted values are left alone (conservative).
+        let legit = "A data-driven approach to data coverage works.";
+        assert_eq!(readable_body(legit), legit, "prose with data- kept");
+    }
+    #[test]
     fn deck_summary_says_each_thing_once() {
         let mut s = Story {
             id: 1,
@@ -11642,7 +11728,8 @@ mod tests {
         seed("https://ex.com/w1", "World one", "world", 5, 100);
         seed("https://ex.com/w2", "World two", "world", 1, 200);
         seed("https://ex.com/m1", "Math one", "math", 3, 300);
-        let counts = topic_counts(&conn);
+        let tiles = topic_tiles(&conn);
+        let counts: Vec<(String, i64)> = tiles.iter().map(|(t, n, _, _)| (t.clone(), *n)).collect();
         assert_eq!(
             counts,
             vec![("world".to_string(), 2), ("math".to_string(), 1)]
@@ -11662,6 +11749,38 @@ mod tests {
         assert!(none.contains("No stories tagged sports"), "{none}");
         // hrefs percent-encode; the title is escaped.
         assert_eq!(url_encode("a b/c"), "a%20b%2Fc");
+    }
+    #[test]
+    fn topic_tiles_carry_count_and_newest_headline() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let seed = |url: &str, title: &str, topic: &str, pub_: i64| {
+            conn.execute(
+                "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,?2,'S',?3,?4,?5,1,1)",
+                params![url, title, format!("body for {title}"), topic, pub_],
+            )
+            .unwrap();
+        };
+        seed("https://ex.com/w1", "World one", "world", 100);
+        seed("https://ex.com/w2", "World two", "world", 200);
+        seed("https://ex.com/m1", "Math one", "math", 300);
+        let tiles = topic_tiles(&conn);
+        assert_eq!(tiles.len(), 2, "two topics");
+        // Ordered by count desc: world (2) before math (1).
+        assert_eq!(tiles[0].0, "world");
+        assert_eq!(tiles[0].1, 2);
+        assert_eq!(tiles[0].3, "World two", "newest world headline (pub 200)");
+        assert_eq!(tiles[1].0, "math");
+        assert_eq!(tiles[1].1, 1);
+        assert_eq!(tiles[1].3, "Math one");
+        // The latest id points at a real story carrying that title.
+        let title: String = conn
+            .query_row("SELECT title FROM stories WHERE id=?1", [tiles[0].2], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "World two");
+        assert!(tiles[0].2 > 0);
     }
     #[test]
     fn e01_correction_notice_warns_and_lists_prior_revisions() {
