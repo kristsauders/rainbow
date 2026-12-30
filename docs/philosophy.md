@@ -11,11 +11,17 @@ reader, the people it reports on and the people whose work it relies on.
 
 Most news products are paid for by attention, so they need more of it. Rainbow
 has no revenue, growth target or audience. It is free to do what those products
-cannot: say "that is everything", admit it does not know, show less, and send
-the reader elsewhere.
+cannot: admit it does not know, choose substance over pull, show less of what
+merely grabs, and send the reader elsewhere.
 
 A good session leaves him informed, sometimes surprised, sometimes moved, and
 not agitated. A short session is a success. So is a day without opening it.
+
+**As easy as social media, and good for him.** He asked for one endless feed with
+the effortlessness of a social app. The scroll was never the harmful part. The harm
+comes from what fills it and whom it serves. So we keep the ease and change the aim:
+each item should repay the time it takes, in understanding, usefulness, beauty or
+delight. The feed can be endless because the world is, but it is never padded.
 
 ## 2. What we believe
 
@@ -41,7 +47,10 @@ not agitated. A short session is a success. So is a day without opening it.
 
 - Unread counts, badges, streaks, "breaking" banners or urgency of any kind
 - Autoplay, or motion used to attract attention
-- Engagement goals. No metric for time spent may appear as a target anywhere
+- Engagement goals. More time spent is never a target. Longer sessions without
+  more value are a fault to investigate (`learning.md` §6)
+- Tricks that exploit an endless feed: rewards timed to keep him pulling, a hook
+  saved for when he slows down, or quality that quietly drops with depth
 - Generated photos, generated video, or synthetic voices of real people
 - Political labels assigned to a source or person by a model
 - Inferences about the reader's health, faith, politics, sexuality or mood
@@ -50,18 +59,18 @@ not agitated. A short session is a success. So is a day without opening it.
 
 ## 4. How stories are chosen
 
-An edition balances three duties. The arithmetic is in `design.md` §5.
+The feed balances three duties. The arithmetic is in `design.md` §5.
 
-- **What matters**, whether or not he usually reads about it. This is the guard
+- **What matters**, always first, whether or not he usually reads about it. This is the guard
   against the filter bubble.
-- **What he cares about**, learned gently and always open to correction.
+- **What is most valuable to him**: relevant, interesting, useful or good for him,
+  learned gently and always open to correction. This is most of the feed.
 - **What he would not have found**, including places, fields and communities his
   sources rarely cover.
 
 Coverage volume is a flawed guide to importance: it follows wealth, proximity and
-conflict. Rainbow uses it as one input and shows it. The monthly **blind spots**
-note lists regions and topics that were thin, so he can add sources. It reports
-gaps and does not quietly correct for them.
+conflict. Rainbow uses it as one input and shows it. Where coverage is thin,
+Scout looks for good sources to fill it, and the diary says so (`learning.md`).
 
 **Adjacency.** Every story carries a gravity: `grave`, `serious`, `neutral` or
 `light`. Grave stories never touch light ones, and no more than two grave stories
@@ -121,13 +130,21 @@ putting real headlines next to each other and letting him see it.
 - Once a season, Rainbow lists the publications he relied on most, with links to
   support them. It does not nag.
 
-## 9. The name
+## 9. Beyond the news
+
+Music, books, films and television may join later. They follow the same ethics:
+recommended because they may be good for him, explained in a sentence, and never
+because someone is promoting them. A quiet, odd, perfect record is a better find
+than the one everybody is already hearing. Culture is not content to fill gaps
+between news stories, and it keeps its own dignity and pace.
+
+## 10. The name
 
 The name means many kinds of light making up what we see. It is an idea about the
 contents and **never a visual theme**. The rules are in `ui.md` §2. If someone
 could guess the name from a screenshot, the design has failed.
 
-## 10. Deciding when the docs are silent
+## 11. Deciding when the docs are silent
 
 1. Would we be comfortable if he could see exactly why we did this?
 2. Would we do it if the person in the story were reading over his shoulder?

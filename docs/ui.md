@@ -89,33 +89,43 @@ and slightly dimmed photographs, and is not an inversion.
 Structure comes from space, alignment and hairlines. There are no card boxes and
 no shadows, except beneath the story sheet, where depth means something.
 
-## 5. The edition
+## 5. The feed
 
-There is one feed, and it opens where he left off. There are no tabs. A slim bar
-holds the date, search and saved items; it leaves on scroll down and returns on
-scroll up.
+There is one endless feed, as easy to use as social media. It opens at once, there
+are no tabs, and scrolling is all he needs to know. A slim bar holds the date, search
+and saved items. It leaves on scroll down and returns on scroll up.
 
-**It has an end.** A normal edition runs 40 to 80 stories. After the last one:
+**What comes when.** Major events lead. After that, each item is the most valuable
+thing we have for him that he has not seen. As new material runs low, the feed moves
+naturally into things that keep: explainers, long reads, discoveries, ideas worth
+meeting late, and earlier stories that still matter, always with their real date.
 
-> That's what's new.
-> *Earlier* continues below.
+**Endless, never padded.** Every item clears the same quality bar however far down it
+is. If nothing left clears it, the feed says so in one line and offers search and saved
+items. With healthy sources that should be rare.
 
-Keep scrolling and earlier unread stories follow, without a wall or a warning. The
-end is a place to rest and carries no guilt. Below the line sits the **closing
-plate**: one public-domain artwork, photograph or object with its real caption.
-It is chosen on quality alone and can be turned off.
+**A quiet marker.** Where new material gives way to older, a small line gives the
+time: `Earlier than this morning`. It is a fact, like a date in a diary, and it does
+not tell him to stop.
 
-**Forms.** Content decides the form. The server picks it when building the edition.
+**Steady underfoot.** Nothing already loaded ever moves or changes. Pages ahead are
+prepared before he arrives, so he never sees a loading state. If he says more, less or
+mute, pages he has not reached adjust. Quieter signals wait until his next visit, so the
+feed never reacts to a lingering glance.
+
+**Forms.** Content decides the form. The server picks it when composing the feed.
 
 | Form | Used for |
 |---|---|
-| Lead | the most significant story; one per edition, or none on a quiet day |
+| Lead | the most significant story; one at the top, or none on a quiet day |
 | Standard | headline, summary, optional picture |
 | Brief | headline and one line; several can run together |
 | Picture | when the photograph is the story |
 | Figure | when a chart, map or timeline explains it best |
 | Conversation | a discussion worth reading, shown through real quotes |
 | Long read | reading time and the publisher's opening lines |
+| Plate | one artwork, photograph or object with its real caption, for its own sake |
+| Work | later: a record, book, film or series (`design.md` §7) |
 
 If a story has no good image, it gets no image. There are no stock photos,
 placeholder art or logos in place of pictures. Text-only stories should look
@@ -160,7 +170,7 @@ accident and clash with the browser's own back gesture.
 
 ## 7. Listening and asking
 
-**Listen** works on a story or the whole edition, so he can cook or walk with it.
+**Listen** works on a story or the feed from here on, so he can cook or walk with it.
 Speech begins on the first finished sentence. The current sentence is lightly
 marked, and tapping another jumps there. The script is written for the ear: no
 URLs or citation marks, and numbers spoken naturally. The voice never imitates a
@@ -185,7 +195,7 @@ takes one tap and asks for no reason.
 
 ## 9. Speed
 
-Speed is part of how it looks. Budgets are p95 on the fixture edition, measured on
+Speed is part of how it looks. Budgets are p95 on the fixture day, measured on
 this desktop and on a mid-range phone over Wi-Fi.
 
 | Moment | Budget |
@@ -195,16 +205,18 @@ this desktop and on a mid-range phone over Wi-Fi.
 | Any tap to visible response | 50 ms |
 | Story sheet open, text ready | 100 ms |
 | Closing the sheet | next frame |
-| Dropped frames in a full scroll | under 1% |
+| Dropped frames over 500 stories | under 1% |
+| Memory after 500 stories, phone | under 250 MB |
+| Next page ready before he reaches it | 99.9% |
 | Layout shift | 0 |
 | JavaScript, compressed | 60 KB |
 | Fonts, all files | 180 KB |
 
 How: the first screen is in the HTML, with no loading round trip. Image sizes are
 known in advance. Tiny blurred previews are inlined, and the next few pictures and
-stories are fetched early. The browser's own `content-visibility` replaces a
-virtual list, which also keeps find-in-page and screen readers working. No
-spinners in the feed, ever.
+stories are fetched early. `content-visibility` skips
+drawing what is off screen. Pages far behind him are released but keep their exact
+height, so memory stays flat and going back is exact. No spinners in the feed, ever.
 
 ## 10. Motion
 
@@ -229,11 +241,11 @@ Each figure has a text version.
 |---|---|
 | First run | Choose from a few source packs or import OPML; stories appear as they arrive |
 | Models are off | Publisher descriptions in serif. It still looks finished |
-| Quiet day | A shorter edition with no lead. No filler |
+| Quiet day | No lead. The feed moves sooner into things that keep |
 | Away two weeks | "Since you were last here": the few things that lasted, then today |
 | Major event | The lead gets more room, and other stories remain. No red banner |
 | A source breaks | A note on the Sources page, never in the feed |
-| Offline phone | The loaded edition stays readable, where the browser allows it |
+| Offline phone | What is loaded stays readable, where the browser allows it |
 | We got it wrong | The correction shows on the story, with what changed |
 
 ## 13. Access
@@ -248,7 +260,7 @@ it says so.
 
 Tests can prove the interface is fast and correct, but not that it is good.
 
-- Design against the **fixture edition**: one frozen, realistic day including grave
+- Design against the **fixture day**: one frozen, realistic day including grave
   news, a long name, a missing image, a dull day's worth of briefs and a correction.
 - Any visual change ships with before-and-after screenshots on phone and desktop,
   in light and dark.

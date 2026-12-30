@@ -16,7 +16,7 @@ sources -> fetch -> extract -> group -> understand -> compose -> serve
 
 Two properties matter most:
 
-- **Everything left of `serve` can stop**, and the last edition still opens fast.
+- **Everything left of `serve` can stop**, and prepared feed pages still open fast.
 - **`understand` is optional.** With no LLM at all, Rainbow is still a good reader.
 
 | Crate | Owns | May depend on |
@@ -53,7 +53,7 @@ transaction.
 - Retries back off with jitter. After five failures a job is `dead` and visible in
   `doctor`. Permanent errors (404, 410, robots denial) do not retry.
 - A panic is caught at the job boundary, which is why release builds must unwind.
-- Order of priority: things he is waiting for, then the next edition, then the rest.
+- Order of priority: things he is waiting for, then upcoming feed pages, then the rest.
 - When work piles up, optional enrichment is dropped first and fetching last.
 
 ## 3. Data
@@ -69,25 +69,28 @@ time and flag it.
 | `items` | source, canonical url, author, title, description, body, language, published, first seen, extraction confidence |
 | `item_revisions` | earlier versions of a changed item |
 | `item_groups` | copies of the same text; the origin, when known |
-| `stories` | state, gravity, first seen, current revision |
-| `story_members` | story, item, when and why it joined |
-| `story_redirects` | merged story to surviving story |
-| `story_revisions` | headline, voice, summary, claims, form, media. **Immutable** |
+| `subjects` | kind (`story`; later `work`), state, gravity, first seen, current revision |
+| `subject_members` | subject, item, when and why it joined |
+| `subject_redirects` | merged subject to survivor |
+| `subject_revisions` | headline, voice, summary, claims, form, media. **Immutable** |
 | `claims` | text, status, supporting and opposing passages |
 | `passages` | item revision, start, end, exact quote |
 | `figures` | type, data, a passage for each value |
-| `entities`, `story_entities` | name, kind, `public` flag |
+| `entities`, `subject_entities` | name, kind, `public` flag |
 | `embeddings` | owner, model id, dimensions, vector |
 | `outputs` | every model result: task, model, prompt version, input hash, tokens, time |
-| `editions` | built at, composer version, status |
-| `edition_entries` | position, story, **story revision**, form, reasons |
+| `feeds` | one visit's sequence: started, composer version |
+| `feed_pages` | feed, number, composed at, sealed |
+| `feed_entries` | page, position, subject, **revision**, form, reasons |
+| `candidates` | possible sources: found through, stage, evidence |
+| `changes` | the diary: what changed, why, how to undo it |
 | `events` | save, open, listen, ask, more, less, mute, finish, dwell |
-| `reads` | story and the revision he last saw |
-| `position` | edition, story and offset, shared across devices |
+| `reads` | subject and the revision he last saw |
+| `position` | feed, entry and offset, shared across devices |
 | `preferences` | topic or source, weight, origin (`told` or `learned`) |
 | `jobs`, `browser_log`, `settings` | operations |
 
-Editions point to a story *revision*, so nothing he is reading can change underneath
+Feed entries point to a *revision*, so nothing he is reading can change underneath
 him. Comparing `reads` with the current revision gives "Changed since you read it".
 
 **SQLite.** WAL mode, one dedicated writer connection and a small pool of readers.
@@ -102,7 +105,7 @@ only go forward, and take a backup first.
 | Full text of unsaved items | 180 days, then compacted to title, link, author, date, description and cited passages |
 | Stories, claims, passages | kept |
 | Anything saved, with its media | kept |
-| Editions | 90 days |
+| Feeds | 90 days |
 | Raw events | 12 months, then summarized into preferences |
 
 Compaction never removes a passage that a summary or claim cites.
@@ -166,21 +169,44 @@ catch every misleading emphasis, so a human-scored sample stays in the evaluatio
 
 **Skip thin text.** Below about 120 words there is nothing to summarize.
 
+### Subjects and domains
+
+The feed holds **subjects**. In v1 every subject is a news story. Later it can also be a *work*: an
+album, book, film or series. Shared machinery (sources, fetching, items, passages, feeds, interest,
+search, Ask, Scout) knows only about subjects. Each domain supplies five things:
+
+| A domain defines | News | Works, later |
+|---|---|---|
+| Identity: when two items are the same subject | same event | shared open identifiers |
+| Value: what makes it worth showing | significance, novelty | taste fit, craft, surprise |
+| Time | fades in days | barely fades |
+| Forms | Lead, Standard and the rest | Work |
+| Actions | save, ask, listen | also: want to, finished, loved, not for me |
+
+News is the only domain built in v1. Its rules sit behind this interface so they do not leak into the
+shared parts, and a tiny fake domain in the tests proves it. Nothing more is built for works until they
+are wanted.
+
 ## 5. Composing and serving
 
-The engine builds a new edition in the background when enough has changed, at most every
-ten minutes, and swaps it in atomically. **Opening Rainbow only reads.** No ranking or
-model call ever happens on a page load.
+The feed is a sequence of pages of about 20 entries. The engine composes them **ahead of him**, and
+keeps at least three ready. **Opening or scrolling only reads.** No ranking or model call ever happens
+on a page load.
 
-If he returns within the resume window (30 minutes by default) he gets the same edition
-and position. After that he gets the newest. A quiet "Newer edition" line appears at the
-top; nothing moves until he taps it.
+- Before a visit, the first pages are recomposed when enough has changed, at most every ten minutes.
+- A page is *sealed* when served. A sealed page never changes, so going back is exact.
+- Unsealed pages can be recomposed after an explicit more, less or mute, or a major event.
+- Each composition knows everything already in this feed, so nothing repeats.
+- If the composer falls behind, a plain fallback order fills the next page and is logged.
+
+If he returns within the resume window (30 minutes by default) he continues in place. After that a new
+feed starts. A quiet "Newer stories" line appears at the top; nothing moves until he taps it.
 
 API, under `/api/v1`:
 
 | Route | Purpose |
 |---|---|
-| `GET /edition/current`, `GET /editions/{id}?after=` | feed pages |
+| `GET /feed`, `GET /feeds/{id}/pages/{n}` | open or resume; next page |
 | `GET /stories/{id}?revision=` | a story |
 | `GET /stories/{id}/why` | reasons |
 | `POST /events` | batched, idempotent actions |
@@ -189,7 +215,7 @@ API, under `/api/v1`:
 | `POST /ask`, `POST /research` | start a run |
 | `GET /runs/{id}/stream`, `DELETE /runs/{id}` | follow or cancel (SSE, resumable) |
 | `GET /audio/{id}` | speech, with range requests |
-| `/sources`, `/preferences`, `/saved` | management |
+| `/sources`, `/preferences`, `/saved`, `/changes` | management |
 | `GET /health` | status |
 
 Errors are JSON with a stable `code`, a human `message` and a `request_id`. Every piece of
@@ -208,6 +234,9 @@ client, rotate addresses or use someone's archive to get around a refusal.
 **Kinds in v1.** `feed` (RSS, Atom, JSON Feed), `page`, `api` (declarative mapping),
 `hackernews`, `bluesky`, `mastodon`, `lemmy`, `wikimedia` and `browser`. Reddit is not one
 (see decisions).
+
+**Finding sources.** Scout (`learning.md` §2) uses this same fetcher, permission rules and
+guard, with its own small request budget.
 
 **Browser.** For pages that need JavaScript and permit automated reading. It uses its own
 empty profile, opens only listed sites, submits nothing, and logs each navigation. It is
@@ -251,7 +280,8 @@ boundary is what a fooled model can do:
 - Research can fetch, but only links found in evidence or returned by the search provider.
   The model picks a result by number and **cannot compose a URL**, so it cannot smuggle data
   out through one.
-- No model output changes sources, settings or ranking. Those need his tap.
+- No model output directly changes sources, settings or ranking. Scout and Tuner act through
+  fixed rules in code, inside the bounds in `learning.md`. A model's opinion is only one input.
 
 **Supply chain.** Locked dependencies, `cargo deny` in CI, hashes for downloaded models.
 Secrets come from the environment or a `0600` file, and are redacted from logs.
@@ -286,15 +316,15 @@ provider is optional and off until configured. Without one, it follows links fro
 - **`init`** creates the folder, writes a config, finds local model servers, and offers source
   packs. It works with no model present.
 - **Nightly:** backup through SQLite's backup API, integrity check, compaction, blob cleanup.
-  Once a week it restores a backup to a temporary folder and opens an edition from it.
+  Once a week it restores a backup to a temporary folder and opens a feed from it.
 - **Source care:** detects feeds that went silent, moved or began returning thin text, then
   suggests a fix. Permanent redirects are followed; anything else waits for approval.
 - **Low disk:** stops media first, then fetching. It never stops reading.
 - **`doctor`** explains each problem and its fix in one sentence.
 - **Moving:** stop, copy the folder, start. `export` also writes open formats: OPML, JSON and
   saved stories as HTML.
-- Agents improve the *code* through commits and tests. The running system never rewrites its
-  own code, prompts or weights.
+- Agents improve the *code* through commits and tests. The running system tunes
+  itself only within `learning.md`, and never rewrites its own code.
 
 ## 10. Testing
 
@@ -303,12 +333,14 @@ provider is optional and off until configured. Without one, it follows links fro
 | Extract | Golden files from real pages; fuzzing on every parser |
 | Fetch | A local hostile server: redirects, rebinding, bombs, slow responses |
 | Grouping | Labeled story fixtures. Wrong merges near zero, reported apart from misses |
-| Composer | Property tests: same input gives same edition; limits hold; essentials never dropped; adjacency holds |
+| Composer | Property tests: same input gives same page; no repeats across 50 pages; quality floor holds at any depth; limits hold; essentials never dropped; adjacency holds |
 | Summaries | Grounding checks on recorded outputs, plus a human-scored sample |
 | Injection | Hostile articles against each task, checking capabilities as well as text |
 | Store | Kill the process at random points; migrate old databases; restore drill |
 | Load | Full-rate ingest while measuring feed latency |
 | UI | Return-to-place, voice rule, keyboard, axe, reduced motion, screenshots |
+| Learning | Simulated readers with known tastes, including one who only opens outrage. Interests are found, variety holds, bad changes are undone |
+| Scout | A fake web with good sites, spam rings, clones and dead ends |
 | Whole | A simulated month on a fake clock, in minutes |
 
 Tests run offline. A separate scheduled check visits live sources and reports drift; it never
@@ -317,6 +349,10 @@ milliseconds, so there we track instruction counts and allocations.
 
 **Fixtures needed first:** a breaking story over 48 hours, two similar events that must stay
 separate, one wire story in 20 outlets, a correction, a retraction, an old story recirculated,
-a story in several languages, thin feeds, hostile articles, and the full fixture edition from
+a story in several languages, thin feeds, hostile articles, and the full fixture day from
 `ui.md` §14. The repo is public, so fixtures use openly licensed or purpose-written text.
 Copyrighted recordings stay in a private folder outside git.
+
+**Keeping the public repo safe.** A secret scanner runs before commit and in CI, over history as
+well as the change. Reading data, source choices, learned preferences, hand-ranked days and weekly
+reports live only in the data folder. Tests and screenshots use invented readers.

@@ -13,7 +13,7 @@ resume_window_minutes = 30
 data_dir = "./data"
 raw_days = 30
 full_text_days = 180
-edition_days = 90
+feed_days = 90
 event_months = 12
 backups_kept = 14
 
@@ -28,19 +28,31 @@ contact_url = "https://github.com/kristsauders/rainbow"
 [topics]
 enabled = ["world", "us", "ai-tech", "education", "math-science", "astronomy", "culture"]
 
-[edition]
-min_stories = 40
-max_stories = 80
-rebuild_minutes = 10
-essential_max_share = 0.30
-discovery_min_share = 0.20
+[feed]
+page_size = 20
+pages_ahead = 3
+recompose_minutes = 10
+essential_max_per_day = 10
+discovery_min_share = 0.10
+depth_min_share = 0.10
 topic_max_share = 0.35
 source_max_share = 0.15
-closing_plate = true
+plates = true
 
 [interest]
 half_life_days = 45
 dwell_cap = 0.05
+
+[scout]
+enabled = true
+max_watched = 200
+max_trial = 10
+trial_max_share = 0.05
+watch_days = 21
+
+[tuner]
+learn_interests = true
+experiments = false # turn on after a few months of history
 
 [ui]
 theme = "auto" # auto | light | dark

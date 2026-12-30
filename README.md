@@ -4,8 +4,9 @@ A personal, self-hosted news experience. You choose the sources. Ranking is
 guided by benefit to you, not clicks or revenue. Runs locally, moves
 easily, and is built to be iterated on by agents and humans alike.
 
-It gathers from places you choose, works out what is new and what matters, and
-presents it as a calm edition with an end.
+It gathers from places you choose and good ones it finds, works out what is new and what matters, and
+presents it as one endless feed: as easy as social media, and actually good for
+you. It keeps finding better sources and learning what you value.
 
 **Start here**
 
@@ -13,14 +14,15 @@ presents it as a calm edition with an end.
 2. [`docs/philosophy.md`](docs/philosophy.md): what it owes its reader and the people in the news
 3. [`docs/design.md`](docs/design.md): the product, scope and roadmap
 4. [`docs/ui.md`](docs/ui.md): how it looks and behaves
-5. [`docs/architecture.md`](docs/architecture.md): how it is built
-6. [`docs/decisions.md`](docs/decisions.md): what is decided and what is proposed
+5. [`docs/learning.md`](docs/learning.md): how it finds sources and improves itself
+6. [`docs/architecture.md`](docs/architecture.md): how it is built
+7. [`docs/decisions.md`](docs/decisions.md): what is decided and what is proposed
 
 Agents: read [`AGENTS.md`](AGENTS.md).
 
 ## Status
 
-Design v0.3, under review. The crates are placeholders and nothing runs yet.
+Design v0.4. The crates are placeholders and nothing runs yet.
 
 ## Quick start (once built)
 

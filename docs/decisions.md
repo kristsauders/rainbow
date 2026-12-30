@@ -187,7 +187,7 @@ answer. The first four change what he will experience or something he decided.
   access rule, and risks the account); third-party archives (stale, and a way
   around a refusal).
 - **Reverses:** "Reddit: public data first", which he accepted.
-- **Status:** proposed.
+- **Status:** accepted 2026-12-29. Dropped for now; more sources get explored after v1.
 
 ## 2026-12-29: The feed has an end (v0.3)
 - **Decision:** An edition of 40 to 80 stories, then "That's what's new", with
@@ -195,13 +195,13 @@ answer. The first four change what he will experience or something he decided.
 - **Why:** It keeps effortless scrolling and restores a natural place to stop. It
   also makes speed and exact return far simpler.
 - **Alternatives:** Endless feed; a hard stop.
-- **Status:** proposed.
+- **Status:** rejected by the owner 2026-12-29. See "One endless feed" below.
 
 ## 2026-12-29: One feed, no lanes (v0.3)
 - **Decision:** Remove Now, Trending, New, Deep dives and Your topics. Those
   qualities earn a story its place in the single feed.
 - **Why:** The brief says not to make him think about navigating.
-- **Status:** proposed.
+- **Status:** accepted 2026-12-29.
 
 ## 2026-12-29: Browser harvesting without logged-in sessions (v0.3)
 - **Decision:** Keep the `browser` kind, off by default, with an empty profile and
@@ -209,13 +209,13 @@ answer. The first four change what he will experience or something he decided.
 - **Why:** A live session is the most dangerous thing the system could hold, and
   site terms often forbid automating an account.
 - **Narrows:** "Browser-assisted harvesting", which he accepted.
-- **Status:** proposed.
+- **Status:** accepted 2026-12-29.
 
 ## 2026-12-29: Editions are filled from three pools (v0.3)
 - **Decision:** Essential, Yours and Discovery, replacing multiplied scores.
   Significance ignores personal interest. Scrolling past teaches nothing.
 - **Why:** Multiplication let low interest erase major events.
-- **Status:** proposed.
+- **Status:** proposed, revised below in "Major events first, then value to him".
 
 ## 2026-12-29: Serif for sources, sans for the machine (v0.3)
 - **Decision:** The typeface shows who is speaking. Publisher headlines are
@@ -270,9 +270,57 @@ answer. The first four change what he will experience or something he decided.
 ## 2026-12-29: Design study before the UI is built (v0.3)
 - **Decision:** Static, realistic pages in two or three directions. The owner picks.
   Only he approves visual work.
-- **Status:** proposed.
+- **Status:** accepted 2026-12-29, but not yet. It is in the plan and waits for his go-ahead.
 
 ## 2026-12-29: Build settings (v0.3)
 - **Decision:** Release builds unwind on panic. Rust edition 2024 with a current
   minimum version. Add `rainbow-engine` to own jobs and orchestration.
 - **Status:** proposed; applied to the skeleton, simple to reverse.
+
+---
+
+# Design v0.4: the owner's answers
+
+"Edition" in earlier entries now means a page of the feed.
+
+## 2026-12-29: One endless feed (v0.4)
+- **Decision:** One endless feed, as easy to use as social media, that is good for
+  him, educational and balanced in its perspectives.
+- **How (proposed):** Pages composed ahead and sealed when served. The same quality
+  floor at any depth. Fresh stories, then things that keep. No in-visit reaction to
+  passive signals.
+- **Status:** accepted (owner). The details are proposed.
+
+## 2026-12-29: Value for time, never time spent (v0.4)
+- **Decision:** Time should be as valuable as possible to him as a person. More time is
+  never a goal.
+- **Interpretation (proposed):** Time is a cost weighed against value, and depth keeps a
+  minimum share, because dividing by seconds would favor snacks.
+- **Status:** accepted (owner). The interpretation is proposed.
+
+## 2026-12-29: Major events first, then value to him (v0.4)
+- **Decision:** Major events lead. Everything else is ordered by relevance, value and
+  interest to him.
+- **How (proposed):** At most 10 essential items a day. Discovery and depth at least 10%
+  each.
+- **Status:** accepted (owner). The numbers are proposed.
+
+## 2026-12-29: A self-improving system (v0.4)
+- **Decision:** It finds new sources, sites and APIs on its own, broadly and creatively,
+  and improves how it serves him.
+- **How (proposed):** `learning.md`. Scout may add and rest public sources without asking,
+  through watched and trial stages. Tuner adjusts within fixed bounds. Everything is in a
+  diary with undo. Goals, ethics, security and code are outside its reach.
+- **Status:** accepted (owner). The limits are proposed.
+
+## 2026-12-29: Room for music, books, films and TV (v0.4)
+- **Decision:** The core must be general enough to add these later.
+- **How (proposed):** Feeds hold subjects, and domains supply the rules. Only news is
+  built in v1, with a fake second domain in tests to keep the boundary honest.
+- **Status:** accepted (owner). The mechanism is proposed.
+
+## 2026-12-29: The repo is public (v0.4)
+- **Decision:** Public, with care that nothing sensitive goes in.
+- **How:** Personal and learned data stay in the data folder. A secret scanner is part of
+  milestone 0.
+- **Status:** accepted (owner).
