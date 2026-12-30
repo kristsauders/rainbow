@@ -162,3 +162,12 @@ candidate/role/split `summaries`. Test
 `m02_role_scorers_score_dimensions_independently` (29 tests
 green). Packet left queued: per-slice results for
 multilingual/uncertainty cases and pinned-judge calibration.
+
+## M03 seam (2026-12-29)
+`rainbow eval compare --baseline DIR --candidate DIR --out DIR`
+pairs results by case/role/split, writes comparison.json and
+comparison.md, and requires >= 3 held-out pairs with no missing
+pairs for a promote-candidate verdict (else inconclusive).
+Test `m03_compare_pairs_cases_and_requires_heldout_evidence`
+(30 tests green, clippy clean). Packet left queued: warm/cold
+separation and live endpoint runs.

@@ -2227,9 +2227,170 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
     })
 }
 
+/// M03: pair baseline and candidate report results by
+/// (case, role, split) and verdict per role. Fewer than 3
+/// held-out pairs, missing pairs, or any dimension regression
+/// yields inconclusive/keep-baseline: never promote on thin
+/// or unpaired evidence.
+fn compare_reports(baseline: &Value, candidate: &Value) -> Value {
+    fn pair<'a>(r: &'a Value, case: &str, role: &str, split: &str) -> Option<&'a Value> {
+        r.get("results")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|x| {
+                x.get("case").and_then(Value::as_str) == Some(case)
+                    && x.get("role").and_then(Value::as_str) == Some(role)
+                    && x.get("split").and_then(Value::as_str) == Some(split)
+            })
+    }
+    let mut roles: Vec<String> = Vec::new();
+    for r in ["results"].into_iter().flat_map(|k| {
+        candidate
+            .get(k)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|x| {
+                x.get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            })
+    }) {
+        if !roles.contains(&r) {
+            roles.push(r);
+        }
+    }
+    let mut verdicts = Vec::new();
+    for role in &roles {
+        let mut heldout = 0u64;
+        let mut missing = 0u64;
+        let mut baseline_ok = 0u64;
+        let mut candidate_ok = 0u64;
+        let mut paired = 0u64;
+        for c in candidate
+            .get("results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            if c.get("role").and_then(Value::as_str) != Some(role.as_str()) {
+                continue;
+            }
+            let (case, split) = (
+                c.get("case").and_then(Value::as_str).unwrap_or(""),
+                c.get("split").and_then(Value::as_str).unwrap_or(""),
+            );
+            if split == "heldout" {
+                heldout += 1;
+            }
+            let Some(b) = pair(baseline, case, role, split) else {
+                missing += 1;
+                continue;
+            };
+            paired += 1;
+            let dims_ok = |r: &Value| {
+                ["abstention_ok", "meaning_ok", "citation_ok"]
+                    .iter()
+                    .filter(|d| {
+                        r.get("score")
+                            .and_then(|s| s.get(**d))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    })
+                    .count()
+            };
+            baseline_ok += u64::from(dims_ok(b) == 3);
+            candidate_ok += u64::from(dims_ok(&c) == 3);
+        }
+        let verdict = if heldout < 3 || missing > 0 || paired == 0 {
+            "inconclusive"
+        } else if candidate_ok > baseline_ok {
+            "promote-candidate"
+        } else {
+            "keep-baseline"
+        };
+        verdicts.push(json!({
+            "role": role, "paired": paired, "heldout": heldout, "missing": missing,
+            "baseline_all_ok": baseline_ok, "candidate_all_ok": candidate_ok, "verdict": verdict,
+        }));
+    }
+    json!({"baseline_suite": baseline.get("suite").and_then(Value::as_str).unwrap_or(""), "candidate_suite": candidate.get("suite").and_then(Value::as_str).unwrap_or(""), "verdicts": verdicts})
+}
+
+fn cmd_eval_compare(args: &[String]) {
+    let mut baseline_dir = String::new();
+    let mut candidate_dir = String::new();
+    let mut out_dir = String::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let Some(v) = it.next() else {
+            eprintln!("missing value for {flag}");
+            std::process::exit(2);
+        };
+        match flag.as_str() {
+            "--baseline" => baseline_dir.clone_from(v),
+            "--candidate" => candidate_dir.clone_from(v),
+            "--out" => out_dir.clone_from(v),
+            _ => {
+                eprintln!("unknown flag {flag}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let load = |dir: &str, label: &str| -> Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(Path::new(dir).join("report.json"))
+                .unwrap_or_else(|e| err_exit(&format!("{label} report: {e}"))),
+        )
+        .unwrap_or_else(|e| err_exit(&format!("{label} report parse: {e}")))
+    };
+    let comparison = compare_reports(
+        &load(&baseline_dir, "baseline"),
+        &load(&candidate_dir, "candidate"),
+    );
+    std::fs::create_dir_all(&out_dir).unwrap_or_else(|e| err_exit(&format!("out dir: {e}")));
+    std::fs::write(
+        Path::new(&out_dir).join("comparison.json"),
+        serde_json::to_string_pretty(&comparison).unwrap_or_default(),
+    )
+    .unwrap_or_else(|e| err_exit(&format!("write comparison: {e}")));
+    let mut md = String::from("# Eval comparison\n\n");
+    if let Some(verdicts) = comparison.get("verdicts").and_then(Value::as_array) {
+        for v in verdicts {
+            {
+                use std::fmt::Write as _;
+                let _ = writeln!(
+                    md,
+                    "- {}: {} (paired {}, heldout {}, baseline {}/candidate {})",
+                    v.get("role").and_then(Value::as_str).unwrap_or(""),
+                    v.get("verdict").and_then(Value::as_str).unwrap_or(""),
+                    v.get("paired").and_then(Value::as_u64).unwrap_or(0),
+                    v.get("heldout").and_then(Value::as_u64).unwrap_or(0),
+                    v.get("baseline_all_ok")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    v.get("candidate_all_ok")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                );
+            }
+        }
+    }
+    std::fs::write(Path::new(&out_dir).join("comparison.md"), md)
+        .unwrap_or_else(|e| err_exit(&format!("write comparison.md: {e}")));
+    println!("comparison written to {out_dir}/comparison.json");
+}
+
 fn cmd_eval(args: &[String]) {
+    if args.first().map(String::as_str) == Some("compare") {
+        return cmd_eval_compare(&args[1..]);
+    }
     if args.first().map(String::as_str) != Some("run") {
-        eprintln!("usage: rainbow eval run --suite PATH --candidates PATH --out DIR");
+        eprintln!(
+            "usage: rainbow eval run --suite PATH --candidates PATH --out DIR | rainbow eval compare --baseline DIR --candidate DIR --out DIR"
+        );
         std::process::exit(2);
     }
     let mut suite_path = String::new();
@@ -2436,6 +2597,26 @@ mod tests {
         );
         assert_eq!(report["summaries"].as_array().unwrap().len(), 2);
         assert_eq!(report["results"][0]["score"]["meaning_ok"], json!(true));
+    }
+    #[test]
+    fn m03_compare_pairs_cases_and_requires_heldout_evidence() {
+        let mk = |ok: bool| {
+            let score = json!({"abstention_ok": ok, "meaning_ok": ok, "citation_ok": ok});
+            json!({"suite": "s", "results": (0..4).map(|i| json!({"case": format!("c{i}"), "role": "ask", "split": "heldout", "score": score})).collect::<Vec<_>>()})
+        };
+        let cmp = compare_reports(&mk(false), &mk(true));
+        assert_eq!(cmp["verdicts"][0]["verdict"], json!("promote-candidate"));
+        // Fewer than 3 held-out pairs is inconclusive even if better.
+        let thin = json!({"suite": "s", "results": [json!({"case": "c0", "role": "ask", "split": "heldout", "score": json!({"abstention_ok": true, "meaning_ok": true, "citation_ok": true})})]});
+        assert_eq!(
+            compare_reports(&thin, &thin)["verdicts"][0]["verdict"],
+            json!("inconclusive")
+        );
+        // Equal quality keeps the baseline.
+        assert_eq!(
+            compare_reports(&mk(true), &mk(true))["verdicts"][0]["verdict"],
+            json!("keep-baseline")
+        );
     }
     #[test]
     fn e06_strategies_switch_independently_and_fall_back() {
