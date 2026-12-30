@@ -135,7 +135,7 @@ feed refresh), not instantly.
   and created an orphan row (removed manually during review). Validate the
   story exists, add unsave, and reflect saved state on feed cards after the
   reader saves.
-- [ ] **T12 Pairing is CLI-only and never sets a browser session.**
+- [x] **T12 Pairing is CLI-only and never sets a browser session.** FIXED 2026-12-30: `/pair` page posts a code to `/api/pair`, which validates the 15-minute code, issues a 30-day browser session row with a 32-hex `/dev/urandom` token, and sets `Set-Cookie: rainbow_pair=<token>; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`; `/media` already accepts that cookie. Test `t12_pair_issues_session_cookie_and_session_validates`. E2E `/tmp/opencode/e2e-t12`: /pair 200, POST returned Set-Cookie and created a 30-day session row.
   `rainbow pair phone` prints a code; `/api/pair` returns 200/403 but no
   `Set-Cookie`, and no page lets a phone enter the code. `/media/` accepts
   `Cookie: rainbow_pair=<code>` but nothing sets that cookie. Add a pairing

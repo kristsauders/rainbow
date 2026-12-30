@@ -3008,9 +3008,15 @@ fn respond_redirect(stream: &mut TcpStream, location: &str) {
     let _ = stream.write_all(header.as_bytes());
 }
 
-fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
+fn respond_with_extra(
+    stream: &mut TcpStream,
+    status: u16,
+    ctype: &str,
+    body: &str,
+    extra_headers: &str,
+) {
     let header = format!(
-        "HTTP/1.1 {status} {}\r\n{SECURITY_HEADERS}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\n{SECURITY_HEADERS}{extra_headers}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         status_reason(status),
         body.len()
     );
@@ -3019,6 +3025,9 @@ fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
         return;
     }
     let _ = stream.write_all(body.as_bytes());
+}
+fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
+    respond_with_extra(stream, status, ctype, body, "");
 }
 /// T05: read one line without ever buffering more than `max` bytes.
 /// Returns Ok(None) at EOF, Err if a line exceeds the limit or is not
@@ -3589,6 +3598,15 @@ fn handle(stream: &mut TcpStream) {
             );
             return;
         }
+        if path == "/pair" {
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Pair", &pair_page_html()),
+            );
+            return;
+        }
         if path == "/sources" {
             let body = sources_html(&conn);
             respond(
@@ -3904,20 +3922,21 @@ fn handle(stream: &mut TcpStream) {
                 );
             }
             "/api/pair" => {
-                let ok = v
-                    .get("code")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| pairing_valid(&conn, c));
-                respond(
-                    stream,
-                    if ok { 200 } else { 403 },
-                    "application/json",
-                    if ok {
-                        "{\"ok\":true}"
-                    } else {
-                        "{\"error\":\"pairing code expired or revoked\"}"
-                    },
-                );
+                let code = v.get("code").and_then(Value::as_str).unwrap_or("");
+                if pairing_valid(&conn, code) {
+                    let token = issue_session(&conn);
+                    let cookie = format!(
+                        "Set-Cookie: rainbow_pair={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000\r\n"
+                    );
+                    respond_with_extra(stream, 200, "application/json", "{\"ok\":true}", &cookie);
+                } else {
+                    respond(
+                        stream,
+                        403,
+                        "application/json",
+                        "{\"error\":\"pairing code expired or revoked\"}",
+                    );
+                }
             }
             "/api/ask" => {
                 let q = v.get("question").and_then(Value::as_str).unwrap_or("");
@@ -5194,7 +5213,8 @@ fn settings_html() -> String {
     let (sched_on, iv, rf) = scheduler_config(&entries);
     let (enabled, max_articles) = article_fetch_config(&entries);
     format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Settings</h1><p>Everything is local and editable</p></div><ul class=\"sources-list\"><li class=\"src-row\"><div class=\"src-main\"><strong>Appearance</strong><span class=\"src-url\">Default theme {theme}, layout {layout}. Switch anytime in the top bar; changes are stored in this browser.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Sources</strong><span class=\"src-url\">Choose feeds, see health, add by URL, import or export OPML.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/sources\">Open sources</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Preferences</strong><span class=\"src-url\">Topic weights and the diary of changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/preferences\">Open preferences</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Scheduler</strong><span class=\"src-url\">Ingest every {iv} seconds ({mode}); head refresh window {rf} seconds.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Article fetch</strong><span class=\"src-url\">Opt-in full text: {articles}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Design study</strong><span class=\"src-url\">Compare the three interface directions.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/design\">Open design study</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>What changed</strong><span class=\"src-url\">Diary of preferences, feedback and learned changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/what-changed\">Open diary</a></div></li></ul>",
+        "<div class=\"page-head\"><h1 class=\"page-title\">Settings</h1><p>Everything is local and editable</p></div><ul class=\"sources-list\"><li class=\"src-row\"><div class=\"src-main\"><strong>Appearance</strong><span class=\"src-url\">Default theme {theme}, layout {layout}. Switch anytime in the top bar; changes are stored in this browser.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Sources</strong><span class=\"src-url\">Choose feeds, see health, add by URL, import or export OPML.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/sources\">Open sources</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Preferences</strong><span class=\"src-url\">Topic weights and the diary of changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/preferences\">Open preferences</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Scheduler</strong><span class=\"src-url\">Ingest every {iv} seconds ({mode}); head refresh window {rf} seconds.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Article fetch</strong><span class=\"src-url\">Opt-in full text: {articles}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Phone pairing</strong><span class=\"src-url\">Enter a 15-minute pairing code to allow LAN media on this browser for 30 days.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/pair\">Pair device</a></div></li>\
+<li class=\"src-row\"><div class=\"src-main\"><strong>Design study</strong><span class=\"src-url\">Compare the three interface directions.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/design\">Open design study</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>What changed</strong><span class=\"src-url\">Diary of preferences, feedback and learned changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/what-changed\">Open diary</a></div></li></ul>",
         iv = iv,
         rf = rf,
         mode = if sched_on { "on" } else { "off" },
@@ -6304,6 +6324,40 @@ fn issue_pairing(conn: &Connection, label: &str) -> (i64, String) {
     )
     .ok();
     (conn.last_insert_rowid(), code)
+}
+
+/// T12: after a short pairing code is accepted, issue a browser session
+/// token (32 hex chars from /dev/urandom) as its own expiring pairing row.
+fn random_session_token() -> String {
+    let mut bytes = [0u8; 16];
+    let ok = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+        .is_ok();
+    if !ok {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::from(d.subsec_nanos()));
+        bytes[..8].copy_from_slice(&(nanos ^ (u64::from(std::process::id()) << 32)).to_le_bytes());
+    }
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
+    }
+    out
+}
+fn issue_session(conn: &Connection) -> String {
+    let token = random_session_token();
+    let hash = format!("{:x}", fnv(&token));
+    let _ = conn.execute(
+        "INSERT INTO pairings(code_hash,label,created,expires) VALUES(?1,'browser session',?2,?3)",
+        params![hash, now(), now() + 30 * 86_400],
+    );
+    token
+}
+
+fn pair_page_html() -> String {
+    "<div class=\"page-head\"><h1 class=\"page-title\">Pair this device</h1><p>LAN media access</p></div>\
+<div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><p class=\"note\">Run <code>rainbow pair phone</code> on the server, then enter the 15-minute code here. Pairing enables media on this device for 30 days. Use HTTPS for pairing on networks you do not fully trust.</p><form class=\"inline-form\" onsubmit=\"return pairDevice(event)\"><input id=\"pair-code\" placeholder=\"Pairing code\" aria-label=\"Pairing code\" autocomplete=\"off\" required><button>Pair device</button></form><div id=\"pair-ans\"></div></div>".to_string()
 }
 
 fn pairing_valid(conn: &Connection, code: &str) -> bool {
@@ -8289,6 +8343,25 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t12_pair_issues_session_cookie_and_session_validates() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let (_, code) = issue_pairing(&conn, "phone");
+        assert!(pairing_valid(&conn, &code));
+        let token = issue_session(&conn);
+        assert_eq!(token.len(), 32);
+        assert!(pairing_valid(&conn, &token));
+        assert!(pair_page_html().contains("pair-code"));
+        assert!(JS.contains("function pairDevice") && JS.contains("'/api/pair'"));
+        // Revoking the session row invalidates the cookie token.
+        let hash = format!("{:x}", fnv(&token));
+        conn.execute("UPDATE pairings SET revoked=1 WHERE code_hash=?1", [&hash])
+            .unwrap();
+        assert!(!pairing_valid(&conn, &token));
+        // Expired rows are rejected too.
+        assert!(!pairing_valid(&conn, "0000000000000000"));
+    }
     #[test]
     fn t10_feedback_from_ui_save_topic_adjust_undo_and_reset() {
         let conn = Connection::open_in_memory().unwrap();

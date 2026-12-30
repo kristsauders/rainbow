@@ -841,3 +841,6 @@ Sources, Settings and Preferences pages plus APIs are live: health list, add/tog
 
 ## Task T10 fixed 2026-12-30
 Feedback controls in story page/sheet, topic adjust, diary undo, reset learned state; first Save records useful feedback. 106 tests, clippy clean, E2E /tmp/opencode/e2e-t10.
+
+## Task T12 fixed 2026-12-30
+/pair page plus /api/pair now issues a 30-day HttpOnly SameSite=Lax rainbow_pair session cookie (random token row); media auth accepts it. 107 tests, clippy clean, E2E /tmp/opencode/e2e-t12.
