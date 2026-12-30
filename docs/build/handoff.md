@@ -496,3 +496,14 @@ must be a verbatim substring of the source,
 and rendered figures contain no synthetic
 counterclaim. Packet left queued: model
 enrichment fallback wiring.
+
+## E04 fallback wiring (2026-12-29)
+`resolve_strategy` claims one unit
+of `model.<task>.daily_limit`
+(default 10) for model requests;
+exhaustion falls back to extractive
+with a `fallback` reason field.
+Test `e04_budget_exhaustion_falls_back_to_extractive`.
+Packet left queued: live provider
+conformance (needs an eligible local
+endpoint run).

@@ -2136,11 +2136,12 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     v.get("question").and_then(Value::as_str).unwrap_or(""),
                 );
                 let entries = config_entries();
+                let (strategy, fallback) = resolve_strategy(&entries, &conn, "ask", now());
                 if let Some(obj) = ans.as_object_mut() {
-                    obj.insert(
-                        "strategy".into(),
-                        Value::String(effective_strategy(&entries, "ask").into()),
-                    );
+                    obj.insert("strategy".into(), Value::String(strategy.into()));
+                    if let Some(reason) = fallback {
+                        obj.insert("fallback".into(), Value::String(reason.into()));
+                    }
                 }
                 respond(stream, 200, "application/json", &ans.to_string());
             }
@@ -2154,11 +2155,12 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     None => json!({"answer": "Story not found.", "citations": []}),
                 };
                 let entries = config_entries();
+                let (strategy, fallback) = resolve_strategy(&entries, &conn, "research", now());
                 if let Some(obj) = ans.as_object_mut() {
-                    obj.insert(
-                        "strategy".into(),
-                        Value::String(effective_strategy(&entries, "research").into()),
-                    );
+                    obj.insert("strategy".into(), Value::String(strategy.into()));
+                    if let Some(reason) = fallback {
+                        obj.insert("fallback".into(), Value::String(reason.into()));
+                    }
                 }
                 respond(stream, 200, "application/json", &ans.to_string());
             }
@@ -2300,6 +2302,31 @@ fn effective_strategy(entries: &[(String, String)], task: &str) -> &'static str 
         "extractive"
     }
 }
+
+/// E04: resolve the strategy actually used for a request. A model
+/// request claims one unit of the task's daily budget (default 10);
+/// when the budget is exhausted the request falls back to extractive
+/// with an honest `fallback` reason instead of failing or fabricating.
+fn resolve_strategy(
+    entries: &[(String, String)],
+    conn: &Connection,
+    task: &str,
+    now: i64,
+) -> (&'static str, Option<&'static str>) {
+    if effective_strategy(entries, task) != "model" {
+        return ("extractive", None);
+    }
+    let limit = entries
+        .iter()
+        .find(|(k, _)| k == &format!("model.{task}.daily_limit"))
+        .and_then(|(_, v)| v.parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(10);
+    match claim_budget(conn, task, limit, now) {
+        Some(_) => ("model", None),
+        None => ("extractive", Some("daily budget exhausted")),
+    }
+}
 fn config_entries() -> Vec<(String, String)> {
     let text = std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default();
     parse_config(&text).0
@@ -2368,7 +2395,8 @@ fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             let value = v.trim().trim_matches('"').to_string();
             if KNOWN_KEYS.contains(&key.as_str())
                 || (key.starts_with("model.")
-                    && ["endpoint", "policy"].contains(&key.rsplit('.').next().unwrap_or("")))
+                    && ["endpoint", "policy", "daily_limit"]
+                        .contains(&key.rsplit('.').next().unwrap_or("")))
                 || (key.starts_with("agent.") && key.ends_with(".strategy"))
             {
                 entries.push((key, value));
@@ -4157,6 +4185,32 @@ mod tests {
         // Model strategy with no local provider falls back, shape unchanged.
         let no_provider = vec![("agent.ask.strategy".into(), "model".into())];
         assert_eq!(effective_strategy(&no_provider, "ask"), "extractive");
+    }
+
+    #[test]
+    fn e04_budget_exhaustion_falls_back_to_extractive() {
+        let dir = std::env::temp_dir().join(format!("rb-e04x-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let entries = vec![
+            ("agent.ask.strategy".into(), "model".into()),
+            (
+                "model.ask.endpoint".into(),
+                "http://127.0.0.1:9292/v1".into(),
+            ),
+            ("model.ask.daily_limit".into(), "1".into()),
+        ];
+        assert_eq!(
+            resolve_strategy(&entries, &conn, "ask", 100),
+            ("model", None)
+        );
+        assert_eq!(
+            resolve_strategy(&entries, &conn, "ask", 100),
+            ("extractive", Some("daily budget exhausted"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn e05_figures_are_typed_and_sourced() {
