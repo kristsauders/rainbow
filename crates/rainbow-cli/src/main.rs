@@ -1476,6 +1476,63 @@ const KNOWN_KEYS: &[&str] = &[
     "ingest.max_per_feed",
     "ingest.timeout_secs",
 ];
+
+/// E04: provider adapters are config-driven; no default remote endpoint.
+/// Prompts are versioned and built in; a model result is only used when
+/// a loopback/local provider is configured, otherwise extractive fallback.
+#[derive(Debug, Clone, PartialEq)]
+struct Provider {
+    task: String,
+    endpoint: String,
+    policy: String,
+}
+fn providers_from_config(entries: &[(String, String)]) -> Vec<Provider> {
+    let mut out = Vec::new();
+    for (k, v) in entries {
+        if let Some(rest) = k.strip_prefix("model.") {
+            if let Some((task, field)) = rest.rsplit_once('.') {
+                if field == "endpoint" {
+                    out.push(Provider {
+                        task: task.to_string(),
+                        endpoint: v.clone(),
+                        policy: "loaded-only".into(),
+                    });
+                } else if field == "policy" {
+                    if let Some(pr) = out.iter_mut().find(|pr| pr.task == task) {
+                        pr.policy = v.clone();
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+fn is_local_endpoint(ep: &str) -> bool {
+    ep.starts_with("http://localhost")
+        || ep.starts_with("http://127.")
+        || ep.starts_with("http://[::1]")
+        || ep.starts_with("http://192.168.")
+        || ep.starts_with("http://10.")
+}
+fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
+    match task {
+        "ask" => Some((
+            "ask@1",
+            "Answer only from the supplied evidence. Cite story id and revision. If evidence is insufficient, abstain.",
+        )),
+        "research" => Some((
+            "research@1",
+            "Gather evidence first, then write. Every claim needs a validated passage. Stop within step and token limits.",
+        )),
+        _ => None,
+    }
+}
+fn provider_available(entries: &[(String, String)], task: &str) -> bool {
+    providers_from_config(entries)
+        .iter()
+        .any(|pr| pr.task == task && is_local_endpoint(&pr.endpoint))
+}
+
 fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
     let mut section = String::new();
     let mut entries = Vec::new();
@@ -1492,7 +1549,10 @@ fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
         if let Some((k, v)) = line.split_once('=') {
             let key = format!("{}.{}", section, k.trim());
             let value = v.trim().trim_matches('"').to_string();
-            if KNOWN_KEYS.contains(&key.as_str()) {
+            if KNOWN_KEYS.contains(&key.as_str())
+                || (key.starts_with("model.")
+                    && ["endpoint", "policy"].contains(&key.rsplit('.').next().unwrap_or("")))
+            {
                 entries.push((key, value));
             } else {
                 unknown.push(key);
@@ -1521,6 +1581,19 @@ fn cmd_validate() {
     }
     for (k, v) in &entries {
         println!("{k} = {}", redact_secret(k, v));
+    }
+    for pr in providers_from_config(&entries) {
+        println!(
+            "provider {}: {} ({}, {})",
+            pr.task,
+            pr.endpoint,
+            if is_local_endpoint(&pr.endpoint) {
+                "local"
+            } else {
+                "remote (refused for model output; extractive fallback)"
+            },
+            pr.policy
+        );
     }
     if !unknown.is_empty() {
         for k in &unknown {
@@ -1944,6 +2017,28 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn e04_providers_local_only_and_versioned_prompts() {
+        let entries = vec![
+            (
+                "model.ask.endpoint".into(),
+                "http://127.0.0.1:9292/v1".into(),
+            ),
+            ("model.ask.policy".into(), "loaded-only".into()),
+            (
+                "model.research.endpoint".into(),
+                "https://remote.example.com/v1".into(),
+            ),
+        ];
+        assert!(provider_available(&entries, "ask"));
+        assert!(!provider_available(&entries, "research")); // remote default refused
+        assert_eq!(prompt_for("ask").map(|(v, _)| v), Some("ask@1"));
+        assert_eq!(prompt_for("nope"), None);
+        assert!(
+            is_local_endpoint("http://192.168.202.132:9292")
+                && !is_local_endpoint("https://api.example.com")
+        );
     }
     #[test]
     fn e03_listen_segments_strip_urls_and_partition_cache() {

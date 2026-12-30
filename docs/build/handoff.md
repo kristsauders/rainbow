@@ -120,3 +120,12 @@ Listen button speaks segments sequentially, stops on tap, resumes
 from localStorage index. Test `e03_listen_segments_strip_urls_and_partition_cache`
 (24 tests green). Packet left queued: real offline audio (system
 TTS) smoke and feed-level listening not yet implemented.
+
+## E04 seam (2026-12-29)
+`model.<task>.endpoint|policy` config accepted by validate; providers
+listed with local/remote verdict. Remote endpoints refused for model
+output (extractive fallback); no default remote endpoint. Versioned
+prompts `ask@1`/`research@1` built in. Test
+`e04_providers_local_only_and_versioned_prompts` (25 tests green).
+Packet left queued: live provider conformance, atomic budget claims,
+fallback wiring into Ask/Research.
