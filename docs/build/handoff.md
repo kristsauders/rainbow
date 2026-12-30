@@ -1687,3 +1687,59 @@ own false-positive review.
 
 Next: continue improvements.md ## Open (placeholder variants, local-agent
 stages, thin topics, T34 seam) or a fresh whole-system review.
+
+## Trailing placeholder variants + source-credit fix 2026-12-30
+
+The open "remaining feed-placeholder variants" item is built, plus one
+pre-existing content-loss bug found while verifying it.
+
+Trailing placeholders (36 live stories, all verified clean):
+- Politico video items store "<title> lead image" (the h3 title plus the
+  image caption) as the entire body and summary. `readable_body` now takes
+  the story title and drops that exact shape, so the 11 stories render the
+  clean link-only state. A new `placeholder_only` gate also keeps figures
+  and the timeline off placeholder-only stories (they had mined "2028" and
+  a G20 "figure" out of the headline). Exact title match only, so prose
+  mentioning a lead image is kept.
+- A trailing standalone "Disqus comments" (4 Lemmy image posts) or "Read
+  full article Comments" (20 Ars Technica) link label is stripped, real
+  content kept. Guards: a run preceded by an attached word ("...about the
+  Disqus comments") is kept; a bare trailing "Comments" is only stripped
+  after a complete sentence (".", "!", "?"), so "Join the Comments"-style
+  ambiguity stays; glued text does not match at all. The Lobsters text post
+  ending in "… Comments" (376) keeps its post.
+- The www.-form boilerplate URL after the submitted-by lead-in now drops
+  like the http form (the 4 Lemmy image posts led with a raw www. URL);
+  captions survive.
+
+Source-credit content loss (pre-existing, 1 live story): `split_sentences`
+only breaks on . ! ?, so 953's body — "Source: <url> <commentary>" with no
+terminator after the URL — was one unterminated "sentence" starting with
+"Source:", and the provenance filter dropped it whole, emptying the story. The filter now drops
+only the credit prefix when a URL-like token follows "Source:" and a
+substantial clause follows it; prose citations ("Source: Paper Via Journal")
+still drop whole. 953 renders its commentary; 741/748/906 still drop their
+citations from the prose.
+
+Evidence: 5 new unit tests (trailing runs + guards, lead-image exact match,
+www lead, placeholder-only figures/timeline gate, source-credit prefix);
+gates green (157 unit + 23 e2e + 2 core, fmt/clippy -D warnings clean,
+validate_build ok). Deployed (release rebuilt, service restarted, feed 200).
+Live: all 36 affected pages 0 junk signals; whole-store sweep of 1378
+stories found 0 junk signals anywhere and the only newly empty prose is the
+expected placeholder set; legitimate "comments" prose untouched.
+
+Also confirmed live this session: the FetchError telemetry fix landed — the
+~19:20 UTC scheduler tick retried Lemmy.world past its backoff and it reads
+`ok` again (fail_count 0), health is 50/50 sources; the two budget warnings
+(summary + cluster daily budgets exhausted, extractive fallback) are
+expected and reset at the UTC day boundary.
+
+Backlog note added (improvements.md ## Open): figures extract from the raw
+body, so a figure's sr source sentence can quote a citation sentence and
+the digit extractor picks numbers out of chemical formulas ("2 NH" from
+CH2NH, EarthSky 741/748). Pre-existing, low-impact, grounding-pipeline
+adjacent; needs its own review before wiring.
+
+Next: continue improvements.md ## Open (figures quality, local-agent
+stages, thin topics, T34 seam) or a fresh whole-system review.

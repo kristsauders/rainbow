@@ -1583,6 +1583,10 @@ fn figures_source(entries: &[(String, String)], conn: &Connection, now: i64) -> 
 /// only if it appears verbatim in the stored body or summary, so
 /// enrichment can never invent a number.
 fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
+    // A placeholder-only story has no article text to ground a figure on.
+    if placeholder_only(s) {
+        return Vec::new();
+    }
     // Strip HTML attribute residue some feeds leak into the body, so figures
     // are extracted from clean text; otherwise a junk run like
     // data-chronoton-post-id="1153980" gets picked up as a "figure".
@@ -2842,7 +2846,58 @@ fn strip_attr_residue(s: &str) -> String {
     out
 }
 
-fn readable_body(body: &str) -> String {
+/// Trailing feed-placeholder runs: link labels some feeds leave as the
+/// last words of an otherwise real body (Ars Technica's "Read full
+/// article Comments", Lemmy/Disqus embeds' "Disqus comments", a bare
+/// "Comments" on a Lobsters text post). Only exact known runs at the very
+/// end, as a standalone word run, are dropped; prose that merely contains
+/// these words is untouched, and a run that reads as part of a phrase
+/// ("...about the Disqus comments") is kept too.
+fn strip_trailing_placeholder(b: &str) -> String {
+    // Longer runs first so "... read full article comments" is not
+    // partially eaten by the bare " comments" rule.
+    const RUNS: [&str; 3] = [
+        " disqus comments",
+        " read full article comments",
+        " comments",
+    ];
+    // Runs that would make the phrase grammatically attached rather than
+    // an orphan label; a run preceded by one of these words is kept.
+    const ATTACHED: [&str; 13] = [
+        "the", "a", "an", "its", "our", "your", "their", "these", "those", "about", "for", "of",
+        "on",
+    ];
+    let low = b.to_lowercase();
+    for run in RUNS {
+        if !low.ends_with(run) {
+            continue;
+        }
+        // Each run carries its own leading space, so matching one at the
+        // very end already requires a whitespace boundary before the run's
+        // words; a glued "…products.Read full article Comments" does not
+        // match at all and stays.
+        let at = b.len() - run.len();
+        let before = b[..at].trim_end();
+        if run == " comments" {
+            // Bare run: only an orphan word after a complete sentence, so
+            // "Join the Comments"-style ambiguity stays.
+            if !(before.ends_with('.') || before.ends_with('!') || before.ends_with('?')) {
+                continue;
+            }
+        } else if let Some(word) = before.split_whitespace().next_back() {
+            let w = word
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            if ATTACHED.contains(&w.as_str()) {
+                continue;
+            }
+        }
+        return before.to_string();
+    }
+    b.to_string()
+}
+
+fn readable_body(body: &str, title: &str) -> String {
     let mut b = strip_attr_residue(body).trim().to_string();
     // Hacker News and Lobsters describe a link submission with a bare
     // "Comments" placeholder (a link to the discussion, no article text);
@@ -2851,6 +2906,13 @@ fn readable_body(body: &str) -> String {
     // shows the clean link-only state. Exact match only, so legitimate
     // sentences that merely contain the word "comments" are untouched.
     if b.eq_ignore_ascii_case("comments") {
+        return String::new();
+    }
+    // Politico video items store "<title> lead image" (the item's h3 plus
+    // the image caption) as the entire body and summary: a repeated
+    // headline and a caption, no article text. Only that exact shape is
+    // dropped, so prose mentioning a lead image is kept.
+    if !title.trim().is_empty() && b.eq_ignore_ascii_case(&format!("{} lead image", title.trim())) {
         return String::new();
     }
     // Reddit/HN-style lead-in: "submitted by x to y 5 points | 0 comments".
@@ -2863,26 +2925,51 @@ fn readable_body(body: &str) -> String {
         // offers "Open original", so the bare URL drops too, whether it
         // leads real text or is the entire remainder (link-only posts like
         // Lemmy submissions would otherwise render as a raw link block).
-        if b.starts_with("http") {
+        // Lemmy image posts lead with the URL in www. form; same boilerplate.
+        if b.starts_with("http") || b.starts_with("www.") {
             b = match b.find(char::is_whitespace) {
                 Some(j) => b[j..].trim_start().to_string(),
                 None => String::new(),
             };
         }
     }
+    // Trailing placeholder link labels on an otherwise real body.
+    b = strip_trailing_placeholder(&b);
     // Trailing provenance sentences: "Source: X", "From X via …",
     // anything mentioning "this rss feed".
-    let kept: Vec<String> = split_sentences(&b)
-        .iter()
-        .filter(|s| {
-            let low = s.trim_start().to_lowercase();
-            !(low.starts_with("source:")
-                || (low.starts_with("from ") && low.contains("via"))
-                || low.starts_with("submitted by")
-                || low.contains("this rss feed"))
-        })
-        .map(|s| s.trim().to_string())
-        .collect();
+    let mut kept: Vec<String> = Vec::new();
+    for s in split_sentences(&b) {
+        let low = s.trim_start().to_lowercase();
+        if low.starts_with("source:") {
+            // "Source: <url> <real content>" is a link-style credit with
+            // no terminator before the next clause (split_sentences only
+            // breaks on . ! ?), so dropping the whole "sentence" would eat
+            // the content too. Drop only the credit prefix when what
+            // follows the URL starts a substantial clause; a prose citation
+            // ("Source: Paper Title Via Journal") is provenance in full.
+            let after = s.trim_start()["source:".len()..].trim_start();
+            let first = after.split_whitespace().next().unwrap_or("");
+            let url_like =
+                first.contains('/') || first.starts_with("http") || first.starts_with("www.");
+            if url_like {
+                let rest = after
+                    .split_once(char::is_whitespace)
+                    .map_or("", |(_, r)| r)
+                    .trim();
+                if rest.chars().count() >= 20 {
+                    kept.push(rest.to_string());
+                }
+            }
+            continue;
+        }
+        if (low.starts_with("from ") && low.contains("via"))
+            || low.starts_with("submitted by")
+            || low.contains("this rss feed")
+        {
+            continue;
+        }
+        kept.push(s.trim().to_string());
+    }
     b = kept.join(" ");
     // Single-line blob: regroup sentences into paragraphs of up to three
     // sentences, never leaving a stub.
@@ -2912,11 +2999,32 @@ fn readable_body(body: &str) -> String {
     b
 }
 
+/// Stored text that is entirely feed boilerplate: a placeholder-only
+/// story (HN/Lobsters "Comments", a Politico video item's "<title> lead
+/// image") has no article prose, and nothing to ground figures or a
+/// timeline on, so those panels stay empty instead of mining the
+/// placeholder for numbers and dates.
+fn placeholder_only(s: &Story) -> bool {
+    readable_body(&s.body, &s.title).trim().is_empty()
+        && readable_body(&s.summary, &s.title).trim().is_empty()
+}
+
+/// The timeline reads the body only; a body that is entirely feed
+/// boilerplate has no dated article sentences to mine. Mining the
+/// placeholder would invent dates from the headline (a Politico video
+/// item's "<title> lead image" once yielded a "2028" timeline entry).
+fn story_timeline(s: &Story) -> String {
+    if readable_body(&s.body, &s.title).trim().is_empty() {
+        return String::new();
+    }
+    timeline_html(&s.body)
+}
+
 /// The publisher's summary, cleaned like the body (boilerplate out) and
 /// limited to its first paragraph, so decks and card fallbacks read the
 /// same as the story page.
 fn clean_summary(s: &Story) -> String {
-    readable_body(&s.summary)
+    readable_body(&s.summary, &s.title)
         .split("\n\n")
         .next()
         .unwrap_or("")
@@ -2929,7 +3037,7 @@ fn clean_summary(s: &Story) -> String {
 /// the same sentence is never shown twice.
 fn deck_summary(s: &Story, full_body: &str) -> String {
     let summary = clean_summary(s);
-    let body_open = readable_body(full_body)
+    let body_open = readable_body(full_body, &s.title)
         .split("\n\n")
         .next()
         .unwrap_or("")
@@ -3689,7 +3797,7 @@ fn handle(stream: &mut TcpStream) {
         {
             let full_body = display_body(&conn, &s);
             let full_text = has_full_article(&conn, s.id);
-            let paras: Vec<String> = readable_body(&full_body)
+            let paras: Vec<String> = readable_body(&full_body, &s.title)
                 .split("\n\n")
                 .map(str::trim)
                 .filter(|b| !b.is_empty())
@@ -3719,7 +3827,7 @@ fn handle(stream: &mut TcpStream) {
                         "revision": o.revision, "corrected": o.corrected, "url": o.url
                     })).collect::<Vec<_>>(),
                     "figures": figures_from(&figures_for_story(&conn, &s)),
-                    "timeline": timeline_html(&s.body),
+                    "timeline": story_timeline(&s),
                     "gist": summary_for(&conn, s.id, s.revision),
                     "comparison": comparison_for(&conn, s.id, s.revision)
                 })
@@ -3771,11 +3879,11 @@ fn handle(stream: &mut TcpStream) {
                     badge = badge,
                     deck = deck,
                     url = esc(&s.url),
-                    paras = paragraphs(&readable_body(&full_body)),
+                    paras = paragraphs(&readable_body(&full_body, &s.title)),
                     desc_notice = desc_notice,
                     notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
-                    timeline = timeline_html(&s.body),
+                    timeline = story_timeline(&s),
                     why = why_text,
                     figures = figures_from(&figures_for_story(&conn, &s)),
                     related = related,
@@ -9443,7 +9551,7 @@ mod tests {
     fn readable_body_cleans_boilerplate_and_blobs() {
         // Feed boilerplate drops out; the real sentences stay.
         let blob = "submitted by rss to latam 5 points | 0 comments https://ex.com/a The armed forces declared readiness. The military also accused rivals of disinformation. Families joined the commemorations. Source: Example via This RSS Feed.";
-        let out = readable_body(blob);
+        let out = readable_body(blob, "");
         assert!(!out.contains("submitted by"), "{out}");
         assert!(!out.contains("https://ex.com/a"), "{out}");
         assert!(!out.contains("Source:"), "{out}");
@@ -9453,7 +9561,7 @@ mod tests {
         );
         // A long single line regroups into several paragraphs.
         let long = ("Sentence number that is long enough to matter here. ").repeat(12);
-        let out2 = readable_body(&long);
+        let out2 = readable_body(&long, "");
         assert!(out2.contains("\n\n"), "blob becomes paragraphs: {out2}");
         assert!(out2.split("\n\n").count() >= 3, "{out2}");
         // Link-only submission (Lemmy-style): boilerplate plus a trailing
@@ -9462,7 +9570,7 @@ mod tests {
         let link_only =
             "submitted by technocrit to linux 8 points | 1 comments https://news.example/story/123";
         assert_eq!(
-            readable_body(link_only),
+            readable_body(link_only, ""),
             "",
             "link-only body cleans to empty"
         );
@@ -9479,12 +9587,12 @@ mod tests {
         // placeholder (a link to the discussion, no article text). It must
         // clean to empty so the story renders the link-only state instead of
         // junk prose above the "Open original" button.
-        assert_eq!(readable_body("Comments"), "");
-        assert_eq!(readable_body("comments"), "");
-        assert_eq!(readable_body("  COMMENTS  "), "");
+        assert_eq!(readable_body("Comments", ""), "");
+        assert_eq!(readable_body("comments", ""), "");
+        assert_eq!(readable_body("  COMMENTS  ", ""), "");
         // A legitimate sentence that merely contains the word is untouched.
         let real = "The comments section filled quickly, and the article drew wide attention from readers across the country.";
-        let out = readable_body(real);
+        let out = readable_body(real, "");
         assert!(out.contains("comments section"), "real prose kept: {out}");
         assert!(!out.is_empty(), "{out}");
     }
@@ -9492,7 +9600,7 @@ mod tests {
     fn readable_body_strips_html_attribute_residue() {
         // MIT Tech Review leaks chronoton attribute runs between sentences.
         let mit = "Emissions may be turning a corner, the report found. Meanwhile, corn- and soy-derived fuels.\" data-chronoton-post-id=\"1153980\" data-chronoton-expand-collapse=\"1\" data-chronoton-analytics-enabled=\"1\" Jet fuel prices have basically stabilised.";
-        let out = readable_body(mit);
+        let out = readable_body(mit, "");
         assert!(!out.contains("data-chronoton"), "{out}");
         assert!(!out.contains("1153980"), "{out}");
         assert!(
@@ -9503,13 +9611,172 @@ mod tests {
         assert!(!out.contains("  "), "no double space left: {out}");
         // WordPress image-tag attributes drop too.
         let wp = "The report covers California. \" data-large-file=\"https://i0.wp.com/hechingerreport.org/wp-content/upload/x.png\" Two years on, the deficit grew.";
-        let out2 = readable_body(wp);
+        let out2 = readable_body(wp, "");
         assert!(!out2.contains("data-large-file"), "{out2}");
         assert!(!out2.contains("hechingerreport.org/wp-content"), "{out2}");
         // Legitimate prose that merely contains "data-" is untouched, and
         // unquoted values are left alone (conservative).
         let legit = "A data-driven approach to data coverage works.";
-        assert_eq!(readable_body(legit), legit, "prose with data- kept");
+        assert_eq!(readable_body(legit, ""), legit, "prose with data- kept");
+    }
+    #[test]
+    fn readable_body_drops_trailing_placeholder_runs() {
+        // Ars Technica leaves a "Read full article Comments" link label at
+        // the end of an otherwise real body; the label drops, prose stays.
+        let ars = "Smart devices made a mess of mealtime. Vendors are figuring out how to sustain products. Read full article Comments";
+        let out = readable_body(ars, "");
+        assert_eq!(
+            out,
+            "Smart devices made a mess of mealtime. Vendors are figuring out how to sustain products."
+        );
+        // A Lemmy/Disqus image post carries the embed label at the end.
+        let lemmy = "Caption: A sample caption. No alt text Disqus comments";
+        assert_eq!(
+            readable_body(lemmy, ""),
+            "Caption: A sample caption. No alt text"
+        );
+        // A Lobsters text post ends in a bare "Comments" link label after
+        // a complete sentence; the orphan word drops, the post stays.
+        let lobster =
+            "The font binaries are SIL OFL 1.1. Curious if anyone hits quirks on it. Comments";
+        assert_eq!(
+            readable_body(lobster, ""),
+            "The font binaries are SIL OFL 1.1. Curious if anyone hits quirks on it."
+        );
+        // Guards: prose that merely contains the words is untouched.
+        let attached = "Readers flooded the Disqus comments";
+        assert_eq!(readable_body(attached, ""), attached, "attached run kept");
+        let mid = "The comments section closed early because of the volume.";
+        assert_eq!(readable_body(mid, ""), mid, "mid-sentence kept");
+        // A bare trailing "Comments" NOT after a sentence stays (ambiguous:
+        // it could be part of a phrase like "Join the Comments").
+        let ambiguous = "Join the Comments";
+        assert_eq!(readable_body(ambiguous, ""), ambiguous);
+        // A run glued to other text (no whitespace boundary) stays.
+        let glued = "Some prose about thedisqus comments";
+        assert_eq!(readable_body(glued, ""), glued);
+    }
+    #[test]
+    fn readable_body_drops_politico_lead_image_caption() {
+        // Politico video items store the item title plus an image caption
+        // ("<title> lead image") as the entire body and summary: a repeated
+        // headline, no article text. That exact shape cleans to empty so
+        // the story shows the clean link-only state.
+        let title = "What’s next after the Cuba strikes";
+        assert_eq!(readable_body(&format!("{title} lead image"), title), "");
+        // The match is case-insensitive.
+        assert_eq!(readable_body(&format!("{title} LEAD IMAGE"), title), "");
+        // Prose that merely mentions a lead image is kept.
+        let prose = "The study's lead image shows the reactor at dawn.";
+        assert_eq!(readable_body(prose, "Reactor study"), prose);
+        // A body that is not the title+caption shape is kept too.
+        let mismatch = "A different headline lead image";
+        assert_eq!(
+            readable_body(mismatch, "What’s next after the Cuba strikes"),
+            mismatch
+        );
+    }
+    #[test]
+    fn readable_body_drops_www_lead_after_boilerplate() {
+        // Lemmy image posts lead with the post URL in www. form after the
+        // submitted-by boilerplate; the URL drops like the http form and
+        // the caption survives.
+        let img = "submitted by a_user to some_community 26 points | 0 comments www.example.com/photo/4 Caption: A sample caption. No alt text Disqus comments";
+        let out = readable_body(img, "");
+        assert!(!out.contains("www.example.com"), "{out}");
+        assert!(!out.contains("Disqus comments"), "{out}");
+        assert!(out.starts_with("Caption: A sample caption."), "{out}");
+    }
+    #[test]
+    fn placeholder_only_stories_get_no_figures_or_timeline() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        // A Politico video item: the whole stored text is the title plus
+        // an image caption. No figure, no timeline, empty prose.
+        let title = "Meet the 2028 holiday power brokers";
+        let politico = Story {
+            id: 1,
+            url: "https://example.invalid/1".into(),
+            title: title.into(),
+            summary: format!("{title} lead image"),
+            body: format!("{title} lead image"),
+            source: "s".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        assert!(placeholder_only(&politico));
+        assert_eq!(figures_for_story(&conn, &politico).len(), 0);
+        assert_eq!(story_timeline(&politico), "");
+        // A real story keeps its figures and timeline.
+        let real = Story {
+            id: 2,
+            url: "https://example.invalid/2".into(),
+            title: "T".into(),
+            summary: "Exports hit 40 percent of output.".into(),
+            body: "Sales rose $1.2 million last year. On Dec 2, 2026 the council voted.".into(),
+            source: "s".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        assert!(!placeholder_only(&real));
+        assert!(
+            figures_for_story(&conn, &real)
+                .iter()
+                .any(|f| f.value == "$1.2"),
+            "real figure survives"
+        );
+        assert!(story_timeline(&real).contains("class=\"timeline\""));
+        // A placeholder body with a real summary is not placeholder-only
+        // (figures may come from the summary), but the body-only timeline
+        // stays empty rather than mining the placeholder.
+        let mixed = Story {
+            id: 3,
+            url: "https://example.invalid/3".into(),
+            title: "T".into(),
+            summary: "Sales rose $1.2 million last year.".into(),
+            body: "Comments".into(),
+            source: "s".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        assert!(!placeholder_only(&mixed));
+        assert_eq!(story_timeline(&mixed), "");
+    }
+    #[test]
+    fn readable_body_keeps_content_after_a_link_style_source_credit() {
+        // "Source: <url> <clause>" is a link-style credit with no sentence
+        // terminator before the next clause (split_sentences only breaks on
+        // . ! ?), so dropping the whole "sentence" would eat the content
+        // too; only the credit prefix drops (a Lemmy post's commentary was
+        // being lost whole).
+        let body = "Source: example.com/book/123 For those unfamiliar with the history, a substantial clause follows the credit and must survive the cleanup.";
+        let out = readable_body(body, "");
+        assert!(
+            out.starts_with("For those unfamiliar"),
+            "content after the credit survives: {out}"
+        );
+        assert!(!out.contains("example.com/book"), "{out}");
+        // A prose citation is provenance in full and drops whole.
+        let cite = "The study is solid. Source: Detection of Methanimine on Titan Via ALMA Via Astrobiology.";
+        assert_eq!(readable_body(cite, ""), "The study is solid.");
+        // A credit with nothing substantial after it drops entirely.
+        let bare = "Sales rose. Source: https://ex.com/a";
+        assert_eq!(readable_body(bare, ""), "Sales rose.");
     }
     #[test]
     fn deck_summary_says_each_thing_once() {

@@ -9,6 +9,35 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: the trailing feed-placeholder variants are gone
+  (the cousins of the bare-"Comments" fix, each with its own false-positive
+  review). `readable_body` now: (a) drops a Politico video item's whole
+  "<title> lead image" body/summary (the item title plus an image caption,
+  no article text) by exact title match, so the 11 affected stories render
+  the clean link-only state and their bogus "2028"/G20 figures and timeline
+  entries stop (a new `placeholder_only` gate keeps figures/timeline off
+  placeholder-only stories); (b) strips a trailing standalone "Disqus
+  comments" (4 Lemmy image posts) or "Read full article Comments" (20 Ars
+  Technica) link label, keeping the real content; a run preceded by an
+  attached word ("...about the Disqus comments") or a bare "Comments" not
+  after a complete sentence is kept; (c) drops the www.-form boilerplate URL
+  after the submitted-by lead-in like the http form (4 Lemmy image posts),
+  captions survive. The Lobsters text post that ended in a bare "Comments"
+  (story 376) keeps its post. Live: all 36 affected pages render 0 junk
+  signals, whole-store sweep 1378 stories 0 junk anywhere, the only newly
+  empty prose is the expected placeholder set, legitimate "comments" prose
+  untouched. 4 new unit tests; gates green (156 unit + 23 e2e + 2 core,
+  fmt/clippy clean, validate_build ok).
+- 2026-12-30 Processing: content after a link-style "Source: <url>" credit
+  is no longer lost. `split_sentences` only breaks on . ! ?, so a Lemmy body
+  of "Source: archive.org/… For those unfamiliar …" (no terminator after the
+  URL) was one "sentence" starting with "Source:" and the provenance filter
+  dropped it whole, emptying the story (953). The filter now drops only the
+  credit prefix when a URL-like token follows "Source:" and a substantial
+  clause (>=20 chars) follows it; a prose citation ("Source: Paper Title Via
+  Journal") still drops whole. Live: 953 renders its commentary, the three
+  prose-citation stories (741/748/906) still drop their citations from the
+  prose. 1 new unit test; gates green (157 unit + 23 e2e + 2 core).
 - 2026-12-30 Processing: the bare "Comments" feed placeholder no longer
   renders as junk prose. Hacker News and Lobsters describe a link submission
   with a placeholder description (`<a href="…discussion">Comments</a>`);
@@ -278,20 +307,17 @@ decision entry.
 
 ## Open
 
-- Remaining feed-placeholder variants (found 2026-12-30, smaller cousins of
-  the bare-"Comments" fix above, left unwired because they are riskier):
-  (a) a real body that ENDS in a placeholder, e.g. a Lobsters text post whose
-  stored body is "<post text> Comments" (story 376) or a Lemmy image post
-  carrying "No alt text … Disqus comments" (story 510) — the trailing word is
-  junk but the body has content, so stripping a trailing placeholder is a
-  narrower-but-riskier edit than the exact-match fix; (b) Politico video
-  stories whose `content:encoded` is "<h3>title</h3><p><img …>lead image</p>",
-  storing "<title> lead image" (~11 live stories) — the title is repeated and
-  "lead image" is a caption, so the body adds nothing. A careful pass could
-  drop a trailing/standalone "lead image" caption and a trailing bare
-  "Comments"/"Disqus comments" run without touching bodies that carry real
-  sentences; each needs its own false-positive review and a regression test
-  before wiring. Do not batch them with the exact-match fix.
+- Figures quality (found 2026-12-30 while verifying the placeholder cleanup):
+  `figures_for_story` extracts from the raw stored body, so a figure's
+  screen-reader source sentence can quote a provenance/citation sentence
+  (EarthSky 741/748: "Figure from source: Source: Detection of CH 2 NH on
+  Titan Via ALMA …"), and the digit extractor picks numbers out of chemical
+  formulas ("2 NH" from CH2NH) as bogus figures. Both are pre-existing,
+  low-impact (sr-only text / one odd figure per story), and touch the
+  grounding-guarded figure pipeline, so they need their own review before
+  wiring: clean provenance sentences out of the extractive input (the
+  sentences stay verbatim substrings, so the e05 guard holds) and decide
+  which digit contexts count as figures. Do not batch with display cleanup.
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
   LLM-assisted event clustering is WIRED (S05, 2026-12-30): conservative seam
