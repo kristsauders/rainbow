@@ -368,3 +368,18 @@ link. Test
 Packet left queued: weekly random
 worth-it prompt and control/drift
 alarms still pending.
+
+## X02 media import verified live (2026-12-29)
+`rainbow media import 1
+https://picsum.photos/id/1015/160/90.jpg`
+in a temp home: downloaded, ffmpeg
+re-encoded 160x90 -> 800x450, ffprobe
+probed, registered as licensed asset 1.
+Served on :8283: /media/1 200 image/jpeg,
+/media/999 404, story page renders
+<img src="/media/1" width=800 height=450>
+plus credit. Private-IP guard correctly
+refuses LAN fixtures; public .jpg URLs
+are the intended path. Packet left
+queued: video import and asset-auth
+acceptance not yet exercised.
