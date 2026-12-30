@@ -805,3 +805,6 @@ Whole-project review written to `docs/review-2026-12-30-full.md` with 31 ordered
 
 ## Task T01 fixed 2026-12-30
 SSRF guard now parses authority canonically (rejects userinfo, validates bracketed IPv6, rejects private/link-local/ULA/multicast/CGNAT ranges), fails closed on resolution and pins curl with `--resolve`; media imports use the same pin. 97 tests, clippy clean, E2E in /tmp/opencode/e2e-t01 proved userinfo and `[::1]` blocked while a public BBC fetch works.
+
+## Task T02 fixed 2026-12-30
+smoke_clean now writes its user marker into `$RAINBOW_HOME/config.toml` (valid `[ingest] max_per_feed` key) instead of the repo root, and checks the new feed card markup instead of the removed h1. Root `config.toml` removed from git and ignored. Smoke passes; release receipt all 6 gates ok.

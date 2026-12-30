@@ -14,9 +14,9 @@ export RAINBOW_HOME="$HOME_DIR"
 
 "$BIN" init
 # Repeat init must not overwrite a user setting.
-printf '\n# user marker\nui.theme = "dark"\n' >> config.toml
+printf '\n# user marker\n[ingest]\nmax_per_feed = "42"\n' >> "$RAINBOW_HOME/config.toml"
 "$BIN" init
-grep -q 'user marker' config.toml || { echo "FAIL: init overwrote config"; exit 1; }
+grep -q 'user marker' "$RAINBOW_HOME/config.toml" || { echo "FAIL: init overwrote config"; exit 1; }
 "$BIN" sources install >/dev/null
 "$BIN" doctor | grep -q 'stories=' || { echo "FAIL: doctor"; exit 1; }
 "$BIN" validate >/dev/null
@@ -26,7 +26,7 @@ PID=$!
 sleep 1
 code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/")
 [ "$code" = 200 ] || { echo "FAIL: home $code"; exit 1; }
-curl -s "http://127.0.0.1:$PORT/" | grep -q '<h1>Rainbow</h1>' || { echo "FAIL: first stories"; exit 1; }
+curl -s "http://127.0.0.1:$PORT/feed" | grep -q 'class="card' || { echo "FAIL: first stories"; exit 1; }
 
 kill "$PID"; wait "$PID" 2>/dev/null || true; PID=
 # Portable: back up, move to a second home, restore, re-serve.

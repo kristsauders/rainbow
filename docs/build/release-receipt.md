@@ -1,6 +1,6 @@
 # Release receipt
 
-Generated: 2026-12-30T13:03:20.283852+00:00
+Generated: 2026-12-30T13:44:25.146081+00:00
 
 | Gate | Result | Exit |
 |---|---|---|
@@ -17,7 +17,7 @@ Generated: 2026-12-30T13:03:20.283852+00:00
 |---|---|
 | fmt | 0.1 |
 | clippy | 0.1 |
-| test | 0.7 |
+| test | 1.8 |
 | build-registry | 0.0 |
 | clean-smoke | 1.2 |
 | release-package | 0.3 |

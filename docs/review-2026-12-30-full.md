@@ -55,7 +55,7 @@ feed refresh), not instantly.
   brackets, parse real port), resolve host and reject all private ranges
   (test IPv4-mapped IPv6, decimal/octal forms), prefer pinning the resolved
   IP for curl. Regression tests for every bypass plus redirect hops.
-- [ ] **T02 Release gate is broken and pollutes the repo config.**
+- [x] **T02 Release gate is broken and pollutes the repo config.** FIXED 2026-12-30: `smoke_clean.sh` writes its marker to `$RAINBOW_HOME/config.toml` with a valid `[ingest] max_per_feed` key, checks `class="card"` on `/feed`, and root `config.toml` is untracked and ignored. `sh scripts/smoke_clean.sh 8307` passes and `python3 scripts/release_receipt.py` reports all 6 gates ok.
   `scripts/smoke_clean.sh 8307` fails with `FAIL: first stories` because it
   greps for `<h1>Rainbow</h1>`, which the UI overhaul removed. It also
   appends its `# user marker` to `config.toml` in the repo root instead of
