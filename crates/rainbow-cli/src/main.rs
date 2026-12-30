@@ -7181,6 +7181,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn x03_reindex_failure_leaves_old_partition_and_stale_rows_dropped() {
+        let dir = std::env::temp_dir().join(format!("rb-x03b-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute("INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://example.com/q','Quantum computing breakthrough','quantum','quantum computing breakthrough body','Example','science')", []).unwrap();
+        conn.execute("INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://example.com/f','Fishing report','weather','fishing weather report body','Example','world')", []).unwrap();
+        assert_eq!(reindex(&conn, EMBEDDING_MODEL).unwrap(), 2);
+        // A failing swap (trigger aborts every insert) must roll back
+        // and leave the previous partition intact.
+        conn.execute("CREATE TRIGGER fail_emb BEFORE INSERT ON embeddings BEGIN SELECT RAISE(ABORT,'boom'); END", []).unwrap();
+        assert!(reindex(&conn, EMBEDDING_MODEL).is_err());
+        assert_eq!(
+            search_ranked(&conn, "quantum computing", EMBEDDING_MODEL, 10),
+            vec![1],
+            "old partition survived failed reindex"
+        );
+        conn.execute("DROP TRIGGER fail_emb", []).unwrap();
+        // Deleting a story then reindexing drops its stale vector.
+        conn.execute("DELETE FROM stories WHERE id=2", []).unwrap();
+        assert_eq!(reindex(&conn, EMBEDDING_MODEL).unwrap(), 1);
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM embeddings WHERE model=?1",
+                [EMBEDDING_MODEL],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn u03_theme_before_paint_and_layout_preserves_anchor() {
         // Theme/layout script sits in <head> before the stylesheet, so
         // dark mode applies before first paint on reload.

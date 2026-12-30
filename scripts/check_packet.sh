@@ -36,6 +36,9 @@ case "${1:-}" in
   E02)
     cargo test --workspace e02_ -- --nocapture
     ;;
+  X03)
+    cargo test --workspace x03_ -- --nocapture
+    ;;
   M04)
     cargo test --workspace m04_ -- --nocapture
     ;;
