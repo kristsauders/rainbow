@@ -113,6 +113,8 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         .unwrap_or(0);
     if current >= SCHEMA_VERSION {
         add_source_health_columns(conn)?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);")
+            .map_err(|e| format!("assets table: {e}"))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);")
             .map_err(|e| format!("story_revisions table: {e}"))?;
         return Ok(());
@@ -169,6 +171,7 @@ CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTE
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER);
 CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS diary(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT DEFAULT '', prev TEXT DEFAULT '', new TEXT DEFAULT '', text TEXT NOT NULL, created INTEGER NOT NULL, undone INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
@@ -956,6 +959,190 @@ fn extract_figures(text: &str) -> Vec<Figure> {
     out
 }
 
+// ---- X02 media: local re-encoded assets only; never hotlink or autoplay ----
+fn media_kind_for(url: &str) -> Option<&'static str> {
+    let u = url.to_lowercase();
+    let ext = u.split(['?', '#']).next()?.rsplit('.').next()?;
+    match ext {
+        "jpg" | "jpeg" | "png" | "webp" | "avif" => Some("still"),
+        "mp4" | "webm" | "mov" => Some("video"),
+        _ => None,
+    }
+}
+fn valid_dimensions(w: i64, h: i64) -> bool {
+    (16..=4096).contains(&w) && (16..=4096).contains(&h)
+}
+/// ffmpeg argv to re-encode an authorized local copy. Stills are capped at
+/// 800px wide; video at 960px wide, H.264/AAC, faststart. Returns None for
+/// unknown kinds, which callers must not serve.
+fn encode_args(kind: &str, input: &str, output: &str) -> Option<Vec<String>> {
+    match kind {
+        "still" => Some(vec![
+            "ffmpeg".into(),
+            "-y".into(),
+            "-i".into(),
+            input.into(),
+            "-vf".into(),
+            "scale=800:-1".into(),
+            "-q:v".into(),
+            "4".into(),
+            output.into(),
+        ]),
+        "video" => Some(vec![
+            "ffmpeg".into(),
+            "-y".into(),
+            "-i".into(),
+            input.into(),
+            "-vf".into(),
+            "scale=960:-2".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            output.into(),
+        ]),
+        _ => None,
+    }
+}
+fn media_content_type(kind: &str) -> &'static str {
+    match kind {
+        "still" => "image/jpeg",
+        "video" => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+/// Record an asset only after re-encoding succeeded and dimensions probed
+/// within bounds. Unlicensed or unencoded remote media is never recorded.
+#[allow(clippy::too_many_arguments)]
+fn register_local_asset(
+    conn: &Connection,
+    story_id: i64,
+    kind: &str,
+    path: &str,
+    w: i64,
+    h: i64,
+    credit: &str,
+    origin: &str,
+) -> Result<i64, String> {
+    if !valid_dimensions(w, h) {
+        return Err(format!("asset dimensions {w}x{h} out of bounds"));
+    }
+    if encode_args(kind, "in", "out").is_none() {
+        return Err(format!("unknown asset kind {kind}"));
+    }
+    conn.execute(
+        "INSERT INTO assets(story_id,kind,path,width,height,credit,origin_url,licensed,created) VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8)",
+        params![story_id, kind, path, w, h, credit, origin, now()],
+    ).map_err(|e| format!("store asset: {e}"))?;
+    Ok(conn.last_insert_rowid())
+}
+fn probe_dimensions(path: &str) -> Option<(i64, i64)> {
+    let out = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "quiet",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0",
+            path,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut parts = text.trim().split(',');
+    let w: i64 = parts.next()?.trim().parse().ok()?;
+    let h: i64 = parts.next()?.trim().parse().ok()?;
+    if valid_dimensions(w, h) {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+fn assets_html(conn: &Connection, story_id: i64) -> String {
+    let rows: Vec<(i64, String, i64, i64, String)> = match conn.prepare(
+        "SELECT id,kind,width,height,credit FROM assets WHERE story_id=?1 AND licensed=1 ORDER BY id",
+    ) {
+        Ok(mut st) => st.query_map([story_id], |r| {
+            Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?, r.get::<usize, i64>(2)?, r.get::<usize, i64>(3)?, r.get::<usize, String>(4)?))
+        }).map_or_default(|it| it.filter_map(Result::ok).collect()),
+        Err(_) => Vec::new(),
+    };
+    rows.iter().map(|(id, kind, w, h, credit)| {
+        let credit_html = if credit.is_empty() { String::new() } else { format!("<p class=\"credit\">{}</p>", esc(credit)) };
+        match kind.as_str() {
+            "video" => format!("<figure><video controls preload=\"metadata\" width=\"{w}\" height=\"{h}\"><source src=\"/media/{id}\" type=\"video/mp4\"></video>{credit_html}</figure>"),
+            _ => format!("<figure><img src=\"/media/{id}\" width=\"{w}\" height=\"{h}\" alt=\"Story image\" loading=\"lazy\">{credit_html}</figure>"),
+        }
+    }).collect()
+}
+fn cmd_media(args: &[String]) {
+    if args.first().is_none_or(|a| a != "import") || args.len() < 4 {
+        err_exit(
+            "usage: rainbow media import <story_id> <url> [credit]  (authorized media only; re-encoded locally)",
+        );
+    }
+    let story_id: i64 = args[1]
+        .parse()
+        .unwrap_or_else(|_| err_exit("story_id must be an integer"));
+    let url = &args[2];
+    check_url(url).unwrap_or_else(|e| err_exit(&format!("media URL refused: {e}")));
+    let Some(kind) = media_kind_for(url) else {
+        err_exit("media URL extension is not a known still or video type");
+    };
+    let conn = open_db();
+    let dir = data_dir().join("assets");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| err_exit(&format!("asset dir: {e}")));
+    let tmp_in = dir.join(format!("tmp-{story_id}-{kind}"));
+    let out_name = format!(
+        "{story_id}-{kind}.{}",
+        if kind == "still" { "jpg" } else { "mp4" }
+    );
+    let out_path = dir.join(&out_name);
+    let dl = std::process::Command::new("curl")
+        .args(["--max-time", "30", "--max-redirs", "3", "-sS", "-L", "-o"])
+        .arg(&tmp_in)
+        .arg(url)
+        .status();
+    let encoded = match (
+        dl,
+        encode_args(
+            kind,
+            tmp_in.to_str().unwrap_or_default(),
+            out_path.to_str().unwrap_or_default(),
+        ),
+    ) {
+        (Ok(downloaded), Some(parts)) if downloaded.success() => {
+            std::process::Command::new(&parts[0])
+                .args(&parts[1..])
+                .status()
+                .is_ok_and(|st| st.success())
+        }
+        _ => false,
+    };
+    let _ = std::fs::remove_file(&tmp_in);
+    if !encoded {
+        println!("Could not re-encode {url}; link to publisher instead: {url}");
+        err_exit("media re-encode failed; nothing stored");
+    }
+    let Some((w, h)) = probe_dimensions(out_path.to_str().unwrap_or_default()) else {
+        let _ = std::fs::remove_file(&out_path);
+        err_exit("re-encoded media failed dimension probe; nothing stored");
+    };
+    let credit = args.get(3).map_or("", String::as_str);
+    match register_local_asset(&conn, story_id, kind, &out_name, w, h, credit, url) {
+        Ok(id) => println!("Asset {id}: local {kind} {w}x{h} for story {story_id}"),
+        Err(e) => err_exit(&e),
+    }
+}
+
 fn figures_html(text: &str) -> String {
     use std::fmt::Write as _;
     let mut html = String::new();
@@ -1445,6 +1632,32 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             );
             return;
         }
+
+        if let Some(rest) = path.strip_prefix("/media/")
+            && let Ok(id) = rest.parse::<i64>()
+        {
+            let row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT path,kind FROM assets WHERE id=?1 AND licensed=1",
+                    [id],
+                    |r| Ok((r.get::<usize, String>(0)?, r.get::<usize, String>(1)?)),
+                )
+                .ok();
+            if let Some((rel, kind)) = row
+                && let Ok(bytes) = std::fs::read(data_dir().join("assets").join(&rel))
+            {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    media_content_type(&kind),
+                    bytes.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&bytes);
+                return;
+            }
+            respond(stream, 404, "text/plain; charset=utf-8", "asset not found");
+            return;
+        }
         if let Some(rest) = path.strip_prefix("/story/")
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
@@ -1456,13 +1669,14 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p>{body}</p>{figures}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
+                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p>{body}</p>{assets}{figures}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
                     rev = s.revision,
                     corr = if s.corrected { " · corrected" } else { "" },
                     body = esc(&s.body),
+                    assets = assets_html(&conn, s.id),
                     why = why(&s),
                     figures = figures_html(&s.body),
                     id = s.id,
@@ -3025,6 +3239,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("init") => cmd_init(),
+        Some("media") => cmd_media(&args[1..]),
         Some("serve") => {
             let bind = args.get(1).map_or_else(
                 || std::env::var("RAINBOW_BIND").unwrap_or_else(|_| "127.0.0.1:8181".into()),
@@ -3818,5 +4033,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ids, vec![1, 2]);
+    }
+    #[test]
+    fn x02_assets_are_local_encoded_and_dimension_bounded() {
+        assert_eq!(
+            media_kind_for("https://example.com/a.jpg?x=1"),
+            Some("still")
+        );
+        assert_eq!(
+            media_kind_for("https://example.com/clip.MP4"),
+            Some("video")
+        );
+        assert_eq!(media_kind_for("https://example.com/doc.pdf"), None);
+        assert!(encode_args("still", "in", "out").is_some());
+        assert!(encode_args("video", "in", "out").is_some());
+        assert!(encode_args("gif", "in", "out").is_none());
+        assert!(valid_dimensions(800, 450));
+        assert!(!valid_dimensions(0, 450));
+        assert!(!valid_dimensions(9999, 450));
+        let dir = std::env::temp_dir().join(format!("rb-x02-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let id = register_local_asset(
+            &conn,
+            7,
+            "still",
+            "7-still.jpg",
+            800,
+            450,
+            "Example Press",
+            "https://example.com/a.jpg",
+        )
+        .unwrap();
+        assert_eq!(id, 1);
+        let html = assets_html(&conn, 7);
+        assert!(html.contains("<img src=\"/media/1\" width=\"800\" height=\"450\""));
+        assert!(html.contains("Example Press"));
+        assert!(!html.contains("autoplay"));
+        assert!(register_local_asset(&conn, 7, "video", "7-video.mp4", 10, 10, "", "").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

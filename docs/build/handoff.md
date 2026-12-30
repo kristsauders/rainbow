@@ -240,3 +240,20 @@ layouts. Test `x01_pairing_expires_and_revokes`.
 Packet left queued: real HTTPS trusted
 local proxy test, asset auth enforcement,
 cross-device anchor verification.
+
+## X02 seam (2026-12-29)
+`assets` table; `rainbow media import
+<story_id> <url> [credit]` downloads via
+the guarded fetch path, re-encodes with
+ffmpeg (stills 800px, video 960px H.264/
+AAC), probes dimensions, and only then
+records a licensed local asset. Failed
+re-encode stores nothing and prints the
+publisher link instead. Story pages render
+`/media/<id>` with fixed width/height and
+credit, `<video controls preload=metadata>`
+(tap-to-play, no autoplay). Test
+`x02_assets_are_local_encoded_and_dimension_bounded`.
+Packet left queued: licensed-fixture
+playback on a device, remote enclosure
+import during ingest.
