@@ -104,9 +104,9 @@
   <p class="sub">Three directions for the same content and the same actions, compared on the fixture day. The reader's daily layouts are <strong>A (Reading)</strong> and <strong>B (Index)</strong>, switchable under Appearance in the app. <strong>C</strong> is an explored alternative kept here for comparison. Nothing here is colour-coded by topic or viewpoint; type and space do the work.</p>
 
   <div class="tabs" role="tablist" aria-label="Design options">
-    <button class="tab" role="tab" id="t-a" aria-controls="p-a" aria-selected="true" onclick="pick('a')">A · Broadsheet (Reading)</button>
-    <button class="tab" role="tab" id="t-b" aria-controls="p-b" aria-selected="false" onclick="pick('b')">B · Wire (Index)</button>
-    <button class="tab" role="tab" id="t-c" aria-controls="p-c" aria-selected="false" onclick="pick('c')">C · Night desk (explored)</button>
+    <button class="tab" role="tab" id="t-a" aria-controls="p-a" aria-selected="true" data-action="pick" data-opt="a">A · Broadsheet (Reading)</button>
+    <button class="tab" role="tab" id="t-b" aria-controls="p-b" aria-selected="false" data-action="pick" data-opt="b">B · Wire (Index)</button>
+    <button class="tab" role="tab" id="t-c" aria-controls="p-c" aria-selected="false" data-action="pick" data-opt="c">C · Night desk (explored)</button>
   </div>
 
   <section class="panel on" id="p-a" role="tabpanel" aria-labelledby="t-a">
@@ -230,14 +230,6 @@
 
   <div class="note"><strong>Decision.</strong> Ship A as Reading (default) for daily reading comfort, and B as Index for scanning dense days. Both share one component set, one order and the same actions. C was rejected as a default because the rail adds chrome the feed does not need, but its warm dark palette informed the shipped dark theme. Measured contrast for the shipped tokens is recorded in <code>docs/design-study.md</code>.</div>
 </div>
-<script>
-function pick(k){
-  ['a','b','c'].forEach(function(x){
-    var on=x===k;
-    document.getElementById('p-'+x).classList.toggle('on',on);
-    document.getElementById('t-'+x).setAttribute('aria-selected',on?'true':'false');
-  });
-}
-</script>
+<script src="/assets/design.js" defer></script>
 </body>
 </html>

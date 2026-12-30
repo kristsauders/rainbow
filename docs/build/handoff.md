@@ -967,3 +967,15 @@ WCAG ratios for 10 pairs x 2 themes. All 20 pass: weakest are light
 muted text 7.27:1 (need 7) and light focus ring 4.50:1 (need 3).
 Table recorded in docs/ui.md §13. Gates: fmt/clippy clean, tests pass,
 validate_build ok.
+
+## T41 design study refreshed 2026-12-30 (committed locally, not pushed)
+Eight fresh screenshots (Reading/Index x light/dark x 1280/390) taken
+from the release binary on a seeded fixture home, archived in
+docs/shots/t41/. All study claims re-verified; feedback row, pager
+and focus trap noted as additions. Fixed a real defect: /design's
+tab buttons used inline onclick handlers blocked by the T32 CSP, so
+tabs were dead. Moved tab logic to crates/rainbow-ui/src/design.js
+(/assets/design.js), buttons now use data-action delegation. Live
+check: /design 200, /assets/design.js 200, 0 onclick in served HTML.
+Test t41_design_study_uses_external_js_no_inline_handlers. Gates:
+fmt/clippy clean, 122 tests pass, validate_build ok.

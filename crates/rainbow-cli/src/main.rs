@@ -2932,6 +2932,7 @@ fn relative_time(published: i64, now_ts: i64) -> String {
 }
 const CSS: &str = rainbow_ui::CSS;
 const JS: &str = rainbow_ui::JS;
+const DESIGN_JS: &str = rainbow_ui::DESIGN_JS;
 const DESIGN_STUDY: &str = include_str!("../../../docs/design-study.html");
 
 /// U01: render stored body as real paragraphs (blank-line split;
@@ -3325,6 +3326,10 @@ fn handle(stream: &mut TcpStream) {
         }
         if path == "/assets/ui.js" {
             respond(stream, 200, "text/javascript; charset=utf-8", JS);
+            return;
+        }
+        if path == "/assets/design.js" {
+            respond(stream, 200, "text/javascript; charset=utf-8", DESIGN_JS);
             return;
         }
         if path == "/assets/boot.js" {
@@ -9493,6 +9498,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(err, "blocked");
+    }
+    #[test]
+    fn t41_design_study_uses_external_js_no_inline_handlers() {
+        assert!(!DESIGN_STUDY.contains("onclick"), "no inline handlers");
+        assert!(
+            !DESIGN_STUDY.contains("<script>"),
+            "no inline script blocks"
+        );
+        assert!(DESIGN_STUDY.contains("/assets/design.js"));
+        assert!(DESIGN_JS.contains("data-action=\"pick\""));
     }
     #[test]
     fn t40_article_fetch_blocked_falls_back_to_description() {

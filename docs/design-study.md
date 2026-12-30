@@ -52,6 +52,28 @@ Index; C is preserved as an explored alternative for owner feedback.
 C was rejected as a default because the rail adds chrome the feed does not
 need; its warm dark tones informed the shipped dark theme.
 
+## Re-checked against the shipped build (2026-12-30, T41)
+
+Fresh screenshots of the live build, seeded fixture home, taken with
+headless Chrome: Reading and Index, light and dark, at 1280 px and
+390 px, archived in `docs/shots/t41/`. Every claim above still holds,
+with these additions from the T10–T32 work:
+
+- The full-screen reader now carries the feedback row (More like this /
+  Less like this, T10) and topic weight controls on the story page;
+  cards still show only Save/Listen.
+- Sealed feed pages have Previous/Next pager links (T31).
+- The reader sheet traps Tab focus and returns focus on close (T31).
+- All behaviour is external assets (`/assets/ui.css`, `ui.js`,
+  `boot.js`, and `design.js` for this page) under a strict CSP with no
+  `unsafe-inline` (T32/T41); this page's tabs were converted from
+  inline `onclick` handlers to `data-action` delegation.
+- The reader shows an honest "Publisher description only" note when no
+  full text was fetched (verified live in T40).
+
+Mobile header wraps navigation onto a second row at 390 px; content
+stays single-column and unbroken. No design changes were needed.
+
 ## Contrast measured (WCAG 2.x, sRGB)
 
 | Pair | Ratio | Use |
@@ -68,6 +90,9 @@ need; its warm dark tones informed the shipped dark theme.
 | Dark focus ring `#8ec3ff` on bg | 10.15:1 | keyboard focus |
 
 Every text pair clears 7:1 for body/muted copy and 4.5:1 for UI/focus.
+The full 10-pair × 2-theme table (including card backgrounds and
+focus rings on cards) is measured by `scripts/contrast_check.py` and
+recorded in `docs/ui.md` §13 (T38).
 
 ## Checking it
 
