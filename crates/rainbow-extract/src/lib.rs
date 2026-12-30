@@ -370,6 +370,45 @@ fn strip_non_text_blocks(html: &str) -> String {
     out
 }
 
+/// Non-prose paragraph patterns: newsletter signup lines, photo-credit
+/// captions, and bylines the page renders twice back-to-back (a link's
+/// unhyphenated and hyphenated variants). Every pattern is evidenced
+/// from the live store (2026-12-30): a doubled AP byline (story 505),
+/// five identical "update by email" signup lines (`EarthSky` 741-745), a
+/// "(file photo)" caption (523). Prose paragraphs stay — the doubled
+/// phrase needs >= 3 words per side, so ordinary repetition in prose
+/// (and single agency mentions in leads) never trip it.
+pub fn is_boilerplate_paragraph(text: &str) -> bool {
+    const BOILERPLATE: [&str; 6] = [
+        "subscribe",
+        "sign up for",
+        "cookie policy",
+        "newsletter",
+        "all rights reserved",
+        "update by email",
+    ];
+    let lower = text.to_lowercase();
+    if BOILERPLATE.iter().any(|b| lower.contains(b)) {
+        return true;
+    }
+    // Photo-credit captions.
+    if lower.contains("(file photo)") {
+        return true;
+    }
+    // The same phrase rendered back-to-back: first k words equal the
+    // last k words, k >= 3, bounded total length.
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() >= 6 && words.len() <= 40 {
+        let half = words.len() / 2;
+        for k in 3..=half {
+            if words[..k] == words[words.len() - k..] {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Conservative paragraph extraction from a cleaned HTML block.
 pub fn extract_paragraphs(html: &str) -> Vec<String> {
     let lower = html.to_ascii_lowercase();
@@ -394,17 +433,9 @@ pub fn extract_paragraphs(html: &str) -> Vec<String> {
         };
         let inner = &html[inner_start..inner_start + end_rel];
         let text = plain_text(inner);
-        let lower_text = text.to_lowercase();
-        let boilerplate = [
-            "subscribe",
-            "sign up for",
-            "cookie policy",
-            "newsletter",
-            "all rights reserved",
-        ];
         if text.chars().count() >= 30
             && text.chars().any(char::is_alphabetic)
-            && !boilerplate.iter().any(|b| lower_text.contains(b))
+            && !is_boilerplate_paragraph(&text)
             && !out.iter().any(|p| p == &text)
         {
             out.push(text);

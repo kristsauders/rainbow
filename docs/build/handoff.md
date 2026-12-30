@@ -2118,3 +2118,29 @@ sentence body ends whole). Gates green (196, fmt/clippy clean, validate
 ok, check_packet pass). Temp-home proof: EdSource re-fetch through the
 real ingest path, three capped bodies now end at complete sentences.
 Existing live bodies refresh when their feeds next change.
+
+## Credit boilerplate dropped at article extraction (2026-12-30, committed)
+
+Whole-system review of synthesis output found gists leaking page chrome
+from fetched article text: story 505's gist opened with a doubled AP
+byline (PBS renders the author link's unhyphenated + hyphenated variants
+in one <p>), EarthSky 741-745 each carried an identical "A daily update
+by email..." signup line, and 523 had a "(file photo)" caption. Enumerated
+all 38 fetched articles: short unpunctuated leads (174-180 etc.) are
+real prose and must stay; 522's Bloomberg photo caption and 812's nav
+line remain (patterns for them are riskier than the evidence justifies).
+
+Fix: `is_boilerplate_paragraph` in rainbow-extract drops signup tokens
+(+ "update by email"), "(file photo)" captions, and paragraphs that are
+the same >= 3-word phrase back-to-back (6-40 words). Wired into
+extract_paragraphs. 1 new unit test with controls; gates green (197).
+
+Live remediation after deploy: clear article_texts + the 505 gist,
+re-fetch 505/523/741-745 through the new cleaner, re-enqueue the 505
+summary job (budget exhausted today, so it regenerates extractive from
+clean text).
+
+Next: improvements.md ## Open — figures DOI remainder (preemptive),
+more verified sources, local-agent boilerplate evaluation (this packet
+covers the deterministic half; a model pass remains a candidate),
+EarthSky digest split (owner decision), T34 seam (paused).

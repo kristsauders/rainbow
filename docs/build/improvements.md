@@ -9,6 +9,21 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: article extraction drops credit boilerplate
+  paragraphs. Full-text fetches leaked page chrome into stored article
+  text and gists: a doubled AP byline (story 505's gist opened "Yana
+  Bzot, Associated Press Yana Bzot, Associated Press" — PBS renders the
+  author link's unhyphenated and hyphenated variants in one <p>), five
+  identical "A daily update by email..." signup lines (EarthSky
+  741-745), and a "(file photo)" caption (523). `is_boilerplate_paragraph`
+  in rainbow-extract drops: signup tokens (+ "update by email"),
+  "(file photo)" captions, and paragraphs that are the same >= 3-word
+  phrase back-to-back. Prose stays: single agency mentions in leads and
+  ordinary repetition never trip the checks (tested). 1 new unit test
+  covering all three shapes + controls; gates green (197, fmt/clippy
+  -D warnings clean, validate_build ok, check_packet pass). Live
+  remediation: affected stories' article caches cleared and re-fetched
+  through the new cleaner; gist regenerated.
 - 2026-12-30 Processing: capped bodies end at sentence boundaries. The
   8000-char ingest cap was a bare char cut, so every capped story ended
   mid-clause (29 live stories, e.g. EarthSky 742 ended "...the 3rd of 4

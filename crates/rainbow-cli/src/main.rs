@@ -17,7 +17,9 @@ use rainbow_core::{
 #[allow(unused_imports)]
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
 #[allow(unused_imports)]
-use rainbow_extract::{extract_article, parse_feed, score_significance, strip_html_block};
+use rainbow_extract::{
+    extract_article, is_boilerplate_paragraph, parse_feed, score_significance, strip_html_block,
+};
 #[allow(unused_imports)]
 use rainbow_fetch::{
     FetchError, FetchOutcome, MAX_REDIRECTS, check_url, decide_conditional, fetch_conditional,
@@ -11436,6 +11438,42 @@ mod tests {
         );
         assert_eq!(n_jobs(&conn), 2);
     }
+    #[test]
+    fn t07_article_extraction_drops_credit_boilerplate_paragraphs() {
+        // Evidenced from the live store 2026-12-30: a doubled AP byline
+        // (story 505, PBS renders the author link twice), identical
+        // "update by email" signup lines (EarthSky 741-745), and a
+        // "(file photo)" caption (523). Prose stays: a single agency
+        // mention in a lead and ordinary short paragraphs survive.
+        let html = r"<article><p>Yana Bzot, Associated Press Yana Bzot, Associated Press</p><p>A daily update by email. Science news, great photos, sky alerts.</p><p>The government has condemned the attacks targeting religious communities (file photo)</p><p>Russia and Ukraine exchanged 350 prisoners of war from each side on Wednesday during an operation in Belarus, officials said.</p><p>The Associated Press obtained documents showing the swap was planned for months before it began.</p></article>";
+        let text = extract_article(html).expect("article text");
+        assert!(
+            !text.contains("Yana Bzot"),
+            "doubled byline must drop: {text}"
+        );
+        assert!(
+            !text.contains("daily update by email"),
+            "signup line must drop: {text}"
+        );
+        assert!(!text.contains("(file photo)"), "caption must drop: {text}");
+        assert!(
+            text.contains("350 prisoners of war"),
+            "the real lead stays: {text}"
+        );
+        assert!(
+            text.contains("The Associated Press obtained documents"),
+            "a single agency mention in prose stays: {text}"
+        );
+        // The doubled phrase needs >= 3 words per side: shorter
+        // repetitions in prose are not bylines.
+        assert!(!is_boilerplate_paragraph(
+            "The report says the report says nothing new"
+        ));
+        assert!(is_boilerplate_paragraph(
+            "Watch this video Watch this video"
+        ));
+    }
+
     #[test]
     fn t07_extract_article_ignores_nav_scripts_and_stores_full_text() {
         let html = r"<html><head><script>alert(1)</script><style>.x{}</style></head><body><nav>Home Subscribe</nav><article><p>First real paragraph of the article with enough words to count as prose.</p><p>Second paragraph explains the main point with details and a number 42 for readers.</p></article><footer>All rights reserved</footer></body></html>";
