@@ -34,7 +34,7 @@ X01	I07,U01	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean;
 X02	I01,I02,U01	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; x02_assets_are_local_encoded_and_dimension_bounded test covers media_kind_for/encode_args/valid_dimensions/register_local_asset; x02_unlicensed_and_traversal_assets_are_not_served test covers asset auth; cmd_media imports with ffmpeg re-encode and dimension probe
 X03	I04,E04,M01	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; x03_embeddings_partition_reindex_and_fallback test covers embed_text/cosine/reindex/search_ranked with lexical fallback and model-partition isolation; embeddings table partitions by model
 X04	E03,L04	done	-	scripts/smoke_clean.sh covers build artifact, clean temp home init→sources→doctor→serve→backup/restore/move, repeat init preserves settings, no llama-swap/browser/voice assumptions; all gates pass (70 tests, clippy, fmt, validate_build)
-R00	U03,E06,M04,X01,X03,X04	queued	-	-
+R00	U03,E06,M04,X01,X03,X04	done	-	scripts/release_receipt.py runs fmt/clippy/test/build-registry/clean-smoke gates and writes release-receipt.md/json with separately marked gaps (live providers, browser/phone, embedding, HTTPS); docs/build/release-receipt.md shows all gates ok with honest gap list
 R01	R00	queued	-	-
 R02	R00	queued	-	-
 R03	R00	queued	-	-
