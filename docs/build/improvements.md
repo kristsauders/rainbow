@@ -169,6 +169,18 @@ decision entry.
 
 ## Open
 
+- Article extraction leaves HTML attribute junk in ~1% of stored bodies
+  (found 2026-12-30 reviewing story 208): MIT Tech Review leaks
+  `data-chronoton-post-id="..." data-chronoton-expand-collapse="1" ...`
+  (stories 85, 208); WordPress leaks `data-large-file="https://..."` image
+  attrs (Hechinger, ~8 stories); one Hechinger story (753) leaked raw
+  JavaScript (`data-chart]"); for (const button of buttons)...`) where
+  extraction failed. Root cause is in rainbow-extract (attributes/JS not
+  fully stripped); the stored rows need display-time handling too. Candidate:
+  strip `data-<name>="..."` attribute runs and obvious JS fragments in
+  readable_body (or re-extract the affected rows). Needs care: the pattern is
+  overwhelmingly HTML but a blind strip could clip rare legitimate prose, so
+  test against the real rows first. Low frequency, not urgent.
 - Jobs table is never pruned and failed jobs re-enqueue forever: no code
   deletes done/failed jobs, and every enqueue path (summary, comparison,
   research, cluster) only excludes queued/leased, so a permanently-failed
