@@ -87,6 +87,19 @@ Nautilus earlier (evergreen/abstract content scores 0 under a news-marker
 scorer), but here it is not a bad source, it is a marker list that only
 recognises one kind of news.
 
+## Related /topics inconsistency (same root cause)
+
+The /topics tiles count total ingested stories per topic (sports 115) and
+pick the latest headline by published date regardless of significance. But
+the topic page they link to shows only visible stories (sports 23), and
+the tile's latest headline can be a sig-0 story the topic page hides. So
+the owner can click "sports 115 stories", land on a page saying "23
+stories", and see a headline linked from the tile that the page does not
+list. This is not separately wired either: making the tiles consistent
+means either showing curated counts/latest (matching the topic pages) or
+showing everything on the topic pages, which is exactly the significance
+decision above. Resolved one way or the other by that decision.
+
 ## Options (none wired; this needs an owner decision)
 
 1. **Keep as-is.** The feed is a major-events tracker; everything else is
