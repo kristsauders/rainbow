@@ -5,16 +5,28 @@
 //! extractive Ask/Research, browser read-aloud. No model required.
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PAGE_SIZE: usize = 20;
+// T05: bounded HTTP intake. Lines above these limits are rejected before
+// the reader can buffer them; connections are capped and timed out.
+const MAX_LINE_BYTES: usize = 8192;
+const MAX_HEADERS: usize = 100;
+const MAX_CONNECTIONS: usize = 64;
+thread_local! {
+    static HEAD_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+fn head_only() -> bool {
+    HEAD_ONLY.with(Cell::get)
+}
 
 fn now() -> i64 {
     SystemTime::now()
@@ -2717,7 +2729,10 @@ fn status_reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "Error",
     }
 }
@@ -2742,28 +2757,64 @@ fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
+    if head_only() {
+        return;
+    }
     let _ = stream.write_all(body.as_bytes());
 }
-fn parse_request(
-    stream: &mut TcpStream,
-) -> Option<(String, String, String, HashMap<String, String>)> {
-    let mut reader = BufReader::new(stream.try_clone().ok()?);
-    let mut line = String::new();
-    if reader.read_line(&mut line).ok()? == 0 {
-        return None;
+/// T05: read one line without ever buffering more than `max` bytes.
+/// Returns Ok(None) at EOF, Err if a line exceeds the limit or is not
+/// newline-terminated within it.
+fn read_limited_line<R: BufRead>(reader: &mut R, max: usize) -> Result<Option<String>, ()> {
+    let mut buf = Vec::new();
+    let n = reader
+        .by_ref()
+        .take((max + 1) as u64)
+        .read_until(b'\n', &mut buf)
+        .map_err(|_| ())?;
+    if n == 0 {
+        return Ok(None);
     }
+    if buf.len() > max || !buf.ends_with(b"\n") {
+        return Err(());
+    }
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+type ParsedRequest = (String, String, String, HashMap<String, String>);
+fn parse_request(stream: &mut TcpStream) -> Result<Option<ParsedRequest>, ()> {
+    let Ok(clone) = stream.try_clone() else {
+        return Ok(None);
+    };
+    let mut reader = BufReader::new(clone);
+    let Some(line) = read_limited_line(&mut reader, MAX_LINE_BYTES)? else {
+        return Ok(None);
+    };
     let mut parts = line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
+    let Some(method) = parts.next().map(str::to_string) else {
+        return Err(());
+    };
+    let Some(target) = parts.next().map(str::to_string) else {
+        return Err(());
+    };
     let mut headers: HashMap<String, String> = HashMap::new();
+    let mut count = 0;
     loop {
-        line.clear();
-        if reader.read_line(&mut line).ok()? == 0 || line == "\r\n" || line == "\n" {
+        let Some(line) = read_limited_line(&mut reader, MAX_LINE_BYTES)? else {
+            return Err(());
+        };
+        if line == "\r\n" || line == "\n" {
             break;
+        }
+        count += 1;
+        if count > MAX_HEADERS {
+            return Err(());
         }
         let mut kv = line.splitn(2, ':');
         if let (Some(k), Some(v)) = (kv.next(), kv.next()) {
             headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+        } else {
+            return Err(());
         }
     }
     let mut body = String::new();
@@ -2771,12 +2822,16 @@ fn parse_request(
         .get("content-length")
         .and_then(|v| v.parse::<usize>().ok())
     {
-        let mut buf = vec![0u8; n.min(1_000_000)];
-        if reader.read_exact(&mut buf).is_ok() {
-            body = String::from_utf8_lossy(&buf).into_owned();
+        if n > 1_000_000 {
+            return Err(());
         }
+        let mut buf = vec![0u8; n];
+        if reader.read_exact(&mut buf).is_err() {
+            return Err(());
+        }
+        body = String::from_utf8_lossy(&buf).into_owned();
     }
-    Some((method, target, body, headers))
+    Ok(Some((method, target, body, headers)))
 }
 fn url_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -2829,9 +2884,15 @@ fn query_params(target: &str) -> HashMap<String, String> {
 
 #[allow(clippy::too_many_lines)]
 fn handle(stream: &mut TcpStream) {
-    let Some((method, target, body, headers)) = parse_request(stream) else {
-        return;
+    let (method, target, body, headers) = match parse_request(stream) {
+        Ok(Some(v)) => v,
+        Ok(None) => return,
+        Err(()) => {
+            respond(stream, 400, "text/plain; charset=utf-8", "bad request");
+            return;
+        }
     };
+    HEAD_ONLY.with(|c| c.set(method == "HEAD"));
     // X01: assets from a non-loopback peer need a live pairing code.
     let peer_local = match stream.peer_addr() {
         Ok(a) => a.ip().is_loopback(),
@@ -3058,7 +3119,9 @@ fn handle(stream: &mut TcpStream) {
                     bytes.len()
                 );
                 let _ = stream.write_all(header.as_bytes());
-                let _ = stream.write_all(&bytes);
+                if !head_only() {
+                    let _ = stream.write_all(&bytes);
+                }
                 return;
             }
             respond(stream, 404, "text/plain; charset=utf-8", "asset not found");
@@ -3619,8 +3682,23 @@ fn serve(bind: &str) {
     );
     let stop = Arc::new(AtomicBool::new(false));
     spawn_scheduler(Arc::clone(&stop));
+    let active = Arc::new(AtomicUsize::new(0));
     for mut s in listener.incoming().flatten() {
-        std::thread::spawn(move || handle(&mut s));
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+        let _ = s.set_nodelay(true);
+        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            active.fetch_sub(1, Ordering::SeqCst);
+            let _ = s.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            continue;
+        }
+        let guard = Arc::clone(&active);
+        std::thread::spawn(move || {
+            handle(&mut s);
+            guard.fetch_sub(1, Ordering::SeqCst);
+        });
     }
 }
 fn cmd_init() {
@@ -7285,6 +7363,31 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t05_http_line_limits_and_head_flag() {
+        use std::io::{BufReader, Cursor};
+        let mut ok = BufReader::new(Cursor::new(
+            b"GET /feed HTTP/1.1\r\nHost: x\r\n\r\n".to_vec(),
+        ));
+        assert_eq!(
+            read_limited_line(&mut ok, MAX_LINE_BYTES)
+                .unwrap()
+                .as_deref(),
+            Some("GET /feed HTTP/1.1\r\n")
+        );
+        let mut long = BufReader::new(Cursor::new(vec![b'A'; MAX_LINE_BYTES + 10]));
+        assert!(read_limited_line(&mut long, MAX_LINE_BYTES).is_err());
+        let mut eof = BufReader::new(Cursor::new(Vec::<u8>::new()));
+        assert!(
+            read_limited_line(&mut eof, MAX_LINE_BYTES)
+                .unwrap()
+                .is_none()
+        );
+        HEAD_ONLY.with(|c| c.set(true));
+        assert!(head_only());
+        HEAD_ONLY.with(|c| c.set(false));
+        assert!(!head_only());
+    }
     #[test]
     fn t03_scheduler_config_and_head_refresh_with_anchor_safe_pages() {
         let (enabled, iv, rf) = scheduler_config(&parse_config("").0);

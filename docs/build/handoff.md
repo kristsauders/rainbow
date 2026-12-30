@@ -814,3 +814,6 @@ serve() now starts an in-process scheduler (config: scheduler.enabled, ingest.in
 
 ## Task T04 fixed 2026-12-30
 Open a SQLite connection per request instead of holding one global mutex; WAL + busy_timeout=5000. E2E /tmp/opencode/e2e-t04: /feed 200 in 4 ms while a 6 s fake model ask was in flight. 98 tests, clippy clean.
+
+## Task T05 fixed 2026-12-30
+HTTP intake now bounds line/header/body sizes, sets read/write timeouts, caps connections at 64 (503 when full), returns 400 for malformed requests and suppresses HEAD bodies. 99 tests, clippy clean, E2E in /tmp/opencode/e2e-t05.

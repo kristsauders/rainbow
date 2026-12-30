@@ -83,7 +83,7 @@ feed refresh), not instantly.
   the whole server unresponsive. Open a connection per request (WAL allows
   concurrent readers) or drop the lock before any model/network work; add a
   concurrency test with a stalled fake provider.
-- [ ] **T05 HTTP server lacks limits, timeouts and correct HEAD.**
+- [x] **T05 HTTP server lacks limits, timeouts and correct HEAD.** FIXED 2026-12-30: bounded line reader (8 KB lines, 100 headers, 1 MB body), 5 s read / 10 s write socket timeouts, 64-connection cap with 503, malformed requests get 400, and HEAD suppresses response bodies. Test `t05_http_line_limits_and_head_flag`. E2E `/tmp/opencode/e2e-t05`: HEAD body 0 bytes, 20 KB header 400, malformed 400, slowloris closed after 5.1 s.
   `parse_request` reads lines with unbounded `read_line` (a 200 KB header
   was accepted), has no header-count limit, and `serve` sets no
   read/write timeout: an idle partial request was still held open after 3 s,
