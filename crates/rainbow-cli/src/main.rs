@@ -2745,7 +2745,7 @@ mod tests {
             &json!({"verdicts": [{"role": "ask", "verdict": "inconclusive", "candidate": "x"}]}),
         );
         assert_eq!(none["status"], json!("no-promotion"));
-        assert_eq!(none["routes"].as_array().unwrap().as_slice(), []);
+        assert_eq!(none["routes"].as_array().unwrap().len(), 0);
     }
     #[test]
     fn e06_strategies_switch_independently_and_fall_back() {
