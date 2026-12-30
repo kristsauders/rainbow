@@ -13,6 +13,7 @@ members = [
     "crates/rainbow-tts",
     "crates/rainbow-server",
     "crates/rainbow-cli",
+    "crates/rainbow-ui",
 ]
 
 [workspace.package]

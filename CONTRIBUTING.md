@@ -24,6 +24,10 @@ point:
    `Retry-After`; browser harvesting never bypasses paywalls, CAPTCHAs,
    or access controls. No third-party trackers, no telemetry, no ads.
 7. **Small, focused commits.** One concern per commit, clear message.
+8. **Agent constitution.** Never silently change ranking weights, add a
+   tracker or telemetry, fetch paywalled content, or weaken an SSRF or
+   prompt-injection guard. Any user-visible behavior change needs a
+   decision entry in  first.
 
 ## Local development
 

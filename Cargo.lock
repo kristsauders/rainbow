@@ -49,3 +49,7 @@ version = "0.1.0"
 [[package]]
 name = "rainbow-tts"
 version = "0.1.0"
+
+[[package]]
+name = "rainbow-ui"
+version = "0.1.0"
