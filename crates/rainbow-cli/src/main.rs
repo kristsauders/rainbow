@@ -1475,21 +1475,35 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
             "/api/ask" => {
-                let ans = ask(
+                let mut ans = ask(
                     &conn,
                     v.get("question").and_then(Value::as_str).unwrap_or(""),
                 );
+                let entries = config_entries();
+                if let Some(obj) = ans.as_object_mut() {
+                    obj.insert(
+                        "strategy".into(),
+                        Value::String(effective_strategy(&entries, "ask").into()),
+                    );
+                }
                 respond(stream, 200, "application/json", &ans.to_string());
             }
             "/api/research" => {
                 let id = v.get("story_id").and_then(Value::as_i64).unwrap_or(0);
                 let s = get_story(&conn, id);
-                let ans = match s {
+                let mut ans = match s {
                     Some(st) => {
                         json!({"answer": format!("Evidence for revision {}: {}", st.revision, st.body), "citations": [{"story_id": st.id, "title": st.title, "url": st.url}]})
                     }
                     None => json!({"answer": "Story not found.", "citations": []}),
                 };
+                let entries = config_entries();
+                if let Some(obj) = ans.as_object_mut() {
+                    obj.insert(
+                        "strategy".into(),
+                        Value::String(effective_strategy(&entries, "research").into()),
+                    );
+                }
                 respond(stream, 200, "application/json", &ans.to_string());
             }
             _ => respond(stream, 404, "text/plain", "not found"),
@@ -1587,6 +1601,31 @@ fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
         _ => None,
     }
 }
+/// E06: Ask and Research strategies are switched independently of the
+/// model endpoint. `model` only takes effect with a local provider;
+/// otherwise the extractive strategy runs, with the same read-only
+/// contract and response shape.
+fn strategy_for(entries: &[(String, String)], task: &str) -> &'static str {
+    match entries
+        .iter()
+        .find(|(k, _)| k == &format!("agent.{task}.strategy"))
+        .map(|(_, v)| v.as_str())
+    {
+        Some("model") => "model",
+        _ => "extractive",
+    }
+}
+fn effective_strategy(entries: &[(String, String)], task: &str) -> &'static str {
+    if strategy_for(entries, task) == "model" && provider_available(entries, task) {
+        "model"
+    } else {
+        "extractive"
+    }
+}
+fn config_entries() -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default();
+    parse_config(&text).0
+}
 fn provider_available(entries: &[(String, String)], task: &str) -> bool {
     providers_from_config(entries)
         .iter()
@@ -1612,6 +1651,7 @@ fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             if KNOWN_KEYS.contains(&key.as_str())
                 || (key.starts_with("model.")
                     && ["endpoint", "policy"].contains(&key.rsplit('.').next().unwrap_or("")))
+                || (key.starts_with("agent.") && key.ends_with(".strategy"))
             {
                 entries.push((key, value));
             } else {
@@ -2089,6 +2129,22 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn e06_strategies_switch_independently_and_fall_back() {
+        let entries = vec![
+            ("agent.ask.strategy".into(), "model".into()),
+            ("agent.research.strategy".into(), "extractive".into()),
+            (
+                "model.ask.endpoint".into(),
+                "http://127.0.0.1:9292/v1".into(),
+            ),
+        ];
+        assert_eq!(effective_strategy(&entries, "ask"), "model");
+        assert_eq!(effective_strategy(&entries, "research"), "extractive");
+        // Model strategy with no local provider falls back, shape unchanged.
+        let no_provider = vec![("agent.ask.strategy".into(), "model".into())];
+        assert_eq!(effective_strategy(&no_provider, "ask"), "extractive");
     }
     #[test]
     fn e05_figures_are_typed_and_sourced() {

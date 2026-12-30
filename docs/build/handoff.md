@@ -136,3 +136,11 @@ Story pages render typed figures extracted from stored text only
 Test `e05_figures_are_typed_and_sourced` (26 tests green). Packet
 left queued: model enrichment fallback wiring, false-balance
 fixture check, typed timeline.
+
+## E06 seam (2026-12-29)
+`agent.<task>.strategy` (extractive|model) accepted by validate;
+Ask/Research responses carry a `strategy` field. Model strategy
+only takes effect with a local provider, else extractive fallback
+with identical shape. Test `e06_strategies_switch_independently_and_fall_back`
+(27 tests green). Packet left queued: live model execution,
+bounded retries/cancellation, offline replay of both strategies.
