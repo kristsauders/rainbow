@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Sources: starter pack 43 -> 45 and live roster 55 -> 57
+  real sources. Universe Today (astronomy: 200/29.7KB/20 fresh items,
+  temp-home re-fetch stored 20, sig>0 5) and Healthcare Dive (health:
+  200/9.9KB/10 items, escaped-HTML descriptions decode+strip to real
+  teasers, temp-home re-fetch stored 10, sig>0 2). Both curl-probed
+  and temp-home re-fetched per the acceptance rule, then added live
+  (sources 57-58) and to the starter pack (general feeds). Rejected:
+  Chalkbeat /rss/ (404), The 74 (dead host). Gates: fmt/clippy clean,
+  202 tests, validate_build ok, check_packet pass.
 - 2026-12-30 Sources: starter pack 37 -> 43, syncing the six general
   thin-topic feeds verified earlier the same day (London Math Society
   and Gödel's Lost Letter for math, STAT News and MedPage Today for
@@ -670,7 +679,7 @@ decision entry.
   (403), Hacker News (RSS descriptions are just "Comments"), full arXiv
   math listing (1.6 MB, over the guard), Quanta math category feed
   (single stub item), Tildes RSS (returns HTML, not a feed), WHO news RSS
-  (both old and new URL shapes 404 — WHO dropped RSS, 2026-12-30), LMS is
+  (both old and new URL shapes 404 — WHO dropped RSS, 2026-12-30), Chalkbeat /rss/ (404) and The 74 (connection-refused, 2026-12-30), LMS is
   low-frequency society news (kept anyway as the only verified live math
   feed besides Tao/arXiv), plus dead candidate feeds (scott-aaronson,
   Quanta API host, mrob, plus.maths, 3blue1brown, aofa.princeton,

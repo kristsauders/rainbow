@@ -2299,3 +2299,20 @@ six through the real ingest path stored 125 stories matching the live
 counts (BBC Sport 50, MedPage 20, STAT 20, EdSource 15, Gödel 10, LMS
 10). No live deploy needed: STARTER_OPML only affects fresh installs;
 the live DB is already seeded. Gates green (202 tests).
+
+## Thin-topic source probes: Universe Today + Healthcare Dive (2026-12-30, committed)
+
+Continued the open "more verified feeds" task. Probed four candidates:
+Chalkbeat /rss/ 404s (dead path), The 74 feed connection-refused
+(dead), Universe Today 200/29.7KB/20 items (fresh same-day items,
+real titles + excerpts), Healthcare Dive 200/9.9KB/10 items (escaped
+HTML descriptions that decode+strip to real 178-char teasers;
+low-frequency, holiday week). Both passed the acceptance rule:
+temp-home re-fetch through the real ingest path stored 20 and 10
+stories with substantive summaries (sig>0: 5 and 2). Added live as
+sources 57 (astronomy) and 58 (health) via add-source; scheduler
+picks them up on the next tick. Both are general feeds, so they also
+went into STARTER_OPML (43 -> 45) per today's thin-topic precedent;
+owner-requested feeds remain excluded. Rejected and recorded in
+improvements.md Open: chalkbeat /rss/ (404), the74 (dead host).
+Gates green (202 tests).

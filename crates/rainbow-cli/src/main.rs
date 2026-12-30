@@ -5804,6 +5804,8 @@ const STARTER_OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <outline text="MedPage Today" title="MedPage Today" type="rss" xmlUrl="https://www.medpagetoday.com/rss/headlines.xml" topic="health"/>
 <outline text="EdSource" title="EdSource" type="rss" xmlUrl="https://edsource.org/feed" topic="education"/>
 <outline text="BBC Sport" title="BBC Sport" type="rss" xmlUrl="https://feeds.bbci.co.uk/sport/rss.xml" topic="sports"/>
+<outline text="Universe Today" title="Universe Today" type="rss" xmlUrl="https://www.universetoday.com/feed/" topic="astronomy"/>
+<outline text="Healthcare Dive" title="Healthcare Dive" type="rss" xmlUrl="https://www.healthcaredive.com/feeds/news/" topic="health"/>
 </body></opml>"#;
 
 fn opml_attr(tag: &str, key: &str) -> Option<String> {
@@ -12337,7 +12339,7 @@ mod tests {
                 .iter()
                 .any(|(n, u, _)| n == "BBC World News" && u.contains("bbci"))
         );
-        assert_eq!(sources.len(), 43);
+        assert_eq!(sources.len(), 45);
         assert!(
             sources
                 .iter()
@@ -12353,6 +12355,8 @@ mod tests {
             ("MedPage Today", "medpagetoday"),
             ("EdSource", "edsource"),
             ("BBC Sport", "sport"),
+            ("Universe Today", "universetoday"),
+            ("Healthcare Dive", "healthcaredive"),
         ] {
             assert!(
                 sources
