@@ -2793,7 +2793,7 @@ fn detect_trends(stories: &[Story]) -> Vec<(String, usize, usize)> {
         .filter(|(_, (n, srcs))| *n >= 3 && srcs.len() >= 2)
         .map(|(t, (n, srcs))| (t.to_string(), n, srcs.len()))
         .collect();
-    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out.sort_by_key(|a| std::cmp::Reverse(a.1));
     out
 }
 
