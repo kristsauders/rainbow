@@ -1520,6 +1520,257 @@ fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
     out
 }
 
+// ---- S02: story gists (grounded or absent) ----
+
+/// Keep only model-summary sentences whose numbers and quoted spans appear
+/// verbatim in the source text. Sentences failing the guard are dropped:
+/// grounded or silent. A number written in words is not checkable, so the
+/// guard covers digit tokens; the citations still let the reader verify.
+fn sentence_grounded(sentence: &str, source: &str) -> bool {
+    let lo = source.to_lowercase();
+    for word in sentence.split_whitespace() {
+        let w: String = word
+            .chars()
+            .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '%' | '$' | ','))
+            .collect();
+        let w = w.trim_matches(|c| c == '.' || c == ',');
+        if !w.chars().any(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if !lo.contains(&w.to_lowercase()) {
+            return false;
+        }
+    }
+    let mut in_quote = false;
+    let mut span = String::new();
+    for c in sentence.chars() {
+        if c == '"' {
+            if in_quote && !lo.contains(&span.to_lowercase()) {
+                return false;
+            }
+            span.clear();
+            in_quote = !in_quote;
+        } else if in_quote {
+            span.push(c);
+        }
+    }
+    // An unterminated quote must also appear in the source; everything
+    // else in the sentence already passed.
+    !(in_quote && !span.is_empty() && !lo.contains(&span.to_lowercase()))
+}
+
+/// Split prose into sentences on . ! ? terminators, keeping the terminator.
+fn split_sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        if matches!(c, '.' | '!' | '?') {
+            out.push(&text[start..=i]);
+            start = i + c.len_utf8();
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+fn guard_summary_sentences(reply: &str, source: &str) -> Vec<String> {
+    let mut kept = Vec::new();
+    for line in reply.lines() {
+        let line = line.trim().trim_start_matches("- ").trim();
+        if line.is_empty() || line == "INSUFFICIENT" {
+            continue;
+        }
+        for part in split_sentences(line) {
+            let part = part.trim();
+            if part.chars().count() < 20 {
+                continue;
+            }
+            if sentence_grounded(part, source) {
+                kept.push(part.to_string());
+            }
+        }
+    }
+    kept
+}
+
+/// Extractive fallback (and citation source): the validated top sentences of
+/// the stored text that match the title's keywords, each at its exact
+/// offsets. Never an invention; nothing validating means no gist.
+fn extractive_gist(body: &str, terms: &[String]) -> Option<(String, Vec<EvidencePassage>)> {
+    let mut scored: Vec<(usize, &str)> = Vec::new();
+    for part in body.split('.') {
+        let seg = part.trim();
+        if seg.is_empty() || !seg.chars().next().is_some_and(char::is_alphabetic) {
+            continue;
+        }
+        let lo = seg.to_lowercase();
+        let hits = terms.iter().filter(|t| lo.contains(t.as_str())).count();
+        if hits > 0 {
+            scored.push((hits, seg));
+        }
+    }
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut gist = String::new();
+    let mut cites: Vec<EvidencePassage> = Vec::new();
+    for (_, seg) in scored.into_iter().take(3) {
+        if cites.iter().any(|c| c.excerpt == seg) {
+            continue;
+        }
+        let Some((start, end)) = find_evidence(body, seg) else {
+            continue;
+        };
+        let ev = EvidencePassage {
+            story_id: 0,
+            revision: 0,
+            start,
+            end,
+            excerpt: seg.to_string(),
+        };
+        if validate_evidence(body, &ev) {
+            gist.push_str(seg);
+            gist.push_str(". ");
+            cites.push(ev);
+        }
+    }
+    if cites.is_empty() {
+        None
+    } else {
+        Some((gist.trim().to_string(), cites))
+    }
+}
+
+fn citations_json(cites: &[EvidencePassage]) -> String {
+    let arr: Vec<Value> = cites
+        .iter()
+        .map(|c| {
+            json!({
+                "story_id": c.story_id,
+                "revision": c.revision,
+                "start": c.start,
+                "end": c.end,
+                "excerpt": c.excerpt,
+                "checked": true,
+            })
+        })
+        .collect();
+    serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// S02: produce the gist for a story, pinned to its current revision. The
+/// model path keeps only guard-passing sentences; any failure falls back to
+/// the validated extractive passages. None means nothing grounded exists.
+fn generate_summary(conn: &Connection, s: &Story) -> Option<(String, String, String)> {
+    let body = display_body(conn, s);
+    if body.chars().count() < 160 {
+        return None; // thin sources are not summarized
+    }
+    let terms = keywords(&s.title);
+    let (passage_gist, mut cites) = extractive_gist(&body, &terms).unwrap_or_default();
+    for c in &mut cites {
+        c.story_id = s.id;
+        c.revision = s.revision;
+    }
+    let entries = config_entries();
+    let (strategy, _) = resolve_strategy(&entries, conn, "summary", now());
+    if strategy == "model"
+        && let Some(pr) = provider_for(&entries, "summary")
+        && let Some((_, sys)) = prompt_for("summary")
+    {
+        let user = format!(
+            "Story {} (revision {}): {}\n\nText:\n{}",
+            s.id, s.revision, s.title, body
+        );
+        if let Some(reply) = chat_completion(&pr.endpoint, &pr.model, sys, &user)
+            && reply.trim() != "INSUFFICIENT"
+        {
+            let kept = guard_summary_sentences(&reply, &body);
+            if !kept.is_empty() {
+                return Some((kept.join(" "), pr.model.clone(), citations_json(&cites)));
+            }
+        }
+    }
+    if passage_gist.is_empty() {
+        return None;
+    }
+    Some((
+        passage_gist,
+        "extractive".to_string(),
+        citations_json(&cites),
+    ))
+}
+
+fn store_summary(
+    conn: &Connection,
+    story_id: i64,
+    revision: i64,
+    body: &str,
+    model: &str,
+    citations: &str,
+) {
+    let _ = conn.execute(
+        "INSERT INTO story_summaries(story_id,revision,body,model,citations,created) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,created=excluded.created",
+        params![story_id, revision, body, model, citations, now()],
+    );
+}
+
+/// The gist for a story at its current revision, or None when stale (a
+/// correction bumped the revision) or never generated.
+fn summary_for(conn: &Connection, story_id: i64, revision: i64) -> Option<Value> {
+    conn.query_row(
+        "SELECT revision,body,model,citations FROM story_summaries WHERE story_id=?1 AND revision=?2",
+        params![story_id, revision],
+        |r| {
+            Ok(json!({
+                "revision": r.get::<_, i64>(0)?,
+                "body": r.get::<_, String>(1)?,
+                "model": r.get::<_, String>(2)?,
+                "citations": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or_else(|_| Value::Array(Vec::new())),
+            }))
+        },
+    )
+    .ok()
+}
+
+/// S02: enqueue gist jobs for page-1 stories that lack a summary for their
+/// current revision. Sealed page order is already major-first; bounded per
+/// run so one tick cannot flood the worker.
+fn enqueue_head_summaries(conn: &Connection, cap: usize) -> i64 {
+    let Ok(mut st) = conn.prepare("SELECT ids FROM sealed_pages WHERE page=1") else {
+        return 0;
+    };
+    let Some(ids_json) = st.query_row([], |r| r.get::<_, String>(0)).ok() else {
+        return 0;
+    };
+    let ids: Vec<i64> = serde_json::from_str(&ids_json).unwrap_or_default();
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if summary_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        let pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload=?1 AND status IN ('queued','leased')",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if pending > 0 {
+            continue;
+        }
+        enqueue_job(conn, "summary", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
 /// T08: conservative event matching. Titles must share at least three
 /// meaningful words and a 0.6 Jaccard overlap, from different sources.
 /// Ambiguous pairs stay separate rather than merging guesses together.
@@ -3346,8 +3597,9 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             );
             let upkeep = maintenance_tick(&conn, now());
             let pruned = auto_prune_if_due(&conn, now());
+            let gists = enqueue_head_summaries(&conn, 10);
             println!(
-                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}"
+                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}"
             );
         }
     });
@@ -4714,7 +4966,12 @@ fn prune_old_at(conn: &Connection, days: i64, at: i64) -> i64 {
     // S01: cascade to regeneratable derived rows so the data folder cannot
     // grow from corpses. story_revisions are kept on purpose: citations
     // point at them and the L04 audit counts the orphans.
-    for table in ["article_texts", "research_runs", "embeddings"] {
+    for table in [
+        "article_texts",
+        "research_runs",
+        "embeddings",
+        "story_summaries",
+    ] {
         let _ = conn.execute(
             &format!("DELETE FROM {table} WHERE story_id NOT IN (SELECT id FROM stories)"),
             [],
@@ -5708,6 +5965,19 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
         } else {
             fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
         }
+    } else if kind == "summary" {
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && let Some(story) = get_story(conn, story_id)
+            && let Some((body, model, citations)) = generate_summary(conn, &story)
+        {
+            store_summary(conn, story_id, story.revision, &body, &model, &citations);
+            commit_job(conn, id, owner, now);
+        } else {
+            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+        }
     } else if kind == "ping" {
         commit_job(conn, id, owner, now);
     } else {
@@ -6421,6 +6691,145 @@ mod tests {
             1,
             "saved feedback stays"
         );
+    }
+
+    #[test]
+    fn s02_sentence_guard_drops_unverifiable_numbers_and_quotes() {
+        let source =
+            "The ceasefire agreed at 40% coverage. Officials said 'all quiet' on the border.";
+        let reply = "- The ceasefire reached 40% coverage.\n- Officials said 'all quiet' on the border.\n- The war cost 99% of everything.\n- A short one.";
+        let kept = guard_summary_sentences(reply, source);
+        assert_eq!(kept.len(), 2, "only grounded sentences survive: {kept:?}");
+        assert!(kept[0].contains("40%"));
+        assert!(kept[1].contains("all quiet"));
+        assert!(
+            !kept.iter().any(|k| k.contains("99%")),
+            "invented numbers drop"
+        );
+        // An all-INSUFFICIENT reply keeps nothing.
+        assert_eq!(
+            guard_summary_sentences("INSUFFICIENT", source),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn s02_extractive_gist_validates_at_offsets_or_returns_none() {
+        let body = "A ceasefire was agreed in the border town after long talks. The agreement holds so far. Nothing else relevant here.";
+        let terms = vec!["ceasefire".to_string(), "border".to_string()];
+        let (gist, cites) = extractive_gist(body, &terms).unwrap();
+        assert!(
+            gist.contains("ceasefire"),
+            "gist uses a matching passage: {gist}"
+        );
+        assert_ne!(cites, Vec::<EvidencePassage>::new());
+        for c in &cites {
+            assert!(
+                validate_evidence(body, c),
+                "every citation validates at its offsets"
+            );
+        }
+        // No matching terms means no gist rather than an invention.
+        let none_terms = vec!["zzqq".to_string()];
+        assert!(extractive_gist(body, &none_terms).is_none());
+    }
+
+    #[test]
+    fn s02_generate_summary_is_none_for_thin_sources() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute("INSERT INTO stories(url,title,topic,significance,published,body) VALUES('https://ex.com/t','Title','world',1,1,'tiny')", []).unwrap();
+        let id = conn.last_insert_rowid();
+        let story = get_story(&conn, id).unwrap();
+        assert!(
+            generate_summary(&conn, &story).is_none(),
+            "thin sources are not summarized"
+        );
+    }
+
+    #[test]
+    fn s02_summary_job_runs_extractive_and_pins_revision() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let body = "A ceasefire was agreed in the border town after long talks. The agreement holds so far, and both sides report quiet streets. Observers note the calm has lasted through the night.";
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published,body,revision) VALUES('https://ex.com/c','Ceasefire agreed in the border town','world',10,1,?1,1)",
+            [body],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        enqueue_job(&conn, "summary", &id.to_string());
+        let job = conn
+            .query_row("SELECT id FROM jobs WHERE kind='summary'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        // No provider configured in the test environment: extractive path.
+        assert!(run_one_job(&conn, "test-worker", 100).is_some());
+        let sum = summary_for(&conn, id, 1);
+        assert!(sum.is_some(), "summary stored by the worker");
+        let sum = sum.unwrap();
+        assert_eq!(sum["model"], "extractive");
+        assert!(sum["body"].as_str().unwrap().contains("ceasefire"));
+        assert_ne!(
+            sum["citations"].as_array().unwrap().as_slice(),
+            &[] as &[Value]
+        );
+        let done: i64 = conn
+            .query_row("SELECT status='done' FROM jobs WHERE id=?1", [job], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_ne!(done, 0, "job committed");
+        // A correction bumps the revision: the story's current revision has
+        // no gist, so the read page shows none; the old gist stays pinned to
+        // revision 1 as history and is never served for the new revision.
+        conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [id])
+            .unwrap();
+        assert!(
+            summary_for(&conn, id, 2).is_none(),
+            "the corrected revision awaits a new gist"
+        );
+        assert!(
+            summary_for(&conn, id, 1).is_some(),
+            "the old gist stays pinned to its revision"
+        );
+    }
+
+    #[test]
+    fn s02_enqueue_head_summaries_skips_summarized_and_pending() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for i in 1..=3 {
+            conn.execute(
+                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'T','world',1,1)",
+                [format!("https://ex.com/{i}")],
+            )
+            .unwrap();
+        }
+        let ids: Vec<i64> = (1..=3).collect();
+        conn.execute(
+            "INSERT INTO sealed_pages(page,ids,created) VALUES(1,?1,1)",
+            [serde_json::to_string(&ids).unwrap()],
+        )
+        .unwrap();
+        // Story 1 already has a current-revision summary; story 2 has a
+        // pending job; story 3 is fresh.
+        store_summary(&conn, 1, 1, "gist", "extractive", "[]");
+        enqueue_job(&conn, "summary", &2.to_string());
+        let n = enqueue_head_summaries(&conn, 10);
+        assert_eq!(n, 1, "only the fresh story is enqueued");
+        let pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND status IN ('queued','leased')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 2, "story 2 not double-enqueued");
+        // The cap bounds a single run.
+        let n = enqueue_head_summaries(&conn, 0);
+        assert_eq!(n, 0, "cap 0 enqueues nothing");
     }
 
     #[test]

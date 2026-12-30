@@ -141,6 +141,10 @@ pub fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
             "figures@1",
             "List sentences from the supplied text that contain a number and a unit, one per line, copied verbatim. Add nothing that is not in the text.",
         )),
+        "summary" => Some((
+            "summary@1",
+            "Write a short factual summary (2-4 sentences) of the supplied story text. State only facts present in the text: no opinions, no speculation, no added context. If the text is too thin to summarize faithfully, reply with exactly INSUFFICIENT.",
+        )),
         _ => None,
     }
 }
