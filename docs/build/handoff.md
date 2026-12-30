@@ -788,3 +788,6 @@ smoke_clean and release_receipt now use the release build; X04 case runs smoke_c
 
 ## R00 closed 2026-12-30
 Receipt re-issued with measured budgets and a release-package gate; all 6 gates ok via check_packet R00. Remaining doing packets are evidence-blocked only: E03 (TTS deferred by owner), X01 (no TLS crate/transport decision needed), X02 (no licensed fixture clip / ffmpeg), R03 blocked (no phone hardware). No further closable packets without owner/hardware decisions.
+
+## E05 closed 2026-12-30
+Live model figures path proven against the already-loaded llama-swap model (one budget claim, verbatim figures + timeline). Remaining doing: E03 (TTS deferred), X01 (TLS decision), X02 (licensed fixture/ffmpeg). R03 blocked (no phone).

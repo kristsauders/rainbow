@@ -39,6 +39,9 @@ case "${1:-}" in
   R00)
     python3 scripts/release_receipt.py
     ;;
+  E05)
+    cargo test --workspace e05_ -- --nocapture
+    ;;
   X04)
     sh scripts/smoke_clean.sh 8303
     ;;
