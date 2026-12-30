@@ -3687,20 +3687,30 @@ const STARTER_OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <outline text="The Guardian World" title="The Guardian World" type="rss" xmlUrl="https://www.theguardian.com/world/rss" topic="world"/>
 <outline text="NPR News" title="NPR News" type="rss" xmlUrl="https://feeds.npr.org/1001/rss.xml" topic="world"/>
 <outline text="NYT World" title="NYT World" type="rss" xmlUrl="https://www.nytimes.com/services/xml/rss/nyt/World.xml" topic="world"/>
+<outline text="Al Jazeera" title="Al Jazeera" type="rss" xmlUrl="https://www.aljazeera.com/xml/rss/all.xml" topic="world"/>
+<outline text="France24" title="France24" type="rss" xmlUrl="https://www.france24.com/en/rss" topic="world"/>
 <outline text="MIT Technology Review" title="MIT Technology Review" type="rss" xmlUrl="https://www.technologyreview.com/feed/" topic="ai-tech"/>
 <outline text="Wired" title="Wired" type="rss" xmlUrl="https://www.wired.com/feed/rss" topic="ai-tech"/>
 <outline text="Hacker News" title="Hacker News" type="rss" xmlUrl="https://news.ycombinator.com/rss" topic="ai-tech"/>
 <outline text="Lobsters" title="Lobsters" type="rss" xmlUrl="https://lobste.rs/rss" topic="ai-tech"/>
 <outline text="arXiv cs.AI" title="arXiv cs.AI" type="rss" xmlUrl="https://export.arxiv.org/api/query?search_query=cat:%22cs.AI%22&start=0&max_results=20&sortBy=submittedDate&sortOrder=descending" topic="ai-tech"/>
+<outline text="Ars Technica" title="Ars Technica" type="rss" xmlUrl="https://feeds.arstechnica.com/arstechnica/index" topic="ai-tech"/>
+<outline text="The Verge" title="The Verge" type="rss" xmlUrl="https://www.theverge.com/rss/index.xml" topic="ai-tech"/>
 <outline text="Quanta Magazine" title="Quanta Magazine" type="rss" xmlUrl="https://www.quantamagazine.org/feed/" topic="science"/>
 <outline text="ScienceDaily" title="ScienceDaily" type="rss" xmlUrl="https://www.sciencedaily.com/rss/top.xml" topic="science"/>
+<outline text="Phys.org" title="Phys.org" type="rss" xmlUrl="https://phys.org/rss-feed/" topic="science"/>
+<outline text="New Scientist" title="New Scientist" type="rss" xmlUrl="https://www.newscientist.com/feed/" topic="science"/>
 <outline text="PBS NewsHour" title="PBS NewsHour" type="rss" xmlUrl="https://www.pbs.org/newshour/feeds/rss/headlines" topic="us"/>
 <outline text="Politico" title="Politico" type="rss" xmlUrl="https://rss.politico.com/politics-news.xml" topic="us"/>
+<outline text="NBC News" title="NBC News" type="rss" xmlUrl="https://feeds.nbcnews.com/nbcnews/public/news" topic="us"/>
+<outline text="CBS News" title="CBS News" type="rss" xmlUrl="https://www.cbsnews.com/latest/rss/main" topic="us"/>
 <outline text="Chalkbeat" title="Chalkbeat" type="rss" xmlUrl="https://www.chalkbeat.org/arc/outboundfeeds/rss/?outputType=xml" topic="education"/>
 <outline text="Inside Higher Ed" title="Inside Higher Ed" type="rss" xmlUrl="https://www.insidehighered.com/rss.xml" topic="education"/>
 <outline text="Terence Tao" title="Terence Tao" type="rss" xmlUrl="https://terrytao.wordpress.com/feed/" topic="math"/>
+<outline text="arXiv math" title="arXiv math" type="rss" xmlUrl="https://rss.arxiv.org/rss/math" topic="math"/>
 <outline text="NASA" title="NASA" type="rss" xmlUrl="https://www.nasa.gov/feed/" topic="astronomy"/>
 <outline text="Sky &amp; Telescope" title="Sky &amp; Telescope" type="rss" xmlUrl="https://skyandtelescope.org/astronomy-news/feed/" topic="astronomy"/>
+<outline text="EarthSky" title="EarthSky" type="rss" xmlUrl="https://earthsky.org/feed/" topic="astronomy"/>
 <outline text="Lemmy.world" title="Lemmy.world" type="rss" xmlUrl="https://lemmy.world/feeds/all.xml" topic="community"/>
 </body></opml>"#;
 
@@ -8138,7 +8148,7 @@ mod tests {
                 .iter()
                 .any(|(n, u, _)| n == "BBC World News" && u.contains("bbci"))
         );
-        assert_eq!(sources.len(), 19);
+        assert_eq!(sources.len(), 29);
         assert!(
             sources
                 .iter()
