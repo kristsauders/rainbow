@@ -1781,6 +1781,37 @@ fn guard_summary_sentences(reply: &str, source: &str) -> Vec<String> {
 /// Extractive fallback (and citation source): the validated top sentences of
 /// the stored text that match the title's keywords, each at its exact
 /// offsets. Never an invention; nothing validating means no gist.
+/// A segment that opens with two or more consecutive capitalised words is
+/// shaped like glued feed furniture (an author surname plus a section
+/// heading) rather than prose. Live story 1578's gist opened with
+/// "Willis Student performance No year in education news ..." after a
+/// period inside "Daniel J. Willis" split the sentence and the next
+/// segment started with the surname plus a heading. A genuine opener like
+/// "No year in education ..." or "There, that's better ..." has at most
+/// one capitalised word before the run breaks, so it stays; acronym openers
+/// ("NASA announces ...") have capitals inside the word and stay too. The
+/// misfire is soft: a real two-capital opener ("United States officials
+/// ...") loses to a runner-up that is also a validated sentence, and the
+/// caller keeps the flagged order when nothing clean exists, so the guard
+/// alone can never empty a gist.
+fn opens_with_name_pile(seg: &str) -> bool {
+    let mut capitals = 0;
+    for w in seg.split_whitespace() {
+        let mut chars = w.chars();
+        let head_upper = chars.next().is_some_and(char::is_uppercase);
+        let rest_lower = chars.all(|c| !c.is_uppercase());
+        if head_upper && rest_lower && w.chars().count() >= 2 {
+            capitals += 1;
+            if capitals >= 2 {
+                return true;
+            }
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 fn extractive_gist(body: &str, terms: &[String]) -> Option<(String, Vec<EvidencePassage>)> {
     let mut scored: Vec<(usize, &str)> = Vec::new();
     for part in body.split('.') {
@@ -1795,9 +1826,17 @@ fn extractive_gist(body: &str, terms: &[String]) -> Option<(String, Vec<Evidence
         }
     }
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    // Demote furniture-shaped segments (see opens_with_name_pile); when
+    // every candidate is flagged the scored order stands unchanged.
+    let (mut clean, flagged): (Vec<_>, Vec<_>) = scored
+        .into_iter()
+        .partition(|(_, seg)| !opens_with_name_pile(seg));
+    if clean.is_empty() {
+        clean = flagged;
+    }
     let mut gist = String::new();
     let mut cites: Vec<EvidencePassage> = Vec::new();
-    for (_, seg) in scored.into_iter().take(3) {
+    for (_, seg) in clean.into_iter().take(3) {
         if cites.iter().any(|c| c.excerpt == seg) {
             continue;
         }
@@ -8882,6 +8921,56 @@ mod tests {
         // No matching terms means no gist rather than an invention.
         let none_terms = vec!["zzqq".to_string()];
         assert!(extractive_gist(body, &none_terms).is_none());
+    }
+
+    #[test]
+    fn s02_extractive_gist_demotes_furniture_piles() {
+        // Regression (live story 1578, 2026-12-30): a period inside
+        // "Daniel J. Willis" split the sentence and the next segment
+        // opened with the surname plus a section heading ("Willis Student
+        // performance No year in education ..."), so the extractive gist
+        // started with glued furniture. The pile guard demotes such
+        // segments in favour of clean sentences.
+        let body = "Daniel J. Willis Student performance education scores fell last year. The newsroom took a closer look at one issue in education each week. Our topics ranged from demographics to college transfer rates.";
+        let terms = vec!["education".to_string()];
+        let (gist, cites) = extractive_gist(body, &terms).unwrap();
+        assert!(
+            !gist.contains("Willis") && !gist.contains("Student performance"),
+            "furniture pile demoted: {gist}"
+        );
+        assert!(
+            gist.contains("The newsroom"),
+            "a clean sentence leads: {gist}"
+        );
+        // Soft-misfire is documented: a genuine opener that starts with
+        // two capitalised words ("Every Monday ...") is demoted too, and
+        // a runner-up sentence takes its place. No invented text either
+        // way; the guard only reorders validated candidates.
+        for c in &cites {
+            assert!(validate_evidence(body, c), "citations still validate");
+        }
+        // All-flagged bodies keep the scored order: the guard alone never
+        // empties a gist.
+        let piled =
+            "Maria Lopez Survey results show a shift. Anna Bell Funding follows the same pattern.";
+        let (gist2, _) =
+            extractive_gist(piled, &["shift".to_string(), "funding".to_string()]).unwrap();
+        assert!(
+            gist2.contains("Maria Lopez") || gist2.contains("Anna Bell"),
+            "all-flagged body still gists: {gist2}"
+        );
+        // Genuine openers are untouched: one capital before the run
+        // breaks, and acronym openers.
+        assert!(!opens_with_name_pile(
+            "No year in education news is complete"
+        ));
+        assert!(!opens_with_name_pile(
+            "There, that\u{2019}s better than a triple espresso"
+        ));
+        assert!(!opens_with_name_pile("NASA announces a new mission"));
+        assert!(opens_with_name_pile(
+            "Willis Student performance No year in education"
+        ));
     }
 
     #[test]
