@@ -1325,6 +1325,18 @@ code changed, so no redeploy needed. Proxy recipe recorded in status.tsv.
 Next: X02 (media pipeline) — needs a licensed fixture clip and ffmpeg; check
 availability before scoping.
 
+## X02 closed 2026-12-30
+
+Fixture media generated with ffmpeg (project-owned; fixtures/media/ with a
+provenance README). `rainbow media import` accepts local file paths (owner's
+own files; URL inputs keep the pinned fetch). e2e proves import, re-encode to
+fixed dimensions, accessible controls, no autoplay, credit, and serving from
+our own copy. Gates green (136 unit + 20 e2e). Committed and deployed.
+
+Next in registry order: X03 (embedding provider and search reindex) — an
+in-process CPU route already exists (rainbow-hash-v1); check what the gate
+still requires. Then X04 (self-setup/portable install), R00 (release profile).
+
 ## Comparison e2e closed 2026-12-30
 
 `http_comparison_panel_renders_with_linked_citations` (tests/http.rs): seeds

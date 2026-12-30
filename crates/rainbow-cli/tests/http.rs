@@ -863,3 +863,95 @@ fn x01_https_local_test_through_a_trusted_local_proxy() {
     let _ = proxy.kill();
     let _ = proxy.wait();
 }
+
+#[test]
+fn x02_local_media_fixtures_import_reencode_and_serve() {
+    // The media pipeline gate: licensed local fixtures import, re-encode to
+    // fixed dimensions, and serve from our own copy (no hotlinking) with
+    // accessible controls and credit, and no autoplay. Skips when ffmpeg is
+    // absent.
+    let has_ffmpeg = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths)
+            .map(|d| d.join("ffmpeg"))
+            .any(|p| p.is_file())
+    });
+    if !has_ffmpeg {
+        eprintln!("skip: ffmpeg not on PATH");
+        return;
+    }
+    let srv = start();
+    let fixture = |name: &str| -> String {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/media")
+            .join(name)
+            .to_str()
+            .unwrap()
+            .to_string()
+    };
+    // Seed one story for the media to attach to.
+    let id = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://fixture.example/media','Fixture story with media','Fixture Wire','A fixture story long enough for the pipeline to attach its own project-owned media and prove the re-encode and serve path.','world',1,5,1)",
+            [],
+        )
+        .unwrap();
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        id
+    };
+    let still_out = run(
+        &srv.home,
+        &[
+            "media",
+            "import",
+            &id.to_string(),
+            &fixture("still.png"),
+            "Fixture still, project-owned",
+        ],
+    );
+    assert!(
+        still_out.contains("800x450"),
+        "still re-encoded to 800x450: {still_out}"
+    );
+    let clip_out = run(
+        &srv.home,
+        &[
+            "media",
+            "import",
+            &id.to_string(),
+            &fixture("clip.mp4"),
+            "Fixture clip, project-owned",
+        ],
+    );
+    assert!(
+        clip_out.contains("960x540"),
+        "clip re-encoded to 960x540: {clip_out}"
+    );
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body
+            .contains("<img src=\"/media/1\" width=\"800\" height=\"450\""),
+        "still figure with fixed dimensions"
+    );
+    assert!(
+        page.body
+            .contains("<video controls preload=\"metadata\" width=\"960\" height=\"540\""),
+        "video figure with accessible controls, no autoplay: {}",
+        page.body
+    );
+    assert!(!page.body.contains("autoplay"), "never autoplays");
+    assert!(page.body.contains("project-owned"), "credit shown");
+    let media = req(&srv.base, "GET", "/media/2", &[], None).unwrap();
+    assert_eq!(media.status, 200, "clip serves from our own copy");
+    assert!(
+        media
+            .headers
+            .to_lowercase()
+            .contains("content-type: video/mp4"),
+        "content type: {}",
+        media.headers
+    );
+}

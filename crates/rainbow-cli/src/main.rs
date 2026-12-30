@@ -1113,88 +1113,107 @@ fn cmd_media(args: &[String]) {
         .parse()
         .unwrap_or_else(|_| err_exit("story_id must be an integer"));
     let url = &args[2];
-    check_url(url).unwrap_or_else(|e| err_exit(&format!("media URL refused: {e}")));
+    // A local file path is the owner's own authorized file (fixtures,
+    // scans): no network involved, so the SSRF guards do not apply.
+    // Anything that is not a local file still goes through check_url and
+    // the pinned, redirect-rechecking fetch.
+    let local_input = std::path::Path::new(url).is_file();
+    if !local_input {
+        check_url(url).unwrap_or_else(|e| err_exit(&format!("media URL refused: {e}")));
+    }
     let Some(kind) = media_kind_for(url) else {
         err_exit("media URL extension is not a known still or video type");
     };
     let conn = open_db();
     let dir = data_dir().join("assets");
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| err_exit(&format!("asset dir: {e}")));
-    let tmp_in = dir.join(format!("tmp-{story_id}-{kind}"));
     let out_name = format!(
         "{story_id}-{kind}.{}",
         if kind == "still" { "jpg" } else { "mp4" }
     );
     let out_path = dir.join(&out_name);
-    // Same policy interface as fetch_hop_by_hop: no -L; each Location is
-    // re-checked with check_url before the next request.
-    let mut current_url = url.clone();
-    let mut dl = Err(std::io::Error::other("no attempt"));
-    for hop in 0..=MAX_REDIRECTS {
-        let Ok((host, port, ip)) = resolve_public_target(&current_url) else {
-            break;
-        };
-        let header_path = unique_temp_header("media-headers", hop);
-        let addr = if ip.is_ipv6() {
-            format!("[{ip}]")
-        } else {
-            ip.to_string()
-        };
-        let pin_arg = format!("{host}:{port}:{addr}");
-        let status = std::process::Command::new("curl")
-            .args([
-                "--max-time",
-                "30",
-                "-sS",
-                "--proto",
-                "=http,https",
-                "--resolve",
-                &pin_arg,
-                "-D",
-            ])
-            .arg(&header_path)
-            .args(["-o"])
-            .arg(&tmp_in)
-            .arg(&current_url)
-            .status();
-        let headers = std::fs::read_to_string(&header_path).unwrap_or_default();
-        let _ = std::fs::remove_file(&header_path);
-        let code: i32 = headers
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|c| c.parse().ok())
-            .unwrap_or(0);
-        if (300..400).contains(&code)
-            && let Some(loc) = header_value(&headers, "location")
-        {
-            if hop == MAX_REDIRECTS {
-                dl = Err(std::io::Error::other("too many redirects"));
-                break;
-            }
-            current_url = resolve_location(&current_url, loc);
-            continue;
-        }
-        dl = status;
-        break;
-    }
-    let encoded = match (
-        dl,
-        encode_args(
-            kind,
-            tmp_in.to_str().unwrap_or_default(),
-            out_path.to_str().unwrap_or_default(),
-        ),
-    ) {
-        (Ok(downloaded), Some(parts)) if downloaded.success() => {
-            std::process::Command::new(&parts[0])
+    let encoded = if local_input {
+        // The owner's own file: re-encode straight from the path.
+        match encode_args(kind, url, out_path.to_str().unwrap_or_default()) {
+            Some(parts) => std::process::Command::new(&parts[0])
                 .args(&parts[1..])
                 .status()
-                .is_ok_and(|st| st.success())
+                .is_ok_and(|st| st.success()),
+            None => false,
         }
-        _ => false,
+    } else {
+        let tmp_in = dir.join(format!("tmp-{story_id}-{kind}"));
+        // Same policy interface as fetch_hop_by_hop: no -L; each Location is
+        // re-checked with check_url before the next request.
+        let mut current_url = url.clone();
+        let mut dl = Err(std::io::Error::other("no attempt"));
+        for hop in 0..=MAX_REDIRECTS {
+            let Ok((host, port, ip)) = resolve_public_target(&current_url) else {
+                break;
+            };
+            let header_path = unique_temp_header("media-headers", hop);
+            let addr = if ip.is_ipv6() {
+                format!("[{ip}]")
+            } else {
+                ip.to_string()
+            };
+            let pin_arg = format!("{host}:{port}:{addr}");
+            let status = std::process::Command::new("curl")
+                .args([
+                    "--max-time",
+                    "30",
+                    "-sS",
+                    "--proto",
+                    "=http,https",
+                    "--resolve",
+                    &pin_arg,
+                    "-D",
+                ])
+                .arg(&header_path)
+                .args(["-o"])
+                .arg(&tmp_in)
+                .arg(&current_url)
+                .status();
+            let headers = std::fs::read_to_string(&header_path).unwrap_or_default();
+            let _ = std::fs::remove_file(&header_path);
+            let code: i32 = headers
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0);
+            if (300..400).contains(&code)
+                && let Some(loc) = header_value(&headers, "location")
+            {
+                if hop == MAX_REDIRECTS {
+                    dl = Err(std::io::Error::other("too many redirects"));
+                    break;
+                }
+                current_url = resolve_location(&current_url, loc);
+                continue;
+            }
+            dl = status;
+            break;
+        }
+        let encoded = match (
+            dl,
+            encode_args(
+                kind,
+                tmp_in.to_str().unwrap_or_default(),
+                out_path.to_str().unwrap_or_default(),
+            ),
+        ) {
+            (Ok(downloaded), Some(parts)) if downloaded.success() => {
+                std::process::Command::new(&parts[0])
+                    .args(&parts[1..])
+                    .status()
+                    .is_ok_and(|st| st.success())
+            }
+            _ => false,
+        };
+        let _ = std::fs::remove_file(&tmp_in);
+        encoded
     };
-    let _ = std::fs::remove_file(&tmp_in);
     if !encoded {
         println!("Could not re-encode {url}; link to publisher instead: {url}");
         err_exit("media re-encode failed; nothing stored");
