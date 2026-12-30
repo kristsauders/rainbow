@@ -353,3 +353,19 @@ answer. The first four change what he will experience or something he decided.
   a live route works.
 - Maintain reproducible role-specific model evaluation, with quality gates before
   speed comparisons and rollback before unattended promotion.
+
+## 2026-12-30: Hashed embedding is the permanent local default (T43)
+
+- **Decision:** `rainbow-hash-v1` (64-dim FNV keyword buckets, in-process
+  CPU, deterministic) is the permanent local embedding default, not a
+  temporary placeholder. No real embedding provider is wired.
+- **Limits (honest):** vectors encode keyword co-occurrence only. They
+  are not semantic: synonyms, paraphrase and intent do not cluster.
+  FTS5 lexical search remains the primary ranked path; embeddings are
+  a bounded re-rank signal (`search_ranked`), and an empty partition
+  falls back to lexical search. UI and docs must not describe the
+  hashed vectors as semantic embeddings.
+- **How:** A provider may replace the partition later behind the same
+  `embeddings` table / reindex contract (X03 partition swap), with a
+  test proving the swap, but nothing depends on it.
+- **Status:** accepted (implementer, T43).
