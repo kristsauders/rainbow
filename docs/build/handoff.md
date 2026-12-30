@@ -770,3 +770,15 @@ FTS-first search with escaped snippets; /saved and bad-JSON
 status codes fixed; feedback writes diary entries. E2E verified.
 Next: X01 (decide local self-signed TLS option or defer
 with recorded reason), then Phase 4 U01/U03/E02.
+
+## X01 partial 2026-12-30, still doing (BLOCKED on TLS)
+Pairing lifecycle tested (hash-only, expiry, revocation,
+unguessable codes); /media from a non-loopback peer now
+requires a live pairing Bearer token or rainbow_pair cookie
+(E2E via LAN IP: no-pair 403, Bearer 200, cookie 200,
+loopback 200). BLOCKED: no TLS crate is cached offline
+and the server is std-only, so an authenticated HTTPS
+LAN test cannot be run. Needs an owner decision: vendor
+a TLS crate (rustls) or defer HTTPS transport explicitly.
+Do not mark X01 done until then.
+Next: Phase 4 U01/U03/E02.

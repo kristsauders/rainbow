@@ -2552,6 +2552,11 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
     let Some((method, target, body, headers)) = parse_request(stream) else {
         return;
     };
+    // X01: assets from a non-loopback peer need a live pairing code.
+    let peer_local = match stream.peer_addr() {
+        Ok(a) => a.ip().is_loopback(),
+        Err(_) => false,
+    };
     // I07: Host must be loopback or a private LAN address; POST Origin,
     // when present, must name the same host (blocks cross-site mutation).
     let host = headers.get("host").map_or_else(String::new, |h| {
@@ -2725,6 +2730,23 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
         if let Some(rest) = path.strip_prefix("/media/")
             && let Ok(id) = rest.parse::<i64>()
         {
+            if !peer_local {
+                let presented = headers
+                    .get("authorization")
+                    .and_then(|h| h.strip_prefix("Bearer "))
+                    .map(str::to_string)
+                    .or_else(|| {
+                        headers.get("cookie").and_then(|c| {
+                            c.split(';').find_map(|kv| {
+                                kv.trim().strip_prefix("rainbow_pair=").map(str::to_string)
+                            })
+                        })
+                    });
+                if !presented.is_some_and(|c| pairing_valid(&conn, &c)) {
+                    respond(stream, 403, "text/plain", "pairing required for assets");
+                    return;
+                }
+            }
             let row: Option<(String, String)> = conn
                 .query_row(
                     "SELECT path,kind FROM assets WHERE id=?1 AND licensed=1",
@@ -4654,11 +4676,12 @@ fn fnv(s: &str) -> u64 {
 }
 
 fn issue_pairing(conn: &Connection, label: &str) -> (i64, String) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::from(d.subsec_nanos()));
     let code = format!(
         "{:016x}",
-        now().cast_unsigned()
-            ^ (conn.last_insert_rowid().cast_unsigned() << 8)
-            ^ 0x9e37_79b9_7f4a_7c15_u64
+        nanos ^ (u64::from(std::process::id()) << 32) ^ now().cast_unsigned()
     );
     let hash = format!("{:x}", fnv(&code));
     conn.execute(
@@ -6805,6 +6828,30 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM saved", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn x01_pairing_expiry_revocation_and_hash_only_storage() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let (id, code) = issue_pairing(&conn, "phone");
+        assert!(pairing_valid(&conn, &code));
+        assert!(!pairing_valid(&conn, "deadbeefdeadbeef"));
+        // Only the hash is stored.
+        let stored: String = conn
+            .query_row("SELECT code_hash FROM pairings WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_ne!(stored, code);
+        conn.execute("UPDATE pairings SET revoked=1 WHERE id=?1", [id])
+            .unwrap();
+        assert!(!pairing_valid(&conn, &code));
+        let (id2, code2) = issue_pairing(&conn, "tablet");
+        assert_ne!(code, code2);
+        conn.execute("UPDATE pairings SET expires=?1 WHERE id=?2", [0, id2])
+            .unwrap();
+        assert!(!pairing_valid(&conn, &code2));
     }
 
     #[test]
