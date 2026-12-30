@@ -168,7 +168,7 @@ feed refresh), not instantly.
   path creates experiments or runs the nightly tuner or writes the private
   report. Add a scheduler for these bounded loops, keep the private report
   under the data folder (never the repo), and expose the diary/undo in UI.
-- [ ] **T17 Config keys are accepted but ignored.**
+- [x] **T17 Config keys are accepted but ignored.** FIXED 2026-12-30: `ingest.timeout_secs` (5..60, default 20), `ingest.max_per_feed` (1..100, default 50), `ui.theme` and `ui.layout` now feed curl timeouts, `cmd_ingest` insert cap and pre-paint UI defaults (`window.__rbConfig`). Test `t17_ingest_limits_and_ui_defaults_come_from_config`. E2E `/tmp/opencode/e2e-t17`: max_per_feed=3 stored 3 BBC stories, page injected `theme:"dark",layout:"index"`.
   `ingest.max_per_feed`, `ingest.timeout_secs`, `ui.theme` and `ui.layout`
   are in `KNOWN_KEYS` but never read; `curl_once` hardcodes 20 s timeout,
   `parse_feed` caps at 100, and `cmd_ingest` inserts only `.take(20)` per

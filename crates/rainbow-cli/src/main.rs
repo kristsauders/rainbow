@@ -745,6 +745,7 @@ fn curl_once(
     url: &str,
     extra_headers: &[(String, String)],
     pin: Option<(&str, u16, std::net::IpAddr)>,
+    timeout_secs: u64,
 ) -> Result<(i32, String, Vec<u8>), FetchError> {
     let header_path = std::env::temp_dir().join(format!(
         "rainbow-headers-{}-{}.txt",
@@ -754,7 +755,7 @@ fn curl_once(
     let mut args: Vec<String> = vec![
         "-sS".into(),
         "--max-time".into(),
-        "20".into(),
+        timeout_secs.to_string(),
         "--max-filesize".into(),
         "1048576".into(),
         "-A".into(),
@@ -842,7 +843,13 @@ fn fetch_hop_by_hop(
     let mut current = url.to_string();
     for hop in 0..=MAX_REDIRECTS {
         let (host, port, ip) = resolve_public_target(&current).map_err(FetchError::Blocked)?;
-        let (status, headers, body) = curl_once(&current, extra_headers, Some((&host, port, ip)))?;
+        let (timeout_secs, _) = ingest_limits();
+        let (status, headers, body) = curl_once(
+            &current,
+            extra_headers,
+            Some((&host, port, ip)),
+            timeout_secs,
+        )?;
         if (300..400).contains(&status)
             && let Some(loc) = header_value(&headers, "location")
         {
@@ -2652,13 +2659,21 @@ fn correction_notice(conn: &Connection, s: &Story) -> String {
 }
 
 fn layout_script() -> &'static str {
-    "<script>(function(){var t=localStorage.getItem('rainbow-theme')||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';var q=new URLSearchParams(location.search).get('layout');if(q==='index'||q==='reading'){localStorage.setItem('rainbow-layout',q);document.documentElement.dataset.layout=q;}else{document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||'reading';}})();</script>"
+    "<script>(function(){var c=window.__rbConfig||{};var t=localStorage.getItem('rainbow-theme')||c.theme||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';var q=new URLSearchParams(location.search).get('layout');if(q==='index'||q==='reading'){localStorage.setItem('rainbow-layout',q);document.documentElement.dataset.layout=q;}else{document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||c.layout||'reading';}})();</script>"
 }
 fn page(title: &str, body: &str) -> String {
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title>{script}<style>{css}</style></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/saved">Saved</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script>{js}</script></body></html>"#,
         title = esc(title),
-        script = layout_script(),
+        script = {
+            let (theme, layout) = ui_defaults_from(&config_entries());
+            format!(
+                "<script>window.__rbConfig={{theme:\"{}\",layout:\"{}\"}};</script>{}",
+                theme,
+                layout,
+                layout_script()
+            )
+        },
         css = CSS,
         body = body,
         js = JS
@@ -3622,6 +3637,30 @@ fn handle(stream: &mut TcpStream) {
     respond(stream, 405, "text/plain", "method not allowed");
 }
 
+/// T17: read the ingest fetch limits from config, clamped to safe bounds.
+fn ingest_limits_from(entries: &[(String, String)]) -> (u64, usize) {
+    let timeout = config_value(entries, "ingest.timeout_secs")
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(20, |v| v.clamp(5, 60));
+    let max = config_value(entries, "ingest.max_per_feed")
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(50, |v| v.clamp(1, 100));
+    (timeout, max)
+}
+fn ingest_limits() -> (u64, usize) {
+    ingest_limits_from(&config_entries())
+}
+/// T17: UI defaults from config.toml ([ui] theme/layout); unknown values fall back.
+fn ui_defaults_from(entries: &[(String, String)]) -> (String, String) {
+    let theme = config_value(entries, "ui.theme")
+        .filter(|v| ["system", "light", "dark"].contains(&v.as_str()))
+        .unwrap_or_else(|| "system".into());
+    let layout = config_value(entries, "ui.layout")
+        .filter(|v| ["reading", "index"].contains(&v.as_str()))
+        .unwrap_or_else(|| "reading".into());
+    (theme, layout)
+}
+
 /// T03: scheduler config with safe defaults (10 minutes for both the
 /// conditional ingest poll and the head-page recomposition window).
 fn config_value(entries: &[(String, String)], key: &str) -> Option<String> {
@@ -4193,6 +4232,7 @@ fn cmd_ingest(args: &[String]) {
             return;
         }
     }
+    let (_timeout_secs, max_per_feed) = ingest_limits();
     let mut total = 0;
     for (url, name, topic) in &jobs {
         if url.contains("fixture.rainbow.local") {
@@ -4210,7 +4250,7 @@ fn cmd_ingest(args: &[String]) {
             Ok(FetchOutcome::Fresh(body, etag, lm)) => {
                 record_source_health(&conn, url, "ok", &etag, &lm);
                 let items = parse_feed(&body, name, topic);
-                for it in items.iter().take(20) {
+                for it in items.iter().take(max_per_feed) {
                     if insert_story(&conn, it).is_ok() {
                         total += 1;
                     }
@@ -7425,6 +7465,32 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t17_ingest_limits_and_ui_defaults_come_from_config() {
+        let (iv, mx) = ingest_limits_from(&parse_config("").0);
+        assert_eq!((iv, mx), (20, 50));
+        let (entries, unknown) = parse_config(
+            "[ingest]\nmax_per_feed = \"60\"\ntimeout_secs = \"25\"\n[ui]\ntheme = \"dark\"\nlayout = \"index\"\n",
+        );
+        assert!(unknown.is_empty(), "unknown: {unknown:?}");
+        assert_eq!(ingest_limits_from(&entries), (25, 60));
+        assert_eq!(
+            ui_defaults_from(&entries),
+            ("dark".to_string(), "index".to_string())
+        );
+        let (bad, _) = parse_config("[ui]\ntheme = \"purple\"\nlayout = \"grid\"\n");
+        assert_eq!(
+            ui_defaults_from(&bad),
+            ("system".to_string(), "reading".to_string())
+        );
+        let (clamped, _) =
+            parse_config("[ingest]\nmax_per_feed = \"9999\"\ntimeout_secs = \"1\"\n");
+        assert_eq!(ingest_limits_from(&clamped), (5, 100));
+        // layout_script honours injected config defaults before localStorage.
+        assert!(layout_script().contains("window.__rbConfig"));
+        assert!(layout_script().contains("c.theme||'system'"));
+        assert!(layout_script().contains("c.layout||'reading'"));
+    }
     #[test]
     fn t18_plain_text_decodes_entities_and_keeps_plain_comparisons() {
         assert_eq!(

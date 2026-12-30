@@ -26,6 +26,9 @@ case "${1:-}" in
   T18)
     cargo test --workspace t18_ -- --nocapture
     ;;
+  T17)
+    cargo test --workspace t17_ -- --nocapture
+    ;;
   I03)
     # Conditional-fetch decision and OPML escape roundtrip are unit tests;
     # the 304 gate itself was verified by double-ingesting the starter

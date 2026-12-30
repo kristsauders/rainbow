@@ -820,3 +820,6 @@ HTTP intake now bounds line/header/body sizes, sets read/write timeouts, caps co
 
 ## Task T18 fixed 2026-12-30
 Body/summary text is cleaned at display and by schema v2 one-time migration (reindexes FTS, keeps pre-migration backup). strip_tags no longer eats plain `<` comparisons. 100 tests, clippy clean, E2E /tmp/opencode/e2e-t18 showed 0 dirty rows.
+
+## Task T17 fixed 2026-12-30
+ingest.timeout_secs, ingest.max_per_feed, ui.theme and ui.layout are wired (clamped) and tested. 101 tests, clippy clean, E2E /tmp/opencode/e2e-t17.
