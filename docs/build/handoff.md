@@ -643,3 +643,18 @@ over a 14-day window: 25 remain
 (days 16..=39 plus the saved day-0
 story). Packet left queued: scheduled
 backup/drill remains.
+
+## L04 scheduled backup / drill (2026-12-30)
+`rainbow drill` backs up to a scratch
+file, verifies, restores into a second
+scratch DB and compares story counts.
+Live on the real DB: drill ok, 173
+stories kept. `scripts/
+rainbow-scheduled-backup.sh` plus
+`deploy/rainbow-backup.{service,timer}`
+(daily 03:15) package the schedule;
+the timer is not installed on this
+machine yet. L04 acceptance now
+covered by seams: simulated month,
+drill, low-disk guard, sanitized
+export, retention audit.

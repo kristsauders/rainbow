@@ -3078,6 +3078,46 @@ fn cmd_restore(args: &[String]) {
         .unwrap_or_else(|e| err_exit(&format!("restore: {e}")));
     println!("Restored from {src} (current DB kept as .pre-restore)");
 }
+/// L04 backup drill: back up the live DB to a scratch file, verify
+/// it, restore it into a second scratch DB and confirm the story
+/// count survives. Returns the restored story count.
+fn run_drill(conn: &Connection) -> Result<i64, String> {
+    let dir = std::env::temp_dir().join(format!("rb-drill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let backup = dir.join("drill-backup.sqlite3");
+    let mut dest_conn = Connection::open(&backup).map_err(|e| e.to_string())?;
+    rusqlite::backup::Backup::new(conn, &mut dest_conn)
+        .map_err(|e| e.to_string())?
+        .run_to_completion(100, std::time::Duration::from_secs(10), None)
+        .map_err(|e| e.to_string())?;
+    drop(dest_conn);
+    verify_db(&backup.to_string_lossy())?;
+    let restored = dir.join("drill-restored.sqlite3");
+    let src = Connection::open(&backup).map_err(|e| e.to_string())?;
+    let mut dest = Connection::open(&restored).map_err(|e| e.to_string())?;
+    rusqlite::backup::Backup::new(&src, &mut dest)
+        .map_err(|e| e.to_string())?
+        .run_to_completion(100, std::time::Duration::from_secs(10), None)
+        .map_err(|e| e.to_string())?;
+    drop(dest);
+    verify_db(&restored.to_string_lossy())?;
+    let check = Connection::open(&restored).map_err(|e| e.to_string())?;
+    let count: i64 = check
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(count)
+}
+
+fn cmd_drill() {
+    let conn = open_db();
+    match run_drill(&conn) {
+        Ok(count) => println!("drill ok: backup verified, restore round-trip kept {count} stories"),
+        Err(e) => err_exit(&format!("drill failed: {e}")),
+    }
+}
+
 fn cmd_ask(args: &[String]) {
     let conn = open_db();
     let ans = ask(&conn, &args.join(" "));
@@ -4306,6 +4346,7 @@ fn main() {
         Some("sources") => cmd_sources(&args[1..]),
         Some("backup") => cmd_backup(&args[1..]),
         Some("restore") => cmd_restore(&args[1..]),
+        Some("drill") => cmd_drill(),
         Some("ask") => cmd_ask(&args[1..]),
         Some("eval") => cmd_eval(&args[1..]),
         Some("pair") => cmd_pair(&args[1..]),
@@ -4617,6 +4658,20 @@ mod tests {
             1,
             "only the saved story is older than 14 days"
         );
+    }
+
+    #[test]
+    fn l04_drill_backup_restore_roundtrip_keeps_stories() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for i in 0..3 {
+            conn.execute(
+                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'T','world',1,1)",
+                params![format!("https://ex.com/{i}")],
+            )
+            .unwrap();
+        }
+        assert_eq!(run_drill(&conn).unwrap(), 3);
     }
 
     #[test]

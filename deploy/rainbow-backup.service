@@ -1,0 +1,10 @@
+[Unit]
+Description=Rainbow scheduled backup and restore drill
+
+[Service]
+Type=oneshot
+Environment=RAINBOW_HOME=%h/rainbow/data
+ExecStart=%h/rainbow/scripts/rainbow-scheduled-backup.sh
+
+[Install]
+WantedBy=default.target
