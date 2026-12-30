@@ -9,6 +9,11 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: committed e2e for the `rainbow fetch-article`
+  CLI (cli_fetch_article_refuses_guarded_idempotent_and_unknown):
+  guarded refusal with recorded reason, idempotent short-circuit when a
+  full article exists, unknown-story error. Offline and deterministic.
+  e2e 27 -> 28, workspace 210 -> 211.
 - 2026-12-30 Testing: committed e2e for the OPML export/import
   round-trip (cli_sources_opml_export_import_roundtrip). Guards source-
   list portability: export from one home, import into a fresh home,

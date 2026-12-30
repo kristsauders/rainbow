@@ -1281,3 +1281,108 @@ fn cli_sources_opml_export_import_roundtrip() {
     );
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn cli_fetch_article_refuses_guarded_idempotent_and_unknown() {
+    // End-to-end guard for the `rainbow fetch-article` CLI (S04): the
+    // guarded refusal path (loopback URL, no network), the idempotent
+    // short-circuit when a full article is already stored, and the
+    // unknown-story error. All offline and deterministic.
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-fa-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    let db = home.join("rainbow.sqlite3");
+    // A story whose URL the SSRF guard refuses: the CLI must fail
+    // honestly and record the reason, never store a body.
+    let guarded: i64 = {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance) VALUES('http://127.0.0.1/guarded-cli','Guarded CLI target','TestWire','short body','world',1,30)",
+            [],
+        )
+        .unwrap();
+        conn.query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["fetch-article", &guarded.to_string()])
+        .env("RAINBOW_HOME", &home)
+        .output()
+        .expect("run rainbow");
+    assert!(
+        !out.status.success(),
+        "a guarded URL must not publish article text"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("fetch failed"),
+        "the refusal is reported: {stderr}"
+    );
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let (body, err): (String, String) = conn
+            .query_row(
+                "SELECT body, COALESCE(error,'') FROM article_texts WHERE story_id=?1",
+                [guarded],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or_default();
+        assert_eq!(body, "", "a guarded refusal stores no body");
+        assert!(!err.is_empty(), "the failure reason is recorded");
+    }
+    // A story that already has a full article: the CLI short-circuits
+    // without fetching (idempotent, offline-safe).
+    let stored: i64 = {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance) VALUES('https://example.com/has-article','Stored story','TestWire','short body','world',1,30)",
+            [],
+        )
+        .unwrap();
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO article_texts(story_id,url,body,fetched) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![
+                id,
+                "https://example.com/has-article",
+                "The stored full article text.",
+                1
+            ],
+        )
+        .unwrap();
+        id
+    };
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["fetch-article", &stored.to_string()])
+        .env("RAINBOW_HOME", &home)
+        .output()
+        .expect("run rainbow");
+    assert!(out.status.success(), "stored article short-circuits");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("already has a full article"),
+        "idempotent message: {stdout}"
+    );
+    // Unknown story: honest error, non-zero exit.
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["fetch-article", "999999"])
+        .env("RAINBOW_HOME", &home)
+        .output()
+        .expect("run rainbow");
+    assert!(!out.status.success(), "unknown story fails");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no story"),
+        "unknown story reported: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}

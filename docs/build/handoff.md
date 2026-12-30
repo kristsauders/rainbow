@@ -2486,3 +2486,11 @@ one temp home, imports into a fresh home, asserts both source lists
 are byte-identical and one list line per exported outline. Deterministic
 and offline (starter install writes definitions only). e2e 26 -> 27,
 workspace tests 209 -> 210.
+
+fetch-article CLI e2e (2026-12-30): committed cli_fetch_article_refuses_
+guarded_idempotent_and_unknown, the end-to-end guard for the S04
+`rainbow fetch-article` command: a loopback URL is refused honestly
+(exit 1, failure row recorded, no body), a story that already has a
+full article short-circuits with "already has a full article" (exit 0),
+and an unknown story errors. All offline and deterministic. e2e 27 ->
+28, workspace tests 210 -> 211.
