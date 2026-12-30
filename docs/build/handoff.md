@@ -1288,8 +1288,14 @@ failures not retried). Unit test (guarded failure, no retry) + temp-home e2e
 Gates green (135 unit + 17 e2e). Deployed with the next commit.
 
 Next candidates from the system review: more verified sources for the thin
-topics (math, community), an e2e test that renders the comparison panel with
-citations, gist backfill for saved stories.
+topics (math, community), gist backfill for saved stories.
+
+## Comparison e2e closed 2026-12-30
+
+`http_comparison_panel_renders_with_linked_citations` (tests/http.rs): seeds
+a two-source cluster in a temp home, runs the real worker, asserts per-source
+lines + citation links + API model. 18 e2e total. Gates green; committed and
+deployed.
 
 ## esc_md rendering fix closed 2026-12-30
 

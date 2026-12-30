@@ -730,3 +730,44 @@ fn http_single_source_comparison_says_so_and_unrelated_gets_no_panel() {
         api.body
     );
 }
+
+#[test]
+fn http_comparison_panel_renders_with_linked_citations() {
+    let srv = start();
+    // Seed a two-source cluster, both bodies rich enough to be compared.
+    let id = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://alpha.example/bridge','Bridge opens after long crossing debate','Alpha Daily','The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region. The debate covered cost and safety for many months before the final decision was made.','world',1,10,1); INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://beta.example/bridge','Bridge opens after long crossing debate','Beta Times','The bridge finally opened, ending a debate that lasted many months. Local officials framed the crossing as a fresh start for the whole region. Critics noted that the cost grew during the long debate period.','world',1,9,1);",
+        )
+        .unwrap();
+        let id: i64 = conn
+            .query_row(
+                "SELECT MIN(id) FROM stories WHERE url='https://alpha.example/bridge'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        id
+    };
+    // The real worker generates the extractive comparison (no provider here).
+    let _ = run(&srv.home, &["enqueue", "comparison", &id.to_string()]);
+    let _ = run(&srv.home, &["worker", "run", "e2e", "3"]);
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("How coverage differs"), "panel present");
+    assert!(
+        page.body.contains("Alpha Daily:") && page.body.contains("Beta Times:"),
+        "one grounded line per source"
+    );
+    assert!(
+        page.body.contains("<blockquote><a href=\"/story/"),
+        "citations link to the cluster members' story pages"
+    );
+    let api = req(&srv.base, "GET", &format!("/api/story/{id}"), &[], None).unwrap();
+    assert!(
+        api.body.contains("\"model\":\"extractive\""),
+        "API reports the extractive model: {}",
+        api.body
+    );
+}

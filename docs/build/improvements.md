@@ -9,6 +9,14 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 E2E: durable HTTP test for the comparison panel's positive path
+  (`http_comparison_panel_renders_with_linked_citations`): seeds a
+  two-source cluster in a temp home, runs the real worker, then asserts the
+  page shows one grounded line per source and citations linking to the
+  cluster members' story pages, and the API reports the extractive model.
+  The S03 positive path was previously only a manual temp-home check.
+  Gates: fmt/clippy -D warnings clean, 135 unit + 18 e2e pass,
+  validate_build ok.
 - 2026-12-30 Processing: thin feed descriptions no longer block a coverage
   comparison forever. When article fetch is opt-in on, the comparison path
   fills a thin cluster member's full text first through the same guarded path
