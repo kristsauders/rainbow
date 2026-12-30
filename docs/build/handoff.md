@@ -1290,6 +1290,17 @@ Gates green (135 unit + 17 e2e). Deployed with the next commit.
 Next candidates from the system review: more verified sources for the thin
 topics (math, community), gist backfill for saved stories.
 
+## Sources 34 -> 37 closed 2026-12-30
+
+Starter pack now 37: arXiv math.HO (math), Slashdot + Kottke (community).
+Verified through the real ingest path in a temp home; rejected candidates and
+reasons recorded in improvements.md (403s not bypassed, HN has no body, full
+arXiv math listing over the 1 MB guard). Pack count test updated to 37;
+README counts updated. Live DB has the three sources. Gates green; committed
+and deployed.
+
+Next: gist backfill for saved stories; performance review of the feed query.
+
 ## Comparison e2e closed 2026-12-30
 
 `http_comparison_panel_renders_with_linked_citations` (tests/http.rs): seeds

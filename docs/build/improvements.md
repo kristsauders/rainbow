@@ -9,6 +9,18 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Sources: starter pack 34 -> 37, filling the two thin topics.
+  math: arXiv math.HO (history/overview papers; the narrow Atom query is
+  27-31 KB, well inside the 1 MB guard — the old full arXiv math listing was
+  1.6 MB and stays excluded; the guard was not weakened). community: Slashdot
+  (bodies 1-4 KB) and Kottke (mostly real text). Each verified through the
+  real ingest path in a temp home (15 + 15 + 50 stories stored) and added to
+  the live DB. Rejected after checking: MathOverflow 403 (Cloudflare, no
+  bypass), AMS Notices 403, MetaFilter 403, Hacker News 200 but its RSS
+  descriptions are just "Comments" (no body), arXiv full math listing 1.6 MB
+  over the guard. Quanta math tag feed works but would double-count Quanta
+  stories already in the science feed. Gates: fmt/clippy clean, 135 unit +
+  18 e2e pass (pack count test updated to 37), validate_build ok.
 - 2026-12-30 E2E: durable HTTP test for the comparison panel's positive path
   (`http_comparison_panel_renders_with_linked_citations`): seeds a
   two-source cluster in a temp home, runs the real worker, then asserts the
