@@ -9,6 +9,19 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Display: trailing link labels drop from the end of bodies.
+  A whole-store scan for uncovered trailer shapes found Chalkbeat's
+  "Click here to continue reading." (437), Spin's "To see our running
+  list ..., click here." pointers (7) and EarthSky's "Read more:
+  <headline>" related-link labels (742's chain merges into its "Source:"
+  sentence and already dropped with it). After the provenance loop,
+  `readable_body` now pops trailing sentences from the end that start
+  with "Read more:" or end with "click here"; a label mid-body is real
+  instruction and stays. Whole-store simulation: exactly the 9 label-
+  carrying stories change; deployed and live-verified (437/1312/1321
+  clean). 1 new unit test (chalkbeat, spin, label chain, mid-body kept,
+  prose control); gates green (164 unit + 23 e2e + 2 core = 191,
+  fmt/clippy -D warnings clean, validate_build ok, check_packet pass).
 - 2026-12-30 Display: HTML attribute dumps no longer leak into prose,
   figures or timeline. The body cleaner only knew `data-<name>="…"` runs;
   Hechinger Report leaks whole `<img>` tag dumps between caption text and
@@ -405,6 +418,14 @@ decision entry.
 
 ## Open
 
+- EarthSky digest bodies (seen 2026-12-30, story 742): some EarthSky
+  items store several roundup entries concatenated into one body, each
+  ending in a "Read more: <headline>" related-link label (742 carries 13
+  mid-body labels; the trailing one already drops). The display-level
+  end-pop does not touch mid-body labels on purpose. A real fix is
+  ingest-level: split such bodies into items at "Read more:" boundaries
+  (or keep the first item only). Needs its own review of the feed's
+  content shape before wiring.
 - Figures quality, remainder (measured 2026-12-30): the value-shape check
   and provenance filter are done (## Done). The markup-leak half was
   fixed 2026-12-30: the body cleaner now drops whole HTML attribute

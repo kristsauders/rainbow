@@ -1936,3 +1936,30 @@ intact, 754's "119670" figure gone, home 200).
 Next: continue improvements.md ## Open — figures remainder (DOI prefixes,
 context-based, own review), new verified sources for thin topics, or
 local-agent boilerplate extraction at ingest (needs an evaluation first).
+
+## Trailing link labels + continued review (2026-12-30, committed)
+
+After the attribute-dump cleaner: performance check (home 3ms, story
+26ms, search 8ms, 7.7M DB, indexes present — nothing to do); story
+metadata scan (titles clean; Billboard's raw "&" is legitimate and
+escaped at render); Slashdot feed healthy again (986's homepage-title
+item was a one-off, left to retention).
+
+Whole-store scan for uncovered trailer shapes found: Chalkbeat's "Click
+here to continue reading." (437), Spin's "...click here." pointers (7),
+and EarthSky "Read more: <headline>" chains (741's merged into its
+"Source:" sentence and already gone; 742 carries 13 MID-BODY labels —
+an EarthSky digest format where several roundup entries are concatenated
+into one body; recorded in improvements.md ## Open as an ingest-level
+candidate, not display-fixable safely).
+
+Fix: after the provenance loop, readable_body pops trailing sentences
+that start with "Read more:" or end with "click here" (mid-body labels
+stay — real instruction). Simulation: exactly the 9 label-carrying
+stories change. Evidence: 1 new unit test; gates green (164 unit + 23
+e2e + 2 core = 191, fmt/clippy clean, validate_build ok, check_packet
+pass). Deployed, live-verified (437/1312/1321 clean).
+
+Next: improvements.md ## Open — EarthSky digest split (ingest-level, own
+review), figures DOI remainder, new verified sources, or local-agent
+boilerplate evaluation.

@@ -3230,6 +3230,23 @@ fn readable_body(body: &str, title: &str) -> String {
         }
         kept.push(s.trim().to_string());
     }
+    // Trailing link labels: from the end, drop "Read more: <headline>"
+    // related-link labels and "click here" pointers (Chalkbeat's "Click
+    // here to continue reading.", Spin's "To see our running list ...,
+    // click here."). The story page already links the original; a label
+    // mid-body is real instruction and stays.
+    while let Some(last) = kept.last() {
+        let low = last.to_lowercase();
+        let bare = low.trim_end_matches('.').trim_end();
+        if low.starts_with("read more:")
+            || bare.ends_with("click here")
+            || bare == "click here to continue reading"
+        {
+            kept.pop();
+        } else {
+            break;
+        }
+    }
     b = kept.join(" ");
     // Single-line blob: regroup sentences into paragraphs of up to three
     // sentences, never leaving a stub.
@@ -9904,6 +9921,37 @@ mod tests {
         // unquoted values are left alone (conservative).
         let legit = "A data-driven approach to data coverage works.";
         assert_eq!(readable_body(legit, ""), legit, "prose with data- kept");
+    }
+    #[test]
+    fn readable_body_drops_trailing_link_labels() {
+        // Chalkbeat ends with a "click here" continuation label.
+        let chalk =
+            "These debates will surely shape next year too. Click here to continue reading.";
+        assert_eq!(
+            readable_body(chalk, ""),
+            "These debates will surely shape next year too."
+        );
+        // Spin ends with a "To see our running list ..., click here."
+        // pointer sentence.
+        let spin = "The list spans five decades of rock. To see our running list of the top 100 greatest rock stars of all time, click here.";
+        assert_eq!(
+            readable_body(spin, ""),
+            "The list spans five decades of rock."
+        );
+        // A chain of "Read more: <headline>" related-link labels pops from
+        // the end, one by one.
+        let chain = "The molecule is a building block of life. Read more: Frigid Titan has soaring clouds. Read more: Will Dragonfly find dust devils?";
+        assert_eq!(
+            readable_body(chain, ""),
+            "The molecule is a building block of life."
+        );
+        // A mid-body "Read more:" is real prose and stays.
+        let mid =
+            "Read more: the earlier report on the same topic. The follow-up confirmed the finding.";
+        assert_eq!(readable_body(mid, ""), mid, "mid-body label kept");
+        // An article that ends with prose is untouched.
+        let prose = "The study closed with a call for replication. The results held.";
+        assert_eq!(readable_body(prose, ""), prose);
     }
     #[test]
     fn readable_body_strips_img_tag_dump_residue() {
