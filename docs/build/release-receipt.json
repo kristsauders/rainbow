@@ -1,0 +1,38 @@
+{
+  "generated": "2026-12-30T04:28:52.368675+00:00",
+  "gates": {
+    "fmt": {
+      "ok": true,
+      "exit": 0,
+      "last_line": ""
+    },
+    "clippy": {
+      "ok": true,
+      "exit": 0,
+      "last_line": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.19s"
+    },
+    "test": {
+      "ok": true,
+      "exit": 0,
+      "last_line": "   Doc-tests rainbow_ui"
+    },
+    "build-registry": {
+      "ok": true,
+      "exit": 0,
+      "last_line": "build registry ok: 40 packets"
+    },
+    "clean-smoke": {
+      "ok": true,
+      "exit": 0,
+      "last_line": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s"
+    }
+  },
+  "all_gates_ok": true,
+  "validate_exit": 0,
+  "gaps": [
+    "live model providers not exercised (local release uses extractive fallback)",
+    "browser/screenshot and real-phone checks not yet run",
+    "real embedding provider not configured (hashed CPU fallback in use)",
+    "HTTPS/LAN pairing and licensed video playback not yet exercised end to end"
+  ]
+}

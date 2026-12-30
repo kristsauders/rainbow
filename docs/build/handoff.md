@@ -298,3 +298,16 @@ dark-mode changes. Test
 Packet left queued: four-combination
 browser/screenshot checks at both
 widths and a11y/perf evidence.
+
+## R00 seam (2026-12-29)
+`scripts/release_receipt.py` runs fmt,
+clippy, tests, build registry and the
+clean smoke, then writes
+`docs/build/release-receipt.{md,json}`
+with provider/browser gaps separately
+marked. Packet left queued: R00 needs
+the full release profile evidence
+(browser checks, measured budgets,
+real provider results or marked gaps
+per provider). Receipt exists; do not
+mark done on the receipt alone.
