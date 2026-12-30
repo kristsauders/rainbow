@@ -690,7 +690,7 @@ decision entry.
   (403), Hacker News (RSS descriptions are just "Comments"), full arXiv
   math listing (1.6 MB, over the guard), Quanta math category feed
   (single stub item), Tildes RSS (returns HTML, not a feed), WHO news RSS
-  (both old and new URL shapes 404 — WHO dropped RSS, 2026-12-30), Chalkbeat /rss/ (404) and The 74 (connection-refused, 2026-12-30), LMS is
+  (both old and new URL shapes 404 — WHO dropped RSS, 2026-12-30), Chalkbeat /rss/ (404), The 74 (connection-refused), Smithsonian_mag.com (/rss/ and /feed/ both 403, 2026-12-30), and Nautilus (/feed 200 with 10 fresh items and substantive summaries, but 10/10 score significance 0 under the news-marker scorer — evergreen essay content the filler drop hides, the same content-fit rule that rejected arXiv math.GM; revisit only with a research/essay-content path in the scorer), LMS is
   low-frequency society news (kept anyway as the only verified live math
   feed besides Tao/arXiv), plus dead candidate feeds (scott-aaronson,
   Quanta API host, mrob, plus.maths, 3blue1brown, aofa.princeton,
