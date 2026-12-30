@@ -27,7 +27,7 @@ Either way the read path never waits on a model.
 
 ## What you get
 
-- **One feed, your sources.** Install 37 verified feeds or add your own RSS,
+- **One feed, your sources.** Install 45 verified feeds or add your own RSS,
   Atom or JSON Feed. Nothing decides what you see or when.
 - **Major events first, then what matters to you.** Significance is
   transparent code (documented-impact keywords, 0-100), then your learned
@@ -71,8 +71,9 @@ Rank & seal pages: major first, then your learned taste,
 One endless feed: fast, minimal —
       no ads, no trackers, no time-spent optimization
 
-Optional, on-demand, local model (loopback/LAN only, never remote by default):
-   Ask about a story · Research ("go deeper") · pull out figures
+Optional local model (loopback/LAN only, never remote by default):
+   background: story gists · how-coverage-differs notes
+   on demand: ask about a story · research ("go deeper") · figures
    grounded + cited · abstains when evidence is thin ·
    extractive fallback when no model is configured
 ```
@@ -99,7 +100,7 @@ Optional, on-demand, local model (loopback/LAN only, never remote by default):
 cargo build --release -p rainbow-cli
 export RAINBOW_HOME="$HOME/.local/share/rainbow"   # or any folder
 ./target/release/rainbow init                       # scaffolds config, db and fixture corpus
-./target/release/rainbow sources install            # 37 verified starter feeds
+./target/release/rainbow sources install            # 45 verified starter feeds
 ./target/release/rainbow ingest                     # fetch first stories
 ./target/release/rainbow serve 0.0.0.0:8181         # open http://127.0.0.1:8181
 ```

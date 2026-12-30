@@ -2471,3 +2471,10 @@ function). Three cases in a temp home: a saved old story (survives), an
 unsaved old story (pruned), and a fresh story (survives). Deterministic
 (CLI, explicit backdating, no timing). e2e 25 -> 26, workspace tests
 208 -> 209. Clippy caught a u64->i64 cast; fixed with i64::try_from.
+
+README accuracy pass (2026-12-30): the product page had two stale numbers
+(claimed 37 verified starter feeds; the pack is now 45) and the model
+diagram still described the model as on-demand-only, omitting the shipped
+background story gists and how-coverage-differs notes (S02/S03). Fixed
+both; verified 45 is the real STARTER_OPML count. Docs-only; gates green
+(209 tests).
