@@ -227,3 +227,16 @@ Test `l04_prune_keeps_saved_and_export_is_sanitized`.
 Packet left queued: simulated month,
 scheduled backup/drill, low-disk guard,
 cited-passage retention audit.
+
+## X01 seam (2026-12-29)
+`pairings` table stores only the
+FNV hash of a short pairing code, with
+15-minute expiry and revocation.
+`rainbow pair [label|list|revoke <id>]`,
+POST /api/pair validates a code (403 when
+expired/revoked). Semantic anchor resume
+(`?anchor=<id>`) already works across
+layouts. Test `x01_pairing_expires_and_revokes`.
+Packet left queued: real HTTPS trusted
+local proxy test, asset auth enforcement,
+cross-device anchor verification.

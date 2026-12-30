@@ -158,6 +158,7 @@ fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
 
 const SCHEMA_VERSION: i64 = 1;
 const SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stories_url ON stories(url);
@@ -1600,6 +1601,22 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     "{\"error\":\"topic and weight required\"}",
                 );
             }
+            "/api/pair" => {
+                let ok = v
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| pairing_valid(&conn, c));
+                respond(
+                    stream,
+                    if ok { 200 } else { 403 },
+                    "application/json",
+                    if ok {
+                        "{\"ok\":true}"
+                    } else {
+                        "{\"error\":\"pairing code expired or revoked\"}"
+                    },
+                );
+            }
             "/api/ask" => {
                 let mut ans = ask(
                     &conn,
@@ -2839,6 +2856,81 @@ fn sanitized_export(conn: &Connection) -> String {
     json!({"sources": sources, "saved": saved, "preferences": prefs}).to_string()
 }
 
+/// X01 seam: expiring, revocable LAN pairing. Only the hash of a
+/// short code is stored; validation checks expiry and revocation.
+/// HTTPS is required for LAN pairing (architecture §5); this seam
+/// does not change host networking.
+fn fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}
+
+fn issue_pairing(conn: &Connection, label: &str) -> (i64, String) {
+    let code = format!(
+        "{:016x}",
+        now().cast_unsigned()
+            ^ (conn.last_insert_rowid().cast_unsigned() << 8)
+            ^ 0x9e37_79b9_7f4a_7c15_u64
+    );
+    let hash = format!("{:x}", fnv(&code));
+    conn.execute(
+        "INSERT INTO pairings(code_hash,label,created,expires) VALUES(?1,?2,?3,?4)",
+        params![hash, label, now(), now() + 15 * 60],
+    )
+    .ok();
+    (conn.last_insert_rowid(), code)
+}
+
+fn pairing_valid(conn: &Connection, code: &str) -> bool {
+    let hash = format!("{:x}", fnv(code));
+    conn.query_row(
+        "SELECT expires,revoked FROM pairings WHERE code_hash=?1",
+        [&hash],
+        |r| Ok(r.get::<_, i64>(0)? < now() || r.get::<_, i64>(1)? != 0),
+    )
+    .is_ok_and(|bad| !bad)
+}
+
+fn cmd_pair(args: &[String]) {
+    let conn = open_db();
+    match args.first().map(String::as_str) {
+        Some("revoke") => {
+            let Ok(id) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
+                eprintln!("usage: rainbow pair revoke <id>");
+                std::process::exit(2);
+            };
+            conn.execute("UPDATE pairings SET revoked=1 WHERE id=?1", [id])
+                .ok();
+            println!("pairing {id} revoked");
+        }
+        Some("list") => {
+            if let Ok(mut st) =
+                conn.prepare("SELECT id,label,expires,revoked FROM pairings ORDER BY id")
+                && let Ok(rows) = st.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                })
+            {
+                for r in rows.flatten() {
+                    println!("{} | {} | expires={} revoked={}", r.0, r.1, r.2, r.3);
+                }
+            }
+        }
+        _ => {
+            let (id, code) = issue_pairing(&conn, args.first().map_or("device", String::as_str));
+            println!("pairing {id} code {code} (expires in 15 minutes; pair over HTTPS only)");
+        }
+    }
+}
+
 fn cmd_export_data() {
     let conn = open_db();
     println!("{}", sanitized_export(&conn));
@@ -2949,6 +3041,7 @@ fn main() {
         Some("restore") => cmd_restore(&args[1..]),
         Some("ask") => cmd_ask(&args[1..]),
         Some("eval") => cmd_eval(&args[1..]),
+        Some("pair") => cmd_pair(&args[1..]),
         Some("export-data") => cmd_export_data(),
         Some("maintain") => cmd_maintain(&args[1..]),
         Some("scout") => cmd_scout(&args[1..]),
@@ -3126,6 +3219,20 @@ mod tests {
         );
         assert_eq!(none["status"], json!("no-promotion"));
         assert_eq!(none["routes"].as_array().unwrap().len(), 0);
+    }
+    #[test]
+    fn x01_pairing_expires_and_revokes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let (_id, code) = issue_pairing(&conn, "phone");
+        assert!(pairing_valid(&conn, &code));
+        assert!(!pairing_valid(&conn, "wrong-code"));
+        conn.execute("UPDATE pairings SET revoked=1", []).unwrap();
+        assert!(!pairing_valid(&conn, &code));
+        let (_id2, code2) = issue_pairing(&conn, "tablet");
+        conn.execute("UPDATE pairings SET expires=?1", [now() - 1])
+            .unwrap();
+        assert!(!pairing_valid(&conn, &code2));
     }
     #[test]
     fn l04_prune_keeps_saved_and_export_is_sanitized() {
