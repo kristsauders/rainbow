@@ -1125,6 +1125,12 @@ fn probe_dimensions(path: &str) -> Option<(i64, i64)> {
         None
     }
 }
+/// Asset rows are local files with generated flat names. Reject any
+/// stored path that could escape the assets directory.
+fn safe_asset_rel(rel: &str) -> bool {
+    !rel.is_empty() && !rel.contains("..") && !rel.contains('/') && !rel.contains('\\')
+}
+
 fn assets_html(conn: &Connection, story_id: i64) -> String {
     let rows: Vec<(i64, String, i64, i64, String)> = match conn.prepare(
         "SELECT id,kind,width,height,credit FROM assets WHERE story_id=?1 AND licensed=1 ORDER BY id",
@@ -1912,6 +1918,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 )
                 .ok();
             if let Some((rel, kind)) = row
+                && safe_asset_rel(&rel)
                 && let Ok(bytes) = std::fs::read(data_dir().join("assets").join(&rel))
             {
                 let header = format!(
@@ -4644,6 +4651,31 @@ mod tests {
         .unwrap();
         assert_eq!(ids, vec![1, 2]);
     }
+    #[test]
+    fn x02_unlicensed_and_traversal_assets_are_not_served() {
+        assert!(safe_asset_rel("1-still.jpg"));
+        assert!(!safe_asset_rel("../secret"));
+        assert!(!safe_asset_rel("sub/1-still.jpg"));
+        assert!(!safe_asset_rel("..\\secret"));
+        assert!(!safe_asset_rel(""));
+        let dir = std::env::temp_dir().join(format!("rb-x02u-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO assets(story_id,kind,path,width,height,credit,origin_url,licensed,created) VALUES(1,'still','1-still.jpg',800,450,'','',0,1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            assets_html(&conn, 1),
+            "",
+            "unlicensed assets are never rendered or served"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn x02_assets_are_local_encoded_and_dimension_bounded() {
         assert_eq!(

@@ -507,3 +507,12 @@ Test `e04_budget_exhaustion_falls_back_to_extractive`.
 Packet left queued: live provider
 conformance (needs an eligible local
 endpoint run).
+
+## X02 asset-auth acceptance (2026-12-29)
+`/media/` requires `licensed=1` and a flat
+generated filename (`safe_asset_rel` rejects
+`..`, `/`, backslash). Test
+`x02_unlicensed_and_traversal_assets_are_not_served`.
+Live: unlicensed asset 404 and absent from
+story page; unknown id 404. Packet left queued:
+licensed video/still acceptance already verified.
