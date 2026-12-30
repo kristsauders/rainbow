@@ -516,3 +516,11 @@ generated filename (`safe_asset_rel` rejects
 Live: unlicensed asset 404 and absent from
 story page; unknown id 404. Packet left queued:
 licensed video/still acceptance already verified.
+
+## W05 worker run / retry loop (2026-12-29)
+`worker run [owner] [rounds]` loops
+`run_one_job`: known kinds commit, unknown
+kinds requeue via `fail_job` up to 3 attempts
+then `failed`. Live: ping done(1),
+boom failed(3). Packet left queued: long-running
+daemon evidence only.

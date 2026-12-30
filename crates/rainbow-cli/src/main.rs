@@ -3732,6 +3732,54 @@ fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
     let _ = conn.execute("UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 WHERE id=?3", (owner, now + 60, id));
     Some(id)
 }
+/// Return a leased job to `queued` for retry, or mark it `failed`
+/// once it has used its attempts. Owner-checked like `commit_job`.
+fn fail_job(conn: &Connection, id: i64, owner: &str, max_attempts: i64) -> bool {
+    let attempts: Option<i64> = conn
+        .query_row(
+            "SELECT attempts FROM jobs WHERE id=?1 AND status='leased' AND lease_owner=?2",
+            params![id, owner],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(attempts) = attempts else {
+        return false;
+    };
+    let target = if attempts < max_attempts {
+        "queued"
+    } else {
+        "failed"
+    };
+    conn.execute(
+        "UPDATE jobs SET status=?1, lease_owner=NULL, lease_until=0 WHERE id=?2 AND status='leased' AND lease_owner=?3",
+        params![target, id, owner],
+    )
+    .is_ok_and(|n| n == 1)
+}
+
+/// Claim and run one job. Unknown kinds fail and are retried up to
+/// `MAX_JOB_ATTEMPTS`, then marked failed; known kinds commit.
+/// Returns the job id, or `None` when there is nothing to claim.
+fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
+    let id = claim_job(conn, owner, now)?;
+    let kind: String = conn
+        .query_row("SELECT kind FROM jobs WHERE id=?1", params![id], |r| {
+            r.get(0)
+        })
+        .unwrap_or_default();
+    if kind == "ingest" {
+        cmd_ingest(&[]);
+        commit_job(conn, id, owner, now);
+    } else if kind == "ping" {
+        commit_job(conn, id, owner, now);
+    } else {
+        fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+    }
+    Some(id)
+}
+
+const MAX_JOB_ATTEMPTS: i64 = 3;
+
 fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
     conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
 }
@@ -3754,29 +3802,35 @@ fn cmd_enqueue(args: &[String]) {
 }
 
 fn cmd_worker(args: &[String]) {
-    // `rainbow worker once [owner]`: claim one job, do its work,
-    // commit only as the owner. Failed work is retried by requeue.
+    // `rainbow worker once [owner]`: claim one job and commit it as
+    // the owner. `rainbow worker run [owner] [rounds]`: loop until
+    // the queue drains or rounds run out, retrying failures.
+    let mode = args.first().map_or("once", String::as_str);
     let owner = args.get(1).cloned().unwrap_or_else(|| "worker".to_string());
-    let conn = open_db();
-    let Some(id) = claim_job(&conn, &owner, now()) else {
-        println!("no jobs");
-        return;
-    };
-    let kind: String = conn
-        .query_row("SELECT kind FROM jobs WHERE id=?1", params![id], |r| {
-            r.get(0)
-        })
-        .unwrap_or_default();
-    drop(conn);
-    if kind == "ingest" {
-        cmd_ingest(&[]);
-    }
-    let conn = open_db();
-    if commit_job(&conn, id, &owner, now()) {
-        println!("job {id} ({kind}) done");
-    } else {
-        eprintln!("job {id} commit rejected (lease lost or already done)");
-        std::process::exit(1);
+    match mode {
+        "once" => {
+            let conn = open_db();
+            match run_one_job(&conn, &owner, now()) {
+                Some(id) => println!("job {id} processed"),
+                None => println!("no jobs"),
+            }
+        }
+        "run" => {
+            let rounds: usize = args
+                .get(2)
+                .and_then(|s| s.parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(10);
+            for _ in 0..rounds {
+                let conn = open_db();
+                if run_one_job(&conn, &owner, now()).is_none() {
+                    println!("no jobs");
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        other => err_exit(&format!("unknown worker mode: {other} (use once|run)")),
     }
 }
 
@@ -4824,6 +4878,50 @@ mod tests {
             .query_row("SELECT status FROM jobs WHERE id=1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(status, "done");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w05_worker_run_retries_unknown_kinds_then_marks_failed() {
+        let dir = std::env::temp_dir().join(format!("rb-w05run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let ping = enqueue_job(&conn, "ping", "");
+        let boom = enqueue_job(&conn, "boom", "");
+        assert_eq!(run_one_job(&conn, "w1", 100), Some(ping));
+        assert_eq!(
+            conn.query_row("SELECT status FROM jobs WHERE id=?1", [ping], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "done"
+        );
+        for _ in 0..3 {
+            assert_eq!(run_one_job(&conn, "w1", 100), Some(boom));
+            // Requeue clears the lease so the next round can claim it.
+            assert!(
+                conn.query_row(
+                    "SELECT lease_owner IS NULL FROM jobs WHERE id=?1",
+                    [boom],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap()
+                    == 1
+                    || conn
+                        .query_row("SELECT status FROM jobs WHERE id=?1", [boom], |r| r
+                            .get::<_, String>(0))
+                        .unwrap()
+                        == "failed"
+            );
+        }
+        assert_eq!(
+            conn.query_row("SELECT status FROM jobs WHERE id=?1", [boom], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "failed"
+        );
+        assert_eq!(run_one_job(&conn, "w1", 100), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
