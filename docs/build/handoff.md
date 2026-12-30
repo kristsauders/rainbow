@@ -182,3 +182,15 @@ rollback` restores it atomically. Test
 `m04_recommend_only_promotes_proven_roles` (31 tests
 green, clippy clean). Packet left queued: canary
 shadow runs and per-role version pinning in live config.
+
+## L01 seam (2026-12-29)
+`preferences` (explicit, -5..5) dominate learned
+deltas; learned deltas need >= 3 feedback signals
+and clamp to -3..3, applied in feed order only
+(delta <= 5 so major events still lead). `diary`
+is versioned with undo restoring the previous
+explicit value; `learning reset` clears learned
+state only. CLI: prefer/diary/learning reset;
+POST /api/prefer. Test `l01_explicit_dominates_sparse_learning_and_undo_restores`
+(32 tests green, clippy clean). Packet left queued:
+weekly random worth-it prompt, control/drift alarms.

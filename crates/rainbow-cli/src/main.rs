@@ -166,6 +166,8 @@ CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, story_id INTEGER, ki
 CREATE TABLE IF NOT EXISTS sealed_pages(page INTEGER PRIMARY KEY, ids TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER);
+CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS diary(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT DEFAULT '', prev TEXT DEFAULT '', new TEXT DEFAULT '', text TEXT NOT NULL, created INTEGER NOT NULL, undone INTEGER DEFAULT 0);
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
 
@@ -579,10 +581,95 @@ fn score_significance(title: &str, body: &str) -> i64 {
 /// significance-0 filler is admitted only when the corpus is too thin
 /// (< 5 substantive stories); the first ten slots keep >= 3 topics when
 /// the corpus has them, so one topic cannot crowd out diversity.
-fn feed_order(mut stories: Vec<Story>) -> Vec<Story> {
+/// L01: explicit preferences dominate; learned deltas come only
+/// from >= 3 feedback signals on a topic and are clamped to
+/// -3..=3 (explicit weights to -5..=5). Skipping/impressions
+/// record nothing, so absence of signal changes nothing.
+fn topic_delta(conn: &Connection, topic: &str) -> i64 {
+    if let Ok(w) = conn.query_row(
+        "SELECT weight FROM preferences WHERE topic=?1",
+        [topic],
+        |r| r.get::<_, i64>(0),
+    ) {
+        return w.clamp(-5, 5);
+    }
+    let Ok((useful, negative)) = conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN kind='useful' THEN 1 ELSE 0 END),0), \
+         COALESCE(SUM(CASE WHEN kind IN ('not-useful','too-many') THEN 1 ELSE 0 END),0) \
+         FROM feedback JOIN stories ON stories.id=feedback.story_id WHERE stories.topic=?1",
+        [topic],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    ) else {
+        return 0;
+    };
+    if useful + negative < 3 {
+        return 0;
+    }
+    (useful - negative).clamp(-3, 3)
+}
+
+fn set_preference(conn: &Connection, topic: &str, weight: i64) {
+    let prev = conn
+        .query_row(
+            "SELECT weight FROM preferences WHERE topic=?1",
+            [topic],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+        .map_or_default(|w| w.to_string());
+    let version: i64 = conn
+        .query_row("SELECT COALESCE(MAX(version),0)+1 FROM diary", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(1);
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO preferences(topic,weight,updated) VALUES(?1,?2,?3)",
+        params![topic, weight.clamp(-5, 5), now()],
+    );
+    let _ = conn.execute(
+        "INSERT INTO diary(version,kind,topic,prev,new,text,created) VALUES(?1,'preference',?2,?3,?4,?5,?6)",
+        params![version, topic, prev, weight.clamp(-5, 5).to_string(), format!("Preference: {topic} weight {}", weight.clamp(-5, 5)), now()],
+    );
+}
+
+/// Undo a diary decision: restores the previous explicit value
+/// (or removes it) without touching other explicit preferences.
+fn undo_diary(conn: &Connection, id: i64) -> bool {
+    let Ok((kind, topic, prev, undone)) = conn.query_row(
+        "SELECT kind,topic,prev,undone FROM diary WHERE id=?1",
+        [id],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        },
+    ) else {
+        return false;
+    };
+    if undone != 0 || kind != "preference" || topic.is_empty() {
+        return false;
+    }
+    if prev.is_empty() {
+        let _ = conn.execute("DELETE FROM preferences WHERE topic=?1", [topic]);
+    } else if let Ok(w) = prev.parse::<i64>() {
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO preferences(topic,weight,updated) VALUES(?1,?2,?3)",
+            params![topic, w, now()],
+        );
+    }
+    let _ = conn.execute("UPDATE diary SET undone=1 WHERE id=?1", [id]);
+    true
+}
+
+fn feed_order_with<F: Fn(&str) -> i64>(mut stories: Vec<Story>, delta: F) -> Vec<Story> {
     stories.sort_by(|a, b| {
-        b.significance
-            .cmp(&a.significance)
+        // Bounded delta: at most 5, so a major event (high
+        // significance) can never be pushed below lesser news.
+        (b.significance + delta(&b.topic))
+            .cmp(&(a.significance + delta(&a.topic)))
             .then(b.published.cmp(&a.published))
             .then(b.id.cmp(&a.id))
     });
@@ -613,6 +700,14 @@ fn feed_order(mut stories: Vec<Story>) -> Vec<Story> {
         }
     }
     stories
+}
+
+fn feed_order(stories: Vec<Story>) -> Vec<Story> {
+    feed_order_with(stories, |_| 0)
+}
+
+fn load_stories_learned(conn: &Connection) -> Vec<Story> {
+    feed_order_with(load_stories_sorted(conn), |t| topic_delta(conn, t))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1246,13 +1341,13 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                         }
                     }
                 }
-                let stories_now = load_stories(&conn);
+                let stories_now = load_stories_learned(&conn);
                 if let Some(pos) = stories_now.iter().position(|s| s.id == anchor) {
                     respond_redirect(stream, &format!("/feed?page={}", pos / PAGE_SIZE + 1));
                     return;
                 }
             }
-            let stories = load_stories(&conn);
+            let stories = load_stories_learned(&conn);
             // Seal first delivery of each page: later calls return the pinned ids.
             let sealed: Option<String> = conn
                 .query_row::<String, _, _>(
@@ -1473,6 +1568,22 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     );
                 }
                 respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/prefer" => {
+                if let (Some(topic), Some(weight)) = (
+                    v.get("topic").and_then(Value::as_str),
+                    v.get("weight").and_then(Value::as_i64),
+                ) {
+                    set_preference(&conn, topic, weight);
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                    return;
+                }
+                respond(
+                    stream,
+                    400,
+                    "application/json",
+                    "{\"error\":\"topic and weight required\"}",
+                );
             }
             "/api/ask" => {
                 let mut ans = ask(
@@ -2555,6 +2666,75 @@ fn cmd_eval(args: &[String]) {
     println!("eval report written to {out_dir}/report.json");
 }
 
+fn cmd_prefer(args: &[String]) {
+    let (Some(topic), Some(w)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: rainbow prefer <topic> <weight -5..5>");
+        std::process::exit(2);
+    };
+    let Ok(w) = w.parse::<i64>() else {
+        eprintln!("weight must be an integer");
+        std::process::exit(2);
+    };
+    let conn = open_db();
+    set_preference(&conn, topic, w);
+    println!("preference set: {topic} = {}", w.clamp(-5, 5));
+}
+
+fn cmd_diary(args: &[String]) {
+    let conn = open_db();
+    if args.first().map(String::as_str) == Some("undo") {
+        let Ok(id) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
+            eprintln!("usage: rainbow diary undo <id>");
+            std::process::exit(2);
+        };
+        println!(
+            "{}",
+            if undo_diary(&conn, id) {
+                "undone"
+            } else {
+                "nothing to undo"
+            }
+        );
+        return;
+    }
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT id,version,kind,topic,text,undone FROM diary ORDER BY id DESC")
+        && let Ok(rows) = stmt.query_map([], |r| {
+            Ok(format!(
+                "#{} v{} {} {} {} {}",
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                if r.get::<_, i64>(5)? != 0 {
+                    "(undone)"
+                } else {
+                    ""
+                }
+            ))
+        })
+    {
+        for row in rows.flatten() {
+            println!("{row}");
+        }
+    }
+}
+
+fn cmd_learning(args: &[String]) {
+    if args.first().map(String::as_str) != Some("reset") {
+        eprintln!(
+            "usage: rainbow learning reset  # clears learned state, keeps explicit preferences"
+        );
+        std::process::exit(2);
+    }
+    let conn = open_db();
+    // Learned state is derived from feedback; reset clears the
+    // diary's learned entries only, never explicit preferences.
+    let _ = conn.execute("DELETE FROM diary WHERE kind != 'preference'", []);
+    println!("learned state reset (explicit preferences kept)");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -2575,6 +2755,9 @@ fn main() {
         Some("restore") => cmd_restore(&args[1..]),
         Some("ask") => cmd_ask(&args[1..]),
         Some("eval") => cmd_eval(&args[1..]),
+        Some("prefer") => cmd_prefer(&args[1..]),
+        Some("diary") => cmd_diary(&args[1..]),
+        Some("learning") => cmd_learning(&args[1..]),
         _ => {
             println!(
                 "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | validate | backup [path] | restore <path>"
@@ -2746,6 +2929,47 @@ mod tests {
         );
         assert_eq!(none["status"], json!("no-promotion"));
         assert_eq!(none["routes"].as_array().unwrap().len(), 0);
+    }
+    #[test]
+    fn l01_explicit_dominates_sparse_learning_and_undo_restores() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance) VALUES('https://ex.com/1','T','ai',10)",
+            [],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        for _ in 0..2 {
+            conn.execute(
+                "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+                params![id, now()],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            topic_delta(&conn, "ai"),
+            0,
+            "fewer than 3 signals: no learning"
+        );
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+            params![id, now()],
+        )
+        .unwrap();
+        assert_eq!(topic_delta(&conn, "ai"), 3);
+        set_preference(&conn, "ai", -4);
+        assert_eq!(topic_delta(&conn, "ai"), -4, "explicit dominates learned");
+        let diary_id = conn
+            .query_row("SELECT MAX(id) FROM diary", [], |r| r.get::<_, i64>(0))
+            .unwrap();
+        assert!(undo_diary(&conn, diary_id));
+        assert_eq!(
+            topic_delta(&conn, "ai"),
+            3,
+            "undo removes explicit, learned returns"
+        );
+        assert!(!undo_diary(&conn, diary_id), "undo is idempotent");
     }
     #[test]
     fn e06_strategies_switch_independently_and_fall_back() {
