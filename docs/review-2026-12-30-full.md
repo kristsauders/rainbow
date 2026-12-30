@@ -122,7 +122,7 @@ feed refresh), not instantly.
   (`sources list`, `add-source`, `sources install`), and the UI never shows
   a broken source. Add the management pages/APIs, including per-source
   health, enable/disable, add/import/export, and the Appearance section.
-- [ ] **T10 Personalization has no UI and no learning from the reader.**
+- [x] **T10 Personalization has no UI and no learning from the reader.** FIXED 2026-12-30: story page and full-screen reader have More like this / Less like this / Too many plus topic weight up/down buttons; `/api/topic/adjust`, `/api/diary/undo`, `/api/learning/reset` added; first-time Save records a `useful` feedback and diary entry (repeats do not double-count); diary rows get Undo buttons; Preferences has Reset learned state. Test `t10_feedback_from_ui_save_topic_adjust_undo_and_reset` proves 3 useful signals nudge ranking and undo/reset keep explicit weights. E2E `/tmp/opencode/e2e-t10`: save+feedback wrote rows, topic adjust set world=2, diary undo worked, reset cleared feedback.
   `/api/feedback` accepts useful/not-useful/too-many/error/worth-it/
   not-worth-it, and `/api/prefer` sets topic weights, but no control in the
   feed or story calls them; Save writes only `saved`, not feedback; the

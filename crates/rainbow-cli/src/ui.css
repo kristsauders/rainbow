@@ -117,6 +117,7 @@ figure{margin:1.5rem 0}
 .reader-actions .btn{background:transparent;color:var(--fg);border:1px solid var(--line);box-shadow:none}
 .reader-actions .btn:hover{background:var(--card)}
 .reader-actions .btn.primary,button.primary{background:var(--accent);color:var(--accent-text);border-color:transparent}
+.feedback-row{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin:1.2rem 0;max-width:66ch}.fb-label{color:var(--mut);font-size:.88rem;margin-right:.25rem}.feedback-row .btn{background:transparent;color:var(--fg);border:1px solid var(--line)}
 .panel{border-top:1px solid var(--line);margin-top:1.5rem;padding-top:1.15rem;max-width:66ch}
 .panel h2{font:600 1.15rem/1.25 var(--sans);letter-spacing:0;margin:0 0 .6rem}
 .panel form{display:flex;gap:.4rem;flex-wrap:wrap}

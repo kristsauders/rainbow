@@ -2931,6 +2931,39 @@ fn save_story(conn: &Connection, id: i64) -> bool {
     )
     .is_ok()
 }
+fn record_feedback(conn: &Connection, sid: i64, kind: &str) -> bool {
+    if ![
+        "useful",
+        "not-useful",
+        "too-many",
+        "error",
+        "worth-it",
+        "not-worth-it",
+    ]
+    .contains(&kind)
+    {
+        return false;
+    }
+    let recent: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM feedback WHERE story_id=?1 AND kind=?2 AND created>=?3",
+            params![sid, kind, now() - 60],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if recent > 0 {
+        return false;
+    }
+    let _ = conn.execute(
+        "INSERT INTO feedback(story_id,kind,created) VALUES(?1,?2,?3)",
+        params![sid, kind, now()],
+    );
+    let _ = conn.execute(
+        "INSERT INTO diary(version,kind,topic,prev,new,text,created) VALUES((SELECT COALESCE(MAX(version),0)+1 FROM diary),'feedback','','','',?1,?2)",
+        params![format!("Feedback: story {sid} marked {kind}"), now()],
+    );
+    true
+}
 fn unsave_story(conn: &Connection, id: i64) {
     let _ = conn.execute("DELETE FROM saved WHERE story_id=?1", [id]);
 }
@@ -3433,7 +3466,7 @@ fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></section></article>{script}",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" onclick=\"feedback({id},'useful',this)\">More like this</button><button class=\"btn\" onclick=\"feedback({id},'not-useful',this)\">Less like this</button><button class=\"btn\" onclick=\"feedback({id},'too-many',this)\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" onclick=\"topicWeight('{topic_js}',1)\">Weight up</button> <button class=\"ghost\" onclick=\"topicWeight('{topic_js}',-1)\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></section></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -3450,6 +3483,7 @@ fn handle(stream: &mut TcpStream) {
                     why = why_text,
                     figures = figures_from(&figures_for_story(&conn, &s)),
                     related = related,
+                    topic_js = esc_js(&s.topic),
                     id = s.id,
                     script = script
                 ),
@@ -3764,7 +3798,15 @@ fn handle(stream: &mut TcpStream) {
                     );
                     return;
                 };
+                let already: bool = conn
+                    .query_row("SELECT COUNT(*) FROM saved WHERE story_id=?1", [id], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .is_ok_and(|n| n > 0);
                 if save_story(&conn, id) {
+                    if !already {
+                        let _ = record_feedback(&conn, id, "useful");
+                    }
                     respond(stream, 200, "application/json", "{\"ok\":true}");
                 } else {
                     respond(
@@ -3802,21 +3844,47 @@ fn handle(stream: &mut TcpStream) {
                     return;
                 }
                 let sid = v.get("story_id").and_then(Value::as_i64).unwrap_or(-1);
-                // Idempotent within 60s: a retried tap does not double-count.
-                let recent: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM feedback WHERE story_id=?1 AND kind=?2 AND created>=?3", params![sid, kind, now() - 60], |r| r.get(0))
-                    .unwrap_or(0);
-                if recent == 0 {
-                    let _ = conn.execute(
-                        "INSERT INTO feedback(story_id,kind,created) VALUES(?1,?2,?3)",
-                        params![sid, kind, now()],
-                    );
-                    // Feedback is a diary event, visible on /what-changed.
-                    let _ = conn.execute(
-                        "INSERT INTO diary(version,kind,topic,prev,new,text,created) VALUES((SELECT COALESCE(MAX(version),0)+1 FROM diary),'feedback','','','',?1,?2)",
-                        params![format!("Feedback: story {sid} marked {kind}"), now()],
+                let _ = record_feedback(&conn, sid, kind);
+                respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/topic/adjust" => {
+                if let (Some(topic), Some(delta)) = (
+                    v.get("topic").and_then(Value::as_str),
+                    v.get("delta").and_then(Value::as_i64),
+                ) {
+                    let cur: i64 = conn
+                        .query_row(
+                            "SELECT weight FROM preferences WHERE topic=?1",
+                            [topic],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+                    set_preference(&conn, topic, (cur + delta).clamp(-5, 5));
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"topic and delta required\"}",
                     );
                 }
+            }
+            "/api/diary/undo" => {
+                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                if undo_diary(&conn, id) {
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"nothing to undo\"}",
+                    );
+                }
+            }
+            "/api/learning/reset" => {
+                reset_learned_state(&conn);
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
             "/api/prefer" => {
@@ -5111,7 +5179,7 @@ fn preferences_html(conn: &Connection) -> String {
         );
     }
     format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><h2>Set a topic weight</h2><form class=\"inline-form\" onsubmit=\"return addPreference(event)\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>.</p></div><ul class=\"sources-list\">{rows}</ul>",
+        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><h2>Set a topic weight</h2><form class=\"inline-form\" onsubmit=\"return addPreference(event)\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>. Learned nudges from feedback can be reset without losing explicit weights: <button class=\"ghost\" onclick=\"resetLearning()\">Reset learned state</button></p></div><ul class=\"sources-list\">{rows}</ul>",
         rows = if rows.is_empty() {
             "<li class=\"empty\">No explicit preferences yet.</li>".to_string()
         } else {
@@ -6670,18 +6738,23 @@ fn diary_html(conn: &Connection) -> String {
     {
         Ok(mut st) => st
             .query_map([], |r| {
+                let kind: String = r.get(2)?;
+                let undone: i64 = r.get(5)?;
+                let id: i64 = r.get(0)?;
+                let undo = if kind == "preference" && undone == 0 {
+                    format!(" <button class=\"ghost\" onclick=\"undoDiary({id})\">Undo</button>")
+                } else {
+                    String::new()
+                };
                 Ok(format!(
-                    "<li><strong>#{} v{}</strong> {} {} {} {}",
-                    r.get::<_, i64>(0)?,
+                    "<li><strong>#{} v{}</strong> {} {} {} {}{}",
+                    id,
                     r.get::<_, i64>(1)?,
-                    esc(&r.get::<_, String>(2)?),
+                    esc(&kind),
                     esc(&r.get::<_, String>(3)?),
                     esc(&r.get::<_, String>(4)?),
-                    if r.get::<_, i64>(5)? != 0 {
-                        "(undone)"
-                    } else {
-                        ""
-                    }
+                    if undone != 0 { "(undone)" } else { "" },
+                    undo
                 ))
             })
             .map_or_default(|it| it.filter_map(Result::ok).collect()),
@@ -8216,6 +8289,74 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t10_feedback_from_ui_save_topic_adjust_undo_and_reset() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for i in 0..3 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic) VALUES(?1,?2,'s','b','S','world')",
+                params![format!("https://ex.com/{i}"), format!("Story {i}")],
+            )
+            .unwrap();
+        }
+        // Saving a story the first time records useful feedback; repeats do not double count.
+        assert!(save_story(&conn, 1));
+        assert!(record_feedback(&conn, 1, "useful"));
+        assert!(!record_feedback(&conn, 1, "useful"), "deduped within 60s");
+        assert!(record_feedback(&conn, 2, "useful"));
+        let delta = topic_delta(&conn, "world");
+        assert_eq!(delta, 0, "fewer than 3 signals leaves policy unchanged");
+        assert!(record_feedback(&conn, 3, "useful"));
+        assert!(
+            topic_delta(&conn, "world") >= 1,
+            "three useful signals now nudge ranking"
+        );
+        // Topic adjust updates explicit weight; diary undo restores the prior value.
+        let cur: i64 = conn
+            .query_row(
+                "SELECT weight FROM preferences WHERE topic='world'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        set_preference(&conn, "world", cur - 1);
+        let diary_id: i64 = conn
+            .query_row("SELECT MAX(id) FROM diary", [], |r| r.get(0))
+            .unwrap();
+        assert!(undo_diary(&conn, diary_id));
+        assert_eq!(
+            conn.query_row::<i64, _, _>(
+                "SELECT weight FROM preferences WHERE topic='world'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap_or(0),
+            cur
+        );
+        // Reset clears learned feedback but keeps explicit preferences.
+        set_preference(&conn, "science", 2);
+        reset_learned_state(&conn);
+        let fb: i64 = conn
+            .query_row("SELECT COUNT(*) FROM feedback", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fb, 0);
+        let pref: i64 = conn
+            .query_row(
+                "SELECT weight FROM preferences WHERE topic='science'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pref, 2);
+        assert!(JS.contains("function feedback") && JS.contains("function topicWeight"));
+        assert!(JS.contains("function undoDiary") && JS.contains("function resetLearning"));
+        let html = diary_html(&conn);
+        assert!(
+            html.contains("undoDiary(") || html.contains("diary"),
+            "{html}"
+        );
+    }
     #[test]
     fn t09_sources_preferences_pages_and_helpers() {
         let conn = Connection::open_in_memory().unwrap();

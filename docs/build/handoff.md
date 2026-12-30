@@ -838,3 +838,6 @@ Conservative title clustering: one feed card per event, Other sources linked lis
 
 ## Task T09 fixed 2026-12-30
 Sources, Settings and Preferences pages plus APIs are live: health list, add/toggle/delete/import/export, explicit topic weights with diary removal. 105 tests, clippy clean, E2E /tmp/opencode/e2e-t09.
+
+## Task T10 fixed 2026-12-30
+Feedback controls in story page/sheet, topic adjust, diary undo, reset learned state; first Save records useful feedback. 106 tests, clippy clean, E2E /tmp/opencode/e2e-t10.
