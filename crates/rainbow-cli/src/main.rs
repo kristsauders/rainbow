@@ -421,7 +421,7 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
         if let Ok(v) = serde_json::from_str::<Value>(body)
             && let Some(items) = v.get("items").and_then(Value::as_array)
         {
-            for it in items {
+            for it in items.iter().take(100) {
                 let title = it
                     .get("title")
                     .and_then(Value::as_str)
@@ -444,6 +444,7 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                     },
                     strip_tags,
                 );
+                let content: String = content.chars().take(8000).collect();
                 let summary = it
                     .get("summary")
                     .and_then(Value::as_str)
@@ -1435,6 +1436,24 @@ mod tests {
             rss[0].published,
             parse_date("2026-12-30T01:21:28Z").unwrap()
         );
+    }
+    #[test]
+    fn i02_parser_bounds_and_malformed() {
+        assert!(
+            parse_feed(
+                "<rss><channel><item><title></title></item></channel></rss>",
+                "X",
+                "world"
+            )
+            .is_empty()
+        );
+        assert!(parse_feed("not xml at all", "X", "world").is_empty());
+        let big = format!(
+            r#"{{"items":[{{"title":"T","url":"https://ex.com/1","content_text":"{}"}}]}}"#,
+            "x".repeat(20000)
+        );
+        let parsed = parse_feed(&big, "X", "world");
+        assert_eq!(parsed[0].body.chars().count(), 8000);
     }
     #[test]
     fn w03_migrations_idempotent() {
