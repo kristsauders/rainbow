@@ -2035,3 +2035,36 @@ Next: verify the tick results, then improvements.md ## Open — EarthSky
 full digest split (if still needed), figures DOI remainder (preemptive,
 no live DOI content found), more verified sources, local-agent
 boilerplate evaluation.
+
+## /search bm25 ranking fix (2026-12-30, committed)
+
+Whole-system review after the ask() fix found /search equally broken:
+"google ai code theft" returned the twenty oldest stories matching any
+single word (scan order); the Gemini breach stories never appeared.
+search_fts joined terms with OR and had no ORDER BY, so LIMIT 20 kept
+the first twenty index hits, not the best twenty.
+
+Measured with the same pinned 14-question set as eval_ask
+(scripts/eval_search.py, docs/eval-search-2026-12-30.md): current
+0/14 top-1/3/5; bm25-ranked OR 14/14; AND-first variant tied it.
+Shipped the one-clause ORDER BY bm25(stories_fts) (decision entry in
+docs/decisions.md). Terms unchanged — bm25 idf suppresses stopwords
+(verified). Two initial top-1 "misses" were legitimate cluster answers
+missing from the expected sets (1390 NBC duplicate of the Meta slur
+event, 339 ScienceDaily Riemann story); sets updated, then 14/14.
+
+1 new unit test (u02_fts_ranks_multi_term_matches_first); existing
+single-term tests unaffected. Gates green (195 total, fmt/clippy clean,
+validate_build ok, check_packet pass).
+
+Also this session: BBC Sport, MedPage Today and EdSource added as
+sources 53-55 (all curl-probed + temp-home re-fetched; committed
+8fd85fa). Pending at commit time: the ~15:31 scheduler tick must
+ingest STAT News + the three new sources and refresh EarthSky 742/744
+(revision bump, "Read more" labels gone) — verify after the tick, then
+deploy this search fix and live-verify /search.
+
+Next: tick verification + search deploy, then improvements.md ## Open —
+EarthSky full digest split (if still needed after refresh), figures DOI
+remainder (preemptive, no live DOI content), more verified sources,
+local-agent boilerplate evaluation, README polish (product-page task).

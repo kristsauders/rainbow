@@ -1359,7 +1359,10 @@ fn json_to_vector(s: &str) -> Vec<f64> {
 /// callers fall back to lexical search.
 /// U02: FTS over current revisions (external-content index kept
 /// current by `insert_story`). Terms are quoted so punctuation and
-/// injection attempts cannot alter the query.
+/// injection attempts cannot alter the query. Matches are bm25-ranked
+/// (`docs/eval-search-2026-12-30.md`): without the ordering, LIMIT keeps
+/// the first twenty index hits in scan order, not the best twenty, and
+/// multi-word queries never surface the true answer.
 #[allow(clippy::cast_possible_wrap)]
 fn search_fts(conn: &Connection, query: &str, limit: usize) -> Vec<i64> {
     let terms = keywords(query);
@@ -1371,9 +1374,9 @@ fn search_fts(conn: &Connection, query: &str, limit: usize) -> Vec<i64> {
         .map(|t| format!("\"{}\"", t.replace('"', "")))
         .collect::<Vec<_>>()
         .join(" OR ");
-    let Ok(mut st) =
-        conn.prepare("SELECT rowid FROM stories_fts WHERE stories_fts MATCH ?1 LIMIT ?2")
-    else {
+    let Ok(mut st) = conn.prepare(
+        "SELECT rowid FROM stories_fts WHERE stories_fts MATCH ?1 ORDER BY bm25(stories_fts) LIMIT ?2",
+    ) else {
         return Vec::new();
     };
     let Ok(rows) = st.query_map(params![match_expr, limit as i64], |r| {
@@ -12481,6 +12484,58 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM saved", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn u02_fts_ranks_multi_term_matches_first() {
+        // docs/eval-search-2026-12-30.md: without ORDER BY bm25 the
+        // LIMIT keeps the first twenty index hits in scan order, so a
+        // story matching one common word outranks the story matching
+        // every term of the query.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let common = Story {
+            id: 0,
+            url: "https://example.com/common".into(),
+            title: "Data center power use".into(),
+            summary: String::new(),
+            body: "The data center expanded its cooling capacity this year.".into(),
+            source: "Ex".into(),
+            topic: "tech".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        insert_story(&conn, &common).unwrap();
+        let true_answer = Story {
+            id: 0,
+            url: "https://example.com/true".into(),
+            title: "Registry data breach disclosure".into(),
+            summary: String::new(),
+            body: "The company filed its data breach disclosure with regulators.".into(),
+            source: "Ex".into(),
+            topic: "tech".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 0,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        insert_story(&conn, &true_answer).unwrap();
+        // The common-word story was inserted first (scan order would
+        // return it first); bm25 ranking must put the story matching
+        // every query term ahead of it.
+        let ids = search_fts(&conn, "data breach disclosure", 10);
+        assert_eq!(
+            ids.first(),
+            Some(&2),
+            "the all-terms story must rank first: {ids:?}"
+        );
+        assert!(ids.contains(&1), "the partial match stays in results");
     }
 
     #[test]

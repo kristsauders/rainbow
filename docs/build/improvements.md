@@ -9,6 +9,22 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Search: /search ranks FTS matches with bm25. A live search
+  for "google ai code theft" returned the twenty oldest stories matching
+  any single word ("Four predictions for cybersecurity in 2027" first);
+  the Gemini breach stories — the actual answers — never appeared.
+  `search_fts` joined terms with OR and issued no ORDER BY, so LIMIT 20
+  kept the first twenty index hits in scan order, not the best twenty.
+  Measured with a pinned 14-question set (scripts/eval_search.py,
+  docs/eval-search-2026-12-30.md): current 0/14 top-1/3/5 (no legitimate
+  answer in the top five for any question); bm25-ranked OR 14/14; the
+  AND-first variant tied it, so the minimal one-clause change shipped
+  (decision entry in docs/decisions.md). Terms unchanged (bm25's idf
+  weighting suppresses stopwords, verified). 1 new unit test pins
+  multi-term ranking (all-terms story outranks a common-word story
+  inserted first); the two existing single-term tests keep passing.
+  Gates green (167 unit + 23 e2e + 3 core + 2 = 195, fmt/clippy
+  -D warnings clean, validate_build ok, check_packet pass).
 - 2026-12-30 Ask: searches the full story pool, ranks on content
   keywords. `ask()` answered "what happened with the Google AI model
   theft" with an unrelated AI book review: it inherited the feed-display

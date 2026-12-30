@@ -530,3 +530,28 @@ answer. The first four change what he will experience or something he decided.
 - **Status:** accepted (reversible implementation decision within the
   build profile on the recorded evaluation; revert path: ask() back to
   `load_stories` + raw `keywords`).
+
+## 2026-12-30: /search ranks FTS results with bm25
+- **Decision:** `search_fts` orders matches by `bm25(stories_fts)`
+  (best first). Terms stay as they are (production `keywords()` rule,
+  stopwords included; bm25's idf weighting suppresses them). The
+  embedding and keyword fallbacks keep their behaviour.
+- **Why:** Measured with a pinned 14-question set (scripts/eval_search.py,
+  docs/eval-search-2026-12-30.md): today's OR-no-order scan returns no
+  legitimate answer in the top five for any question (0/14 top-1/3/5),
+  because LIMIT 20 keeps the first twenty index hits, not the best
+  twenty, and "google ai code theft" never surfaced the breach stories
+  at all. bm25-ranked OR scores 14/14 top-1/3/5; the AND-first variant
+  ties it, so the minimal one-clause change ships.
+- **How:** One clause added to the existing query in `search_fts`
+  (used only by the /search handler). The two existing search_fts unit
+  tests keep passing (single-term queries are unaffected by ordering);
+  a new test pins multi-term ranking: a story matching every term
+  outranks one matching only a common term.
+- **Alternatives considered:** AND-then-bm25 (ties on the set, adds a
+  second query and a brittle AND requirement); content-keyword terms
+  for search (unnecessary — bm25 idf already weights stopwords down,
+  verified on the pinned set).
+- **Status:** accepted (reversible implementation decision within the
+  build profile on the recorded evaluation; revert path: drop the
+  ORDER BY clause).
