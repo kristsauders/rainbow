@@ -62,3 +62,12 @@ syndication never adds a source, and distinct URLs stay separate even with
 identical titles. Test `i04_same_url_revises_and_distinct_urls_stay_separate`
 (16 tests green). Packet left queued: W06 fixture pairs and redirect-merge
 acceptance not yet exercised end to end.
+
+## I05 seam (2026-12-29)
+`score_significance` (bounded 1-100, major-event markers only, no taste
+input) wired into both RSS/Atom and JSON Feed parsing; `feed_order`
+applied in `load_stories`: major events lead, significance-0 filler is
+dropped when >= 5 substantive stories exist, first ten slots keep >= 3
+topics when available. Test `i05_significance_and_feed_order_baseline`
+(17 tests green). Packet left queued: diversity quality bar and
+corroboration wording are design-level acceptance, not yet fully proven.

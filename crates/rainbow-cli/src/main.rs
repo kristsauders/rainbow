@@ -368,6 +368,10 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
 }
 
 fn load_stories(conn: &Connection) -> Vec<Story> {
+    feed_order(load_stories_sorted(conn))
+}
+
+fn load_stories_sorted(conn: &Connection) -> Vec<Story> {
     let Ok(mut stmt) = conn.prepare("SELECT id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected FROM stories ORDER BY significance DESC, published DESC, id DESC") else { return vec![] };
     let rows = stmt
         .query_map([], |r| {
@@ -542,6 +546,75 @@ fn record_source_health(
         params![now, status, etag, last_modified, url]);
 }
 
+/// I05: personalization-free significance baseline. Major-event markers raise
+/// the score, capped at 100; nothing here reads taste or preferences.
+fn score_significance(title: &str, body: &str) -> i64 {
+    let hay = format!("{} {}", title.to_lowercase(), body.to_lowercase());
+    let mut score: i64 = 5;
+    for (marker, pts) in [
+        ("ceasefire", 40),
+        ("earthquake", 40),
+        ("war", 30),
+        ("invade", 35),
+        ("election", 30),
+        ("president", 15),
+        ("prime minister", 15),
+        ("summit", 15),
+        ("breakthrough", 20),
+        ("nobel", 25),
+        ("deadline", 10),
+        ("explosion", 30),
+        ("flood", 20),
+        ("wildfire", 20),
+        ("pandemic", 35),
+    ] {
+        if hay.contains(marker) {
+            score += pts;
+        }
+    }
+    score.clamp(1, 100)
+}
+
+/// I05: baseline feed order. Major events lead regardless of taste;
+/// significance-0 filler is admitted only when the corpus is too thin
+/// (< 5 substantive stories); the first ten slots keep >= 3 topics when
+/// the corpus has them, so one topic cannot crowd out diversity.
+fn feed_order(mut stories: Vec<Story>) -> Vec<Story> {
+    stories.sort_by(|a, b| {
+        b.significance
+            .cmp(&a.significance)
+            .then(b.published.cmp(&a.published))
+            .then(b.id.cmp(&a.id))
+    });
+    let substantive = stories.iter().filter(|s| s.significance > 0).count();
+    if substantive >= 5 {
+        stories.retain(|s| s.significance > 0);
+    }
+    let head = stories.len().min(10);
+    let topics: Vec<&str> = stories[..head].iter().map(|s| s.topic.as_str()).collect();
+    if topics
+        .iter()
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        < 3
+        && stories.len() > head
+    {
+        for (i, s) in stories.iter().enumerate().skip(head) {
+            if !topics.contains(&s.topic.as_str())
+                && topics
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    < 3
+            {
+                stories.swap(i, head - 1);
+                break;
+            }
+        }
+    }
+    stories
+}
+
 #[allow(clippy::too_many_lines)]
 fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
     let mut out = vec![];
@@ -583,6 +656,7 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                     .and_then(Value::as_str)
                     .unwrap_or("en")
                     .to_string();
+                let sig = score_significance(&title, &content);
                 out.push(Story {
                     id: 0,
                     url,
@@ -597,7 +671,7 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                         .and_then(Value::as_str)
                         .and_then(parse_date)
                         .unwrap_or_else(now),
-                    significance: 10,
+                    significance: sig,
                     independent: 1,
                     revision: 1,
                     corrected: false,
@@ -641,6 +715,7 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
             .nth(1)
             .and_then(|r| r.split('"').next().map(str::to_string))
             .unwrap_or_else(|| "en".into());
+        let sig = score_significance(&title, &body_text);
         out.push(Story {
             id: 0,
             url,
@@ -651,7 +726,7 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
             topic: topic.to_string(),
             lang,
             published,
-            significance: 10,
+            significance: sig,
             independent: 1,
             revision: 1,
             corrected: false,
@@ -1646,6 +1721,48 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn i05_significance_and_feed_order_baseline() {
+        assert!(
+            score_significance("Ceasefire agreed", "")
+                > score_significance("Local club wins game", "")
+        );
+        assert_eq!(score_significance("Ceasefire war earthquake", ""), 100);
+        let mk = |id: i64, topic: &str, sig: i64| Story {
+            id,
+            url: format!("https://ex.com/{id}"),
+            title: format!("T{id}"),
+            summary: String::new(),
+            body: String::new(),
+            source: "W".into(),
+            topic: topic.into(),
+            lang: "en".into(),
+            published: id,
+            significance: sig,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        let mut v: Vec<Story> = (1..=8).map(|i| mk(i, "world", 10)).collect();
+        v.push(mk(9, "science", 90));
+        v.push(mk(10, "world", 0));
+        v.push(mk(11, "math", 10));
+        let ordered = feed_order(v);
+        assert_eq!(ordered[0].id, 9, "major event leads");
+        assert!(
+            !ordered.iter().any(|s| s.id == 10),
+            "filler dropped when corpus is substantive"
+        );
+        assert!(
+            ordered
+                .iter()
+                .take(10)
+                .map(|s| s.topic.as_str())
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                >= 3
+        );
     }
     #[test]
     fn i04_same_url_revises_and_distinct_urls_stay_separate() {
