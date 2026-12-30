@@ -236,6 +236,7 @@ CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS article_texts(story_id INTEGER PRIMARY KEY, body TEXT DEFAULT '', url TEXT DEFAULT '', fetched INTEGER DEFAULT 0, error TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS research_runs(story_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'queued', answer TEXT DEFAULT '', citations TEXT DEFAULT '[]', updated INTEGER DEFAULT 0);
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
 
@@ -3312,6 +3313,28 @@ fn handle(stream: &mut TcpStream) {
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
         }
+        if let Some(rest) = path.strip_prefix("/api/research/")
+            && let Ok(id) = rest.parse::<i64>()
+        {
+            if let Some(v) = research_result(&conn, id) {
+                respond(stream, 200, "application/json", &v.to_string());
+            } else {
+                let queued: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM jobs WHERE kind='research' AND payload=?1 AND status IN ('queued','leased')",
+                        [id.to_string()],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                respond(
+                    stream,
+                    200,
+                    "application/json",
+                    &json!({"status": if queued > 0 { "queued" } else { "none" }}).to_string(),
+                );
+            }
+            return;
+        }
         if let Some(rest) = path.strip_prefix("/api/listen/")
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
@@ -3424,6 +3447,7 @@ fn handle(stream: &mut TcpStream) {
                     "paragraphs": paras,
                     "url": s.url,
                     "why": why_clustered(&conn, &s),
+                    "research": research_result(&conn, s.id),
                     "others": related_versions(&conn, &s).iter().map(|o| json!({
                         "id": o.id, "title": o.title, "source": o.source,
                         "revision": o.revision, "corrected": o.corrected, "url": o.url
@@ -3440,7 +3464,7 @@ fn handle(stream: &mut TcpStream) {
             && let Some(s) = get_story(&conn, id)
         {
             let script = format!(
-                r"<script>var segs=[],idx=0;async function speak(){{if(speechSynthesis.speaking){{speechSynthesis.cancel();localStorage.setItem('rb-listen',idx);return;}}if(!segs.length){{var r=await fetch('/api/listen/{__ID__}');var d=await r.json();segs=d.segments;idx=parseInt(localStorage.getItem('rb-listen')||'0',10)||0;}}var u=new SpeechSynthesisUtterance(segs[idx]);u.onend=function(){{idx++;localStorage.setItem('rb-listen',idx);if(idx<segs.length)speak();else localStorage.removeItem('rb-listen');}};speechSynthesis.speak(u);}}var __askCtl=null;async function ask(e){{e.preventDefault();if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('ans').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}async function research(){{if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('res').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}</script>",
+                r"<script>var segs=[],idx=0;async function speak(){{if(speechSynthesis.speaking){{speechSynthesis.cancel();localStorage.setItem('rb-listen',idx);return;}}if(!segs.length){{var r=await fetch('/api/listen/{__ID__}');var d=await r.json();segs=d.segments;idx=parseInt(localStorage.getItem('rb-listen')||'0',10)||0;}}var u=new SpeechSynthesisUtterance(segs[idx]);u.onend=function(){{idx++;localStorage.setItem('rb-listen',idx);if(idx<segs.length)speak();else localStorage.removeItem('rb-listen');}};speechSynthesis.speak(u);}}var __askCtl=null;async function ask(e){{e.preventDefault();if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('ans').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}async function research(){{if(__askCtl)__askCtl.abort();__askCtl=new AbortController();var el=document.getElementById('res');try{{await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}}),signal:__askCtl.signal}});for(var i=0;i<25;i++){{await new Promise(function(ok){{setTimeout(ok,1000);}});if(__askCtl.signal.aborted)return;var g=await fetch('/api/research/{__ID__}',{{signal:__askCtl.signal}});var d=await g.json();if(d.status==='done'){{el.textContent=d.answer;return;}}}}el.textContent='Still researching; check back shortly.';}}catch(err){{if(err.name!=='AbortError')throw err;}}}}</script>",
                 __ID__ = s.id
             );
             let full_body = display_body(&conn, &s);
@@ -3475,7 +3499,7 @@ fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" onclick=\"feedback({id},'useful',this)\">More like this</button><button class=\"btn\" onclick=\"feedback({id},'not-useful',this)\">Less like this</button><button class=\"btn\" onclick=\"feedback({id},'too-many',this)\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" onclick=\"topicWeight('{topic_js}',1)\">Weight up</button> <button class=\"ghost\" onclick=\"topicWeight('{topic_js}',-1)\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></section></article>{script}",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" onclick=\"feedback({id},'useful',this)\">More like this</button><button class=\"btn\" onclick=\"feedback({id},'not-useful',this)\">Less like this</button><button class=\"btn\" onclick=\"feedback({id},'too-many',this)\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" onclick=\"topicWeight('{topic_js}',1)\">Weight up</button> <button class=\"ghost\" onclick=\"topicWeight('{topic_js}',-1)\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -3492,6 +3516,10 @@ fn handle(stream: &mut TcpStream) {
                     why = why_text,
                     figures = figures_from(&figures_for_story(&conn, &s)),
                     related = related,
+                    research_initial = research_result(&conn, s.id).map_or_default(|r| esc(r
+                        .get("answer")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""))),
                     topic_js = esc_js(&s.topic),
                     id = s.id,
                     script = script
@@ -3995,86 +4023,23 @@ fn handle(stream: &mut TcpStream) {
             }
             "/api/research" => {
                 let id = v.get("story_id").and_then(Value::as_i64).unwrap_or(0);
-                let s = get_story(&conn, id);
-                let s_for_model = s.clone();
-                let mut ans = match s {
-                    Some(st) => {
-                        let bounded: String = st.body.chars().take(3000).collect();
-                        let truncated = st.body.chars().count() > 3000;
-                        let mut cit = json!({"story_id": st.id, "revision": st.revision, "title": st.title, "url": st.url});
-                        if let Some(first) = st
-                            .body
-                            .split('.')
-                            .next()
-                            .map(str::trim)
-                            .filter(|x| !x.is_empty())
-                            && let Some((start, end)) = find_evidence(&st.body, first)
-                        {
-                            let ev = EvidencePassage {
-                                story_id: st.id,
-                                revision: st.revision,
-                                start,
-                                end,
-                                excerpt: first.to_string(),
-                            };
-                            if validate_evidence(&st.body, &ev)
-                                && let Some(obj) = cit.as_object_mut()
-                            {
-                                obj.insert("start".into(), json!(start));
-                                obj.insert("end".into(), json!(end));
-                                obj.insert("excerpt".into(), json!(first));
-                                obj.insert("checked".into(), json!(true));
-                            }
-                        }
-                        json!({"answer": format!("Evidence for revision {}:{}{}", st.revision, if truncated { " (excerpt bounded to first 3000 characters)" } else { "" }, bounded), "citations": [cit]})
-                    }
-                    None => json!({"answer": "Story not found.", "citations": []}),
-                };
-                let entries = config_entries();
-                let (strategy, mut fallback) = resolve_strategy(&entries, &conn, "research", now());
-                if strategy == "model" {
-                    // Grounded only on the requested story's stored text;
-                    // any failure keeps the extractive evidence answer.
-                    if let (Some(pr), Some(st), Some((_, sys))) = (
-                        provider_for(&entries, "research"),
-                        s_for_model,
-                        prompt_for("research"),
-                    ) {
-                        match chat_completion(
-                            &pr.endpoint,
-                            &pr.model,
-                            sys,
-                            &format!(
-                                "Story {} (revision {}): {}\n\nText:\n{}",
-                                st.id, st.revision, st.title, st.body
-                            ),
-                        ) {
-                            Some(reply) => {
-                                if let Some(obj) = ans.as_object_mut() {
-                                    obj.insert("answer".into(), Value::String(reply));
-                                }
-                            }
-                            None => fallback = Some("model call failed"),
-                        }
-                    }
-                }
-                if let Some(obj) = ans.as_object_mut() {
-                    obj.insert(
-                        "strategy".into(),
-                        Value::String(
-                            if fallback.is_some() && strategy == "model" {
-                                "extractive"
-                            } else {
-                                strategy
-                            }
-                            .into(),
-                        ),
+                if get_story(&conn, id).is_none() {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"story not found\"}",
                     );
-                    if let Some(reason) = fallback {
-                        obj.insert("fallback".into(), Value::String(reason.into()));
-                    }
+                    return;
                 }
-                respond(stream, 200, "application/json", &ans.to_string());
+                let job = enqueue_research(&conn, id);
+                respond(
+                    stream,
+                    200,
+                    "application/json",
+                    &json!({"queued": true, "story_id": id, "job": job, "status": "queued"})
+                        .to_string(),
+                );
             }
             _ => respond(stream, 404, "text/plain", "not found"),
         }
@@ -4414,6 +4379,7 @@ fn serve(bind: &str) {
     );
     let stop = Arc::new(AtomicBool::new(false));
     spawn_scheduler(Arc::clone(&stop));
+    spawn_job_worker(Arc::clone(&stop));
     let active = Arc::new(AtomicUsize::new(0));
     for mut s in listener.incoming().flatten() {
         let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
@@ -6728,6 +6694,157 @@ fn fail_job(conn: &Connection, id: i64, owner: &str, max_attempts: i64) -> bool 
 /// Claim and run one job. Unknown kinds fail and are retried up to
 /// `MAX_JOB_ATTEMPTS`, then marked failed; known kinds commit.
 /// Returns the job id, or `None` when there is nothing to claim.
+/// T15: research computation, shared by the job worker and old direct
+/// callers. Returns the same grounded answer/citations JSON shape.
+fn research_story(conn: &Connection, id: i64) -> Value {
+    let s = get_story(conn, id);
+    let s_for_model = s.clone();
+    let mut ans = match s {
+        Some(st) => {
+            let body = display_body(conn, &st);
+            let bounded: String = body.chars().take(3000).collect();
+            let truncated = body.chars().count() > 3000;
+            let mut cit = json!({"story_id": st.id, "revision": st.revision, "title": st.title, "url": st.url});
+            if let Some(first) = body
+                .split('.')
+                .next()
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                && let Some((start, end)) = find_evidence(&body, first)
+            {
+                let ev = EvidencePassage {
+                    story_id: st.id,
+                    revision: st.revision,
+                    start,
+                    end,
+                    excerpt: first.to_string(),
+                };
+                if validate_evidence(&body, &ev)
+                    && let Some(obj) = cit.as_object_mut()
+                {
+                    obj.insert("start".into(), json!(start));
+                    obj.insert("end".into(), json!(end));
+                    obj.insert("excerpt".into(), json!(first));
+                    obj.insert("checked".into(), json!(true));
+                }
+            }
+            json!({"answer": format!("Evidence for revision {}:{}{}", st.revision, if truncated { " (excerpt bounded to first 3000 characters)" } else { "" }, bounded), "citations": [cit]})
+        }
+        None => json!({"answer": "Story not found.", "citations": []}),
+    };
+    let entries = config_entries();
+    let (strategy, mut fallback) = resolve_strategy(&entries, conn, "research", now());
+    if strategy == "model" {
+        // Grounded only on the requested story's stored text;
+        // any failure keeps the extractive evidence answer.
+        if let (Some(pr), Some(st), Some((_, sys))) = (
+            provider_for(&entries, "research"),
+            s_for_model,
+            prompt_for("research"),
+        ) {
+            let body = display_body(conn, &st);
+            match chat_completion(
+                &pr.endpoint,
+                &pr.model,
+                sys,
+                &format!(
+                    "Story {} (revision {}): {}\n\nText:\n{}",
+                    st.id, st.revision, st.title, body
+                ),
+            ) {
+                Some(reply) => {
+                    if let Some(obj) = ans.as_object_mut() {
+                        obj.insert("answer".into(), Value::String(reply));
+                    }
+                }
+                None => fallback = Some("model call failed"),
+            }
+        }
+    }
+    if let Some(obj) = ans.as_object_mut() {
+        obj.insert(
+            "strategy".into(),
+            Value::String(
+                if fallback.is_some() && strategy == "model" {
+                    "extractive"
+                } else {
+                    strategy
+                }
+                .into(),
+            ),
+        );
+        if let Some(reason) = fallback {
+            obj.insert("fallback".into(), Value::String(reason.into()));
+        }
+    }
+    ans
+}
+
+fn store_research_result(conn: &Connection, story_id: i64, ans: &Value) {
+    let answer = ans.get("answer").and_then(Value::as_str).unwrap_or("");
+    let citations = ans
+        .get("citations")
+        .cloned()
+        .unwrap_or_else(|| json!([]))
+        .to_string();
+    let _ = conn.execute(
+        "INSERT INTO research_runs(story_id,status,answer,citations,updated) VALUES(?1,'done',?2,?3,?4) ON CONFLICT(story_id) DO UPDATE SET status='done',answer=excluded.answer,citations=excluded.citations,updated=excluded.updated",
+        params![story_id, answer, citations, now()],
+    );
+}
+fn research_result(conn: &Connection, story_id: i64) -> Option<Value> {
+    conn.query_row(
+        "SELECT status,answer,citations,updated FROM research_runs WHERE story_id=?1",
+        [story_id],
+        |r| {
+            let status: String = r.get(0)?;
+            let answer: String = r.get(1)?;
+            let citations: String = r.get(2)?;
+            let updated: i64 = r.get(3)?;
+            Ok(json!({
+                "status": status,
+                "answer": answer,
+                "citations": serde_json::from_str::<Value>(&citations).unwrap_or_else(|_| json!([])),
+                "updated": updated
+            }))
+        },
+    )
+    .ok()
+}
+fn enqueue_research(conn: &Connection, story_id: i64) -> i64 {
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM jobs WHERE kind='research' AND payload=?1 AND status IN ('queued','leased') ORDER BY id LIMIT 1",
+            [story_id.to_string()],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(id) = existing {
+        return id;
+    }
+    enqueue_job(conn, "research", &story_id.to_string())
+}
+fn spawn_job_worker(stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        loop {
+            for _ in 0..2 {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let conn = open_db();
+            let mut ran = 0;
+            while ran < 5 && run_one_job(&conn, "job-worker", now()).is_some() {
+                ran += 1;
+            }
+        }
+    });
+}
+
 fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
     let id = claim_job(conn, owner, now)?;
     let kind: String = conn
@@ -6738,6 +6855,19 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
     if kind == "ingest" {
         cmd_ingest(&[]);
         commit_job(conn, id, owner, now);
+    } else if kind == "research" {
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && get_story(conn, story_id).is_some()
+        {
+            let ans = research_story(conn, story_id);
+            store_research_result(conn, story_id, &ans);
+            commit_job(conn, id, owner, now);
+        } else {
+            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+        }
     } else if kind == "ping" {
         commit_job(conn, id, owner, now);
     } else {
@@ -8359,6 +8489,37 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t15_research_job_worker_persists_result_and_avoids_duplicates() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','A','s','First sentence of evidence. More text.','S','world')",
+            [],
+        )
+        .unwrap();
+        let job1 = enqueue_research(&conn, 1);
+        let job2 = enqueue_research(&conn, 1);
+        assert_eq!(job1, job2, "queued research is not duplicated");
+        assert!(research_result(&conn, 1).is_none());
+        assert_eq!(run_one_job(&conn, "w", now()), Some(job1));
+        let res = research_result(&conn, 1).unwrap();
+        assert_eq!(res["status"], "done");
+        assert!(
+            res["answer"]
+                .as_str()
+                .unwrap()
+                .contains("Evidence for revision 1")
+        );
+        let row = conn
+            .query_row::<String, _, _>("SELECT status FROM jobs WHERE id=?1", [job1], |r| r.get(0))
+            .unwrap();
+        assert_eq!(row, "done");
+        // Research on a missing story is rejected and creates no queued job.
+        assert_eq!(run_one_job(&conn, "w2", now()), None);
+        assert!(JS.contains("function askSheet") && JS.contains("function researchSheet"));
+        assert!(JS.contains("'/api/research/'"));
+    }
     #[test]
     fn t14_default_config_offers_local_model_and_tasks_report_strategy() {
         assert!(DEFAULT_CONFIG_TEMPLATE.contains("[ui]"));

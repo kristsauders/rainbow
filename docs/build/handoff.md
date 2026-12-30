@@ -850,3 +850,6 @@ Starter pack expanded to 19 verified feeds covering world, us, ai-tech, science,
 
 ## Task T14 fixed 2026-12-30
 Init template includes local provider example; validate reports per-task strategy; live config enables ask/research model strategy against 127.0.0.1:9292 (extractive fallback intact, figures extractive). 108 tests, clippy clean, E2E /tmp/opencode/e2e-t14.
+
+## Task T15 fixed 2026-12-30
+Research is a queued job with a background worker, persisted in research_runs; Ask and Go deeper are available in the full-screen sheet and poll for results. 109 tests, clippy clean, E2E /tmp/opencode/e2e-t15.

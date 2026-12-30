@@ -156,7 +156,7 @@ feed refresh), not instantly.
   should include an opt-in local provider example (llama-swap loopback),
   a validation command that reports which tasks use a model, and scheduled
   route evaluation instead of relying on manual M03/M04 runs.
-- [ ] **T15 Ask/Research are limited to `/story/{id}` and research is not a job.**
+- [x] **T15 Ask/Research are limited to `/story/{id}` and research is not a job.** FIXED 2026-12-30: research runs as a `research` job processed by a background job-worker thread in `serve` (2 s poll, up to 5 jobs), results persist in `research_runs`, POST `/api/research` enqueues (deduping active jobs) and GET `/api/research/<id>` reports queued/done; story page and full-screen sheet have Ask and Go deeper controls with polling. Test `t15_research_job_worker_persists_result_and_avoids_duplicates`. E2E `/tmp/opencode/e2e-t15`: POST queued, worker completed, GET returned answer, story page showed persisted result, sheet exposes Ask/Research.
   The full-screen sheet has no Ask or Go deeper. `research` is a synchronous
   POST handler (holding the DB lock, T04); the `jobs` table is only
   exercised by tests and `worker` is never run by `serve`. Move research to
