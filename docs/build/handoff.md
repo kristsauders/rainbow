@@ -799,3 +799,6 @@ Live model figures path proven against the already-loaded llama-swap model (one 
 - Full-screen reader sheet (`#sheet` inset 0) and `/story/{id}` share typography: serif headline/prose, sans summary/meta/controls, 680px 66ch column, figures, timeline, source link, Why, Ask. `/api/story` returns summary, relative time, figures, timeline, why.
 - Scraped HTML summaries/bodies cleaned at ingest and display (`plain_text`), numeric/named entities decoded, tag boundaries become spaces; whitespace-only normalization on re-ingest updates body silently (no revision/correction bump).
 - Verified: 96 tests, clippy clean, screenshots in /tmp/opencode/ui2-shots (desktop/mobile feed, story, design study), /design and /feed 200.
+
+## Full fresh review 2026-12-30 (task list)
+Whole-project review written to `docs/review-2026-12-30-full.md` with 31 ordered tasks (T01..T31). Headline findings: SSRF guard bypass via userinfo/IPv6 hosts (T01); smoke_clean/release gate broken and root config.toml polluted (T02); no automatic ingest or head refresh, page 1 sealed forever (T03); DB mutex held across model calls (T04); HTTP server has no timeouts/limits and HEAD sends body (T05); no article fetch, clustering, sources/preferences UI, or automatic scout/tuner loops (T07-T16). Quick answer on freshness: content updates only on manual `rainbow ingest`; no timer or poller is running.

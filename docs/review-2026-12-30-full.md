@@ -1,0 +1,278 @@
+# Rainbow full fresh review, 2026-12-30
+
+Scope: whole repository and live server on port 8181, after the UI overhaul
+(commit `1fd1682`). Reviewed against `ORIGINAL-BRIEF.md`, `docs/design.md`,
+`docs/architecture.md`, `docs/ui.md`, `docs/learning.md` and
+`docs/build/work.md`. Every finding below is a task (T01..T31), ordered by
+priority; check boxes as each is fixed, tested and evidenced.
+
+## Quick answer: how fresh is content?
+
+**There is no automatic update loop right now.** `serve()` opens SQLite and
+accepts connections; it starts no poller, no worker and no scheduler, and no
+systemd ingest timer or cron entry is installed. `rainbow ingest` only runs
+when a person or script runs it (the `worker` command exists, but `serve`
+never runs it and nothing enqueues jobs in production). The last manual
+ingest was at 08:26 EST; the live database had 249 stories at review time.
+
+Even after a manual ingest, the live page 1 is sealed forever, so newly stored
+stories do not appear on page 1 at all. To see new content today you must run
+`rainbow ingest` and clear/re-seal page 1 (or open a page that is not sealed,
+which does not exist for page 1 after first delivery). Major events are
+therefore only as fresh as the last manual ingest.
+
+Target after T03: a built-in scheduler (or installed timer) ingests
+conditionally every 10 minutes by default, configurable, with head-page
+recomposition at most every 10 minutes as `docs/architecture.md` requires;
+the feed shows a quiet "Newer stories" line and explicit refresh; anchors
+survive the refresh. Major events then appear within one poll interval (plus
+feed refresh), not instantly.
+
+## What passed
+
+- `cargo fmt --all --check`: pass.
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass.
+- `cargo test --workspace`: 96 passed.
+- `python3 scripts/validate_build.py`: build registry ok, 40 packets.
+- Live GET timing on 249 stories: `/feed` 3 ms, `/search?q=climate` 2 ms,
+  `/story/1` 0.6 ms, `/api/trends` 1.4 ms. All served 200.
+- Live DB: 11 sources, 249 stories (111 ai-tech, 107 world, 26 science,
+  astronomy 2, culture 1, education 1, math 1), 173 hash embeddings,
+  1 sealed page, 7 stored revisions. 10 of 11 sources show `ok` or
+  `not-modified`; the fixture source keeps default `last_status='0'`.
+
+## P0: broken gate and security
+
+- [ ] **T01 SSRF guard bypass in `check_url` (critical).**
+  `check_url` extracts the host by splitting on `/ ? # :`, so a URL with
+  userinfo (`http://user@127.0.0.1:8181/feed`) yields host
+  `user@127.0.0.1`, fails `parse::<IpAddr>()`, fails `to_socket_addrs`, and
+  returns `Ok`; curl then connects to loopback. Bracketed IPv6
+  (`http://[::1]:8181/feed`) is likewise not blocked. Reproduced in a temp
+  home: the userinfo URL fetched the live local server (`0 stories`, not
+  `blocked`), the loopback control printed `skipped (blocked: private IP
+  blocked)`. Fix: canonical URL parsing (reject userinfo, strip IPv6
+  brackets, parse real port), resolve host and reject all private ranges
+  (test IPv4-mapped IPv6, decimal/octal forms), prefer pinning the resolved
+  IP for curl. Regression tests for every bypass plus redirect hops.
+- [ ] **T02 Release gate is broken and pollutes the repo config.**
+  `scripts/smoke_clean.sh 8307` fails with `FAIL: first stories` because it
+  greps for `<h1>Rainbow</h1>`, which the UI overhaul removed. It also
+  appends its `# user marker` to `config.toml` in the repo root instead of
+  `$RAINBOW_HOME/config.toml`, and the tracked root `config.toml` now holds
+  four copies of that marker. Fix the script paths and assertion, reset
+  `config.toml` to a clean documented default or untrack it, then rerun the
+  smoke and `scripts/release_receipt.py`.
+- [ ] **T03 No ingestion scheduler and no head recomposition.**
+  See the quick answer above. `serve()` has no background thread; deploy/
+  contains only backup units and none are installed in the user manager or
+  cron. `prepare_page` seals page 1 on first delivery and never re-seals;
+  `/feed` always serves that pinned list, yet the end-of-feed note promises
+  "New stories appear on page 1". Add a configurable scheduler (default
+  every 10 minutes) that runs conditional ingest and a background worker,
+  install systemd user units or run in-process, re-seal/recompose the head
+  page at most every 10 minutes or on explicit refresh, keep anchor resume
+  via `?anchor=`, and show a quiet "Newer stories" line in the feed. Add a
+  timer/scheduler test and a live E2E with a fixture feed that gains a new
+  item.
+- [ ] **T04 Global DB mutex is held across model and network calls.**
+  `handle()` acquires `state.lock()` once for the whole request. `/api/ask`,
+  `/api/research` and `/story/{id}` call `chat_completion` (curl up to 120 s
+  timeout, plus `/models` lookup) while holding that mutex, freezing the
+  feed and every other request for the duration. A slow local model makes
+  the whole server unresponsive. Open a connection per request (WAL allows
+  concurrent readers) or drop the lock before any model/network work; add a
+  concurrency test with a stalled fake provider.
+- [ ] **T05 HTTP server lacks limits, timeouts and correct HEAD.**
+  `parse_request` reads lines with unbounded `read_line` (a 200 KB header
+  was accepted), has no header-count limit, and `serve` sets no
+  read/write timeout: an idle partial request was still held open after 3 s,
+  and each connection spawns an unbounded thread. `HEAD /feed` returned the
+  full 33,017-byte body. Bound the request line/headers/body, add socket
+  timeouts and a connection cap, suppress bodies for HEAD, and return a
+  clean 400 for malformed requests. Add socket-level tests.
+
+## P1: product gaps against the design and brief
+
+- [ ] **T06 LAN mutations are unauthenticated.**
+  POST `/api/save`, `/api/feedback`, `/api/prefer` and `/api/pair` require
+  no pairing, session or CSRF token; the `Origin` check only runs when the
+  header exists, so any client on the LAN can change preferences, saved
+  items and budgets. Pairing protects only `/media/` assets. Decide the
+  threat model with the owner; require a pairing cookie/bearer for
+  mutations when bound beyond loopback (or gate writes to loopback), and
+  document it.
+- [ ] **T07 No article fetch or full-text extraction.**
+  `fetch_url` is only used by tests. Story bodies are the feed description;
+  there is no opt-in per-source/global article fetch, no bounded extraction
+  or fallback record, and no "Publisher description only" notice on the
+  story page. Implement guarded article fetch using the fetch policy and
+  sanitizer, store clean paragraphs, fall back to the description on
+  failure, and show the notice when only a description exists.
+- [ ] **T08 No multi-source comparison or grouping.**
+  There is no `subject_redirects` table, no clustering and no linked list
+  of other sources' versions; `independent` only detects byte-identical
+  bodies. One card always means one URL/source. Add conservative event
+  clustering on the W06 fixtures, show "reported by N sources" with the
+  other versions in the story view, and report the real count in `why()`.
+- [ ] **T09 No Sources, Settings or Preferences pages.**
+  `/sources`, `/settings`, `/preferences`, `/api/sources`,
+  `/api/preferences`, `/api/experiments`, `/api/diary`, `/api/jobs` and
+  `/api/scout` all return 404. Source management and health are CLI-only
+  (`sources list`, `add-source`, `sources install`), and the UI never shows
+  a broken source. Add the management pages/APIs, including per-source
+  health, enable/disable, add/import/export, and the Appearance section.
+- [ ] **T10 Personalization has no UI and no learning from the reader.**
+  `/api/feedback` accepts useful/not-useful/too-many/error/worth-it/
+  not-worth-it, and `/api/prefer` sets topic weights, but no control in the
+  feed or story calls them; Save writes only `saved`, not feedback; the
+  diary page has no Undo button (CLI only). Add More/Less/Topic weight,
+  useful/not-useful and undo controls, record explicit feedback, and prove
+  ranking changes in a test.
+- [ ] **T11 Saved cannot be undone and accepts orphan ids.**
+  Saved is insert-only (`INSERT OR IGNORE`); there is no remove endpoint or
+  button, and POST `/api/save` with a nonexistent `story_id` returned 200
+  and created an orphan row (removed manually during review). Validate the
+  story exists, add unsave, and reflect saved state on feed cards after the
+  reader saves.
+- [ ] **T12 Pairing is CLI-only and never sets a browser session.**
+  `rainbow pair phone` prints a code; `/api/pair` returns 200/403 but no
+  `Set-Cookie`, and no page lets a phone enter the code. `/media/` accepts
+  `Cookie: rainbow_pair=<code>` but nothing sets that cookie. Add a pairing
+  page and cookie flow (HttpOnly, SameSite, expiring), keep the HTTPS
+  warning, and rate-limit attempts.
+- [ ] **T13 Source pack coverage is narrow.**
+  The starter pack is 11 English feeds: 4 world, 4 ai-tech, 3 science. The
+  live DB has 111 ai-tech, 107 world, 26 science, and only 1-2 stories for
+  astronomy, culture, education and math. There is no US news pack,
+  education/math/astronomy pack beyond Quanta, no Lemmy/Mastodon/Bluesky
+  community adapter, no Wikipedia most-read signal and no open imagery.
+  Expand and verify packs per topic (with per-topic coverage report), and
+  wire Scout to actually discover new candidates on a schedule instead of
+  only sweeping manually added ones.
+- [ ] **T14 Live install runs extractive-only; model paths are not active.**
+  `data/config.toml` has no `[model.*]` entries, so Ask, Research and
+  Figures always fall back to extractive output. The daily config template
+  should include an opt-in local provider example (llama-swap loopback),
+  a validation command that reports which tasks use a model, and scheduled
+  route evaluation instead of relying on manual M03/M04 runs.
+- [ ] **T15 Ask/Research are limited to `/story/{id}` and research is not a job.**
+  The full-screen sheet has no Ask or Go deeper. `research` is a synchronous
+  POST handler (holding the DB lock, T04); the `jobs` table is only
+  exercised by tests and `worker` is never run by `serve`. Move research to
+  the job queue with a worker loop, persist results on the story, and expose
+  Ask/Go deeper in the sheet.
+- [ ] **T16 Self-improvement loops are manual CLI commands.**
+  Scout discovery/sweep, experiment evaluation, learning reset/undo and the
+  weekly private report are not scheduled or called from `serve`; no code
+  path creates experiments or runs the nightly tuner or writes the private
+  report. Add a scheduler for these bounded loops, keep the private report
+  under the data folder (never the repo), and expose the diary/undo in UI.
+- [ ] **T17 Config keys are accepted but ignored.**
+  `ingest.max_per_feed`, `ingest.timeout_secs`, `ui.theme` and `ui.layout`
+  are in `KNOWN_KEYS` but never read; `curl_once` hardcodes 20 s timeout,
+  `parse_feed` caps at 100, and `cmd_ingest` inserts only `.take(20)` per
+  source (ScienceDaily returns 60, only 20 stored; items 21-60 are lost when
+  more than 20 arrive between polls). Wire the keys into fetch/ingest/UI
+  defaults and test each key, or remove them from `KNOWN_KEYS`.
+
+## P2: data quality, ingestion, performance
+
+- [ ] **T18 Body text still leaks HTML entities; 19 DB summaries keep markup.**
+  17 live stories contain raw entities/tags in `body` (e.g. MIT Technology
+  Review story 79 starts `Explains:&nbsp;Let our writers...`); `/api/ask`
+  returned `&nbsp;` in its answer, and `paragraphs()` escapes entities
+  literally. `plain_text` is applied to summaries on display but not to
+  body paragraphs and not migrated in place. Decode entities and strip tags
+  for body display/ingest, add a one-time cleanup migration, and cover with
+  a test.
+- [ ] **T19 Error handling and small protocol bugs.**
+  Malformed requests silently close the socket, 404s are plain text with
+  no navigation back, `/api/save` ignores missing fields, and HEAD is wrong
+  (T05). Return explicit JSON/HTML errors with stable status codes, and add
+  route-level tests.
+- [ ] **T20 Missing indexes and heavy projections.**
+  The only non-unique index is `idx_stories_url`; no indexes exist on
+  `stories(significance, published, id)`, `story_revisions(story_id)`,
+  `feedback(story_id, created)`, `jobs(status, lease_until)` or
+  `embeddings(model)`. `load_stories` selects full bodies for every feed,
+  search and trends request; story pages call `figures_for_story` and may
+  call a model per view. Add indexes, project only needed columns for
+  cards, add `PRAGMA busy_timeout`, and record p95 on a 500+ story fixture.
+- [ ] **T21 Ingest is sequential with no concurrency or backoff.**
+  Each source is fetched one after another with a 20 s timeout; a bad day
+  can block for minutes, there is no parallel bounded fetch, no backoff or
+  retry schedule, and no next-retry field. Add bounded parallelism (2-3),
+  per-source backoff stored in the sources table, and a health summary.
+- [ ] **T22 `curl_once` temp header file can collide and is predictable.**
+  The header path is `rainbow-headers-{pid}-{now}.txt`; two fetches in the
+  same process and second overwrite each other (likely once ingest is
+  parallel or scheduled), and the predictable name invites local symlink
+  tricks. Use a per-request unique temp file created with `create_new`, or
+  return headers on stdout.
+- [ ] **T23 Source health is free-form and defaults to `'0'`.**
+  The fixture source shows `last_status='0'`; real errors are stored as
+  `error: ...` strings, and there is no `last_ok` or `last_error_kind`.
+  Normalize default status, store the last error time separately, and show
+  health on the Sources page.
+- [ ] **T24 `doctor` is shallow.**
+  It reports only story/source counts and SQLite version. It does not check
+  disk floor, schema version, WAL size, source health, config warnings,
+  timers/scheduler or model providers. Make `doctor` report each subsystem
+  with pass/warn and exit status for scripts.
+- [ ] **T25 Backups are not actually scheduled.**
+  `deploy/rainbow-backup.{service,timer}` exist but no user units are
+  installed and `systemctl --user list-timers` shows no rainbow timer;
+  `data/backups/` is empty. The scheduled script uses
+  `target/debug/rainbow` and has no backup retention. Install the units,
+  point at the release binary, prune old backups, and verify one real timer
+  run.
+- [ ] **T26 Release artifact and receipt are stale.**
+  `target/release/rainbow` is from 08:02 and `rainbow-release.tar.gz` from
+  08:03, before the UI overhaul (debug binary 08:26); the release receipt
+  predates it and the R00 gate currently fails through `smoke_clean.sh`.
+  Rebuild the release, re-cut the tarball, rerun the receipt and attach the
+  measured budgets.
+
+## P3: maintainability, hardening and UX polish
+
+- [ ] **T27 Pairing crypto and rate limiting.**
+  Pairing codes are hashed with 64-bit FNV-1a (`fnv`), which is not
+  cryptographic. Replace with SHA-256 (or owner-approved TLS/crypto crate
+  decision), constant-time compare, ensure at least 128 bits of code
+  entropy, and rate-limit `/api/pair`.
+- [ ] **T28 CSP still allows `unsafe-inline` for script and style.**
+  Inline script and style are acceptable for v1 prototyping, but scripts
+  can use CSP hashes or be served as static files once JS/CSS are split out.
+  Remove `'unsafe-inline'` where possible and keep the CSP test updated.
+- [ ] **T29 Architecture is one 8,100-line main.rs with 13 placeholder crates.**
+  Every `crates/rainbow-*/src/lib.rs` is a 1-2 line placeholder; the whole
+  app (HTTP, store, fetch, parse, ranking, UI, CLI) lives in
+  `crates/rainbow-cli/src/main.rs`. Split along architecture boundaries and
+  add HTTP integration tests; today most tests exercise pure helpers, and
+  the only full E2E script is the broken smoke (T02).
+- [ ] **T30 Stale docs and hardcoded host details.**
+  README still says "The crates are placeholders" and "Quick start (once
+  built)"; `serve()` prints a hardcoded LAN IP in its startup banner; the
+  handoff docs describe earlier state. Update README/handoff, scrub the
+  hardcoded address, and record the new scheduler/cadence once built.
+- [ ] **T31 Small UX and accessibility gaps.**
+  Feed has no Previous-page link or page indicator; the story sheet lacks
+  Ask/Research/related; Saved cards still show "Save" with no "Saved"
+  state; focus trap inside the full-screen sheet is not enforced beyond
+  Esc; 200% zoom, 500-story and accessibility checks required by U01/U03
+  were never recorded. Add these and capture the required screenshots and
+  checks.
+
+## Suggested order
+
+1. P0 first: T01, T02, T03, T05, T04, T06.
+2. Then P1 content truth: T07, T08, T13, T17, T18, T09, T10, T11, T12.
+3. Then loops and ops: T14, T15, T16, T25, T26, T24, T21, T22, T23.
+4. Then hardening/maintainability: T27, T28, T29, T30, T31, T20, T19.
+
+Each task closes only with a fresh self-review, the full check suite
+(`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
+warnings`, `cargo test --workspace`, `python3 scripts/validate_build.py`,
+`scripts/check_packet.sh`), an end-to-end live check in a temp home, and
+evidence recorded here or in `docs/build/handoff.md`.
