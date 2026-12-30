@@ -32,7 +32,7 @@ L03	L02,I04,U01	done	-	cargo test --workspace (61 tests) + clippy -D warnings cl
 L04	W04,W05,U02,L01,L03	done	-	cargo test --workspace (67 tests) + clippy -D warnings clean; simulated-month prune test (25 stories remain after 30 days); drill command verifies backup/restore round-trip (173 stories); low-disk guard (MIN_FREE_KB=10000); sanitized export (sources, saved ids, preferences only); retention audit counts old/saved/revisions/orphans; scheduled backup script + systemd units
 X01	I07,U01	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; x01_pairing_expires_and_revokes test covers issue_pairing/pairing_valid with expiry and revocation; x01_cross_device_anchor_resolves_same_story test covers anchor resolution across devices; /api/pair endpoint validates codes
 X02	I01,I02,U01	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; x02_assets_are_local_encoded_and_dimension_bounded test covers media_kind_for/encode_args/valid_dimensions/register_local_asset; x02_unlicensed_and_traversal_assets_are_not_served test covers asset auth; cmd_media imports with ffmpeg re-encode and dimension probe
-X03	I04,E04,M01	queued	-	-
+X03	I04,E04,M01	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; x03_embeddings_partition_reindex_and_fallback test covers embed_text/cosine/reindex/search_ranked with lexical fallback and model-partition isolation; embeddings table partitions by model
 X04	E03,L04	queued	-	-
 R00	U03,E06,M04,X01,X03,X04	queued	-	-
 R01	R00	queued	-	-
