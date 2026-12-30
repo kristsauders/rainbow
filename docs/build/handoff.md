@@ -2448,3 +2448,10 @@ docs/eval-significance-2026-12-30.md; open item added to improvements.md.
 Recommendation: per-topic filler drop as least invasive, or broadened
 markers for a fuller main feed. NOT wired - ranking change, needs the
 owner's direction first.
+
+Drain live re-verification after the fixture fix (2026-12-30 17:07):
+the first post-fix tick ran article_jobs=5, all committed, zero fixture
+payloads enqueued (the exclusion works in production, not just in the
+unit test). Articles with text 47 -> 53, thin-visible-untried backlog
+112 -> 107. The drain is progressing normally (~5 per 10-min tick, ~3.5 h
+to finish the backlog). No intervention needed.
