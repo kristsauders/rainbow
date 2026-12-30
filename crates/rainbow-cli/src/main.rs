@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTE
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER);
 CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS diary(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT DEFAULT '', prev TEXT DEFAULT '', new TEXT DEFAULT '', text TEXT NOT NULL, created INTEGER NOT NULL, undone INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
 
@@ -2666,6 +2667,105 @@ fn cmd_eval(args: &[String]) {
     println!("eval report written to {out_dir}/report.json");
 }
 
+/// L02: Scout candidate stages, in order. Transitions are
+/// explicit and budget-checked; the store never touches the
+/// `sources` table, so user-added sources are never retired.
+fn candidate_stage_count(conn: &Connection, stage: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM candidates WHERE stage=?1",
+        [stage],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
+fn scout_transition(conn: &Connection, id: i64, to: &str) -> Result<String, String> {
+    let Ok(from) = conn.query_row("SELECT stage FROM candidates WHERE id=?1", [id], |r| {
+        r.get::<_, String>(0)
+    }) else {
+        return Err(format!("no candidate {id}"));
+    };
+    let allowed = matches!(
+        (from.as_str(), to),
+        ("found", "watched")
+            | ("watched", "trial")
+            | ("watched", "resting")
+            | ("trial", "kept")
+            | ("trial", "resting")
+            | ("resting", "watched")
+    );
+    if !allowed {
+        return Err(format!("transition {from} -> {to} not allowed"));
+    }
+    if to == "watched" && candidate_stage_count(conn, "watched") >= 200 {
+        return Err("watched budget (200) reached".into());
+    }
+    if to == "trial" && candidate_stage_count(conn, "trial") >= 10 {
+        return Err("trial budget (10) reached".into());
+    }
+    conn.execute(
+        "UPDATE candidates SET stage=?1, updated=?2 WHERE id=?3",
+        params![to, now(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(format!("{from} -> {to}"))
+}
+
+fn cmd_scout(args: &[String]) {
+    let conn = open_db();
+    match args.first().map(String::as_str) {
+        Some("add") => {
+            let (Some(name), Some(url)) = (args.get(1), args.get(2)) else {
+                eprintln!("usage: rainbow scout add <name> <url> [provenance]");
+                std::process::exit(2);
+            };
+            match conn.execute(
+                "INSERT OR IGNORE INTO candidates(name,url,provenance,created,updated) VALUES(?1,?2,?3,?4,?4)",
+                params![name, url, args.get(3).map_or("", String::as_str), now()],
+            ) {
+                Ok(_) => println!("candidate recorded: {name}"),
+                Err(e) => err_exit(&format!("scout add: {e}")),
+            }
+        }
+        Some("promote") | Some("rest") => {
+            let (Some(id_s), Some(to)) = (args.get(1), args.get(2)) else {
+                eprintln!("usage: rainbow scout promote|rest <id> <watched|trial|kept|resting>");
+                std::process::exit(2);
+            };
+            let Ok(id) = id_s.parse::<i64>() else {
+                eprintln!("id must be an integer");
+                std::process::exit(2);
+            };
+            match scout_transition(&conn, id, to) {
+                Ok(msg) => println!("candidate {id}: {msg}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        _ => {
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT id,name,url,stage,provenance FROM candidates ORDER BY id")
+                && let Ok(rows) = stmt.query_map([], |r| {
+                    Ok(format!(
+                        "#{} {} {} stage={} via={}",
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?
+                    ))
+                })
+            {
+                for row in rows.flatten() {
+                    println!("{row}");
+                }
+            }
+        }
+    }
+}
+
 fn cmd_prefer(args: &[String]) {
     let (Some(topic), Some(w)) = (args.first(), args.get(1)) else {
         eprintln!("usage: rainbow prefer <topic> <weight -5..5>");
@@ -2755,6 +2855,7 @@ fn main() {
         Some("restore") => cmd_restore(&args[1..]),
         Some("ask") => cmd_ask(&args[1..]),
         Some("eval") => cmd_eval(&args[1..]),
+        Some("scout") => cmd_scout(&args[1..]),
         Some("prefer") => cmd_prefer(&args[1..]),
         Some("diary") => cmd_diary(&args[1..]),
         Some("learning") => cmd_learning(&args[1..]),
@@ -2929,6 +3030,47 @@ mod tests {
         );
         assert_eq!(none["status"], json!("no-promotion"));
         assert_eq!(none["routes"].as_array().unwrap().len(), 0);
+    }
+    #[test]
+    #[test]
+    fn l02_scout_transitions_are_ordered_and_budgeted() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO candidates(name,url,provenance,created,updated) VALUES('X','https://ex.com/x','fixture',1,1)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            scout_transition(&conn, 1, "trial").is_err(),
+            "found cannot jump to trial"
+        );
+        assert_eq!(
+            scout_transition(&conn, 1, "watched").unwrap(),
+            "found -> watched"
+        );
+        assert_eq!(
+            scout_transition(&conn, 1, "trial").unwrap(),
+            "watched -> trial"
+        );
+        assert!(
+            scout_transition(&conn, 1, "watched").is_err(),
+            "trial cannot go back to watched"
+        );
+        assert_eq!(scout_transition(&conn, 1, "kept").unwrap(), "trial -> kept");
+        assert!(scout_transition(&conn, 99, "watched").is_err());
+        // Trial budget: fill 10 trials, next promote refused.
+        for i in 0..10 {
+            conn.execute(
+                "INSERT INTO candidates(name,url,stage,created,updated) VALUES(?1,?2,'watched',1,1)",
+                params![format!("c{i}"), format!("https://ex.com/c{i}")],
+            )
+            .unwrap();
+        }
+        assert!(
+            scout_transition(&conn, 2, "trial").is_err(),
+            "trial budget (10) enforced"
+        );
     }
     #[test]
     fn l01_explicit_dominates_sparse_learning_and_undo_restores() {

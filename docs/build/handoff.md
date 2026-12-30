@@ -194,3 +194,14 @@ state only. CLI: prefer/diary/learning reset;
 POST /api/prefer. Test `l01_explicit_dominates_sparse_learning_and_undo_restores`
 (32 tests green, clippy clean). Packet left queued:
 weekly random worth-it prompt, control/drift alarms.
+
+## L02 seam (2026-12-29)
+`candidates` store separate from `sources`
+(user sources never retired automatically).
+Stages found->watched->trial->kept/resting
+with explicit validated transitions only;
+watched budget 200, trial budget 10.
+CLI: rainbow scout [add|promote|rest].
+Test `l02_scout_transitions_are_ordered_and_budgeted`
+(33 tests green, clippy clean). Packet left
+queued: discovery sweep scheduling, fixture graph.
