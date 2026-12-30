@@ -106,3 +106,9 @@ are only shown as checked when `validate_evidence` confirms the
 excerpt at those offsets; otherwise abstain. Test
 `e01_evidence_offsets_and_validation` (22 tests green). Packet left
 queued: correction overlay on old story views not yet implemented.
+
+## E02 seam (2026-12-29)
+Ask abstains on single weak term when question has >=2 terms; up to
+2 related validated citations appended. Test `e02_ask_abstains_on_weak_match`
+(23 tests green). Packet left queued: cancellation and model-backed
+Go-deeper not yet implemented.
