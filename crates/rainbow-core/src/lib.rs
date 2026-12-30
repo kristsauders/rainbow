@@ -1,2 +1,281 @@
-//! Rainbow domain types: sources, items, stories, clusters, events. No I/O.
-//! Skeleton — domain types land with milestone M0.
+#![allow(clippy::must_use_candidate)]
+//! Core types and pure text/date helpers shared by every crate.
+
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+pub fn esc_js(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace('\n', " ")
+}
+
+pub fn strip_tags(s: &str) -> String {
+    // Unwrap CDATA sections first so their text survives tag stripping.
+    let mut unwrapped = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("<![CDATA[") {
+        unwrapped.push_str(&rest[..i]);
+        let after = &rest[i + 9..];
+        if let Some(j) = after.find("]]>") {
+            unwrapped.push_str(&after[..j]);
+            rest = &after[j + 3..];
+        } else {
+            unwrapped.push_str(after);
+            rest = "";
+        }
+    }
+    unwrapped.push_str(rest);
+    let chars: Vec<char> = unwrapped.chars().collect();
+    let mut out = String::new();
+    let mut in_tag = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if !in_tag && c == '<' {
+            // Only treat `<` as markup when a tag name, closing slash,
+            // comment or declaration follows. Plain comparisons like
+            // `x < 5` must survive untouched.
+            let next = chars.get(i + 1).copied();
+            if next.is_some_and(|n| n.is_ascii_alphabetic() || n == '/' || n == '!' || n == '?') {
+                in_tag = true;
+                out.push(' ');
+            } else {
+                out.push('<');
+            }
+        } else if in_tag && c == '>' {
+            in_tag = false;
+            out.push(' ');
+        } else if !in_tag {
+            out.push(c);
+        }
+        i += 1;
+    }
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Tag-boundary spaces must not detach punctuation: "para ." -> "para.".
+    let mut fixed = String::with_capacity(joined.len());
+    for c in joined.chars() {
+        if matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '%') && fixed.ends_with(' ')
+        {
+            fixed.pop();
+        }
+        fixed.push(c);
+    }
+    fixed
+}
+
+pub fn decode_numeric(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&'
+            && i + 2 < bytes.len()
+            && bytes[i + 1] == b'#'
+            && let Some(semi) = s[i + 2..].find(';')
+            && semi <= 9
+        {
+            let body = &s[i + 2..i + 2 + semi];
+            let cp = if let Some(hex) = body.strip_prefix(['x', 'X']) {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                body.parse::<u32>().ok()
+            };
+            if let Some(c) = cp.and_then(char::from_u32) {
+                out.push(c);
+                i += semi + 3;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or('\u{fffd}');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+pub fn decode(s: &str) -> String {
+    let basic = s
+        .replace("&nbsp;", " ")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace("&hellip;", "…")
+        .replace("&lsquo;", "‘")
+        .replace("&rsquo;", "’")
+        .replace("&ldquo;", "“")
+        .replace("&rdquo;", "”")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    decode_numeric(&basic)
+}
+/// Publisher text to plain display text: decode entities, drop markup,
+/// collapse whitespace. Safe to render through `esc()` afterwards.
+/// Publisher text to plain display text: decode entities, drop markup,
+/// collapse whitespace. Safe to render through `esc()` afterwards.
+pub fn plain_text(s: &str) -> String {
+    strip_tags(&decode(&decode(s)))
+}
+
+pub fn truncate_words(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max).collect();
+    let trimmed = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", trimmed.trim_end_matches([' ', ',', ';', ':']))
+}
+
+pub fn tag_inner(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let rest = &xml[start..];
+    let gt = rest.find('>')?;
+    let inner_start = start + gt + 1;
+    let end = xml[inner_start..].find(&close)? + inner_start;
+    Some(decode(&strip_tags(&xml[inner_start..end])))
+}
+
+pub fn cdata(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let start = xml.find(&open)?;
+    let gt = xml[start..].find('>')? + start + 1;
+    let close = format!("</{tag}>");
+    let end = xml[gt..].find(&close)? + gt;
+    Some(decode(&xml[gt..end]))
+}
+
+pub fn split_blocks(xml: &str, open: &str, close: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = xml;
+    while let Some(i) = rest.find(open) {
+        if let Some(j) = rest[i..].find(close) {
+            out.push(rest[i..i + j + close.len()].to_string());
+            rest = &rest[i + j + close.len()..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y_adj = if m <= 2 { y - 1 } else { y };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = y_adj - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+pub const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+/// Parse "Mon 02 Dec 2026 10:30:00 GMT" / "2026-12-02T10:30:00Z" / "Dec 2, 2026".
+#[allow(clippy::many_single_char_names)]
+pub fn parse_date(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if let Some((date, rest)) = s.split_once('T')
+        && date.contains('-')
+        && rest
+            .chars()
+            .next()
+            .is_some_and(|c: char| c.is_ascii_digit())
+    {
+        let (y, md) = date.split_once('-')?;
+        let (m, d) = md.split_once('-')?;
+        let (y, m, d): (i64, i64, i64) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+        let (hh, mm, _ss) = match rest.split_once(':') {
+            Some((h, r)) => (
+                h.parse().unwrap_or(0),
+                r.split(':').next().unwrap_or("0").parse().unwrap_or(0),
+                (),
+            ),
+            None => (0, 0, ()),
+        };
+        return Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60);
+    }
+    let tokens: Vec<&str> = s.split_whitespace().collect();
+    let mi = tokens.iter().position(|x| MONTHS.contains(x))?;
+    let (mon, day, year, time) = if mi > 0 {
+        (
+            tokens[mi],
+            tokens[mi - 1].trim_end_matches(','),
+            tokens.get(mi + 1).copied().unwrap_or(""),
+            tokens.get(mi + 2).copied().unwrap_or(""),
+        )
+    } else {
+        (
+            tokens[0],
+            tokens[1].trim_end_matches(','),
+            tokens[2],
+            tokens.get(3).copied().unwrap_or(""),
+        )
+    };
+    let m = i64::try_from(MONTHS.iter().position(|x| *x == mon)? + 1).ok()?;
+    let (day, year): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
+    let (hh, mm) = time.split_once(':').map_or((0, 0), |(h, r)| {
+        (
+            h.parse().unwrap_or(0),
+            r.split(':').next().unwrap_or("0").parse().unwrap_or(0),
+        )
+    });
+    Some(days_from_civil(year, m, day) * 86_400 + hh * 3_600 + mm * 60)
+}
+
+#[derive(Clone)]
+pub struct Story {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub summary: String,
+    pub body: String,
+    pub source: String,
+    pub topic: String,
+    pub lang: String,
+    pub published: i64,
+    pub significance: i64,
+    pub independent: i64,
+    pub revision: i64,
+    pub corrected: bool,
+}
+
+/// E05: typed numeric figures extracted from stored text only. Each
+/// figure keeps its source sentence as the text equivalent; nothing
+/// is invented or model-generated here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Figure {
+    pub value: String,
+    pub unit: String,
+    pub sentence: String,
+}
+
+pub fn keywords(q: &str) -> Vec<String> {
+    q.split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|w| w.len() > 2)
+        .collect()
+}
+
+/// E03: split stored text into ordered, ear-friendly script segments.
+/// URLs and citation marks are removed; no voice impersonation.
+pub fn fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}

@@ -182,6 +182,8 @@ version = "0.1.0"
 name = "rainbow-cli"
 version = "0.1.0"
 dependencies = [
+ "rainbow-core",
+ "rainbow-fetch",
  "rainbow-ui",
  "rusqlite",
  "serde_json",

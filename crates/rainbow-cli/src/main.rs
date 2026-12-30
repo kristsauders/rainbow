@@ -3,12 +3,23 @@
 //! RSS/Atom/JSON-Feed ingest with SSRF guard, deterministic sealed feed,
 //! Reading + Index layouts, System/Light/Dark, search, saved, Why,
 //! extractive Ask/Research, browser read-aloud. No model required.
+#[allow(unused_imports)]
+use rainbow_core::{
+    Figure, MONTHS, Story, cdata, days_from_civil, decode, decode_numeric, esc, esc_js, fnv,
+    keywords, parse_date, plain_text, split_blocks, strip_tags, tag_inner, truncate_words,
+};
+#[allow(unused_imports)]
+use rainbow_fetch::{
+    FetchError, FetchOutcome, MAX_REDIRECTS, check_url, decide_conditional, fetch_conditional,
+    fetch_hop_by_hop, fetch_url, header_value, is_private_ip, parse_http_target, resolve_location,
+    resolve_public_target, unique_temp_header,
+};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -69,24 +80,6 @@ impl SubjectRef {
     }
     fn new(kind: &'static str, id: i64, _domain: &str) -> Self {
         Self { kind, id }
-    }
-}
-/// Typed fetch failures instead of opaque strings.
-#[derive(Debug)]
-enum FetchError {
-    Blocked(String),
-    Curl(String),
-    Http(i32),
-    Empty,
-}
-impl std::fmt::Display for FetchError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FetchError::Blocked(m) => write!(f, "blocked: {m}"),
-            FetchError::Curl(m) => write!(f, "curl: {m}"),
-            FetchError::Http(c) => write!(f, "curl exit {c}"),
-            FetchError::Empty => write!(f, "empty response"),
-        }
     }
 }
 fn data_dir() -> PathBuf {
@@ -296,243 +289,6 @@ CREATE TABLE IF NOT EXISTS maintenance(key TEXT PRIMARY KEY, value TEXT DEFAULT 
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-fn esc_js(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('\'', "\\'")
-        .replace('\n', " ")
-}
-fn strip_tags(s: &str) -> String {
-    // Unwrap CDATA sections first so their text survives tag stripping.
-    let mut unwrapped = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find("<![CDATA[") {
-        unwrapped.push_str(&rest[..i]);
-        let after = &rest[i + 9..];
-        if let Some(j) = after.find("]]>") {
-            unwrapped.push_str(&after[..j]);
-            rest = &after[j + 3..];
-        } else {
-            unwrapped.push_str(after);
-            rest = "";
-        }
-    }
-    unwrapped.push_str(rest);
-    let chars: Vec<char> = unwrapped.chars().collect();
-    let mut out = String::new();
-    let mut in_tag = false;
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if !in_tag && c == '<' {
-            // Only treat `<` as markup when a tag name, closing slash,
-            // comment or declaration follows. Plain comparisons like
-            // `x < 5` must survive untouched.
-            let next = chars.get(i + 1).copied();
-            if next.is_some_and(|n| n.is_ascii_alphabetic() || n == '/' || n == '!' || n == '?') {
-                in_tag = true;
-                out.push(' ');
-            } else {
-                out.push('<');
-            }
-        } else if in_tag && c == '>' {
-            in_tag = false;
-            out.push(' ');
-        } else if !in_tag {
-            out.push(c);
-        }
-        i += 1;
-    }
-    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    // Tag-boundary spaces must not detach punctuation: "para ." -> "para.".
-    let mut fixed = String::with_capacity(joined.len());
-    for c in joined.chars() {
-        if matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '%') && fixed.ends_with(' ')
-        {
-            fixed.pop();
-        }
-        fixed.push(c);
-    }
-    fixed
-}
-fn decode_numeric(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'&'
-            && i + 2 < bytes.len()
-            && bytes[i + 1] == b'#'
-            && let Some(semi) = s[i + 2..].find(';')
-            && semi <= 9
-        {
-            let body = &s[i + 2..i + 2 + semi];
-            let cp = if let Some(hex) = body.strip_prefix(['x', 'X']) {
-                u32::from_str_radix(hex, 16).ok()
-            } else {
-                body.parse::<u32>().ok()
-            };
-            if let Some(c) = cp.and_then(char::from_u32) {
-                out.push(c);
-                i += semi + 3;
-                continue;
-            }
-        }
-        let ch = s[i..].chars().next().unwrap_or('\u{fffd}');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-fn decode(s: &str) -> String {
-    let basic = s
-        .replace("&nbsp;", " ")
-        .replace("&mdash;", "—")
-        .replace("&ndash;", "–")
-        .replace("&hellip;", "…")
-        .replace("&lsquo;", "‘")
-        .replace("&rsquo;", "’")
-        .replace("&ldquo;", "“")
-        .replace("&rdquo;", "”")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&");
-    decode_numeric(&basic)
-}
-/// Publisher text to plain display text: decode entities, drop markup,
-/// collapse whitespace. Safe to render through `esc()` afterwards.
-fn plain_text(s: &str) -> String {
-    strip_tags(&decode(&decode(s)))
-}
-fn truncate_words(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let cut: String = s.chars().take(max).collect();
-    let trimmed = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
-    format!("{}…", trimmed.trim_end_matches([' ', ',', ';', ':']))
-}
-fn tag_inner(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}");
-    let close = format!("</{tag}>");
-    let start = xml.find(&open)? + open.len();
-    let rest = &xml[start..];
-    let gt = rest.find('>')?;
-    let inner_start = start + gt + 1;
-    let end = xml[inner_start..].find(&close)? + inner_start;
-    Some(decode(&strip_tags(&xml[inner_start..end])))
-}
-fn cdata(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}");
-    let start = xml.find(&open)?;
-    let gt = xml[start..].find('>')? + start + 1;
-    let close = format!("</{tag}>");
-    let end = xml[gt..].find(&close)? + gt;
-    Some(decode(&xml[gt..end]))
-}
-fn split_blocks(xml: &str, open: &str, close: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut rest = xml;
-    while let Some(i) = rest.find(open) {
-        if let Some(j) = rest[i..].find(close) {
-            out.push(rest[i..i + j + close.len()].to_string());
-            rest = &rest[i + j + close.len()..];
-        } else {
-            break;
-        }
-    }
-    out
-}
-
-#[derive(Clone)]
-struct Story {
-    id: i64,
-    url: String,
-    title: String,
-    summary: String,
-    body: String,
-    source: String,
-    topic: String,
-    lang: String,
-    published: i64,
-    significance: i64,
-    independent: i64,
-    revision: i64,
-    corrected: bool,
-}
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y_adj = if m <= 2 { y - 1 } else { y };
-    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
-    let yoe = y_adj - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-/// Parse "Mon 02 Dec 2026 10:30:00 GMT" / "2026-12-02T10:30:00Z" / "Dec 2, 2026".
-#[allow(clippy::many_single_char_names)]
-fn parse_date(s: &str) -> Option<i64> {
-    let s = s.trim();
-    if let Some((date, rest)) = s.split_once('T')
-        && date.contains('-')
-        && rest
-            .chars()
-            .next()
-            .is_some_and(|c: char| c.is_ascii_digit())
-    {
-        let (y, md) = date.split_once('-')?;
-        let (m, d) = md.split_once('-')?;
-        let (y, m, d): (i64, i64, i64) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
-        let (hh, mm, _ss) = match rest.split_once(':') {
-            Some((h, r)) => (
-                h.parse().unwrap_or(0),
-                r.split(':').next().unwrap_or("0").parse().unwrap_or(0),
-                (),
-            ),
-            None => (0, 0, ()),
-        };
-        return Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60);
-    }
-    let tokens: Vec<&str> = s.split_whitespace().collect();
-    let mi = tokens.iter().position(|x| MONTHS.contains(x))?;
-    let (mon, day, year, time) = if mi > 0 {
-        (
-            tokens[mi],
-            tokens[mi - 1].trim_end_matches(','),
-            tokens.get(mi + 1).copied().unwrap_or(""),
-            tokens.get(mi + 2).copied().unwrap_or(""),
-        )
-    } else {
-        (
-            tokens[0],
-            tokens[1].trim_end_matches(','),
-            tokens[2],
-            tokens.get(3).copied().unwrap_or(""),
-        )
-    };
-    let m = i64::try_from(MONTHS.iter().position(|x| *x == mon)? + 1).ok()?;
-    let (day, year): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
-    let (hh, mm) = time.split_once(':').map_or((0, 0), |(h, r)| {
-        (
-            h.parse().unwrap_or(0),
-            r.split(':').next().unwrap_or("0").parse().unwrap_or(0),
-        )
-    });
-    Some(days_from_civil(year, m, day) * 86_400 + hh * 3_600 + mm * 60)
-}
-
 fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
     let summary = if s.summary.is_empty() {
         s.body.chars().take(280).collect::<String>()
@@ -665,333 +421,12 @@ fn get_story(conn: &Connection, id: i64) -> Option<Story> {
 }
 
 // ---- fetch guard ----
-fn is_private_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || o[0] == 0
-                || (o[0] == 100 && (64..=127).contains(&o[1]))
-        }
-        std::net::IpAddr::V6(v6) => {
-            let seg = v6.segments();
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg[0] & 0xffc0) == 0xfe80
-                || (seg[0] & 0xfe00) == 0xfc00
-                || v6
-                    .to_ipv4_mapped()
-                    .is_some_and(|v4| is_private_ip(std::net::IpAddr::V4(v4)))
-        }
-    }
-}
-/// T01: canonical authority parser for http(s) URLs. Rejects userinfo
-/// (`user@host` tricks hide the real host from naive splitting), handles
-/// bracketed IPv6 literals and returns the host without brackets plus the
-/// effective port. No DNS work happens here so it stays pure and offline.
-fn parse_http_target(url: &str) -> Result<(String, u16), String> {
-    let u = url.trim();
-    let (scheme, rest) = if let Some(r) = u.strip_prefix("https://") {
-        ("https", r)
-    } else if let Some(r) = u.strip_prefix("http://") {
-        ("http", r)
-    } else {
-        return Err("only http/https URLs".into());
-    };
-    if rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("URL contains whitespace or control characters".into());
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() {
-        return Err("missing host".into());
-    }
-    if authority.contains('@') {
-        return Err("URL userinfo is not allowed".into());
-    }
-    let (host, port_part) = if let Some(after_open) = authority.strip_prefix('[') {
-        let Some(close) = after_open.find(']') else {
-            return Err("unterminated IPv6 host".into());
-        };
-        let inside = &after_open[..close];
-        if inside.is_empty() || inside.parse::<std::net::Ipv6Addr>().is_err() {
-            return Err("invalid IPv6 host".into());
-        }
-        let tail = &after_open[close + 1..];
-        let port_part = if tail.is_empty() {
-            None
-        } else if let Some(port) = tail.strip_prefix(':') {
-            Some(port)
-        } else {
-            return Err("invalid host suffix".into());
-        };
-        (inside.to_string(), port_part)
-    } else {
-        if authority.contains('[') || authority.contains(']') {
-            return Err("invalid host brackets".into());
-        }
-        match authority.rsplit_once(':') {
-            Some((h, p)) => (h.to_string(), Some(p)),
-            None => (authority.to_string(), None),
-        }
-    };
-    if host.is_empty() {
-        return Err("missing host".into());
-    }
-    let port = match port_part {
-        Some(p) => p
-            .parse::<u16>()
-            .ok()
-            .filter(|p| *p > 0)
-            .ok_or("invalid port")?,
-        None => {
-            if scheme == "https" {
-                443
-            } else {
-                80
-            }
-        }
-    };
-    let lower = host.to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".localhost") {
-        return Err("localhost/private hosts are blocked".into());
-    }
-    Ok((lower, port))
-}
 
 // Kept for the existing fetch policy interface; fetch paths also pin the
 // resolved public IP with `resolve_public_target` so a second DNS answer
 // cannot rebind curl to a private address.
-fn check_url(url: &str) -> Result<(), String> {
-    let (host, port) = parse_http_target(url)?;
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if is_private_ip(ip) {
-            return Err("private IP blocked".into());
-        }
-        return Ok(());
-    }
-    // Best effort at check time (unit tests may run offline). The fetch
-    // path fails closed in resolve_public_target.
-    if let Ok(addrs) = (host.as_str(), port).to_socket_addrs() {
-        for a in addrs {
-            if is_private_ip(a.ip()) {
-                return Err("resolves to private IP".into());
-            }
-        }
-    }
-    Ok(())
-}
 
-/// Resolve a URL's authority and return a public IP to pin with curl
-/// `--resolve`. Fails closed when resolution fails or any answer is private.
-fn resolve_public_target(url: &str) -> Result<(String, u16, std::net::IpAddr), String> {
-    let (host, port) = parse_http_target(url)?;
-    let addrs: Vec<std::net::SocketAddr> = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| format!("cannot resolve host: {e}"))?
-        .collect();
-    if addrs.is_empty() {
-        return Err("host resolved to no addresses".into());
-    }
-    if let Some(bad) = addrs.iter().find(|a| is_private_ip(a.ip())) {
-        return Err(format!("resolves to private IP {}", bad.ip()));
-    }
-    Ok((host, port, addrs[0].ip()))
-}
-
-static TEMP_HEADER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-fn unique_temp_header(tag: &str, hop: usize) -> std::path::PathBuf {
-    let seq = TEMP_HEADER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!(
-        "rainbow-{tag}-{}-{seq}-{hop}-{nanos}.txt",
-        std::process::id()
-    ))
-}
-
-fn curl_once(
-    url: &str,
-    extra_headers: &[(String, String)],
-    pin: Option<(&str, u16, std::net::IpAddr)>,
-    timeout_secs: u64,
-) -> Result<(i32, String, Vec<u8>), FetchError> {
-    let header_path = unique_temp_header("headers", 0);
-    let mut args: Vec<String> = vec![
-        "-sS".into(),
-        "--max-time".into(),
-        timeout_secs.to_string(),
-        "--max-filesize".into(),
-        "1048576".into(),
-        "-A".into(),
-        "Rainbow/0.1 (+local news reader)".into(),
-        "-H".into(),
-        "Accept-Encoding: identity".into(),
-        "-D".into(),
-        header_path.to_string_lossy().into_owned(),
-        "-w".into(),
-        "\n%{http_code}".into(),
-        "--proto".into(),
-        "=http,https".into(),
-        "--proto-redir".into(),
-        "=http,https".into(),
-    ];
-    if let Some((host, port, ip)) = pin {
-        let addr = if ip.is_ipv6() {
-            format!("[{ip}]")
-        } else {
-            ip.to_string()
-        };
-        args.extend(["--resolve".into(), format!("{host}:{port}:{addr}")]);
-    }
-    for (k, v) in extra_headers {
-        args.extend(["-H".into(), format!("{k}: {v}")]);
-    }
-    args.push(url.into());
-    let out = Command::new("curl")
-        .args(&args)
-        .output()
-        .map_err(|e| FetchError::Curl(format!("curl unavailable: {e}")))?;
-    let headers = std::fs::read_to_string(&header_path).unwrap_or_default();
-    let _ = std::fs::remove_file(&header_path);
-    if !out.status.success() {
-        return Err(FetchError::Http(out.status.code().unwrap_or(-1)));
-    }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let Some((body, code)) = text.rsplit_once('\n') else {
-        return Err(FetchError::Empty);
-    };
-    let status: i32 = code.trim().parse().unwrap_or(-1);
-    Ok((status, headers, body.as_bytes().to_vec()))
-}
-
-fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
-    headers.lines().find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        if k.eq_ignore_ascii_case(name) {
-            Some(v.trim())
-        } else {
-            None
-        }
-    })
-}
-
-/// Resolve a (possibly relative) redirect target against the current URL.
-fn resolve_location(current: &str, location: &str) -> String {
-    if location.starts_with("http://") || location.starts_with("https://") {
-        return location.to_string();
-    }
-    let Some(scheme_end) = current.find("://") else {
-        return location.to_string();
-    };
-    let after = &current[scheme_end + 3..];
-    let host_end = after.find('/').unwrap_or(after.len());
-    let origin = &current[..scheme_end + 3 + host_end];
-    if location.starts_with('/') {
-        format!("{origin}{location}")
-    } else {
-        // Relative to the directory of the current path.
-        let dir = current[..current.rfind('/').unwrap_or(scheme_end + 2)].to_string();
-        format!("{dir}/{location}")
-    }
-}
-
-const MAX_REDIRECTS: usize = 3;
-
-/// Fetch following redirects hop-by-hop: every `Location` is re-checked
-/// with `check_url` before the next request, so a public URL cannot
-/// bounce the fetch into a private address. Returns final headers + body.
-fn fetch_hop_by_hop(
-    url: &str,
-    extra_headers: &[(String, String)],
-) -> Result<(i32, String, Vec<u8>), FetchError> {
-    let mut current = url.to_string();
-    for hop in 0..=MAX_REDIRECTS {
-        let (host, port, ip) = resolve_public_target(&current).map_err(FetchError::Blocked)?;
-        let (timeout_secs, _) = ingest_limits();
-        let (status, headers, body) = curl_once(
-            &current,
-            extra_headers,
-            Some((&host, port, ip)),
-            timeout_secs,
-        )?;
-        if (300..400).contains(&status)
-            && let Some(loc) = header_value(&headers, "location")
-        {
-            if hop == MAX_REDIRECTS {
-                return Err(FetchError::Http(status));
-            }
-            current = resolve_location(&current, loc);
-            continue;
-        }
-        return Ok((status, headers, body));
-    }
-    Err(FetchError::Http(-1))
-}
-
-#[allow(dead_code)]
-fn fetch_url(url: &str) -> Result<String, FetchError> {
-    let (status, _headers, body) = fetch_hop_by_hop(url, &[])?;
-    if !status.to_string().starts_with('2') {
-        return Err(FetchError::Http(status));
-    }
-    if body.is_empty() {
-        return Err(FetchError::Empty);
-    }
-    Ok(String::from_utf8_lossy(&body).into_owned())
-}
-
-/// I03: conditional fetch. Sends stored validators, returns Fresh body with
-/// fresh validators, `NotModified` on `304`, or a typed error. One bad source
-/// never affects the others: callers record status per source and continue.
-enum FetchOutcome {
-    Fresh(String, String, String),
-    NotModified,
-}
-
-fn fetch_conditional(
-    url: &str,
-    etag: &str,
-    last_modified: &str,
-) -> Result<FetchOutcome, FetchError> {
-    let mut extra: Vec<(String, String)> = Vec::new();
-    if !etag.is_empty() {
-        extra.push(("If-None-Match".into(), etag.to_string()));
-    }
-    if !last_modified.is_empty() {
-        extra.push(("If-Modified-Since".into(), last_modified.to_string()));
-    }
-    let (status, headers, body) = fetch_hop_by_hop(url, &extra)?;
-    decide_conditional(status, &headers, &body)
-}
-
-/// Pure decision for a conditional-fetch response, kept separate so the
-/// 304 / error / empty-body rules are unit-testable without network.
-fn decide_conditional(status: i32, headers: &str, body: &[u8]) -> Result<FetchOutcome, FetchError> {
-    if status == 304 {
-        return Ok(FetchOutcome::NotModified);
-    }
-    if !status.to_string().starts_with('2') {
-        return Err(FetchError::Http(status));
-    }
-    if body.is_empty() {
-        return Err(FetchError::Empty);
-    }
-    Ok(FetchOutcome::Fresh(
-        String::from_utf8_lossy(body).into_owned(),
-        header_value(headers, "etag").unwrap_or("").to_string(),
-        header_value(headers, "last-modified")
-            .unwrap_or("")
-            .to_string(),
-    ))
-}
-
+/// - logged: every navigation attempt is recorded in `browser_log`.
 fn record_source_health(
     conn: &Connection,
     url: &str,
@@ -1018,12 +453,6 @@ fn record_source_health(
 /// switching paths would hide a refusal the owner is entitled to see.
 /// - opt-in: off unless `fetch.browser.enabled = true`
 /// - no credentials: URLs with userinfo are refused, nothing is submitted
-/// - isolated: its own empty throwaway profile per navigation
-/// - allow-listed: only sites named in `fetch.browser.allow`
-/// - proxied: `fetch.browser.proxy` is required and must be http(s); the
-///   proxy is expected to apply the same SSRF rules upstream, since the
-///   browser does its own lookups. A local proxy is the intended shape.
-/// - logged: every navigation attempt is recorded in `browser_log`.
 fn browser_policy(entries: &[(String, String)], url: &str) -> Result<String, String> {
     let enabled = entries
         .iter()
@@ -1946,16 +1375,6 @@ fn seed(conn: &Connection) {
     conn.execute("INSERT OR IGNORE INTO sources(name,url,topic) VALUES('Fixture Wire (synthetic)','https://fixture.rainbow.local/feed.xml','world')", []).ok();
 }
 
-/// E05: typed numeric figures extracted from stored text only. Each
-/// figure keeps its source sentence as the text equivalent; nothing
-/// is invented or model-generated here.
-#[derive(Debug, Clone, PartialEq)]
-struct Figure {
-    value: String,
-    unit: String,
-    sentence: String,
-}
-
 fn extract_figures(text: &str) -> Vec<Figure> {
     let mut out = Vec::new();
     for sentence in text.split(". ") {
@@ -2703,18 +2122,6 @@ fn why(s: &Story) -> String {
         }
     )
 }
-fn keywords(q: &str) -> Vec<String> {
-    q.split_whitespace()
-        .map(|w| {
-            w.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        })
-        .filter(|w| w.len() > 2)
-        .collect()
-}
-
-/// E03: split stored text into ordered, ear-friendly script segments.
-/// URLs and citation marks are removed; no voice impersonation.
 fn listen_segments(text: &str) -> Vec<String> {
     let cleaned: String = text
         .split_whitespace()
@@ -4358,7 +3765,7 @@ fn maybe_fetch_article(conn: &Connection, story_id: i64, url: &str) -> bool {
         store_article_failure(conn, story_id, url, &e);
         return false;
     }
-    match fetch_url(url) {
+    match fetch_url(url, ingest_limits().0) {
         Ok(html) => {
             if let Some(text) = extract_article(&html) {
                 store_article_success(conn, story_id, url, &text);
@@ -5084,7 +4491,8 @@ fn cmd_ingest(args: &[String]) {
             let mut i = w;
             while i < pending.len() {
                 let job = &pending[i];
-                let res = fetch_conditional(&job.url, &job.etag, &job.last_modified);
+                let res =
+                    fetch_conditional(&job.url, &job.etag, &job.last_modified, ingest_limits().0);
                 if let Ok(mut slots) = results.lock() {
                     slots[i] = Some(res);
                 }
@@ -6634,15 +6042,6 @@ fn pair_rate_allowed(state: &mut Option<(i64, u32)>, now_ts: i64) -> bool {
     }
 }
 static PAIR_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
-
-fn fnv(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x1000_0000_01b3);
-    }
-    h
-}
 
 fn issue_pairing(conn: &Connection, label: &str) -> (i64, String) {
     let nanos = std::time::SystemTime::now()
@@ -9810,11 +9209,11 @@ mod tests {
         assert_eq!(MAX_REDIRECTS, 3);
         // Private initial URLs are refused before any request is made.
         assert!(matches!(
-            fetch_url("http://127.0.0.1:9/feed.xml"),
+            fetch_url("http://127.0.0.1:9/feed.xml", 5),
             Err(FetchError::Blocked(_))
         ));
         assert!(matches!(
-            fetch_hop_by_hop("http://10.0.0.1/feed.xml", &[]),
+            fetch_hop_by_hop("http://10.0.0.1/feed.xml", &[], 5),
             Err(FetchError::Blocked(_))
         ));
     }
@@ -9996,7 +9395,7 @@ mod tests {
             }
         );
         assert!(SystemClock::now() > 0);
-        assert!(fetch_url("http://localhost/feed.xml").is_err());
+        assert!(fetch_url("http://localhost/feed.xml", 5).is_err());
         assert_eq!(format!("{}", FetchError::Empty), "empty response");
     }
     #[test]
