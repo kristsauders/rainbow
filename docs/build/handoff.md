@@ -1519,10 +1519,12 @@ Owner UI feedback this session (answered, not all actioned):
   resume). Offered to simplify (drop the sheet's logo link) if the owner wants;
   not changed yet.
 
-Pending: tick-level health logging not yet observed live (frequent deploys kept
-resetting the 600s timer). A background waiter is watching for the ~13:43 tick
-(expect `tick done ... jobs_pruned=N` plus the two budget warnings). Do NOT
-restart again before it fires. Then continue improvements.md ## Open.
+Resolved 2026-12-30: the ~13:41 tick fired and tick-level health logging is
+confirmed live. It logged the two expected budget warnings (summary and cluster
+daily budgets exhausted, extractive fallback) plus `scheduler: tick done`. The
+same tick fetched all 12 owner-requested sources; `rainbow health` now reads
+sources_healthy=50/50, stories=1371, only those two budget warns, exit 0, and
+/topics renders the new topic tiles. Next: continue improvements.md ## Open.
 
 ## Owner source additions 2026-12-30
 
