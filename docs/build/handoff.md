@@ -129,3 +129,10 @@ prompts `ask@1`/`research@1` built in. Test
 `e04_providers_local_only_and_versioned_prompts` (25 tests green).
 Packet left queued: live provider conformance, atomic budget claims,
 fallback wiring into Ask/Research.
+
+## E05 seam (2026-12-29)
+Story pages render typed figures extracted from stored text only
+(one per sentence, value+unit+source sentence as text equivalent).
+Test `e05_figures_are_typed_and_sourced` (26 tests green). Packet
+left queued: model enrichment fallback wiring, false-balance
+fixture check, typed timeline.

@@ -819,6 +819,63 @@ fn seed(conn: &Connection) {
     conn.execute("INSERT OR IGNORE INTO sources(name,url,topic) VALUES('Fixture Wire (synthetic)','https://fixture.rainbow.local/feed.xml','world')", []).ok();
 }
 
+/// E05: typed numeric figures extracted from stored text only. Each
+/// figure keeps its source sentence as the text equivalent; nothing
+/// is invented or model-generated here.
+#[derive(Debug, Clone, PartialEq)]
+struct Figure {
+    value: String,
+    unit: String,
+    sentence: String,
+}
+
+fn extract_figures(text: &str) -> Vec<Figure> {
+    let mut out = Vec::new();
+    for sentence in text.split(". ") {
+        let words: Vec<&str> = sentence.split_whitespace().collect();
+        for (i, w) in words.iter().enumerate() {
+            let num: String = w
+                .chars()
+                .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '$' || *c == '%')
+                .collect();
+            if num.chars().any(|c| c.is_ascii_digit()) {
+                let unit = words
+                    .get(i + 1)
+                    .copied()
+                    .unwrap_or("")
+                    .trim_end_matches([',', ';']);
+                let s = sentence.trim().trim_end_matches('.').to_string();
+                if !s.is_empty() {
+                    out.push(Figure {
+                        value: num,
+                        unit: unit.to_string(),
+                        sentence: s,
+                    });
+                }
+                break; // one figure per sentence keeps figures typed and sourced
+            }
+        }
+    }
+    out
+}
+
+fn figures_html(text: &str) -> String {
+    let mut html = String::new();
+    for f in extract_figures(text) {
+        html.push_str(&format!(
+            "<p class=\"figure\"><strong>{}</strong> {} <span class=\"sr\">Figure from source: {}</span></p>",
+            esc(&f.value),
+            if f.unit.is_empty() {
+                String::new()
+            } else {
+                format!("{} ", esc(&f.unit))
+            },
+            esc(&f.sentence)
+        ));
+    }
+    html
+}
+
 fn why(s: &Story) -> String {
     format!(
         "Ranked by significance {}/100 (documented impact, not your taste). From {} ({}) with {} independent source(s) recorded. Revision {}.{}",
@@ -1300,7 +1357,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p>{body}</p><p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
+                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p>{body}</p>{figures}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -1308,6 +1365,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     corr = if s.corrected { " · corrected" } else { "" },
                     body = esc(&s.body),
                     why = why(&s),
+                    figures = figures_html(&s.body),
                     id = s.id,
                     script = script
                 ),
@@ -2029,6 +2087,19 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn e05_figures_are_typed_and_sourced() {
+        let figs =
+            extract_figures("Savings of $1.2 million were reported. The bus ran 40 minutes late.");
+        assert_eq!(figs.len(), 2);
+        assert_eq!(figs[0].value, "$1.2");
+        assert_eq!(figs[0].unit, "million");
+        assert!(figs[0].sentence.contains("Savings"));
+        assert_eq!(
+            extract_figures("No numbers here at all."),
+            Vec::<Figure>::new()
+        );
     }
     #[test]
     fn e04_providers_local_only_and_versioned_prompts() {
