@@ -1267,17 +1267,16 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     |r| r.get(0),
                 )
                 .ok();
-            let segments = match cached {
-                Some(v) => v,
-                None => {
-                    let segs = listen_segments(&format!("{} {}", s.title, s.body));
-                    let v = serde_json::to_string(&segs).unwrap_or_else(|_| "[]".into());
-                    let _ = conn.execute(
-                        "INSERT OR REPLACE INTO listen_cache(key,segments) VALUES(?1,?2)",
-                        params![key, v],
-                    );
-                    v
-                }
+            let segments = if let Some(v) = cached {
+                v
+            } else {
+                let segs = listen_segments(&format!("{} {}", s.title, s.body));
+                let v = serde_json::to_string(&segs).unwrap_or_else(|_| "[]".into());
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO listen_cache(key,segments) VALUES(?1,?2)",
+                    params![key, v],
+                );
+                v
             };
             respond(
                 stream,
