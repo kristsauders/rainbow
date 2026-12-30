@@ -1257,21 +1257,34 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             "/api/save" => {
                 if let Some(id) = v.get("story_id").and_then(Value::as_i64) {
                     let _ = conn.execute(
-                        "INSERT OR REPLACE INTO saved(story_id,saved_at) VALUES(?1,?2)",
+                        "INSERT OR IGNORE INTO saved(story_id,saved_at) VALUES(?1,?2)",
                         params![id, now()],
                     );
                 }
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
             "/api/feedback" => {
-                let _ = conn.execute(
-                    "INSERT INTO feedback(story_id,kind,created) VALUES(?1,?2,?3)",
-                    params![
-                        v.get("story_id").and_then(Value::as_i64),
-                        v.get("kind").and_then(Value::as_str).unwrap_or(""),
-                        now()
-                    ],
-                );
+                let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
+                if !["useful", "not-useful", "too-many", "error"].contains(&kind) {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"invalid kind\"}",
+                    );
+                    return;
+                }
+                let sid = v.get("story_id").and_then(Value::as_i64).unwrap_or(-1);
+                // Idempotent within 60s: a retried tap does not double-count.
+                let recent: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM feedback WHERE story_id=?1 AND kind=?2 AND created>=?3", params![sid, kind, now() - 60], |r| r.get(0))
+                    .unwrap_or(0);
+                if recent == 0 {
+                    let _ = conn.execute(
+                        "INSERT INTO feedback(story_id,kind,created) VALUES(?1,?2,?3)",
+                        params![sid, kind, now()],
+                    );
+                }
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
             "/api/ask" => {
@@ -1804,6 +1817,28 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn u02_save_is_idempotent() {
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for _ in 0..3 {
+            conn.execute(
+                "INSERT OR IGNORE INTO saved(story_id,saved_at) VALUES(7,42)",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM saved", [], |r| r.get(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row::<i64, _, _>("SELECT saved_at FROM saved", [], |r| r.get(0))
+                .unwrap(),
+            42
+        );
     }
     #[test]
     fn u01_index_compact_and_anchor_focus_restore() {

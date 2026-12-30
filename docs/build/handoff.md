@@ -93,3 +93,9 @@ JS restores focus to the `#story-<id>` element on load, so a story
 sheet can return to the same anchor. Test `u01_index_compact_and_anchor_focus_restore`
 (20 tests green). Packet left queued: desktop/mobile emulation,
 500-story and screenshot acceptance not yet run.
+
+## U02 seam (2026-12-29)
+Saved uses INSERT OR IGNORE (stable first saved_at); feedback kinds are
+validated and duplicates within 60s are dropped. Test
+`u02_save_is_idempotent` (21 tests green); bad kind returns 400 live.
+Packet left queued: search snippet safety and keyboard-access audit.
