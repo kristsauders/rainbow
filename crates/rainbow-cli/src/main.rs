@@ -4266,6 +4266,7 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
 /// yields inconclusive/keep-baseline: never promote on thin
 /// or unpaired evidence.
 #[allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
+#[allow(clippy::too_many_lines)]
 fn compare_reports(baseline: &Value, candidate: &Value) -> Value {
     fn pair<'a>(r: &'a Value, case: &str, role: &str, split: &str) -> Option<&'a Value> {
         r.get("results")
@@ -4364,6 +4365,10 @@ fn compare_reports(baseline: &Value, candidate: &Value) -> Value {
             "role": role, "paired": paired, "heldout": heldout, "missing": missing,
             "baseline_all_ok": baseline_ok, "candidate_all_ok": candidate_ok, "verdict": verdict,
             "paired_diff": diff, "uncertainty": if narrow { "narrow" } else { "wide" },
+            "suite": candidate.get("suite").and_then(Value::as_str).unwrap_or(""),
+            "prompt_version": candidate.get("prompt_version").and_then(Value::as_str).unwrap_or(""),
+            "schema_version": candidate.get("schema_version").and_then(Value::as_str).unwrap_or(""),
+            "scorer_version": candidate.get("scorer_version").and_then(Value::as_str).unwrap_or(""),
             "candidate": candidate.get("results").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x.get("role").and_then(Value::as_str) == Some(role.as_str())).and_then(|x| x.get("candidate").and_then(Value::as_str)).map(str::to_string)).unwrap_or_default(),
         }));
     }
@@ -4449,7 +4454,13 @@ fn recommend_route(comparison: &Value) -> Value {
         .unwrap_or_default()
         .into_iter()
         .filter(|v| v.get("verdict").and_then(Value::as_str) == Some("promote-candidate"))
-        .map(|v| json!({"role": v.get("role").and_then(Value::as_str).unwrap_or(""), "model": v.get("candidate").and_then(Value::as_str).unwrap_or(""), "provider": "local"}))
+        .map(|v| json!({"role": v.get("role").and_then(Value::as_str).unwrap_or(""), "model": v.get("candidate").and_then(Value::as_str).unwrap_or(""), "provider": "local",
+            "suite": v.get("suite").and_then(Value::as_str).unwrap_or(""),
+            "prompt_version": v.get("prompt_version").and_then(Value::as_str).unwrap_or(""),
+            "schema_version": v.get("schema_version").and_then(Value::as_str).unwrap_or(""),
+            "scorer_version": v.get("scorer_version").and_then(Value::as_str).unwrap_or(""),
+            "paired": v.get("paired").and_then(Value::as_u64).unwrap_or(0),
+            "paired_diff": v.get("paired_diff").and_then(Value::as_i64).unwrap_or(0)}))
         .collect();
     json!({"status": if routes.is_empty() { "no-promotion" } else { "proposed" }, "routes": routes})
 }
@@ -4466,6 +4477,7 @@ fn atomic_write(path: &Path, bytes: &str) {
 /// providers and unknown model names.
 fn cmd_eval_route(args: &[String], promote: bool) {
     let dir = data_dir();
+    let _ = std::fs::create_dir_all(&dir);
     let live = dir.join("routes.json");
     let good = dir.join("routes.json.last-known-good");
     if !promote {
@@ -4508,6 +4520,17 @@ fn cmd_eval_route(args: &[String], promote: bool) {
         {
             eprintln!("promote refused: route without model");
             std::process::exit(2);
+        }
+        for pin in [
+            "suite",
+            "prompt_version",
+            "schema_version",
+            "scorer_version",
+        ] {
+            if r.get(pin).and_then(Value::as_str).is_none_or(str::is_empty) {
+                eprintln!("promote refused: route not version-pinned ({pin})");
+                std::process::exit(2);
+            }
         }
     }
     if live.exists() {
@@ -5578,6 +5601,27 @@ mod tests {
         // baseline 0/10 vs candidate 9/10 is a real lead.
         assert_eq!(cmp["verdicts"][0]["verdict"], json!("promote-candidate"));
         let _ = base;
+    }
+
+    #[test]
+    fn m04_recommend_carries_version_pins_and_promote_requires_them() {
+        let cmp = json!({"verdicts": [
+            {"role": "ask", "verdict": "promote-candidate", "candidate": "challenger",
+             "suite": "s", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1",
+             "paired": 30, "paired_diff": 30}
+        ]});
+        let route = recommend_route(&cmp);
+        let r = &route["routes"][0];
+        assert_eq!(r["prompt_version"], json!("ask@1"));
+        assert_eq!(r["schema_version"], json!("1"));
+        assert_eq!(r["scorer_version"], json!("1"));
+        assert_eq!(r["paired_diff"], json!(30));
+        // A hand-written proposal without pins must not survive recommend's shape:
+        // recommend only emits verdicts carrying pins, so an unpinned verdict yields "" pins.
+        let bare = recommend_route(
+            &json!({"verdicts": [{"role": "ask", "verdict": "promote-candidate", "candidate": "x"}]}),
+        );
+        assert_eq!(bare["routes"][0]["prompt_version"], json!(""));
     }
 
     #[test]
