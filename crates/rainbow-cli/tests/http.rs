@@ -773,6 +773,45 @@ fn http_comparison_panel_renders_with_linked_citations() {
 }
 
 #[test]
+fn http_article_job_fetch_is_guarded_and_records_failure() {
+    let srv = start();
+    // A thin visible story whose URL points at loopback: the SSRF guard
+    // refuses it, so the backlog-drain fetch attempt fails without any
+    // network access. This exercises the real job worker's article path.
+    let id: i64 = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance) VALUES('http://127.0.0.1/guarded','Guarded fetch target','TestWire','far too short to be an article','world',1,30)",
+            [],
+        )
+        .unwrap();
+        conn.query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    let _ = run(&srv.home, &["enqueue", "article", &id.to_string()]);
+    let _ = run(&srv.home, &["worker", "run", "e2e", "5"]);
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    // The guarded attempt recorded a failure row (empty body, reason set).
+    let (body, err): (String, String) = conn
+        .query_row(
+            "SELECT body, error FROM article_texts WHERE story_id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or_else(|_| (String::new(), String::new()));
+    assert_eq!(body, "", "a guarded refusal stores no body");
+    assert!(!err.is_empty(), "the failure reason is recorded: {err}");
+    // The attempt ran, so the job commits (the failure row also excludes the
+    // story from future drains).
+    let status: String = conn
+        .query_row("SELECT status FROM jobs WHERE kind='article'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "done", "the guarded attempt committed the job");
+}
+
+#[test]
 fn http_model_judged_duplicate_merges_in_feed_and_lists_related() {
     // S05: a cached model "same" verdict merges the near-duplicate out of
     // the feed and lists it as another version on the story page. The pair

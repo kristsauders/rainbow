@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: committed e2e for the article backlog drain
+  (http_article_job_fetch_is_guarded_and_records_failure). The suite
+  already covered research/summary/comparison/cluster jobs but not the
+  new article kind. The test seeds a thin visible story with a loopback
+  URL, enqueues the job via the CLI, drains it with `rainbow worker run`,
+  and asserts the SSRF guard refused the fetch (empty body, failure
+  reason) and the job committed. e2e 23 -> 24, workspace 206 -> 207.
 - 2026-12-30 Processing: the article backlog drain excludes the synthetic
   Fixture Wire source. The first live drain queued 8 fixture stories with
   non-resolvable fixture.rainbow.local URLs that could only fail; the

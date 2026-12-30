@@ -2368,3 +2368,12 @@ excludes source 'Fixture Wire (synthetic)' — the same source-name filter
 the learning-yardstick comparison uses. Test updated: a fixture story
 that outranks the real candidate on published is skipped, so a regression
 would flip the asserted payload. Gates green (206 tests).
+
+Article-drain e2e (2026-12-30): the committed e2e suite covered every
+other job kind but not the new article backlog drain. Added
+http_article_job_fetch_is_guarded_and_records_failure: it seeds a thin
+visible story with a loopback URL, enqueues an article job through the
+real CLI, drains it with `rainbow worker run`, and asserts the SSRF guard
+refused the fetch (empty body, failure reason recorded) and the job
+committed. Deterministic (synchronous worker drain, no polling). e2e
+count 23 -> 24; workspace tests 206 -> 207.
