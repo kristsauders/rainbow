@@ -1,11 +1,11 @@
 id	prerequisites	status	claim	evidence
 W00	-	done	-	cargo test --workspace (6 tests) + python3 scripts/validate_build.py ok: 40 packets; clippy -D warnings clean
-W01	W00	queued	-	-
-W02	W01	queued	-	-
-W03	W01,W02	queued	-	-
-W04	W03	queued	-	-
-W05	W03	queued	-	-
-W06	W00	queued	-	-
+W01	W00	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w01_typed_ids_clock_and_fetch_errors test covers StoryId/SourceId/SubjectRef/SystemClock/FetchError; typed IDs distinct; SubjectRef domain-agnostic (news.story kind); SystemClock used throughout
+W02	W01	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w02_config_validation_and_redaction test covers parse_config/unknown keys/redact_secret/no-models config; smoke_clean.sh verifies init x2 safe and paths independent of checkout
+W03	W01,W02	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w03_migrations_idempotent test covers migrate/schema_version; migrate copies DB to .pre-migration before pending migration (failure preserves DB); WAL mode enables concurrent readers
+W04	W03	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w04_backup_verify_fails_closed test covers verify_db rejecting corrupt/empty DBs; cmd_backup writes to temp file and only publishes after verify; rusqlite Backup for concurrent snapshots
+W05	W03	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w05_worker_claims_ingest_and_commits_as_owner + w05_stale_lease_reclaimed_after_crash_between_claim_and_commit tests cover claim/commit/reclaim/stale-reject; 60s leases; attempts tracked
+W06	W00	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w06_fixture_corpus_covers_required_cases test covers 12 fixtures/cross-language/wire-copy/stable-clock; fixtures/news/manifest.json lists 8 cases (same/different event, wire copy, thin text, correction, cross-language, uncertainty) with CC0-1.0 license
 I01	W02,W06	queued	-	-
 I02	W06	queued	-	-
 I03	I01,I02,W05	queued	-	-
