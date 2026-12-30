@@ -2741,6 +2741,7 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
         .unwrap_or_default();
     let mut results = Vec::new();
     let mut summaries: Vec<Value> = Vec::new();
+    let mut slice_summaries: Vec<Value> = Vec::new();
     for c in &cases {
         let id = c.get("id").and_then(Value::as_str).unwrap_or("");
         for cand in &cands {
@@ -2774,6 +2775,31 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
                     "citation_ok": u64::from(u8::from(score["citation_ok"].as_bool().unwrap_or(false))),
                 }));
             }
+            // M02: per-slice breakdown (multilingual, uncertainty, ...).
+            // Cases without an explicit slice fall into "general".
+            let slice = c.get("slice").and_then(Value::as_str).unwrap_or("general");
+            let skey = format!("{key}|{slice}");
+            if let Some(s) = slice_summaries
+                .iter_mut()
+                .find(|s| s.get("key").and_then(Value::as_str) == Some(skey.as_str()))
+            {
+                s["total"] = json!(s["total"].as_u64().unwrap_or(0) + 1);
+                for dim in ["abstention_ok", "meaning_ok", "citation_ok"] {
+                    if score[dim].as_bool().unwrap_or(false) {
+                        s[dim] = json!(s[dim].as_u64().unwrap_or(0) + 1);
+                    }
+                }
+            } else {
+                slice_summaries.push(json!({
+                    "key": skey, "candidate": cand.get("model").and_then(Value::as_str).unwrap_or(""),
+                    "role": c.get("role").and_then(Value::as_str).unwrap_or(""),
+                    "split": c.get("split").and_then(Value::as_str).unwrap_or(""),
+                    "slice": slice, "total": 1,
+                    "abstention_ok": u64::from(u8::from(score["abstention_ok"].as_bool().unwrap_or(false))),
+                    "meaning_ok": u64::from(u8::from(score["meaning_ok"].as_bool().unwrap_or(false))),
+                    "citation_ok": u64::from(u8::from(score["citation_ok"].as_bool().unwrap_or(false))),
+                }));
+            }
             results.push(json!({
                 "case": id,
                 "role": c.get("role").and_then(Value::as_str).unwrap_or(""),
@@ -2792,6 +2818,7 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
         "scorer_version": suite.get("scorer_version").and_then(Value::as_str).unwrap_or(""),
         "results": results,
         "summaries": summaries,
+        "slice_summaries": slice_summaries,
     })
 }
 
@@ -4573,5 +4600,24 @@ mod tests {
         assert!(html.contains("Old title"));
         assert!(!html.contains("<script>"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn m02_slice_summaries_split_multilingual_and_uncertainty() {
+        let suite = json!({"name": "ask-v1", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1",
+        "cases": [
+            {"id": "fr1", "split": "dev", "role": "ask", "slice": "multilingual", "license": "synthetic", "annotations": {"should_abstain": false, "keywords": ["ciel"], "citations": ["s1"]}},
+            {"id": "u1", "split": "dev", "role": "ask", "slice": "uncertainty", "license": "synthetic", "annotations": {"should_abstain": true, "keywords": [], "citations": []}},
+            {"id": "g1", "split": "dev", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": false, "keywords": ["sky"], "citations": ["s1"]}}
+        ]});
+        let cands = json!({"candidates": [{"model": "rec", "provider": "local"}]});
+        let report = build_report(&suite, &cands);
+        let slices = report["slice_summaries"].as_array().unwrap();
+        let names: Vec<&str> = slices.iter().filter_map(|s| s["slice"].as_str()).collect();
+        assert!(
+            names.contains(&"multilingual")
+                && names.contains(&"uncertainty")
+                && names.contains(&"general")
+        );
+        assert_eq!(slices.len(), 3);
     }
 }

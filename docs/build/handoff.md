@@ -412,3 +412,13 @@ Packet left queued: Ask
 citations against old
 revisions not yet tied
 into the overlay.
+
+## M02 per-slice results (2026-12-29)
+`build_report` now emits
+`slice_summaries` per
+candidate/role/split/slice
+(multilingual, uncertainty,
+general default). Test
+`m02_slice_summaries_split_multilingual_and_uncertainty`.
+Packet left queued: pinned
+judge calibration.
