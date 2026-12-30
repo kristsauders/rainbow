@@ -1019,3 +1019,20 @@ maintenance_tick (calls experiments/scout/report), and the HTML rendering
 layer. These need an architectural seam (a store/context object passed into
 rainbow-server/rainbow-engine) rather than piecemeal moves; tracked as a
 follow-up task, not started. T34 is paused at a safe committed state.
+
+## Starter-pack source verification 2026-12-30 (committed locally, not pushed)
+Added 9 verified RSS feeds to STARTER_OPML (BBC/Guardian/NPR/NYT + Al
+Jazeera, France24 for world; MIT TR/Wired/HN/Lobsters + Ars Technica,
+The Verge for ai-tech; Quanta/ScienceDaily + Phys.org, New Scientist for
+science; PBS/Politico + NBC, CBS for us; NASA/Sky+Telescope + EarthSky
+for astronomy). Each was probed with curl AND re-fetched through the
+real Rainbow ingest path in a temp home (RAINBOW_HOME): all 9 returned
+stories. Starter pack is now 28 sources; opml_roundtrip count updated.
+Dropped: arXiv math (rss.arxiv.org/rss/math). It serves 200 + valid RSS
+but the body is 1.6 MB, over the deliberate 1 MB --max-filesize fetch
+guard, so Rainbow rejects it (curl exit 63). The guard is not weakened.
+The capped export.arxiv.org API query for cat:math returns a near-empty
+feed; only specific subcategories (e.g. math.NT) return data, and
+arXiv is a preprint list rather than news, so math keeps Terence Tao.
+Lesson: a feed that curl-200s can still fail Rainbow's size/SSRF guards;
+verify through the real fetch path, not curl alone.
