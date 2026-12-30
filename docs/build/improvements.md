@@ -675,9 +675,12 @@ decision entry.
   230 substantial (500+ char) real articles (NSO zero-click exploit
   analysis, drummer-death-risk medical study, NASA climate program) and
   whole topic feeds going sparse (sports 23 visible of 115, health 13 of
-  60). The evaluation lays out five options (keep as-is, broaden markers,
-  per-topic filler drop, two-tier display, prune mostly-filler sources)
-  and recommends the per-topic filler drop as least invasive. Any change
+  60). The evaluation lays out the options and, corrected 2026-12-30,
+  finds the per-topic filler drop is a measured no-op (every topic already
+  holds >= 5 substantive stories, so the drop still fires inside each);
+  the binding constraint is the marker list, so broadening markers (option
+  2) is the only change that actually increases visible stories, with a
+  "no drop on topic pages" variant as the bigger alternative. Any change
   is a ranking change: needs the owner to pick a direction, then an
   eval-verified implementation plus a decision entry. Nothing wired.
 - EarthSky digest bodies (seen 2026-12-30, story 742): the "Read more"

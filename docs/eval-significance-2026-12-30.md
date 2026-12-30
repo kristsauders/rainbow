@@ -114,9 +114,16 @@ decision above. Resolved one way or the other by that decision.
    entry before wiring.
 3. **Make the filler drop per-topic** instead of global: a topic page
    shows that topic's stories unless that topic alone has >= 5
-   substantive ones. Topic pages fill out (sports would show its injury
-   reports), while the main feed stays major-events-first. This changes
-   `feed_order`/`topic_feed_html` behaviour, so it also needs a decision.
+   substantive ones. **Measured 2026-12-30: this is a no-op on the
+   current store.** Every one of the 14 topics already holds >= 5
+   substantive (sig>0) stories (the smallest, ham-radio, has exactly 5;
+   the next, health, has 13), so the per-topic drop would still fire
+   inside every topic and the topic pages would not change at all. It
+   only helps a topic with fewer than 5 substantive stories, and there
+   are none. The claim that "sports would show its injury reports" is
+   wrong: sports has 24 substantive stories, well over the threshold, so
+   its sig-0 injury reports stay hidden. Kept in the list only to record
+   that the obvious fix does not work; do not pick it expecting an effect.
 4. **Two-tier display:** keep the major-events feed as the head, but add
    an "everything else" / per-topic browse that does not drop filler. More
    surface area, more to maintain.
@@ -125,22 +132,48 @@ decision above. Resolved one way or the other by that decision.
    but removes the owner's coverage of those topics and is a product
    call; several were added deliberately.
 
-## Recommendation
+## Recommendation (corrected 2026-12-30)
 
-The data says the current scorer hides substantive, on-topic content the
-owner appears to want (the topic feeds are sparse, real tech/science/health
-stories score 0). Option 3 (per-topic filler drop) is the least invasive
-way to make topic pages useful without changing what the main feed means.
-Option 2 is the more thorough fix if the owner wants the main feed itself
-to carry more than major events. Either is a ranking change: per the
-standing rule it needs an evaluation result (this document) plus a
-decision entry in docs/decisions.md before any code is wired, and the
-owner should pick the direction. Nothing here is wired.
+Earlier drafts of this document recommended option 3 (per-topic filler
+drop). That was wrong: measured against the live store, every topic
+already clears the 5-substantive threshold, so a per-topic drop changes
+nothing. The correction matters, so it is recorded here rather than
+quietly patched.
+
+The data says the binding constraint is the **marker list**, not the drop
+threshold. The drop (hide sig-0 once >= 5 substantive stories exist) is a
+reasonable anti-filler rule and is not what is starving the topic pages;
+the topic pages are starved because most of what those sources publish
+scores 0 under a major-events-only marker list.
+
+So the options that actually do something:
+
+- **Option 2 (broaden the marker list)** is the only change that increases
+  the number of visible stories, on both the main feed and the topic
+  pages. It would surface the hidden substantive content (the NSO exploit
+  analysis, the drummers study, the NASA climate program) by giving
+  security, space, health and science markers real weight. This is the
+  thorough fix if the owner wants the feed to carry more than major world
+  events. Risk stands: the list becomes a taste exercise, and niche items
+  start competing with major events.
+- **A "no drop on topic pages" variant** (not option 3 as written) makes a
+  topic page show everything that topic published, filler included. That
+  fills the pages out completely but also shows the thin stubs (HN
+  "Comments", link-only posts). It is a bigger product change than it
+  looks, because it redefines a topic page from "curated" to "complete
+  archive".
+- **Option 1 (keep as-is)** remains coherent: the feed is a major-events
+  tracker and the topic pages are sparse by design.
+
+Either real direction is a ranking change: per the standing rule it needs
+this evaluation plus a decision entry in docs/decisions.md before any code
+is wired, and the owner should pick it. Nothing here is wired.
 
 ## What would change this decision
 
 - The owner states the feed should stay major-events-only (option 1), or
-  picks a direction (2/3/4/5).
+  picks a direction (2, the no-drop-on-topic-pages variant, 4 or 5).
+  Option 3 as written is a measured no-op and is not a real choice.
 - A marker/threshold change is evaluated against a pinned query set
   (the existing scripts/eval_search.py and eval_ask.py patterns) before
   wiring, with a decision entry.
