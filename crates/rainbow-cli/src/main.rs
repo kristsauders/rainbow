@@ -1539,7 +1539,9 @@ fn extract_timeline(text: &str) -> Vec<String> {
 }
 
 fn timeline_html(text: &str) -> String {
-    let entries = extract_timeline(text);
+    // Clean HTML attribute residue first so a dated sentence carrying junk
+    // (data-...="...") does not render the raw attributes.
+    let entries = extract_timeline(&strip_attr_residue(text));
     if entries.is_empty() {
         return String::new();
     }
@@ -1581,7 +1583,12 @@ fn figures_source(entries: &[(String, String)], conn: &Connection, now: i64) -> 
 /// only if it appears verbatim in the stored body or summary, so
 /// enrichment can never invent a number.
 fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
-    let mut out = enrich_figures(&s.body, &s.summary);
+    // Strip HTML attribute residue some feeds leak into the body, so figures
+    // are extracted from clean text; otherwise a junk run like
+    // data-chronoton-post-id="1153980" gets picked up as a "figure".
+    let body = strip_attr_residue(&s.body);
+    let summary = strip_attr_residue(&s.summary);
+    let mut out = enrich_figures(&body, &summary);
     let entries = config_entries();
     if figures_source(&entries, conn, now()) != "model" {
         return out;
@@ -1598,7 +1605,7 @@ fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
         sys,
         &format!(
             "Story {} (revision {}): {}\n\nText:\n{}",
-            s.id, s.revision, s.title, s.body
+            s.id, s.revision, s.title, body
         ),
     ) else {
         return out;
@@ -1607,7 +1614,7 @@ fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
     for line in reply.lines() {
         let line = line.trim().trim_start_matches("- ").trim();
         if line.chars().any(|c| c.is_ascii_digit())
-            && (s.body.contains(line) || s.summary.contains(line))
+            && (body.contains(line) || summary.contains(line))
         {
             accepted.push_str(line);
             accepted.push_str(". ");
@@ -9053,6 +9060,44 @@ mod tests {
             figs.iter()
                 .all(|f| s.body.contains(&f.sentence) || s.summary.contains(&f.sentence))
         );
+    }
+
+    #[test]
+    fn figures_and_timeline_strip_html_attribute_residue() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let s = Story {
+            id: 1,
+            url: "https://example.invalid/1".into(),
+            title: "T".into(),
+            summary: String::new(),
+            body: "Sales rose $1.2 million last year.\" data-chronoton-post-id=\"1153980\" data-chronoton-expand-collapse=\"1\" The board met in 2024.".into(),
+            source: "s".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        // The junk attribute run must not become a figure, and the legitimate
+        // number in the same body must survive.
+        let figs = figures_for_story(&conn, &s);
+        assert!(
+            figs.iter()
+                .all(|f| !f.sentence.contains("data-chronoton") && !f.sentence.contains("1153980")),
+            "no junk figure: {:?}",
+            figs.iter().map(|f| &f.sentence).collect::<Vec<_>>()
+        );
+        assert!(
+            figs.iter().any(|f| f.value == "$1.2"),
+            "the legitimate figure survives"
+        );
+        // The timeline strips the junk out of a dated sentence too.
+        let tl = timeline_html(&s.body);
+        assert!(!tl.contains("data-chronoton"), "{tl}");
+        assert!(!tl.contains("1153980"), "{tl}");
     }
 
     #[test]
