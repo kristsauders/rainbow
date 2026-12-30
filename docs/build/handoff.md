@@ -1042,3 +1042,5 @@ rainbow.sqlite3.bak-2026-12-30-srcsync. It added exactly the 9 verified
 feeds (url is UNIQUE, INSERT OR IGNORE), live total now 29. The running
 server's 10-min scheduler will fetch them on its next tick; no manual
 ingest forced to avoid write contention.
+
+Continuous-improvement backlog lives in docs/build/improvements.md (done + open items).
