@@ -9,6 +9,21 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: cleared one comment-junk article (story 494).
+  Whole-system quality review of the 56 fetched article texts found
+  exactly one real case: a Lemmy.world link post whose fetched "article"
+  was the comment tree (people debating a Wikipedia typo), not the post.
+  The extract min-quality gate (120 chars / 20 words) catches most
+  community-page fetches (3 of 6 Lemmy attempts already failed honestly
+  with "no clean article text found"), but comment prose passes it.
+  Cleared story 494's cache to an honest failure row so the story page
+  falls back to its publisher description and the drain skips it; the
+  junk was not re-fetched. A keyword scan of all 56 articles flagged
+  three more (BBC/BBC/CBS) but those are false positives ("gonna"/"damn"
+  inside real news quotes, "op-ed" matching the OP marker). A general
+  comment-detection guard was judged fragile and source-specific, and
+  disproportionate for a single story with one Lemmy item left in the
+  backlog; recorded as a watch item instead. No code changed.
 - 2026-12-30 Testing: committed e2e for the `rainbow fetch-article`
   CLI (cli_fetch_article_refuses_guarded_idempotent_and_unknown):
   guarded refusal with recorded reason, idempotent short-circuit when a

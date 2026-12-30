@@ -2530,3 +2530,16 @@ the 52% list is generic (coverage-vs-purity trade-off) and even it leaves
 as a "What broadening the markers would surface" section in
 docs/eval-significance-2026-12-30.md and folded into the corrected
 recommendation. No code wired.
+
+Article quality review + one junk clear (2026-12-30): scanned all 56
+fetched article texts for comment/metadata contamination. Exactly one
+real case: story 494 (Lemmy.world link post) had fetched its comment tree
+(a Wikipedia-typo debate) as the "article". Cleared it to an honest
+failure row (body='', error set) so the story page shows its publisher
+description and the drain skips it; verified the live page is clean. The
+extract min-quality gate already fails most community-page fetches
+honestly (3 of 6 Lemmy attempts). Three other keyword flags (stories 14/
+255/732, BBC/CBS) are false positives (news quotes / "op-ed"). A general
+comment-detection guard is fragile and source-specific, disproportionate
+for one story with 1 Lemmy item left in the backlog - watch item, not
+built. No code changed; the drain continues autonomously.
