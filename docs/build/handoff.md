@@ -2329,8 +2329,11 @@ capitalised words; extractive_gist demotes them, keeping the scored
 order when all candidates are flagged (the guard can never empty a
 gist). Soft misfires documented: genuine two-capital openers lose to a
 runner-up validated sentence. Test covers demotion, fallback, citation
-validation. Deployed; story 1578's gist deleted for regeneration
-through the normal job path (verify the new gist leads with a clean
-sentence). Note for the record: "Every Monday ..." style openers are
+validation. Deployed; story 1578's gist deleted and
+regenerated through the normal job path. Verified live 16:35: the new
+gist leads with "Our topics this year have included ..." — no furniture;
+the "Every Monday ..." sentence was demoted by the guard (the documented
+soft misfire) and a genuine sentence took its place; the panel shows the
+extractive attribution. Guard confirmed working end to end. Note for the record: "Every Monday ..." style openers are
 demoted too (found while testing); acceptable because the runner-up is
 also real prose. Gates green (203 tests).
