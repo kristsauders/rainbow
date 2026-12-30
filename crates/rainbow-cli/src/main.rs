@@ -5530,6 +5530,19 @@ struct FetchJob {
 type OutcomeSlot = Option<Result<FetchOutcome, FetchError>>;
 type SharedResults = Arc<Mutex<Vec<OutcomeSlot>>>;
 
+/// Explicit `ingest <url>` resolves name/topic from the registered
+/// source when the URL matches one, so stories land under the source
+/// name and its topic instead of the bare URL and "world" (the
+/// scheduler path already does this; the explicit path used to bypass
+/// it, which stored Gödel's Lost Letter stories under the feed URL).
+/// Unregistered URLs keep the old behaviour.
+fn source_identity(conn: &Connection, url: &str) -> (String, String) {
+    conn.query_row("SELECT name, topic FROM sources WHERE url=?1", [url], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })
+    .unwrap_or_else(|_| (url.to_string(), "world".to_string()))
+}
+
 #[allow(clippy::too_many_lines)]
 fn cmd_ingest(args: &[String]) {
     if !disk_writes_ok(&data_dir()) {
@@ -5544,7 +5557,10 @@ fn cmd_ingest(args: &[String]) {
         .collect();
     let mut jobs: Vec<(String, String, String, i64)> = urls
         .into_iter()
-        .map(|u| (u.clone(), u, "world".to_string(), 0))
+        .map(|u| {
+            let (name, topic) = source_identity(&conn, &u);
+            (u.clone(), name, topic, 0)
+        })
         .collect();
     if jobs.is_empty() {
         // Poll configured sources; on empty store, seed fixtures so first launch is readable.
@@ -9435,6 +9451,34 @@ mod tests {
         assert_eq!(trends.len(), 1);
         assert_eq!(trends[0], ("ai-tech".to_string(), 7, 2));
     }
+    #[test]
+    fn source_identity_resolves_registered_urls_and_falls_back() {
+        // Explicit `ingest <url>` must attribute stories to the
+        // registered source name/topic (live bug 2026-12-30: Gödel's
+        // Lost Letter stories landed under the feed URL and topic
+        // "world" because the explicit path bypassed the sources
+        // lookup the scheduler path uses).
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO sources(name,url,topic) VALUES('Gödel''s Lost Letter','https://rjlipton.wordpress.com/feed/','math')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            source_identity(&conn, "https://rjlipton.wordpress.com/feed/"),
+            ("Gödel's Lost Letter".to_string(), "math".to_string())
+        );
+        // Unregistered URLs keep the bare-URL/world fallback.
+        assert_eq!(
+            source_identity(&conn, "https://example.com/feed.xml"),
+            (
+                "https://example.com/feed.xml".to_string(),
+                "world".to_string()
+            )
+        );
+    }
+
     #[test]
     fn l03_community_rss_adapter_parses_hn_and_lobsters_fixtures_bounded() {
         // Hacker News RSS: <item> with link + description.

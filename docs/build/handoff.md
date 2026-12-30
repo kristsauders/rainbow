@@ -2221,3 +2221,17 @@ Telescope is source 19 with the identical URL, NASA is source 18 (the
 probed feed is the same publisher's news-release subset — adding it
 would duplicate). Recorded in the improvements.md rejection list.
 Astronomy keeps EarthSky + NASA + S&T (36 stories).
+
+## Explicit-ingest source attribution bug (2026-12-30, committed)
+
+Found while checking the new Lipton source: `rainbow ingest <url>` with
+an explicit URL hardcoded source=name-as-URL and topic="world",
+bypassing the sources lookup the scheduler path (no-arg ingest) uses.
+Gödel's Lost Letter stories landed under the feed URL in topic world
+instead of the source name in math. Fix: `source_identity` resolves
+name/topic from the sources table for explicit URLs, falling back to
+(url, "world") for unregistered ones; unit test covers both paths.
+Live data repaired: the 10 Lipton stories updated to source name +
+math topic (source/topic are not in stories_fts, no reindex needed);
+whole-store scan confirms zero URL-as-source stories remain. Gates
+green (200 tests).

@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Ingest: explicit `rainbow ingest <url>` now attributes
+  stories to the registered source. The explicit-URL path hardcoded
+  source=URL and topic="world", bypassing the sources lookup the
+  scheduler path uses; Gödel's Lost Letter stories landed under the
+  feed URL in topic world (found while verifying the new source).
+  `source_identity` resolves name/topic from the sources table, with
+  the bare-URL/world fallback kept for unregistered URLs; unit test
+  covers both paths. Live data repaired (10 stories, source/topic not
+  in FTS so no reindex); zero URL-as-source stories remain. Gates:
+  fmt/clippy clean, 200 tests, validate_build ok, check_packet pass.
 - 2026-12-30 Processing: figure extraction skips labeled DOI citations.
   The last figures-quality remainder (improvements.md ## Open): a clean
   "10.1095" DOI prefix passes the value-shape check, so labeled citations
