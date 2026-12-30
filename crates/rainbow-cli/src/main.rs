@@ -2574,6 +2574,10 @@ fn cmd_doctor() {
     println!("ok: local server needs no model, credentials, or llama-swap.");
 }
 fn cmd_ingest(args: &[String]) {
+    if !disk_writes_ok(&data_dir()) {
+        eprintln!("low disk: refusing ingest writes; feed reads unaffected");
+        return;
+    }
     let conn = open_db();
     let urls: Vec<String> = args
         .iter()
@@ -3691,6 +3695,35 @@ fn source_anomalies(conn: &Connection, now: i64) -> Vec<(String, i64, f64)> {
     out
 }
 
+/// L04: low-disk guard. Parses `df -k -P` output (4th field of the
+/// last line is available KiB). Ingest stops writing before any
+/// read path is affected when free space drops below the floor.
+fn parse_df_available_kb(output: &str) -> Option<i64> {
+    output
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty() && !l.starts_with("Filesystem"))
+        .and_then(|l| l.split_whitespace().nth(3))
+        .and_then(|v| v.parse::<i64>().ok())
+}
+
+fn available_kb(path: &std::path::Path) -> Option<i64> {
+    let out = std::process::Command::new("df")
+        .args(["-k", "-P", &path.to_string_lossy()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_df_available_kb(&String::from_utf8_lossy(&out.stdout))
+}
+
+const MIN_FREE_KB: i64 = 10_000; // 10 MiB floor for writes
+
+fn disk_writes_ok(path: &std::path::Path) -> bool {
+    available_kb(path).is_none_or(|kb| kb >= MIN_FREE_KB)
+}
+
 fn cmd_maintain(args: &[String]) {
     if args.first().map(String::as_str) == Some("health") {
         let conn = open_db();
@@ -3703,8 +3736,15 @@ fn cmd_maintain(args: &[String]) {
         }
         return;
     }
+    if args.first().map(String::as_str) == Some("disk") {
+        match available_kb(&data_dir()) {
+            Some(kb) => println!("free={kb} KiB (write floor {MIN_FREE_KB} KiB)"),
+            None => println!("free=unknown (df unavailable); writes allowed"),
+        }
+        return;
+    }
     if args.first().map(String::as_str) != Some("prune") {
-        eprintln!("usage: rainbow maintain prune <days> | health  # keeps saved stories");
+        eprintln!("usage: rainbow maintain prune <days> | health | disk  # keeps saved stories");
         std::process::exit(2);
     }
     let Ok(days) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
@@ -4205,6 +4245,18 @@ mod tests {
             .unwrap();
         assert!(!pairing_valid(&conn, &code2));
     }
+    #[test]
+    fn l04_low_disk_guard_parses_df_and_gates_writes() {
+        let out = "Filesystem     1K-blocks      Used Available Use% Mounted on\n/dev/sda1     1024000    500000     524000  49% /home\n";
+        assert_eq!(parse_df_available_kb(out), Some(524_000));
+        assert_eq!(
+            parse_df_available_kb("Filesystem 1K-blocks Used Available Use% Mounted on\n"),
+            None
+        );
+        assert_eq!(parse_df_available_kb(""), None);
+        assert!(disk_writes_ok(&std::env::temp_dir()));
+    }
+
     #[test]
     fn l04_prune_keeps_saved_and_export_is_sanitized() {
         let conn = Connection::open_in_memory().unwrap();

@@ -568,3 +568,13 @@ cross-source trend test, correction
 propagation. Next eligible work is
 from work.md where acceptance can
 be met without hardware/accounts.
+
+## L04 low-disk guard (2026-12-29)
+`maintain disk` reports free
+KiB via df; `cmd_ingest` refuses
+writes below the 10 MiB floor
+while reads stay unaffected.
+Packet left queued: simulated
+month, scheduled backup/drill
+and cited-passage retention
+audit remain.
