@@ -36,6 +36,9 @@ case "${1:-}" in
   E02)
     cargo test --workspace e02_ -- --nocapture
     ;;
+  R00)
+    python3 scripts/release_receipt.py
+    ;;
   X04)
     sh scripts/smoke_clean.sh 8303
     ;;

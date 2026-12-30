@@ -785,3 +785,6 @@ Next: Phase 4 U01/U03/E02.
 
 ## X04 closed 2026-12-30
 smoke_clean and release_receipt now use the release build; X04 case runs smoke_clean on port 8303: init x2, sources, doctor, serve 200, backup/restore to a moved home. Next: R00 receipt from a clean temp home (X01 TLS and E03 TTS remain recorded gaps).
+
+## R00 closed 2026-12-30
+Receipt re-issued with measured budgets and a release-package gate; all 6 gates ok via check_packet R00. Remaining doing packets are evidence-blocked only: E03 (TTS deferred by owner), X01 (no TLS crate/transport decision needed), X02 (no licensed fixture clip / ffmpeg), R03 blocked (no phone hardware). No further closable packets without owner/hardware decisions.
