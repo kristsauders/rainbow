@@ -1765,6 +1765,50 @@ fn enqueue_head_summaries(conn: &Connection, cap: usize) -> i64 {
         if summary_for(conn, id, story.revision).is_some() {
             continue;
         }
+        if display_body(conn, &story).chars().count() < 160 {
+            continue; // thin stories get no gist; don't cycle failed jobs
+        }
+        let pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload=?1 AND status IN ('queued','leased')",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if pending > 0 {
+            continue;
+        }
+        enqueue_job(conn, "summary", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
+/// Saved stories are the ones the owner chose to keep, so they get a gist
+/// too: newest first, bounded per run, skipping stories that already have a
+/// current-revision summary or a pending job.
+fn enqueue_saved_summaries(conn: &Connection, cap: usize) -> i64 {
+    let Ok(mut st) = conn.prepare("SELECT story_id FROM saved ORDER BY saved_at DESC") else {
+        return 0;
+    };
+    let ids: Vec<i64> = match st.query_map([], |r| r.get(0)) {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    };
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if summary_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if display_body(conn, &story).chars().count() < 160 {
+            continue; // thin stories get no gist; don't cycle failed jobs
+        }
         let pending: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload=?1 AND status IN ('queued','leased')",
@@ -3936,8 +3980,9 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             let pruned = auto_prune_if_due(&conn, now());
             let gists = enqueue_head_summaries(&conn, 10);
             let comparisons = enqueue_head_comparisons(&conn, 10);
+            let saved_gists = enqueue_saved_summaries(&conn, 5);
             println!(
-                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}"
+                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}"
             );
         }
     });
@@ -7218,8 +7263,11 @@ mod tests {
         conn.execute_batch(SCHEMA).unwrap();
         for i in 1..=3 {
             conn.execute(
-                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'T','world',1,1)",
-                [format!("https://ex.com/{i}")],
+                "INSERT INTO stories(url,title,body,topic,significance,published) VALUES(?1,'T',?2,'world',1,1)",
+                params![
+                    format!("https://ex.com/{i}"),
+                    "A body long enough to clear the thin floor for summaries. The story carries real text so the summary path has something grounded to work with, and it runs well past the floor so the enqueue tests focus on state logic rather than the floor itself."
+                ],
             )
             .unwrap();
         }
@@ -7246,6 +7294,79 @@ mod tests {
         // The cap bounds a single run.
         let n = enqueue_head_summaries(&conn, 0);
         assert_eq!(n, 0, "cap 0 enqueues nothing");
+    }
+
+    #[test]
+    fn saved_summaries_backfill_is_bounded_and_skips_done() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let body = "A body long enough to clear the thin floor for summaries. The story carries real text so the summary path has something grounded to work with, and it runs well past the floor so the enqueue tests focus on state logic rather than the floor itself.";
+        for i in 1..=4 {
+            conn.execute(
+                "INSERT INTO stories(url,title,body,topic,significance,published) VALUES(?1,'T',?2,'world',1,1)",
+                params![format!("https://ex.com/{i}"), body],
+            )
+            .unwrap();
+        }
+        // A thin saved story is skipped, not cycled through failed jobs.
+        conn.execute(
+            "INSERT INTO stories(url,title,body,topic,significance,published) VALUES('https://ex.com/thin','T','tiny','world',1,1)",
+            [],
+        )
+        .unwrap();
+        let thin_id: i64 = conn
+            .query_row(
+                "SELECT id FROM stories WHERE url='https://ex.com/thin'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO saved(story_id,saved_at) VALUES(?1,50)",
+            params![thin_id],
+        )
+        .unwrap();
+        for (id, at) in [(1, 10i64), (2, 20), (3, 30)] {
+            conn.execute(
+                "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+                params![id, at],
+            )
+            .unwrap();
+        }
+        // Story 1 has a current-revision summary; story 2 has a pending job.
+        store_summary(&conn, 1, 1, "gist", "extractive", "[]");
+        enqueue_job(&conn, "summary", &2.to_string());
+        let n = enqueue_saved_summaries(&conn, 10);
+        assert_eq!(n, 1, "only the fresh saved story is enqueued");
+        // Newest first: the cap binds.
+        conn.execute("DELETE FROM jobs", []).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,body,topic,significance,published) VALUES('https://ex.com/5','T',?1,'world',1,1)",
+            params![body],
+        )
+        .unwrap();
+        let five: i64 = conn
+            .query_row(
+                "SELECT id FROM stories WHERE url='https://ex.com/5'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO saved(story_id,saved_at) VALUES(?1,40)",
+            params![five],
+        )
+        .unwrap();
+        let n = enqueue_saved_summaries(&conn, 1);
+        assert_eq!(n, 1, "cap 1 enqueues only the newest saved story");
+        let payload: String = conn
+            .query_row(
+                "SELECT payload FROM jobs WHERE kind='summary' AND status IN ('queued','leased')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(payload, five.to_string(), "newest saved story first");
     }
 
     #[test]

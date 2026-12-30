@@ -1301,6 +1301,16 @@ and deployed.
 
 Next: gist backfill for saved stories; performance review of the feed query.
 
+## Saved-gist backfill + thin-job cycling closed 2026-12-30
+
+enqueue_saved_summaries (newest first, cap 5/tick, skips summarized/pending/
+thin) wired into the scheduler tick; both enqueue paths now skip thin stories
+so below-floor stories stop cycling failed jobs. Unit + temp-home e2e with a
+2s scheduler verified the wiring end to end. Gates green (136 unit + 18 e2e).
+Committed and deployed.
+
+Next: performance review of the feed query and read path.
+
 ## Comparison e2e closed 2026-12-30
 
 `http_comparison_panel_renders_with_linked_citations` (tests/http.rs): seeds

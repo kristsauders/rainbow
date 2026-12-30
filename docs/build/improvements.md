@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: saved stories now get a gist too. The scheduler
+  enqueues summaries for newest-saved stories without a current-revision
+  gist (cap 5/tick, skipping summarized/pending/thin), and both enqueue
+  paths (head and saved) now skip thin stories so a story below the 160-char
+  floor no longer cycles through failed summary jobs every tick. Unit tests
+  for the backfill (bounded, newest-first, skips done/pending/thin) updated;
+  temp-home e2e with a 2s scheduler: tick enqueued the saved story, worker
+  stored its gist, next tick skipped it. Gates: fmt/clippy clean, 136 unit +
+  18 e2e pass, validate_build ok.
 - 2026-12-30 Sources: starter pack 34 -> 37, filling the two thin topics.
   math: arXiv math.HO (history/overview papers; the narrow Atom query is
   27-31 KB, well inside the 1 MB guard — the old full arXiv math listing was
