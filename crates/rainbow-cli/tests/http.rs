@@ -472,3 +472,48 @@ fn http_saved_and_trends_api() {
         after.body
     );
 }
+
+#[test]
+fn http_feed_whole_card_opens_and_assets_cached() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(feed.status, 200);
+    // The "Newer stories" button is gone; a plain reload refreshes the head.
+    assert!(
+        !feed.body.contains("Newer stories"),
+        "no Newer stories button on the feed"
+    );
+    // Every card is a whole-card tap target that opens the read sheet.
+    let first_article = feed
+        .body
+        .split_once("<article ")
+        .expect("feed has an article")
+        .1
+        .split_once('>')
+        .expect("article tag closes")
+        .0;
+    assert!(
+        first_article.contains("data-action=\"open-sheet\""),
+        "article tag is a tap target: <article {first_article}>"
+    );
+    // Favicon is inlined (no extra request, no 404).
+    assert!(
+        feed.body
+            .contains("<link rel=\"icon\" href=\"data:image/svg+xml,"),
+        "favicon inlined as a data URI"
+    );
+    // Static assets are immutably cached; the dynamic boot script revalidates.
+    let css = req(&srv.base, "GET", "/assets/ui.css", &[], None).unwrap();
+    assert!(
+        css.headers
+            .contains("cache-control: public, max-age=31536000, immutable"),
+        "css is immutably cached: {}",
+        css.headers
+    );
+    let boot = req(&srv.base, "GET", "/assets/boot.js", &[], None).unwrap();
+    assert!(
+        boot.headers.contains("cache-control: public, max-age=300"),
+        "boot.js has a short cache: {}",
+        boot.headers
+    );
+}

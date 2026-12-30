@@ -21,6 +21,23 @@ decision entry.
 - 2026-12-30 Reliability: the live feed was down; restored it and made it
   persistent as a systemd user service (deploy/rainbow.service, Restart=always,
   enabled at boot) so it stays up except during deploys. Commit aa4fa33.
+- 2026-12-30 UI fixes (owner-reported): story clicks did not open the read view
+  at all — ui.js's click/save/listen/feedback handlers sat outside the IIFE that
+  defines them, so every action threw ReferenceError. Wrapped the whole file in
+  one scope. Also made the entire card tappable (the article carries
+  open-sheet; inner buttons still win), so tapping a card body on a phone opens
+  the story. Verified with headless Chrome CDP: title and body taps open the
+  sheet, zero JS errors.
+- 2026-12-30 UI: removed the "Newer stories" button (owner: out of place, ate
+  first-screen space). A clean visit to /feed now recomposes the head once the
+  refresh window passed and newer stories exist, so a plain reload picks up new
+  content. Owner decision in decisions.md; architecture.md updated.
+- 2026-12-30 Perf: static assets are content-versioned (?v=hash) and cached
+  immutable, so repeat loads hit the browser cache and deploys land immediately.
+  Favicon inlined as a data URI (no extra request, no 404). layout_script() read
+  config twice per request; now once. /feed is ~1.9ms server-side.
+- 2026-12-30 Tests: +3 (visit-refresh gating, asset versioning/favicon, e2e
+  whole-card + cache headers). 132 total (120 unit + 12 e2e).
 
 ## Open
 

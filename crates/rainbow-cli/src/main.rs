@@ -1807,18 +1807,43 @@ fn correction_notice(conn: &Connection, s: &Story) -> String {
     )
 }
 
+/// Short, stable content hash used to version cached assets: a deploy changes
+/// the content, so the URL changes and clients fetch the new asset right away,
+/// while repeat loads with the same content hit the browser cache. Not
+/// cryptographic - just a cache-buster (FNV-1a).
+fn asset_version(content: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in content.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn css_version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| asset_version(CSS)).as_str()
+}
+
+fn js_version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| asset_version(JS)).as_str()
+}
+
 fn layout_script() -> String {
     // Pre-paint boot JS, served from /assets/boot.js (T32: no inline scripts).
+    let entries = config_entries();
+    let (theme, layout) = ui_defaults_from(&entries);
     format!(
-        "window.__rbConfig={{theme:\"{theme}\",layout:\"{layout}\"}};(function(){{var c=window.__rbConfig||{{}};var t=localStorage.getItem('rainbow-theme')||c.theme||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';var q=new URLSearchParams(location.search).get('layout');if(q==='index'||q==='reading'){{localStorage.setItem('rainbow-layout',q);document.documentElement.dataset.layout=q;}}else{{document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||c.layout||'reading';}}}})();",
-        theme = ui_defaults_from(&config_entries()).0,
-        layout = ui_defaults_from(&config_entries()).1
+        "window.__rbConfig={{theme:\"{theme}\",layout:\"{layout}\"}};(function(){{var c=window.__rbConfig||{{}};var t=localStorage.getItem('rainbow-theme')||c.theme||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';var q=new URLSearchParams(location.search).get('layout');if(q==='index'||q==='reading'){{localStorage.setItem('rainbow-layout',q);document.documentElement.dataset.layout=q;}}else{{document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||c.layout||'reading';}}}})();"
     )
 }
 fn page(title: &str, body: &str) -> String {
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="stylesheet" href="/assets/ui.css"><script src="/assets/boot.js"></script></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script src="/assets/ui.js" defer></script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%2327272a'/%3E%3Crect%20x='8'%20y='10'%20width='16'%20height='4'%20rx='2'%20fill='%23fafafa'/%3E%3Crect%20x='8'%20y='18'%20width='10'%20height='4'%20rx='2'%20fill='%23a1a1aa'/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/ui.css?v={cssv}"><script src="/assets/boot.js"></script></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script src="/assets/ui.js?v={jsv}" defer></script></body></html>"#,
         title = esc(title),
+        cssv = css_version(),
+        jsv = js_version(),
         body = body
     )
 }
@@ -1928,7 +1953,7 @@ fn card_inner(s: &Story, now_ts: i64, lead: bool, saved: bool) -> String {
         )
     };
     format!(
-        "<article class=\"card{lead_cls}\" id=\"story-{id}\"><h2><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" data-action=\"listen\" data-id=\"{id}\">Listen</button></div></article>",
+        "<article class=\"card{lead_cls}\" id=\"story-{id}\" data-action=\"open-sheet\" data-id=\"{id}\"><h2><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" data-action=\"listen\" data-id=\"{id}\">Listen</button></div></article>",
         lead_cls = if lead { " lead" } else { "" },
         id = s.id,
         title = esc(&s.title),
@@ -2258,23 +2283,42 @@ fn handle(stream: &mut TcpStream) {
     let conn = open_db();
     if method == "GET" || method == "HEAD" {
         if path == "/assets/ui.css" {
-            respond(stream, 200, "text/css; charset=utf-8", CSS);
+            respond_with_extra(
+                stream,
+                200,
+                "text/css; charset=utf-8",
+                CSS,
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            );
             return;
         }
         if path == "/assets/ui.js" {
-            respond(stream, 200, "text/javascript; charset=utf-8", JS);
+            respond_with_extra(
+                stream,
+                200,
+                "text/javascript; charset=utf-8",
+                JS,
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            );
             return;
         }
         if path == "/assets/design.js" {
-            respond(stream, 200, "text/javascript; charset=utf-8", DESIGN_JS);
+            respond_with_extra(
+                stream,
+                200,
+                "text/javascript; charset=utf-8",
+                DESIGN_JS,
+                "Cache-Control: public, max-age=300\r\n",
+            );
             return;
         }
         if path == "/assets/boot.js" {
-            respond(
+            respond_with_extra(
                 stream,
                 200,
                 "text/javascript; charset=utf-8",
                 &layout_script(),
+                "Cache-Control: public, max-age=300\r\n",
             );
             return;
         }
@@ -2326,6 +2370,19 @@ fn handle(stream: &mut TcpStream) {
                     return;
                 }
             }
+            // A clean visit to the head picks up new stories once the refresh
+            // window has passed, so a plain reload works without a button
+            // (owner decision 2026-12-30). Later pages and anchor resumes stay
+            // pinned; the explicit ?refresh=1 path above still forces a reseal.
+            if pg == 1 && !params.contains_key("anchor") {
+                let entries = config_entries();
+                let (_, _, refresh_secs) = scheduler_config(&entries);
+                let _ = maybe_refresh_head_visit(
+                    &conn,
+                    now(),
+                    i64::try_from(refresh_secs).unwrap_or(600),
+                );
+            }
             // Sealed page: serve pinned ids in pinned order, no ranking.
             if let Some(ids) = sealed_ids(&conn, pg) {
                 let stories = load_stories_by_ids(&conn, &ids);
@@ -2342,13 +2399,8 @@ fn handle(stream: &mut TcpStream) {
                     ),
                     _ => (String::new(), String::new()),
                 };
-                let newer = if pg == 1 && ids.len() == PAGE_SIZE && has_newer_stories(&conn, &ids) {
-                    "<p class=\"newer\"><a class=\"btn\" href=\"/feed?refresh=1\">Newer stories</a></p>".to_string()
-                } else {
-                    String::new()
-                };
                 let next = pager_html(pg, ids.len() == PAGE_SIZE);
-                let html = page("Feed", &format!("{newer}{empty}{exhausted}{cards}{next}"));
+                let html = page("Feed", &format!("{empty}{exhausted}{cards}{next}"));
                 respond(stream, 200, "text/html; charset=utf-8", &html);
                 return;
             }
@@ -3190,7 +3242,7 @@ fn ingest_limits() -> (u64, usize) {
 }
 
 /// True when a story exists that was stored after the page-1 seal (its id
-/// is higher than every pinned id). Drives the quiet "Newer stories" link.
+/// is higher than every pinned id). Drives head recompose on visit/schedule.
 fn has_newer_stories(conn: &Connection, ids: &[i64]) -> bool {
     let Some(max_pinned) = ids.iter().copied().max() else {
         return false;
@@ -3228,6 +3280,31 @@ fn refresh_head(
     }
     let _ = conn.execute("DELETE FROM sealed_pages WHERE page=1", []);
     let _ = prepare_page(conn, ordered, 1);
+    true
+}
+
+/// A clean visit to the head recomposes page 1 only when the refresh window
+/// has passed and newer stories exist, so a plain reload picks up new content
+/// without a dedicated button (owner decision 2026-12-30). The cheap checks
+/// run first; the full learned ordering is computed only when a recompose will
+/// actually happen. Returns true when the head changed.
+fn maybe_refresh_head_visit(conn: &Connection, now_ts: i64, min_secs: i64) -> bool {
+    let Some(ids) = sealed_ids(conn, 1) else {
+        return false;
+    };
+    let created: i64 = conn
+        .query_row("SELECT created FROM sealed_pages WHERE page=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    if now_ts.saturating_sub(created) < min_secs || !has_newer_stories(conn, &ids) {
+        return false;
+    }
+    let ordered: Vec<i64> = load_stories_learned_lite(conn)
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    let _ = refresh_head(conn, &ordered, now_ts, 0, true);
     true
 }
 
@@ -7912,6 +7989,67 @@ mod tests {
             true
         ));
         assert_eq!(sealed_ids(&conn, 1).unwrap(), old_head);
+    }
+    #[test]
+    fn ui_clean_visit_refresh_is_gated_by_window_and_new_stories() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for i in 0..25 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES(?1,?2,'s','b','Src','world',?3,10,?4)",
+                params![format!("https://ex.com/{i}"), format!("Story {i}"), 1000 + i, 5000],
+            )
+            .unwrap();
+        }
+        let ordered: Vec<i64> = load_stories(&conn).iter().map(|s| s.id).collect();
+        let page1 = prepare_page(&conn, &ordered, 1);
+        let sealed_at: i64 = conn
+            .query_row("SELECT created FROM sealed_pages WHERE page=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        // Window passed but nothing newer: no-op, head stays pinned.
+        assert!(!maybe_refresh_head_visit(&conn, sealed_at + 601, 600));
+        assert_eq!(sealed_ids(&conn, 1).unwrap(), page1);
+        // A new story arrives, but the window has not passed: still pinned.
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://ex.com/new','Breaking new story','s','b','Src','world',9000,100,5001)",
+            [],
+        )
+        .unwrap();
+        assert!(!maybe_refresh_head_visit(&conn, sealed_at + 300, 600));
+        assert_eq!(sealed_ids(&conn, 1).unwrap(), page1);
+        // Window passed AND newer exists: the clean visit recomposes the head.
+        assert!(maybe_refresh_head_visit(&conn, sealed_at + 601, 600));
+        let refreshed = sealed_ids(&conn, 1).unwrap();
+        assert_eq!(refreshed.len(), PAGE_SIZE);
+        // The fresh head absorbed the newer story (nothing newer remains).
+        assert!(!has_newer_stories(&conn, &refreshed));
+        let top: i64 = conn
+            .query_row(
+                "SELECT id FROM stories ORDER BY significance DESC, published DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(refreshed.contains(&top));
+    }
+    #[test]
+    fn ui_assets_are_content_versioned_and_favicon_inlined() {
+        // asset_version is stable for identical content and changes with it.
+        let v1 = asset_version("hello");
+        assert_eq!(v1, asset_version("hello"));
+        assert_ne!(v1, asset_version("hello!"));
+        assert_eq!(css_version(), asset_version(CSS));
+        assert_eq!(js_version(), asset_version(JS));
+        // The page links content-versioned css/js (so a deploy is picked up
+        // immediately) and inlines a data-URI favicon (no extra request, no
+        // 404). boot.js stays external for the no-inline CSP.
+        let html = page("Feed", "<p>x</p>");
+        assert!(html.contains(&format!("/assets/ui.css?v={}", css_version())));
+        assert!(html.contains(&format!("/assets/ui.js?v={}", js_version())));
+        assert!(html.contains("<link rel=\"icon\" href=\"data:image/svg+xml,"));
+        assert!(html.contains("/assets/boot.js"));
     }
     #[test]
     fn t01_check_url_rejects_userinfo_ipv6_and_private_targets() {

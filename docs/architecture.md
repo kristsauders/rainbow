@@ -207,8 +207,9 @@ seal a prepared page in a short transaction.
 
 Resume the last accessible anchor until explicit refresh. If its saved feed expired, retain
 the story anchor when possible and say what changed. Cross-device resume restores the story and
-nearby reading position, not a pixel offset tied to another screen. A quiet "Newer stories"
-line offers refresh. A clean visit with no anchor starts at the current head.
+nearby reading position, not a pixel offset tied to another screen. A clean visit with no
+anchor starts at the current head, which recomposes when enough has changed (at most every
+ten minutes), so an ordinary reload picks up new stories; there is no dedicated refresh button.
 
 API, under `/api/v1`:
 

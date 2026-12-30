@@ -1067,3 +1067,34 @@ during deploys, per the owner's request (phone loads over the LAN):
 Operational note for deploys: after `cargo build --release`, run
 `systemctl --user restart rainbow` to pick up the new binary. Do NOT leave a
 stray `setsid ... serve` from a previous session running alongside the service.
+
+## UI fixes + perf pass 2026-12-30 (owner-reported)
+Owner reported three things from the phone: the "Newer stories" button felt out
+of place and inert; clicking a story did not open the read view; and the UI
+should feel near-instant. All three addressed:
+- Click bug (root cause): ui.js's delegated click/save/listen/feedback/submit/
+  change handlers were defined OUTSIDE the IIFE that defines openSheet, save,
+  speakStory, feedback etc., so every action threw `ReferenceError: openSheet
+  is not defined`. HTTP e2e tests cannot catch this (no JS execution). Fixed by
+  wrapping the whole file in one IIFE scope; the keydown `l` handler now calls
+  speakStory directly (it had called window.speakStory). Verified with headless
+  Chrome via CDP: title click AND card-body tap open the sheet, zero JS errors.
+- Whole card tappable: card_inner's <article> now carries
+  data-action="open-sheet" (previously only the title <a> did). The card already
+  had cursor:pointer. Inner buttons (save/listen) still win because the
+  delegation uses closest('[data-action]').
+- "Newer stories" button removed (owner decision, recorded in decisions.md).
+  Clean visits to /feed call maybe_refresh_head_visit(): cheap window+newer
+  checks first, full learned ordering computed only when a recompose will
+  actually happen. The scheduler still recomposes every 10 min; the visit check
+  only closes the gap between ticks. The ?refresh=1 override is kept.
+- Perf: ui.css/ui.js are content-versioned (?v=FNV hash) and served immutable
+  (max-age=1y) so repeat loads are cache hits and deploys land immediately.
+  boot.js/design.js: max-age=300. Favicon inlined as a data-URI SVG (no request,
+  no 404). layout_script() called config_entries() twice per request; now once.
+  Server-side /feed ~1.9ms, assets ~0.7ms (loopback).
+- Tests: +3 (ui_clean_visit_refresh_is_gated_by_window_and_new_stories,
+  ui_assets_are_content_versioned_and_favicon_inlined,
+  http_feed_whole_card_opens_and_assets_cached). 132 total. Gates green.
+Note: the phone may have cached the OLD buggy ui.js before this deploy; the
+versioned URL (?v=) forces the fixed ui.js on the next load.

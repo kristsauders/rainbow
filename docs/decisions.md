@@ -369,3 +369,19 @@ answer. The first four change what he will experience or something he decided.
   `embeddings` table / reindex contract (X03 partition swap), with a
   test proving the swap, but nothing depends on it.
 - **Status:** accepted (implementer, T43).
+
+## 2026-12-30: No "Newer stories" button; a plain reload refreshes (owner)
+
+- **Decision:** Remove the "Newer stories" button from the top of the feed. A
+  clean visit to `/feed` (an ordinary reload) recomposes the head page once the
+  refresh window has passed and newer stories exist, so new content arrives with
+  no dedicated control. The explicit `?refresh=1` override is kept for scripts.
+- **Why:** Owner feedback 2026-12-30: the button felt out of place and took up
+  first-screen space ("can't I just refresh or something?"). The scheduler
+  already recomposes the head at most every ten minutes; the visit-time check
+  only closes the gap between scheduler ticks, so ranking and pacing are
+  unchanged.
+- **Alternatives considered:** Keep the button but show it only when a reload
+  would change the head; move it into the pager row. Both still cost first-screen
+  space and duplicate what a reload now does.
+- **Status:** accepted (owner).
