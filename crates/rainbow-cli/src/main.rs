@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT N
             .map_err(|e| format!("assets table: {e}"))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);")
             .map_err(|e| format!("story_revisions table: {e}"))?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(task, day));")
+            .map_err(|e| format!("budget_claims table: {e}"))?;
         return Ok(());
     }
     if path.exists() {
@@ -178,6 +180,7 @@ CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NO
 CREATE TABLE IF NOT EXISTS diary(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT DEFAULT '', prev TEXT DEFAULT '', new TEXT DEFAULT '', text TEXT NOT NULL, created INTEGER NOT NULL, undone INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
 CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(task, day));
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
@@ -2276,6 +2279,46 @@ fn provider_available(entries: &[(String, String)], task: &str) -> bool {
         .any(|pr| pr.task == task && is_local_endpoint(&pr.endpoint))
 }
 
+/// E04: atomically claim one unit of a task's daily model-call budget.
+/// The upsert only increments while under the limit, so concurrent
+/// claims can never overshoot; returns the new count, or None if full.
+fn claim_budget(conn: &Connection, task: &str, limit: i64, now: i64) -> Option<i64> {
+    let day = now.div_euclid(86_400);
+    let tx = conn.unchecked_transaction().ok()?;
+    let changed = tx.execute(
+        "INSERT INTO budget_claims(task,day,used) VALUES(?1,?2,1) ON CONFLICT(task,day) DO UPDATE SET used=used+1 WHERE used<?3",
+        (task, day, limit),
+    ).ok()?;
+    if changed == 0 {
+        return None;
+    }
+    let used: i64 = tx
+        .query_row(
+            "SELECT used FROM budget_claims WHERE task=?1 AND day=?2",
+            (task, day),
+            |r| r.get(0),
+        )
+        .ok()?;
+    tx.commit().ok()?;
+    Some(used)
+}
+
+fn cmd_budget(args: &[String]) {
+    let Some(task) = args.first() else {
+        eprintln!("usage: rainbow budget <task> <limit>");
+        err_exit("missing task");
+    };
+    let Some(limit) = args.get(1).and_then(|s| s.parse::<i64>().ok()) else {
+        eprintln!("usage: rainbow budget <task> <limit>");
+        err_exit("missing limit");
+    };
+    let conn = open_db();
+    match claim_budget(&conn, task, limit, now()) {
+        Some(used) => println!("budget {task}: claim {used} of {limit}"),
+        None => err_exit(&format!("budget {task}: limit {limit} reached")),
+    }
+}
+
 fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
     let mut section = String::new();
     let mut entries = Vec::new();
@@ -3663,6 +3706,7 @@ fn main() {
         Some("maintain") => cmd_maintain(&args[1..]),
         Some("scout") => cmd_scout(&args[1..]),
         Some("reindex") => cmd_reindex(&args[1..]),
+        Some("budget") => cmd_budget(&args[1..]),
         Some("prefer") => cmd_prefer(&args[1..]),
         Some("diary") => cmd_diary(&args[1..]),
         Some("learning") => cmd_learning(&args[1..]),
@@ -4714,5 +4758,21 @@ mod tests {
         assert!(!entries.iter().any(|e| e.contains("yesterday")));
         assert!(timeline_html(body).contains("class=\"timeline\""));
         assert_eq!(timeline_html("No dates here at all."), "");
+    }
+    #[test]
+    fn e04_budget_claims_are_atomic_and_per_task() {
+        let dir = std::env::temp_dir().join(format!("rb-e04b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        assert_eq!(claim_budget(&conn, "ask", 2, 1_760_000_000), Some(1));
+        assert_eq!(claim_budget(&conn, "ask", 2, 1_760_000_000), Some(2));
+        assert_eq!(claim_budget(&conn, "ask", 2, 1_760_000_000), None);
+        assert_eq!(claim_budget(&conn, "research", 2, 1_760_000_000), Some(1));
+        assert_eq!(
+            claim_budget(&conn, "ask", 2, 1_760_000_000 + 86_400),
+            Some(1)
+        );
     }
 }

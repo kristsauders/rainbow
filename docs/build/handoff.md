@@ -458,3 +458,13 @@ text equivalent. Test
 Packet left queued:
 model enrichment fallback
 and false-balance fixture.
+
+## E04 atomic budget claims (2026-12-29)
+`budget_claims` table; `claim_budget`
+upserts only while under the daily
+limit inside a transaction, so claims
+cannot overshoot. CLI `rainbow budget
+<task> <limit>`. Test
+`e04_budget_claims_are_atomic_and_per_task`;
+live second claim refused. Packet left
+queued: live provider conformance.
