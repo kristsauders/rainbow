@@ -16,7 +16,7 @@ I07	W02,W03	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean;
 U01	I06,I07	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; u01_index_compact_and_anchor_focus_restore test covers Index layout CSS (hides lede/why), anchor handling via location.hash, and dark theme CSS; feed pages serve with Reading/Index layouts and anchor resume
 U02	U01,I04	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; u02_save_is_idempotent test covers stable saved IDs and idempotent events (INSERT OR IGNORE, first saved_at preserved); store_roundtrip_and_fts test covers FTS indexing and ask citations
 U03	U02,X02,E05	queued	-	-
-E01	I04	queued	-	-
+E01	I04	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; e01_evidence_offsets_and_validation test covers find_evidence exact offsets (10,25) and validate_evidence rejecting incorrect evidence; e01_correction_notice_warns_and_lists_prior_revisions test covers correction overlay with "Correction:" warning and revision listing
 E02	E01,U02	queued	-	-
 E03	E01,U01	queued	-	-
 E04	W02,W05	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; e04_providers_local_only_and_versioned_prompts test covers local-only endpoints/versioned prompts/is_local_endpoint; e04_budget_exhaustion_falls_back_to_extractive + e04_budget_claims_are_atomic_and_per_task cover atomic claims and fallback; remote endpoints refused by default
