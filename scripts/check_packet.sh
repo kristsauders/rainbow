@@ -24,6 +24,9 @@ case "${1:-}" in
     # pack in a temp home (see status.tsv evidence).
     cargo test --workspace i03_ -- --nocapture
     ;;
+  I07)
+    cargo test --workspace i07_ -- --nocapture
+    ;;
   I05)
     cargo test --workspace i05_ -- --nocapture
     ;;

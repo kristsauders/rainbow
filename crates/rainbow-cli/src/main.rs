@@ -2283,23 +2283,40 @@ fn save_js() -> &'static str {
     "<script>async function save(id){await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id})});alert('Saved');}</script>"
 }
 
+/// I07: every status the server can emit gets a real reason phrase.
+/// The old map returned "Error" for 400/403/500, breaking clients
+/// that parse the status line.
+fn status_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        302 => "Found",
+        303 => "See Other",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        500 => "Internal Server Error",
+        _ => "Error",
+    }
+}
+
+/// I07: all responses carry a CSP and nosniff. Inline script/style
+/// are used by the single-page views, so script-src keeps 'unsafe-inline'
+/// for now; the policy still blocks object/embed, framing and remote
+/// sources, which is the meaningful boundary for a local reader.
+const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\n";
+
 fn respond_redirect(stream: &mut TcpStream, location: &str) {
     let header = format!(
-        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 302 Found\r\nLocation: {location}\r\n{SECURITY_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let _ = stream.write_all(header.as_bytes());
 }
 
 fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
-    let reason = match status {
-        200 => "OK",
-        303 => "See Other",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        _ => "Error",
-    };
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\n{SECURITY_HEADERS}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        status_reason(status),
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -2571,7 +2588,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 && let Ok(bytes) = std::fs::read(data_dir().join("assets").join(&rel))
             {
                 let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\n{SECURITY_HEADERS}Content-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     media_content_type(&kind),
                     bytes.len()
                 );
@@ -5915,6 +5932,23 @@ mod tests {
             why(&s).contains("independence uncertain"),
             "why() must not claim corroboration"
         );
+    }
+    #[test]
+    fn i07_status_reasons_and_local_host_gate() {
+        assert_eq!(status_reason(200), "OK");
+        assert_eq!(status_reason(400), "Bad Request");
+        assert_eq!(status_reason(403), "Forbidden");
+        assert_eq!(status_reason(405), "Method Not Allowed");
+        assert_eq!(status_reason(500), "Internal Server Error");
+        assert!(is_local_host("127.0.0.1"));
+        assert!(is_local_host("localhost"));
+        assert!(is_local_host("192.168.202.132"));
+        assert!(is_local_host("172.16.5.4"));
+        assert!(!is_local_host("172.32.5.4"));
+        assert!(!is_local_host("8.8.8.8"));
+        assert!(!is_local_host("example.com"));
+        assert!(SECURITY_HEADERS.contains("Content-Security-Policy"));
+        assert!(SECURITY_HEADERS.contains("object-src 'none'"));
     }
     #[test]
     fn correction_propagation_marks_changed_body_and_drops_listen_cache() {

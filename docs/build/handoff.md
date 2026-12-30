@@ -749,3 +749,8 @@ Next: I05 (significance baseline, independence honesty).
 Significance base 0 so filler drops; duplicate bodies marked not
 independent. E2E: 193 stories, 60 substantive, 35 independent=0.
 Next: I06 (prepared pages, sealing, resume).
+
+## I07 closed 2026-12-30
+Status reasons fixed; CSP/nosniff on all responses; default bind
+loopback. Live-server E2E verified headers and 403 gates.
+Next: U02, then X01 (TLS decision).
