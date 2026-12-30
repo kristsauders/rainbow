@@ -1,5 +1,5 @@
 id	prerequisites	status	claim	evidence
-W00	-	ready	-	-
+W00	-	done	-	cargo test --workspace (6 tests) + python3 scripts/validate_build.py ok: 40 packets; clippy -D warnings clean
 W01	W00	queued	-	-
 W02	W01	queued	-	-
 W03	W01,W02	queued	-	-

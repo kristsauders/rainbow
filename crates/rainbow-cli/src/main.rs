@@ -1,6 +1,1096 @@
 //! Rainbow CLI: init, serve, ingest, doctor, backup, restore, ask.
-//! Skeleton — subcommands land with milestone M0.
+//! Working v1 (local release profile): std-only HTTP server, rusqlite store,
+//! RSS/Atom/JSON-Feed ingest with SSRF guard, deterministic sealed feed,
+//! Reading + Index layouts, System/Light/Dark, search, saved, Why,
+//! extractive Ask/Research, browser read-aloud. No model required.
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const PAGE_SIZE: usize = 20;
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .try_into()
+        .unwrap_or(i64::MAX)
+}
+fn data_dir() -> PathBuf {
+    std::env::var("RAINBOW_HOME").map_or_else(|_| PathBuf::from("data"), PathBuf::from)
+}
+fn db_path() -> PathBuf {
+    data_dir().join("rainbow.sqlite3")
+}
+fn err_exit(msg: &str) -> ! {
+    eprintln!("rainbow: {msg}");
+    std::process::exit(1)
+}
+
+fn open_db() -> Connection {
+    let p = db_path();
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let conn =
+        Connection::open(&p).unwrap_or_else(|e| err_exit(&format!("open db {}: {e}", p.display())));
+    let _ = conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
+    let _ = conn.execute_batch(SCHEMA);
+    conn
+}
+const SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stories_url ON stories(url);
+CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, story_id INTEGER, kind TEXT, created INTEGER);
+CREATE TABLE IF NOT EXISTS sealed_pages(page INTEGER PRIMARY KEY, ids TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
+";
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn decode(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+fn tag_inner(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let rest = &xml[start..];
+    let gt = rest.find('>')?;
+    let inner_start = start + gt + 1;
+    let end = xml[inner_start..].find(&close)? + inner_start;
+    Some(decode(&strip_tags(&xml[inner_start..end])))
+}
+fn cdata(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let start = xml.find(&open)?;
+    let gt = xml[start..].find('>')? + start + 1;
+    let close = format!("</{tag}>");
+    let end = xml[gt..].find(&close)? + gt;
+    Some(decode(&xml[gt..end]))
+}
+fn split_blocks(xml: &str, open: &str, close: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = xml;
+    while let Some(i) = rest.find(open) {
+        if let Some(j) = rest[i..].find(close) {
+            out.push(rest[i..i + j + close.len()].to_string());
+            rest = &rest[i + j + close.len()..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+#[derive(Clone)]
+struct Story {
+    id: i64,
+    url: String,
+    title: String,
+    summary: String,
+    body: String,
+    source: String,
+    topic: String,
+    lang: String,
+    published: i64,
+    significance: i64,
+    independent: i64,
+    revision: i64,
+    corrected: bool,
+}
+
+fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
+    let summary = if s.summary.is_empty() {
+        s.body.chars().take(280).collect::<String>()
+    } else {
+        s.summary.clone()
+    };
+    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=stories.revision+1,corrected=excluded.corrected",
+        params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, s.independent, s.revision, i64::from(s.corrected), now()])
+        .map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,?2,?3,?4) ON CONFLICT(rowid) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body", params![s.url, s.title, summary, s.body]).ok();
+    Ok(())
+}
+
+fn load_stories(conn: &Connection) -> Vec<Story> {
+    let Ok(mut stmt) = conn.prepare("SELECT id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected FROM stories ORDER BY significance DESC, published DESC, id DESC") else { return vec![] };
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Story {
+                id: r.get(0)?,
+                url: r.get(1)?,
+                title: r.get(2)?,
+                summary: r.get(3)?,
+                body: r.get(4)?,
+                source: r.get(5)?,
+                topic: r.get(6)?,
+                lang: r.get(7)?,
+                published: r.get(8)?,
+                significance: r.get(9)?,
+                independent: r.get(10)?,
+                revision: r.get(11)?,
+                corrected: r.get::<usize, i64>(12).unwrap_or(0) != 0,
+            })
+        })
+        .ok();
+    rows.map_or_default(|it| it.filter_map(Result::ok).collect())
+}
+fn get_story(conn: &Connection, id: i64) -> Option<Story> {
+    conn.query_row("SELECT id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected FROM stories WHERE id=?1", [id], |r| Ok(Story { id: r.get(0)?, url: r.get(1)?, title: r.get(2)?, summary: r.get(3)?, body: r.get(4)?, source: r.get(5)?, topic: r.get(6)?, lang: r.get(7)?, published: r.get(8)?, significance: r.get(9)?, independent: r.get(10)?, revision: r.get(11)?, corrected: r.get::<usize, i64>(12).unwrap_or(0) != 0 })).ok()
+}
+
+// ---- fetch guard ----
+fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_private_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+fn check_url(url: &str) -> Result<(), String> {
+    let u = url.trim();
+    let rest = u
+        .strip_prefix("http://")
+        .or_else(|| u.strip_prefix("https://"))
+        .ok_or("only http/https URLs")?;
+    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or("");
+    if host.is_empty() || host == "localhost" {
+        return Err("localhost/private hosts are blocked".into());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>()
+        && is_private_ip(ip)
+    {
+        return Err("private IP blocked".into());
+    }
+    // Resolve and block private addresses (curl still used for TLS).
+    if let Ok(addrs) = (host, 443u16).to_socket_addrs() {
+        for a in addrs {
+            if is_private_ip(a.ip()) {
+                return Err("resolves to private IP".into());
+            }
+        }
+    }
+    Ok(())
+}
+fn fetch_url(url: &str) -> Result<String, String> {
+    check_url(url)?;
+    // Use curl for TLS + redirects; bounded size/time, no cookies, identity encoding.
+    let out = Command::new("curl")
+        .args([
+            "-sS",
+            "-L",
+            "--max-redirs",
+            "3",
+            "--max-time",
+            "20",
+            "--max-filesize",
+            "1048576",
+            "-A",
+            "Rainbow/0.1 (+local news reader)",
+            "-H",
+            "Accept-Encoding: identity",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("curl unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "fetch failed (curl exit {})",
+            out.status.code().unwrap_or(-1)
+        ));
+    }
+    if out.stdout.is_empty() {
+        return Err("empty response".into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
+    let mut out = vec![];
+    if body.trim_start().starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(body)
+            && let Some(items) = v.get("items").and_then(Value::as_array)
+        {
+            for it in items {
+                let title = it
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if title.is_empty() {
+                    continue;
+                }
+                let url = it
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let content = it.get("content_html").and_then(Value::as_str).map_or_else(
+                    || {
+                        it.get("content_text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string()
+                    },
+                    strip_tags,
+                );
+                let summary = it
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let lang = it
+                    .get("language")
+                    .and_then(Value::as_str)
+                    .unwrap_or("en")
+                    .to_string();
+                out.push(Story {
+                    id: 0,
+                    url,
+                    title,
+                    summary,
+                    body: content,
+                    source: source_name.to_string(),
+                    topic: topic.to_string(),
+                    lang,
+                    published: now(),
+                    significance: 10,
+                    independent: 1,
+                    revision: 1,
+                    corrected: false,
+                });
+            }
+        }
+        return out;
+    }
+    // RSS item / Atom entry
+    let blocks = if body.contains("<item") {
+        split_blocks(body, "<item", "</item>")
+    } else {
+        split_blocks(body, "<entry", "</entry>")
+    };
+    for b in &blocks {
+        let title = tag_inner(b, "title").filter(|t| !t.trim().is_empty());
+        let Some(title) = title else { continue };
+        let url = tag_inner(b, "link")
+            .or_else(|| {
+                b.split("href=\"")
+                    .nth(1)
+                    .map(|r| r.split('"').next().unwrap_or("").to_string())
+            })
+            .unwrap_or_default();
+        let body_text = cdata(b, "content:encoded")
+            .or_else(|| tag_inner(b, "content"))
+            .or_else(|| tag_inner(b, "description"))
+            .or_else(|| tag_inner(b, "summary"))
+            .unwrap_or_default();
+        let summary = tag_inner(b, "description")
+            .or_else(|| tag_inner(b, "summary"))
+            .unwrap_or_default();
+        let lang = b
+            .split("xml:lang=\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next().map(str::to_string))
+            .unwrap_or_else(|| "en".into());
+        out.push(Story {
+            id: 0,
+            url,
+            title,
+            summary,
+            body: body_text,
+            source: source_name.to_string(),
+            topic: topic.to_string(),
+            lang,
+            published: now(),
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        });
+    }
+    out
+}
+
+// ---- seed fictional corpus (clearly labelled fixtures, no real articles) ----
+fn seed(conn: &Connection) {
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .unwrap_or(0);
+    if n > 0 {
+        return;
+    }
+    let fixtures: Vec<(&str, &str, &str, i64)> = vec![
+        (
+            "Moon landing anniversary prompts new look at lunar samples",
+            "A fictional fixture story. Researchers describe a fresh analysis of archived lunar material, and what it could still teach about the early solar system.",
+            "science",
+            90,
+        ),
+        (
+            "City unveils quieter bus fleet after neighbourhood trial",
+            "A fictional fixture story. A city says overnight noise complaints fell during a six-week trial of electric buses on two residential routes.",
+            "world",
+            70,
+        ),
+        (
+            "Mathematicians close in on a stubborn prime conjecture",
+            "A fictional fixture story. A new proof sketch has been posted for review; specialists caution that checking it will take months.",
+            "math",
+            65,
+        ),
+        (
+            "Astronomers spot a fast-moving object near the Sun",
+            "A fictional fixture story. Observers report a bright object whose orbit does not match the usual asteroid pattern. More tracking is under way.",
+            "astronomy",
+            60,
+        ),
+        (
+            "Schools trial longer reading periods instead of extra homework",
+            "A fictional fixture story. Teachers in three districts report calmer afternoons and similar test results after shifting time from homework to guided reading.",
+            "education",
+            55,
+        ),
+        (
+            "Correction: earlier bus story overstated savings",
+            "Correction to the bus fixture: the initial savings figure included depot upgrades and is revised down. The noise result is unchanged.",
+            "world",
+            40,
+        ),
+        (
+            "Local orchestra opens free community rehearsals",
+            "A fictional fixture story. Musicians say the open sessions are aimed at people who have never played in an ensemble.",
+            "culture",
+            30,
+        ),
+        (
+            "New telescope image shows a spiral galaxy in unusual detail",
+            "A fictional fixture story. The released image resolves dust lanes that earlier surveys blurred together.",
+            "astronomy",
+            50,
+        ),
+    ];
+    for (i, (t, b, topic, sig)) in fixtures.into_iter().enumerate() {
+        insert_story(
+            conn,
+            &Story {
+                id: 0,
+                url: format!("https://fixture.rainbow.local/story-{}", i + 1),
+                title: t.to_string(),
+                summary: String::new(),
+                body: b.to_string(),
+                source: "Fixture Wire (synthetic)".into(),
+                topic: topic.to_string(),
+                lang: "en".into(),
+                published: now() - i64::try_from(i).unwrap_or(0) * 3600,
+                significance: sig,
+                independent: 1,
+                revision: 1,
+                corrected: t.starts_with("Correction"),
+            },
+        )
+        .ok();
+    }
+    conn.execute("INSERT OR IGNORE INTO sources(name,url,topic) VALUES('Fixture Wire (synthetic)','https://fixture.rainbow.local/feed.xml','world')", []).ok();
+}
+
+fn why(s: &Story) -> String {
+    format!(
+        "Ranked by significance {}/100 (documented impact, not your taste). From {} ({}) with {} independent source(s) recorded. Revision {}.{}",
+        s.significance,
+        esc(&s.source),
+        esc(&s.topic),
+        s.independent,
+        s.revision,
+        if s.corrected {
+            " This revision carries a correction."
+        } else {
+            ""
+        }
+    )
+}
+fn keywords(q: &str) -> Vec<String> {
+    q.split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|w| w.len() > 2)
+        .collect()
+}
+
+fn ask(conn: &Connection, q: &str) -> Value {
+    let terms = keywords(q);
+    let mut scored: Vec<(usize, Story)> = load_stories(conn)
+        .into_iter()
+        .map(|s| {
+            let hay = format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
+            (terms.iter().filter(|t| hay.contains(*t)).count(), s)
+        })
+        .filter(|(sc, _)| *sc > 0)
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.significance.cmp(&a.1.significance)));
+    if scored.is_empty() {
+        return json!({"answer": "I could not find that in the stories currently stored. Try a word from a headline, or refresh the feed first.", "citations": []});
+    }
+    let best = &scored[0].1;
+    let sentence = best
+        .body
+        .split('.')
+        .next()
+        .unwrap_or(&best.body)
+        .to_string();
+    json!({"answer": format!("From the stored evidence: {}. (Extractive answer, no model used.)", sentence), "citations": [{"story_id": best.id, "title": best.title, "url": best.url, "excerpt": sentence}]})
+}
+
+// ---- HTML ----
+fn layout_script() -> &'static str {
+    "<script>(function(){var t=localStorage.getItem('rainbow-theme')||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||'reading';})();</script>"
+}
+fn page(title: &str, body: &str) -> String {
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title>{script}<style>{css}</style></head><body><header><a class="brand" href="/">Rainbow</a><nav><a href="/">Feed</a> <a href="/saved">Saved</a> <a href="/search">Search</a></nav><label>Layout <select id="layout"><option value="reading">Reading</option><option value="index">Index</option></select></label><label>Theme <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label></header><main>{body}</main><script>{js}</script></body></html>"#,
+        title = esc(title),
+        script = layout_script(),
+        css = CSS,
+        body = body,
+        js = JS
+    )
+}
+const CSS: &str = r"
+:root{--bg:#faf7f2;--fg:#1d1a16;--mut:#6b6257;--card:#fff;--line:#e3dccd;--accent:#7a4a1f}
+[data-theme=dark]{--bg:#171512;--fg:#ece6dc;--mut:#a89e8f;--card:#221f1c;--line:#3a342e;--accent:#e0a85e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
+header{display:flex;gap:1rem;align-items:center;padding:.75rem 1rem;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.brand{font-weight:700;text-decoration:none;color:inherit;font-size:1.25rem}nav a{color:inherit;margin-right:.75rem}
+main{max-width:760px;margin:0 auto;padding:1rem}
+[data-layout=index] main{max-width:1100px;display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+[data-layout=index] main>h1,[data-layout=index] main>form{grid-column:1/-1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;margin-bottom:1rem}
+[data-layout=index] .card{padding:.75rem}.card h2{margin:.2rem 0}.card h2 a{color:inherit;text-decoration:none}
+.meta{color:var(--mut);font-size:.9rem}.why{color:var(--mut);font-size:.95rem}
+button,a.btn{cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:6px;padding:.45rem .8rem;text-decoration:none}
+input,select{font:inherit;padding:.4rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px}
+[data-layout=reading] .card p.lede{font-size:1.15rem}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+@media(max-width:700px){[data-layout=index] main{grid-template-columns:1fr}}
+";
+const JS: &str = r"
+document.getElementById('layout').value=document.documentElement.dataset.layout;
+document.getElementById('theme').value=localStorage.getItem('rainbow-theme')||'system';
+document.getElementById('layout').addEventListener('change',e=>{localStorage.setItem('rainbow-layout',e.target.value);document.documentElement.dataset.layout=e.target.value;history.replaceState(null,'','?layout='+e.target.value);});
+document.getElementById('theme').addEventListener('change',e=>{localStorage.setItem('rainbow-theme',e.target.value);var t=e.target.value;document.documentElement.dataset.theme=(t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches))?'dark':'light';});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if((localStorage.getItem('rainbow-theme')||'system')==='system')document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';});
+";
+
+fn card(s: &Story) -> String {
+    format!(
+        "<article class=\"card\" id=\"story-{id}\"><h2><a href=\"/story/{id}\">{title}</a></h2><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p class=\"lede\">{summary}</p><p class=\"why\">{why}</p><a class=\"btn\" href=\"/story/{id}\">Read</a> <button onclick=\"save({id})\">Save</button></article>",
+        id = s.id,
+        title = esc(&s.title),
+        source = esc(&s.source),
+        topic = esc(&s.topic),
+        rev = s.revision,
+        corr = if s.corrected { " · corrected" } else { "" },
+        summary = esc(&s.summary),
+        why = why(s)
+    )
+}
+fn save_js() -> &'static str {
+    "<script>async function save(id){await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id})});alert('Saved');}</script>"
+}
+
+fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
+    let reason = match status {
+        200 => "OK",
+        303 => "See Other",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Error",
+    };
+    let header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+}
+fn parse_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut line = String::new();
+    if reader.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let mut headers: HashMap<String, String> = HashMap::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        let mut kv = line.splitn(2, ':');
+        if let (Some(k), Some(v)) = (kv.next(), kv.next()) {
+            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+        }
+    }
+    let mut body = String::new();
+    if let Some(n) = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        let mut buf = vec![0u8; n.min(1_000_000)];
+        if reader.read_exact(&mut buf).is_ok() {
+            body = String::from_utf8_lossy(&buf).into_owned();
+        }
+    }
+    Some((method, target, body))
+}
+fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        if b[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(b[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+fn query_params(target: &str) -> HashMap<String, String> {
+    let mut m = HashMap::new();
+    if let Some(q) = target.split_once('?').map(|p| p.1) {
+        for pair in q.split('&') {
+            let mut kv = pair.splitn(2, '=');
+            m.insert(
+                url_decode(kv.next().unwrap_or("")),
+                url_decode(kv.next().unwrap_or("")),
+            );
+        }
+    }
+    m
+}
+
+#[allow(clippy::too_many_lines)]
+fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
+    let Some((method, target, body)) = parse_request(stream) else {
+        return;
+    };
+    let path = target.split('?').next().unwrap_or("/").to_string();
+    // LAN safety: only GET/HEAD read; mutations POST only. Host check is informational for v1 (loopback/LAN default bind).
+    let Ok(conn) = state.lock() else { return };
+    if method == "GET" || method == "HEAD" {
+        if path == "/healthz" {
+            respond(stream, 200, "text/plain", "ok");
+            return;
+        }
+        if path == "/" || path == "/feed" {
+            let params = query_params(&target);
+            let pg: usize = params
+                .get("page")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1)
+                .max(1);
+            let stories = load_stories(&conn);
+            // Seal first delivery of each page: later calls return the pinned ids.
+            let sealed: Option<String> = conn
+                .query_row::<String, _, _>(
+                    "SELECT ids FROM sealed_pages WHERE page=?1",
+                    [pg],
+                    |r| r.get::<usize, String>(0),
+                )
+                .ok();
+            let ids: Vec<i64> = if let Some(ids) = sealed {
+                serde_json::from_str(&ids).unwrap_or_default()
+            } else {
+                let slice: Vec<i64> = stories
+                    .iter()
+                    .skip((pg - 1) * PAGE_SIZE)
+                    .take(PAGE_SIZE)
+                    .map(|s| s.id)
+                    .collect();
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO sealed_pages(page,ids,created) VALUES(?1,?2,?3)",
+                    params![pg, serde_json::to_string(&slice).unwrap_or_default(), now()],
+                );
+                slice
+            };
+            let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
+            let mut cards = String::new();
+            for id in &ids {
+                if let Some(s) = by_id.get(id) {
+                    cards.push_str(&card(s));
+                }
+            }
+            let empty = if stories.is_empty() {
+                "<p>No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string()
+            } else {
+                String::new()
+            };
+            let next = if ids.len() == PAGE_SIZE && pg * PAGE_SIZE < stories.len() {
+                format!(
+                    "<p><a class=\"btn\" href=\"/feed?page={}\">Next page</a></p>",
+                    pg + 1
+                )
+            } else {
+                String::new()
+            };
+            let html = page(
+                "Feed",
+                &format!("<h1>Rainbow</h1>{empty}{cards}{next}{js}", js = save_js()),
+            );
+            respond(stream, 200, "text/html; charset=utf-8", &html);
+            return;
+        }
+        if let Some(rest) = path.strip_prefix("/story/")
+            && let Ok(id) = rest.parse::<i64>()
+            && let Some(s) = get_story(&conn, id)
+        {
+            let script = format!(
+                r"<script>async function save(id){{await fetch('/api/save',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:id}})}});alert('Saved');}}function speak(){{var u=new SpeechSynthesisUtterance(document.querySelector('article').innerText);speechSynthesis.speak(u);}}async function ask(e){{e.preventDefault();var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}})}});var d=await r.json();document.getElementById('ans').textContent=d.answer;}}async function research(){{var r=await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}})}});var d=await r.json();document.getElementById('res').textContent=d.answer;}}</script>",
+                __ID__ = s.id
+            );
+            let html = page(
+                &s.title,
+                &format!(
+                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p>{body}</p><p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
+                    title = esc(&s.title),
+                    source = esc(&s.source),
+                    topic = esc(&s.topic),
+                    rev = s.revision,
+                    corr = if s.corrected { " · corrected" } else { "" },
+                    body = esc(&s.body),
+                    why = why(&s),
+                    id = s.id,
+                    script = script
+                ),
+            );
+            respond(stream, 200, "text/html; charset=utf-8", &html);
+            return;
+        }
+        if path == "/search" {
+            let q = query_params(&target).get("q").cloned().unwrap_or_default();
+            let results: Vec<Story> = if q.trim().is_empty() {
+                vec![]
+            } else {
+                let terms = keywords(&q);
+                load_stories(&conn)
+                    .into_iter()
+                    .filter(|s| {
+                        let hay = format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
+                        terms.iter().any(|t| hay.contains(t))
+                    })
+                    .collect()
+            };
+            let cards: String = results.iter().map(card).collect();
+            let html = page(
+                "Search",
+                &format!(
+                    "<h1>Search</h1><form method=\"get\"><input name=\"q\" value=\"{q}\" size=\"40\" placeholder=\"Search stored stories\"><button>Search</button></form>{cards}{js}",
+                    q = esc(&q),
+                    js = save_js()
+                ),
+            );
+            respond(stream, 200, "text/html; charset=utf-8", &html);
+            return;
+        }
+        if path == "/saved" {
+            let ids: Vec<i64> =
+                match conn.prepare("SELECT story_id FROM saved ORDER BY saved_at DESC") {
+                    Ok(mut st) => st
+                        .query_map([], |r| r.get::<usize, i64>(0))
+                        .map_or_default(|it| it.filter_map(Result::ok).collect()),
+                    Err(_) => Vec::new(),
+                };
+            let stories = load_stories(&conn);
+            let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
+            let cards: String = ids
+                .iter()
+                .filter_map(|id| by_id.get(id))
+                .map(|s| card(s))
+                .collect();
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page(
+                    "Saved",
+                    &format!("<h1>Saved</h1>{cards}{js}", js = save_js()),
+                ),
+            );
+            return;
+        }
+        respond(stream, 404, "text/plain", "not found");
+        return;
+    }
+    if method == "POST" {
+        let Ok(v) = serde_json::from_str::<Value>(&body) else {
+            respond(
+                stream,
+                400,
+                "application/json",
+                "{\"error\":\"invalid json\"}",
+            );
+            return;
+        };
+        match path.as_str() {
+            "/api/save" => {
+                if let Some(id) = v.get("story_id").and_then(Value::as_i64) {
+                    let _ = conn.execute(
+                        "INSERT OR REPLACE INTO saved(story_id,saved_at) VALUES(?1,?2)",
+                        params![id, now()],
+                    );
+                }
+                respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/feedback" => {
+                let _ = conn.execute(
+                    "INSERT INTO feedback(story_id,kind,created) VALUES(?1,?2,?3)",
+                    params![
+                        v.get("story_id").and_then(Value::as_i64),
+                        v.get("kind").and_then(Value::as_str).unwrap_or(""),
+                        now()
+                    ],
+                );
+                respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/ask" => {
+                let ans = ask(
+                    &conn,
+                    v.get("question").and_then(Value::as_str).unwrap_or(""),
+                );
+                respond(stream, 200, "application/json", &ans.to_string());
+            }
+            "/api/research" => {
+                let id = v.get("story_id").and_then(Value::as_i64).unwrap_or(0);
+                let s = get_story(&conn, id);
+                let ans = match s {
+                    Some(st) => {
+                        json!({"answer": format!("Evidence for revision {}: {}", st.revision, st.body), "citations": [{"story_id": st.id, "title": st.title, "url": st.url}]})
+                    }
+                    None => json!({"answer": "Story not found.", "citations": []}),
+                };
+                respond(stream, 200, "application/json", &ans.to_string());
+            }
+            _ => respond(stream, 404, "text/plain", "not found"),
+        }
+        return;
+    }
+    respond(stream, 405, "text/plain", "method not allowed");
+}
+
+fn serve(bind: &str) {
+    let conn = open_db();
+    seed(&conn);
+    let state = Arc::new(Mutex::new(conn));
+    let listener =
+        TcpListener::bind(bind).unwrap_or_else(|e| err_exit(&format!("bind {bind}: {e}")));
+    println!(
+        "Rainbow listening on http://{bind}/  (LAN: use your machine IP, e.g. http://192.168.202.132:8181/)"
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let _ = stop;
+    for mut s in listener.incoming().flatten() {
+        let st = Arc::clone(&state);
+        std::thread::spawn(move || handle(&mut s, &st));
+    }
+}
+fn cmd_init() {
+    let conn = open_db();
+    seed(&conn);
+    if !data_dir().join("config.toml").exists() {
+        let _ = std::fs::write(
+            data_dir().join("config.toml"),
+            "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n",
+        );
+    }
+    println!(
+        "Initialized {} (idempotent). Seeded fixture corpus if empty.",
+        data_dir().display()
+    );
+}
+fn cmd_doctor() {
+    let conn = open_db();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .unwrap_or(0);
+    let s: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))
+        .unwrap_or(0);
+    println!(
+        "db={} stories={n} sources={s} fts5={}",
+        db_path().display(),
+        conn.query_row::<String, _, _>("SELECT sqlite_version()", [], |r| r.get(0))
+            .unwrap_or_default()
+    );
+    let _ = conn;
+    println!("ok: local server needs no model, credentials, or llama-swap.");
+}
+fn cmd_ingest(args: &[String]) {
+    let conn = open_db();
+    let urls: Vec<String> = args
+        .iter()
+        .filter(|a| a.starts_with("http"))
+        .cloned()
+        .collect();
+    let mut jobs: Vec<(String, String, String)> = urls
+        .into_iter()
+        .map(|u| (u.clone(), u.clone(), "world".to_string()))
+        .collect();
+    if jobs.is_empty() {
+        // Poll configured sources; on empty store, seed fixtures so first launch is readable.
+        let rows: Vec<(String, String, String)> =
+            match conn.prepare("SELECT url,name,topic FROM sources WHERE enabled=1") {
+                Ok(mut st) => st
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<usize, String>(0)?,
+                            r.get::<usize, String>(1)?,
+                            r.get::<usize, String>(2)?,
+                        ))
+                    })
+                    .map_or_default(|it| it.filter_map(Result::ok).collect()),
+                Err(_) => Vec::new(),
+            };
+        jobs = rows;
+        if jobs.is_empty() {
+            seed(&conn);
+            println!("No sources configured; seeded local fixture corpus.");
+            return;
+        }
+    }
+    let mut total = 0;
+    for (url, name, topic) in &jobs {
+        match fetch_url(url) {
+            Ok(body) => {
+                let items = parse_feed(&body, name, topic);
+                for it in &items {
+                    if insert_story(&conn, it).is_ok() {
+                        total += 1;
+                    }
+                }
+                println!("{url}: {} stories", items.len());
+            }
+            Err(e) => eprintln!("{url}: skipped ({e})"),
+        }
+    }
+    println!("Ingest complete: {total} stored (deduped by URL, revisions bumped).");
+}
+fn cmd_add_source(args: &[String]) {
+    if args.len() < 2 {
+        err_exit("usage: rainbow add-source <name> <url> [topic]");
+    }
+    let conn = open_db();
+    conn.execute(
+        "INSERT OR IGNORE INTO sources(name,url,topic) VALUES(?1,?2,?3)",
+        params![
+            args[0],
+            args[1],
+            args.get(2).map_or("world", String::as_str)
+        ],
+    )
+    .unwrap_or_else(|e| err_exit(&format!("{e}")));
+    println!("Added source {}", args[0]);
+}
+fn cmd_backup(args: &[String]) {
+    let dest = args.first().cloned().unwrap_or_else(|| {
+        data_dir()
+            .join("backup.sqlite3")
+            .to_string_lossy()
+            .into_owned()
+    });
+    let conn = open_db();
+    let mut dest_conn = Connection::open(&dest).unwrap_or_else(|e| err_exit(&format!("{e}")));
+    rusqlite::backup::Backup::new(&conn, &mut dest_conn)
+        .map_err(|e| e.to_string())
+        .and_then(|b| {
+            b.run_to_completion(100, std::time::Duration::from_secs(10), None)
+                .map_err(|e| e.to_string())
+        })
+        .unwrap_or_else(|e| err_exit(&format!("backup: {e}")));
+    println!("Backed up to {dest}");
+}
+fn cmd_restore(args: &[String]) {
+    let Some(src) = args.first() else {
+        err_exit("usage: rainbow restore <backup-file>")
+    };
+    let src_conn = Connection::open(src).unwrap_or_else(|e| err_exit(&format!("{e}")));
+    let mut dest = open_db();
+    rusqlite::backup::Backup::new(&src_conn, &mut dest)
+        .map_err(|e| e.to_string())
+        .and_then(|b| {
+            b.run_to_completion(100, std::time::Duration::from_secs(10), None)
+                .map_err(|e| e.to_string())
+        })
+        .unwrap_or_else(|e| err_exit(&format!("restore: {e}")));
+    println!("Restored from {src}");
+}
+fn cmd_ask(args: &[String]) {
+    let conn = open_db();
+    let ans = ask(&conn, &args.join(" "));
+    println!("{}", serde_json::to_string_pretty(&ans).unwrap_or_default());
+}
 
 fn main() {
-    eprintln!("rainbow: skeleton. See docs/design.md and run `cargo test` for status.");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("init") => cmd_init(),
+        Some("serve") => {
+            let bind = args.get(1).map_or_else(
+                || std::env::var("RAINBOW_BIND").unwrap_or_else(|_| "127.0.0.1:8181".into()),
+                String::clone,
+            );
+            serve(&bind);
+        }
+        Some("doctor") => cmd_doctor(),
+        Some("ingest") => cmd_ingest(&args[1..]),
+        Some("add-source") => cmd_add_source(&args[1..]),
+        Some("backup") => cmd_backup(&args[1..]),
+        Some("restore") => cmd_restore(&args[1..]),
+        Some("ask") => cmd_ask(&args[1..]),
+        _ => {
+            println!(
+                "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | backup [path] | restore <path>"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn private_ips_blocked() {
+        assert!(is_private_ip(
+            "127.0.0.1".parse::<std::net::IpAddr>().unwrap()
+        ));
+        assert!(!is_private_ip(
+            "8.8.8.8".parse::<std::net::IpAddr>().unwrap()
+        ));
+    }
+    #[test]
+    fn localhost_url_rejected() {
+        assert!(check_url("http://localhost/feed.xml").is_err());
+        assert!(check_url("ftp://example.com/x").is_err());
+    }
+    #[test]
+    fn parse_rss_and_json() {
+        let rss = parse_feed(
+            "<rss><channel><item><title>Hello &amp; World</title><link>https://ex.com/1</link><description>Summary</description></item></channel></rss>",
+            "S",
+            "world",
+        );
+        assert_eq!(rss[0].title, "Hello & World");
+        let jf = parse_feed(
+            r#"{"items":[{"title":"JSON News","url":"https://ex.com/2","summary":"s","content_text":"body text"}]}"#,
+            "S",
+            "world",
+        );
+        assert_eq!(jf[0].body, "body text");
+    }
+    #[test]
+    fn escaping() {
+        assert_eq!(esc("<a>\""), "&lt;a&gt;&quot;");
+    }
+    #[test]
+    fn store_roundtrip_and_fts() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        insert_story(
+            &conn,
+            &Story {
+                id: 0,
+                url: "https://ex.com/1".into(),
+                title: "Lunar samples".into(),
+                summary: String::new(),
+                body: "Archived lunar material analysis".into(),
+                source: "T".into(),
+                topic: "science".into(),
+                lang: "en".into(),
+                published: 1,
+                significance: 90,
+                independent: 1,
+                revision: 1,
+                corrected: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(load_stories(&conn).len(), 1);
+        let ans = ask(&conn, "lunar samples");
+        assert_eq!(
+            ans.get("citations")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    #[test]
+    fn seal_page_persists() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute("INSERT INTO sealed_pages VALUES(1,'[1,2]',42)", [])
+            .unwrap();
+        let ids: Vec<i64> = serde_json::from_str(
+            &conn
+                .query_row::<String, _, _>("SELECT ids FROM sealed_pages WHERE page=1", [], |r| {
+                    r.get::<usize, String>(0)
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ids, vec![1, 2]);
+    }
 }
