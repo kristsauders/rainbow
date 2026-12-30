@@ -86,3 +86,10 @@ when present, must match Host. Verified live: LAN 200, evil Host 403,
 bad-Origin POST 403. Test `i07_local_host_policy` (19 tests green).
 Packet left queued: safe-text rendering / protected-asset checks not yet
 fully audited.
+
+## U01 seam (2026-12-29)
+Index layout now hides ledes/Why/Save buttons (compact two-column);
+JS restores focus to the `#story-<id>` element on load, so a story
+sheet can return to the same anchor. Test `u01_index_compact_and_anchor_focus_restore`
+(20 tests green). Packet left queued: desktop/mobile emulation,
+500-story and screenshot acceptance not yet run.

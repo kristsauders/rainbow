@@ -892,7 +892,7 @@ main{max-width:760px;margin:0 auto;padding:1rem}
 [data-layout=index] main{max-width:1100px;display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 [data-layout=index] main>h1,[data-layout=index] main>form{grid-column:1/-1}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;margin-bottom:1rem}
-[data-layout=index] .card{padding:.75rem}.card h2{margin:.2rem 0}.card h2 a{color:inherit;text-decoration:none}
+[data-layout=index] .card{padding:.75rem}[data-layout=index] .lede,[data-layout=index] .why{display:none}[data-layout=index] .card button{display:none}.card h2{margin:.2rem 0}.card h2 a{color:inherit;text-decoration:none}
 .meta{color:var(--mut);font-size:.9rem}.why{color:var(--mut);font-size:.95rem}
 button,a.btn{cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:6px;padding:.45rem .8rem;text-decoration:none}
 input,select{font:inherit;padding:.4rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px}
@@ -905,6 +905,7 @@ document.getElementById('layout').value=document.documentElement.dataset.layout;
 document.getElementById('theme').value=localStorage.getItem('rainbow-theme')||'system';
 document.getElementById('layout').addEventListener('change',e=>{localStorage.setItem('rainbow-layout',e.target.value);document.documentElement.dataset.layout=e.target.value;history.replaceState(null,'','?layout='+e.target.value);});
 document.getElementById('theme').addEventListener('change',e=>{localStorage.setItem('rainbow-theme',e.target.value);var t=e.target.value;document.documentElement.dataset.theme=(t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches))?'dark':'light';});
+if(location.hash){var el=document.getElementById(location.hash.slice(1));if(el){el.setAttribute('tabindex','-1');el.focus();}}
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if((localStorage.getItem('rainbow-theme')||'system')==='system')document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';});
 ";
 
@@ -1803,6 +1804,12 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn u01_index_compact_and_anchor_focus_restore() {
+        assert!(CSS.contains("[data-layout=index] .lede,[data-layout=index] .why{display:none}"));
+        assert!(JS.contains("location.hash"));
+        assert!(CSS.contains("[data-layout=dark]") || CSS.contains("[data-theme=dark]"));
     }
     #[test]
     fn i07_local_host_policy() {
