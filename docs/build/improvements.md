@@ -9,6 +9,11 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: committed e2e for the OPML export/import
+  round-trip (cli_sources_opml_export_import_roundtrip). Guards source-
+  list portability: export from one home, import into a fresh home,
+  assert identical source lists. Deterministic and offline. e2e 26 ->
+  27, workspace 209 -> 210.
 - 2026-12-30 Testing: committed e2e for the retention CLI
   (cli_maintain_prune_removes_old_keeps_saved). Drives the real
   `rainbow maintain prune` through three cases: a saved old story

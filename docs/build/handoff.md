@@ -2478,3 +2478,11 @@ diagram still described the model as on-demand-only, omitting the shipped
 background story gists and how-coverage-differs notes (S02/S03). Fixed
 both; verified 45 is the real STARTER_OPML count. Docs-only; gates green
 (209 tests).
+
+OPML round-trip e2e (2026-12-30): committed cli_sources_opml_export_
+import_roundtrip, the portability guard for the owner's source list
+(the most valuable data in the store). Exports the starter pack from
+one temp home, imports into a fresh home, asserts both source lists
+are byte-identical and one list line per exported outline. Deterministic
+and offline (starter install writes definitions only). e2e 26 -> 27,
+workspace tests 209 -> 210.

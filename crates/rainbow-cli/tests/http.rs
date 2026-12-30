@@ -1230,3 +1230,54 @@ fn cli_maintain_prune_removes_old_keeps_saved() {
     assert_eq!(exists(recent_id), 1, "the recent story survived");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn cli_sources_opml_export_import_roundtrip() {
+    // Portability guard for the owner's most valuable data: the source
+    // list. Export from one home, import into a fresh home, and assert
+    // every source comes back with the same name, URL and topic.
+    // Deterministic and offline (starter-pack install writes definitions
+    // only; no fetching happens).
+    let base = std::env::temp_dir().join(format!(
+        "rainbow-opml-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let home_a = base.join("a");
+    let home_b = base.join("b");
+    std::fs::create_dir_all(&home_a).unwrap();
+    std::fs::create_dir_all(&home_b).unwrap();
+    run(&home_a, &["init"]);
+    run(&home_a, &["sources", "install"]);
+    let opml = run(&home_a, &["sources", "export"]);
+    assert!(
+        opml.contains("<opml version=\"2.0\">"),
+        "export is OPML 2.0"
+    );
+    let outlined = opml.matches("<outline ").count();
+    assert!(outlined > 0, "export carries the sources");
+    let path = home_a.join("sources.opml");
+    std::fs::write(&path, &opml).unwrap();
+    run(&home_b, &["init"]);
+    let imported = run(&home_b, &["sources", "import", &path.to_string_lossy()]);
+    assert!(
+        imported.contains("Imported"),
+        "import reports what it added"
+    );
+    // Both homes must now hold exactly the same source set.
+    let list_a = run(&home_a, &["sources", "list"]);
+    let list_b = run(&home_b, &["sources", "list"]);
+    assert_eq!(
+        list_a, list_b,
+        "export/import reproduces the source list exactly"
+    );
+    assert_eq!(
+        list_a.lines().count(),
+        outlined,
+        "one list line per exported outline"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
