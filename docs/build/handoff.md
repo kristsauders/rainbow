@@ -2135,10 +2135,12 @@ Fix: `is_boilerplate_paragraph` in rainbow-extract drops signup tokens
 the same >= 3-word phrase back-to-back (6-40 words). Wired into
 extract_paragraphs. 1 new unit test with controls; gates green (197).
 
-Live remediation after deploy: clear article_texts + the 505 gist,
-re-fetch 505/523/741-745 through the new cleaner, re-enqueue the 505
-summary job (budget exhausted today, so it regenerates extractive from
-clean text).
+Live remediation (done): article caches for 505/523/741-745 cleared and
+re-fetched through the new cleaner — all seven now start at real prose,
+zero artifacts left. 505's gist regenerated (extractive from clean text,
+budget exhausted today) and its comparison regenerated with the model;
+the stale byline citation (old article text, offsets 0-302) is gone,
+replaced by a citation into the clean lead.
 
 Next: improvements.md ## Open — figures DOI remainder (preemptive),
 more verified sources, local-agent boilerplate evaluation (this packet
