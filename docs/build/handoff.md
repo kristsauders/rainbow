@@ -1523,3 +1523,23 @@ Pending: tick-level health logging not yet observed live (frequent deploys kept
 resetting the 600s timer). A background waiter is watching for the ~13:43 tick
 (expect `tick done ... jobs_pruned=N` plus the two budget warnings). Do NOT
 restart again before it fires. Then continue improvements.md ## Open.
+
+## Owner source additions 2026-12-30
+
+Added 12 feeds the owner asked for directly to the sources table (not the
+public starter pack), across new topics: ny, health, sports, ham-radio, music.
+Each was probed with curl and re-fetched through the real ingest path in a temp
+home before adding (the improvements.md acceptance rule); the final 12-source
+OPML ingested 289 stories in a clean temp home with correct topic assignment.
+The rows live in the private DB (data/ is gitignored); `rainbow sources list`
+shows them. The scheduler picks them up on its next tick; no restart needed.
+
+The set includes hyperlocal and interest feeds the owner named. One first
+hyperlocal candidate was a dead archive (last real post years ago, no feed on
+the current site) and was swapped for one at the owner's suggestion; several
+other probed candidates were bot-blocked, paywalled, empty or had no feed and
+were not added.
+
+Reminder: topic is assigned by the source row, not by content classification,
+so a regional source's feed can carry some off-region items. That is the feed's
+own content, not a mis-tag; unfollow or tune if it gets noisy.
