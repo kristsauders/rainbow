@@ -272,3 +272,16 @@ back to lexical matching otherwise.
 Test `x03_embeddings_partition_reindex_and_fallback`.
 Packet left queued: real local embedding
 provider, 500-story latency evidence.
+
+## X04 seam (2026-12-29)
+`scripts/smoke_clean.sh` builds one
+artifact and, from a fresh temp home:
+init twice (user config sentinel
+survives), sources install, doctor,
+validate, serve 200 with first stories,
+then backup and restore into a second
+home and doctor again. Passed on
+2026-12-29. README serve port fixed to
+8181. Packet left queued: one release
+artifact packaging (cargo install path
+exercised, not a standalone tarball).

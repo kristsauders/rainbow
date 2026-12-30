@@ -31,7 +31,7 @@ See [model evaluation](docs/model-evaluation.md) for the repeatable routing proc
 ```sh
 cargo install --path crates/rainbow-cli   # or: cargo run -p rainbow-cli --
 rainbow init                               # scaffolds config + data dir
-rainbow serve                              # then open http://127.0.0.1:8787
+rainbow serve                              # then open http://127.0.0.1:8181
 ```
 
 Until then: `cargo test` exercises the (growing) workspace.
