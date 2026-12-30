@@ -379,3 +379,96 @@ fn http_feedback_api_records_and_validates_kind() {
     .unwrap();
     assert_eq!(bad.status, 400, "unknown feedback kind must be rejected");
 }
+
+#[test]
+fn http_topic_weight_adjust_round_trips() {
+    let srv = start();
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/topic/adjust",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"science","delta":1}"#),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    let prefs = req(&srv.base, "GET", "/api/preferences", &[], None).unwrap();
+    assert_eq!(prefs.status, 200);
+    assert!(
+        prefs.body.contains("\"topic\":\"science\"") && prefs.body.contains("\"weight\":1"),
+        "preference reflects the adjustment: {}",
+        prefs.body
+    );
+    let bad = req(
+        &srv.base,
+        "POST",
+        "/api/topic/adjust",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"science"}"#),
+    )
+    .unwrap();
+    assert_eq!(bad.status, 400, "missing delta must be rejected");
+}
+
+#[test]
+fn http_sources_add_guard_rejects_private_and_empty() {
+    let srv = start();
+    // Empty name is rejected before any network/DNS work.
+    let empty = req(
+        &srv.base,
+        "POST",
+        "/api/sources/add",
+        &[("Origin", &srv.base)],
+        Some(r#"{"name":"","url":"https://example.com/feed.xml"}"#),
+    )
+    .unwrap();
+    assert_eq!(empty.status, 400, "empty name must be rejected");
+    // Private/loopback IP literals are blocked by the SSRF guard without DNS.
+    for url in ["http://192.168.1.1/feed.xml", "http://127.0.0.1/feed.xml"] {
+        let r = req(
+            &srv.base,
+            "POST",
+            "/api/sources/add",
+            &[("Origin", &srv.base)],
+            Some(&format!(r#"{{"name":"Evil","url":"{url}"}}"#)),
+        )
+        .unwrap();
+        assert_eq!(r.status, 400, "private source {url} must be rejected");
+    }
+}
+
+#[test]
+fn http_saved_and_trends_api() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    let trends = req(&srv.base, "GET", "/api/trends", &[], None).unwrap();
+    assert_eq!(trends.status, 200);
+    assert!(
+        trends.body.contains("\"trends\""),
+        "trends endpoint returns its key"
+    );
+    // Before saving, the id is absent from /api/saved.
+    let before = req(&srv.base, "GET", "/api/saved", &[], None).unwrap();
+    assert_eq!(before.status, 200);
+    assert!(
+        !before.body.contains(&format!("\"ids\":[{id}]")),
+        "saved list starts empty for this id"
+    );
+    let save = req(
+        &srv.base,
+        "POST",
+        "/api/save",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"story_id":{id}}}"#)),
+    )
+    .unwrap();
+    assert_eq!(save.status, 200);
+    let after = req(&srv.base, "GET", "/api/saved", &[], None).unwrap();
+    assert_eq!(after.status, 200);
+    assert!(
+        after.body.contains(&id.to_string()),
+        "saved list contains the id after saving: {}",
+        after.body
+    );
+}
