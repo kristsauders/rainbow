@@ -577,16 +577,23 @@ decision entry.
   cleaning passes remain candidates. Prefer the already-loaded
   model; ranking/threshold changes still need an evaluation result plus a
   decision entry.
-- Thin topics: math still carries few sources; the feed roster is 54 real
-  sources (55 with the synthetic fixture) as of 2026-12-30 (added London
+- Thin topics: math still carries few sources; the feed roster is 55 real
+  sources (56 with the synthetic fixture) as of 2026-12-30 (added London
   Math Society for math; Quanta main feed already covers a lot of math;
   STAT News for health — curl probe 200/53KB RSS, temp-home re-fetch
   stored 20 stories with real excerpts, live add as source 52; BBC Sport
   50 stories/teaser text, MedPage Today 20 stories, EdSource 15 stories
   with full text — all curl-probed and temp-home re-fetched the same
-  day, live adds 53-55). arXiv
-  math.HO and the community additions (Slashdot, Kottke) await their first
-  scheduler tick. More verified
+  day, live adds 53-55; Gödel's Lost Letter for math — curl probe 200
+  after redirect, temp-home re-fetch stored 10 stories, 7 of 10
+  significance > 0 (blog commentary fits the news-marker scorer), live
+  add as source 56). arXiv
+  math.GM was evaluated the same day (curl probe 200, 22KB, temp-home
+  re-fetch stored 13 stories) but NOT added: paper abstracts carry no
+  news markers, so 12 of 13 score significance 0 and the filler drop
+  hides them from the feed and topic pages (same content-fit rule that
+  rejected the arXiv listings). Revisit only if the significance model
+  gains a research-content path. More verified
   feeds still welcome where they stay under the 1 MB fetch guard and fit
   the news model.
   Acceptance: each candidate probed with curl AND re-fetched through the

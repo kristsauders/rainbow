@@ -2174,3 +2174,24 @@ Next: improvements.md ## Open — figures DOI remainder (preemptive),
 more verified sources, guarded model pass for captions/headlines (needs
 an eval + guard design first), EarthSky digest split (owner decision),
 T34 seam (paused).
+
+## Source: Gödel's Lost Letter added (2026-12-30)
+
+Thin-topic pass. Gödel's Lost Letter (rjlipton.wordpress.com/feed/) curl
+probe 200 after redirect, temp-home re-fetch through the real ingest path
+stored 10 stories, 7/10 significance > 0 (blog commentary fits the
+news-marker scorer; top story "Gordon Bell" sig 50). Live add as source
+56, direct ingest stored the 10. arXiv math.GM evaluated the same way
+(200, 22KB, 13 stories stored in temp home) but NOT added: paper
+abstracts carry no news markers, 12/13 score sig 0 and the filler drop
+hides them from feed/topic pages — same content-fit rule that rejected
+the arXiv listings. Recorded in improvements.md ## Open (thin topics).
+Also confirmed stale: Slashdot/Kottke/math.HO had all ticked (16/50/14
+stories), so the "await first tick" line is gone.
+
+Whole-system health this pass: all 54 real sources ok (only the synthetic
+fixture is unchecked); jobs 48 done / 21 failed, all failures are the
+pre-cooldown cluster/comparison backlog (budget_claims today: summary
+10/10, cluster 10/10, comparison 8/10) that ages out tomorrow; morning
+SIGKILL + two systemd restarts predate this session, no OOM traces,
+service stable since the 15:45 deploy.
