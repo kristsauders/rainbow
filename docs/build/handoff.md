@@ -1138,3 +1138,37 @@ differs comparison, live rollout with the model. Also open: README polish task
 
 Deploy note: the scheduler prunes on its next tick after deploy; the live DB's
 stories are all from 2026-12-29 onward, so a 30-day window removes nothing yet.
+
+## S02 story gists closed 2026-12-30
+
+Grounded-or-absent gists built per docs/synthesis.md §4:
+- `story_summaries(story_id, revision, body, model, citations, created)`,
+  SCHEMA v3 (idempotent migration, pre-migration backup), covered by the S01
+  retention cascade. Pinned to the revision it was written from; a corrected
+  story shows no gist until a new one exists.
+- `summary@1` prompt on the same provider seam as ask/research/figures;
+  `agent.summary.strategy` + `model.summary.*` + daily budget via
+  resolve_strategy (exhausted budget falls back extractive).
+- Generation only in the job worker (`kind='summary'` via run_one_job); the
+  scheduler enqueues up to 10 head stories per tick that lack a
+  current-revision summary. Read path never calls a model.
+- Model path: only sentences whose numbers/quoted spans appear verbatim in
+  the stored text survive the guard; INSUFFICIENT or all-guarded-out falls
+  back. Extractive fallback: validated top sentences at exact offsets.
+  Thin sources (<160 chars) get no gist. No matching validated passages:
+  no gist, never an invention.
+- Read page "The gist" panel: plainly labelled generated (model named, or
+  "selected from the stored text by code, not a model"), passages cited as
+  blockquotes linking to the publisher. /api/story carries `gist`.
+- Tests: 6 unit (guard, extractive validation-or-none, thin source, job
+  lifecycle + revision pinning, enqueue skip/cap, panel render) + 1 HTTP
+  e2e (thin fixtures honestly get no gist through the real worker).
+  129 unit + 16 e2e green; fmt/clippy clean; validate_build ok;
+  check_packet S02 pass. Temp-home e2e rendered the panel with a
+  publisher-linked citation through the real server.
+- Gotcha hit: a stale test server from an earlier attempt held port 8199 and
+  served the old binary; always kill the exact test PID and check the bind
+  log, and never `pkill -x rainbow` (it hits the live service too).
+
+S03 next (how-coverage-differs comparison), then S04 live rollout, then the
+README polish task.

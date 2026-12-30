@@ -664,3 +664,38 @@ fn http_anchor_resume_redirects_to_its_sealed_page() {
         unknown.headers
     );
 }
+
+#[test]
+fn http_thin_fixtures_get_no_gist_panel() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    // Queue a summary job for a fixture story and drain it through the CLI
+    // worker (the served worker may claim it first; either way the outcome
+    // is the same: fixture bodies are thin on purpose, so no gist).
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["enqueue", "summary", &id.to_string()])
+        .env("RAINBOW_HOME", &srv.home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "enqueue accepted");
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["worker", "run", "e2e", "5"])
+        .env("RAINBOW_HOME", &srv.home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "worker ran");
+    // Thin sources get no gist: the page renders honestly without it.
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        !page.body.contains("The gist"),
+        "thin source gets no gist panel"
+    );
+    let api = req(&srv.base, "GET", &format!("/api/story/{id}"), &[], None).unwrap();
+    assert!(
+        api.body.contains("\"gist\":null"),
+        "API reports no gist: {}",
+        api.body
+    );
+}
