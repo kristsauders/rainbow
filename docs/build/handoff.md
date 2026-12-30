@@ -871,3 +871,15 @@ Previous/Next pager links and sheet Tab focus trap. 115 tests, clippy clean, E2E
 
 ## Task T29 partial 2026-12-30
 Moved ui.css and ui.js into the rainbow-ui crate (exports CSS/JS; rainbow-cli depends on rainbow-ui). Remaining: split the rest of main.rs into the architecture crates and add HTTP integration tests. T28 CSP hardening still open.
+
+## Phase check 2026-12-30 (post-CI-fix)
+All plan phases 0-4 and 6 gates are recorded as passed in status.tsv (36 done).
+First unpassed phase is Phase 5 (E03, X02), plus X01 in Phase 3 evidence and
+R03: all four remaining packets are blocked on owner decisions/hardware, not
+code: E03 needs a TTS install decision (espeak-ng/piper), X01 needs a TLS
+decision (no TLS crate in offline cache, std-only server), X02 needs a
+licensed fixture clip + ffmpeg, R03 needs a physical phone. CI is green
+(run 52768677319 after b392dda). Stopping here rather than guessing.
+Post-closure follow-ups still owed when unblocked or separately chosen:
+T28 CSP hardening (remove unsafe-inline), T29 remainder (split main.rs,
+HTTP integration tests), and the UI design study with multiple options.
