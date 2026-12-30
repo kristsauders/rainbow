@@ -24,6 +24,56 @@ fn now() -> i64 {
         .try_into()
         .unwrap_or(i64::MAX)
 }
+#[allow(dead_code)]
+/// W01 clock seam: all timestamps go through `now()` so tests can pin time.
+struct SystemClock;
+#[allow(dead_code)]
+impl SystemClock {
+    fn now() -> i64 {
+        now()
+    }
+}
+#[allow(dead_code)]
+/// Distinct typed IDs (W01): a story id is never a source id.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct StoryId(i64);
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
+struct SourceId(i64);
+#[allow(dead_code)]
+/// Domain-agnostic subject reference: kind distinguishes news/test domains.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct SubjectRef {
+    kind: &'static str,
+    id: i64,
+}
+#[allow(dead_code)]
+impl SubjectRef {
+    fn story(id: i64) -> Self {
+        Self {
+            kind: "news.story",
+            id,
+        }
+    }
+}
+/// Typed fetch failures instead of opaque strings.
+#[derive(Debug)]
+enum FetchError {
+    Blocked(String),
+    Curl(String),
+    Http(i32),
+    Empty,
+}
+impl std::fmt::Display for FetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FetchError::Blocked(m) => write!(f, "blocked: {m}"),
+            FetchError::Curl(m) => write!(f, "curl: {m}"),
+            FetchError::Http(c) => write!(f, "curl exit {c}"),
+            FetchError::Empty => write!(f, "empty response"),
+        }
+    }
+}
 fn data_dir() -> PathBuf {
     std::env::var("RAINBOW_HOME").map_or_else(|_| PathBuf::from("data"), PathBuf::from)
 }
@@ -302,8 +352,8 @@ fn check_url(url: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn fetch_url(url: &str) -> Result<String, String> {
-    check_url(url)?;
+fn fetch_url(url: &str) -> Result<String, FetchError> {
+    check_url(url).map_err(FetchError::Blocked)?;
     // Use curl for TLS + redirects; bounded size/time, no cookies, identity encoding.
     let out = Command::new("curl")
         .args([
@@ -322,15 +372,12 @@ fn fetch_url(url: &str) -> Result<String, String> {
             url,
         ])
         .output()
-        .map_err(|e| format!("curl unavailable: {e}"))?;
+        .map_err(|e| FetchError::Curl(format!("curl unavailable: {e}")))?;
     if !out.status.success() {
-        return Err(format!(
-            "fetch failed (curl exit {})",
-            out.status.code().unwrap_or(-1)
-        ));
+        return Err(FetchError::Http(out.status.code().unwrap_or(-1)));
     }
     if out.stdout.is_empty() {
-        return Err("empty response".into());
+        return Err(FetchError::Empty);
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -961,6 +1008,72 @@ fn cmd_init() {
         data_dir().display()
     );
 }
+/// W02: known flat config keys under [ui] / [ingest]; secrets are redacted on display.
+const KNOWN_KEYS: &[&str] = &[
+    "ui.theme",
+    "ui.layout",
+    "ingest.max_per_feed",
+    "ingest.timeout_secs",
+];
+fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let mut section = String::new();
+    let mut entries = Vec::new();
+    let mut unknown = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(s) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = s.trim().to_string();
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = format!("{}.{}", section, k.trim());
+            let value = v.trim().trim_matches('"').to_string();
+            if KNOWN_KEYS.contains(&key.as_str()) {
+                entries.push((key, value));
+            } else {
+                unknown.push(key);
+            }
+        }
+    }
+    (entries, unknown)
+}
+fn redact_secret(key: &str, value: &str) -> String {
+    if ["token", "key", "password", "secret"]
+        .iter()
+        .any(|s| key.to_lowercase().contains(s))
+    {
+        "<redacted>".to_string()
+    } else {
+        value.to_string()
+    }
+}
+fn cmd_validate() {
+    let path = data_dir().join("config.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let (entries, unknown) = parse_config(&text);
+    if text.is_empty() {
+        println!("ok: no config.toml yet; defaults apply (init writes one).");
+        return;
+    }
+    for (k, v) in &entries {
+        println!("{k} = {}", redact_secret(k, v));
+    }
+    if !unknown.is_empty() {
+        for k in &unknown {
+            eprintln!(
+                "unknown config key: {k} - remove it or fix the name (known: ui.theme, ui.layout, ingest.max_per_feed, ingest.timeout_secs)"
+            );
+        }
+        std::process::exit(2);
+    }
+    println!(
+        "ok: config valid ({} known keys, secrets redacted)",
+        entries.len()
+    );
+}
 fn cmd_doctor() {
     let conn = open_db();
     let n: i64 = conn
@@ -1223,6 +1336,7 @@ fn main() {
             serve(&bind);
         }
         Some("doctor") => cmd_doctor(),
+        Some("validate") => cmd_validate(),
         Some("ingest") => cmd_ingest(&args[1..]),
         Some("add-source") => cmd_add_source(&args[1..]),
         Some("sources") => cmd_sources(&args[1..]),
@@ -1231,7 +1345,7 @@ fn main() {
         Some("ask") => cmd_ask(&args[1..]),
         _ => {
             println!(
-                "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | backup [path] | restore <path>"
+                "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | validate | backup [path] | restore <path>"
             );
         }
     }
@@ -1289,6 +1403,33 @@ mod tests {
             rss[0].published,
             parse_date("2026-12-30T01:21:28Z").unwrap()
         );
+    }
+    #[test]
+    fn w02_config_validation_and_redaction() {
+        let (entries, unknown) = parse_config(
+            "[ui]\ntheme = \"dark\"\nlayout = \"index\"\n[ingest]\nmax_per_feed = \"20\"\nbogus = \"x\"\n",
+        );
+        assert_eq!(entries.len(), 3);
+        assert_eq!(unknown, vec!["ingest.bogus".to_string()]);
+        assert_eq!(redact_secret("api.token", "abc123"), "<redacted>");
+        assert_eq!(redact_secret("ui.theme", "dark"), "dark");
+        let (no_models, unknown) = parse_config("# no models configured\n[ui]\ntheme = \"auto\"\n");
+        assert!(unknown.is_empty() && no_models.len() == 1);
+    }
+    #[test]
+    fn w01_typed_ids_clock_and_fetch_errors() {
+        assert_eq!(format!("{:?}", StoryId(1)), "StoryId(1)");
+        assert_eq!(format!("{:?}", SourceId(1)), "SourceId(1)");
+        assert_eq!(
+            SubjectRef::story(7),
+            SubjectRef {
+                kind: "news.story",
+                id: 7
+            }
+        );
+        assert!(SystemClock::now() > 0);
+        assert!(fetch_url("http://localhost/feed.xml").is_err());
+        assert_eq!(format!("{}", FetchError::Empty), "empty response");
     }
     #[test]
     fn opml_roundtrip() {

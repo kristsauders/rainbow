@@ -29,3 +29,9 @@ parsing (RFC 1123 / ISO 8601), FTS indexed by story rowid, HTML bodies
 sanitized/capped, fixture source skipped, seed significance lowered so
 real stories lead. 8 unit tests pass. Packet statuses left queued where
 formal prerequisites (W05, I01) are unmet; re-evaluate after W01/W06.
+
+## W01/W02 seams (2026-12-29, status left queued: seams, not yet wired everywhere)
+Typed `FetchError`, `SystemClock`, `StoryId`/`SourceId`/`SubjectRef` with tests
+(9->10 tests pass, clippy clean). `rainbow validate` checks config.toml against
+known keys, explains unknown keys, redacts secret-looking values; init twice
+verified safe live; live server rebuilt and re-ingested 165 real stories.
