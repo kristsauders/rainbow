@@ -21,6 +21,10 @@ use rainbow_fetch::{
     fetch_hop_by_hop, fetch_url, header_value, is_private_ip, parse_http_target, resolve_location,
     resolve_public_target, unique_temp_header,
 };
+#[allow(unused_imports)]
+use rainbow_store::{
+    SCHEMA, SCHEMA_VERSION, cleanup_stored_text, ensure_indexes, insert_story, migrate,
+};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -114,314 +118,6 @@ fn open_db() -> Connection {
         err_exit("migration failed; previous DB preserved as .pre-migration backup");
     }
     conn
-}
-
-/// T18: clean HTML entities/markup out of already stored bodies and
-/// summaries once, keeping the FTS index in step. Safe to call again.
-fn cleanup_stored_text(conn: &Connection) -> usize {
-    let rows: Vec<(i64, String, String)> = match conn.prepare("SELECT id,body,summary FROM stories")
-    {
-        Ok(mut st) => st
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })
-            .map_or_default(|it| it.filter_map(Result::ok).collect()),
-        Err(_) => Vec::new(),
-    };
-    let mut changed = 0;
-    for (id, body, summary) in rows {
-        let new_body = plain_text(&body);
-        let new_summary = plain_text(&summary);
-        if new_body == body && new_summary == summary {
-            continue;
-        }
-        let _ = conn.execute("DELETE FROM stories_fts WHERE rowid=?1", [id]);
-        let _ = conn.execute(
-            "UPDATE stories SET body=?1,summary=?2 WHERE id=?3",
-            params![new_body, new_summary, id],
-        );
-        let _ = conn.execute(
-            "INSERT INTO stories_fts(rowid,title,summary,body) SELECT id,title,summary,body FROM stories WHERE id=?1",
-            [id],
-        );
-        changed += 1;
-    }
-    changed
-}
-
-/// T20: indexes live outside SCHEMA so old DBs get missing columns first.
-fn ensure_indexes(conn: &Connection) {
-    let _ = conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_stories_rank ON stories(significance DESC,published DESC,id DESC);
-         CREATE INDEX IF NOT EXISTS idx_stories_published ON stories(published DESC);
-         CREATE INDEX IF NOT EXISTS idx_story_revisions_story ON story_revisions(story_id);
-         CREATE INDEX IF NOT EXISTS idx_feedback_story ON feedback(story_id,created);
-         CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status,lease_until);
-         CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);",
-    );
-}
-fn add_story_columns(conn: &Connection) -> Result<(), String> {
-    let cols: Vec<String> = conn
-        .prepare("PRAGMA table_info(stories)")
-        .map_err(|e| e.to_string())?
-        .query_map([], |r| r.get::<_, String>(1))
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
-        .collect();
-    if cols.is_empty() {
-        return Ok(());
-    }
-    for (col, ty) in [
-        ("summary", "TEXT DEFAULT ''"),
-        ("body", "TEXT DEFAULT ''"),
-        ("source", "TEXT DEFAULT ''"),
-        ("topic", "TEXT DEFAULT 'world'"),
-        ("lang", "TEXT DEFAULT 'en'"),
-        ("published", "INTEGER DEFAULT 0"),
-        ("significance", "INTEGER DEFAULT 0"),
-        ("independent", "INTEGER DEFAULT 1"),
-        ("revision", "INTEGER DEFAULT 1"),
-        ("corrected", "INTEGER DEFAULT 0"),
-        ("created", "INTEGER DEFAULT 0"),
-        ("full_text", "INTEGER DEFAULT 0"),
-    ] {
-        if !cols.iter().any(|c| c == col) {
-            conn.execute_batch(&format!("ALTER TABLE stories ADD COLUMN {col} {ty}"))
-                .map_err(|e| format!("add stories.{col}: {e}"))?;
-        }
-    }
-    Ok(())
-}
-
-/// W03: versioned migrations. Backs up the existing file before applying a
-/// pending migration so a failure never leaves the only copy damaged.
-fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
-    let _ = conn
-        .execute_batch("CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);");
-    let current: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    // Always apply SCHEMA: every statement is IF NOT EXISTS, so this is
-    // idempotent and brings databases created by older versions up to
-    // the full table set (pairings, jobs, preferences, diary, candidates,
-    // ...) instead of leaving them missing until the next version bump.
-    // A backup is taken only when a version bump is actually pending.
-    if current < SCHEMA_VERSION {
-        if path.exists() {
-            let backup = path.with_extension("sqlite3.pre-migration");
-            std::fs::copy(path, &backup).map_err(|e| format!("backup before migration: {e}"))?;
-        }
-        conn.execute_batch(SCHEMA)
-            .map_err(|e| format!("apply schema: {e}"))?;
-        add_source_health_columns(conn)?;
-        add_story_columns(conn)?;
-        ensure_indexes(conn);
-        let _ = cleanup_stored_text(conn);
-        conn.execute(
-            "INSERT INTO schema_version(version) VALUES(?1)",
-            [SCHEMA_VERSION],
-        )
-        .map_err(|e| format!("record version: {e}"))?;
-    } else {
-        conn.execute_batch(SCHEMA)
-            .map_err(|e| format!("apply schema: {e}"))?;
-        add_source_health_columns(conn)?;
-        add_story_columns(conn)?;
-        ensure_indexes(conn);
-    }
-    Ok(())
-}
-fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
-    let cols: Vec<String> = conn
-        .prepare("PRAGMA table_info(sources)")
-        .map_err(|e| e.to_string())?
-        .query_map([], |r| r.get::<_, String>(1))
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
-        .collect();
-    for col in [
-        "etag",
-        "last_modified",
-        "last_checked",
-        "last_status",
-        "next_retry",
-        "fail_count",
-    ] {
-        if !cols.iter().any(|c| c == col) {
-            let ty = if ["last_checked", "next_retry", "fail_count"].contains(&col) {
-                "INTEGER"
-            } else {
-                "TEXT"
-            };
-            conn.execute(
-                &format!("ALTER TABLE sources ADD COLUMN {col} {ty} DEFAULT 0"),
-                [],
-            )
-            .map_err(|e| format!("add sources.{col}: {e}"))?;
-        }
-    }
-    Ok(())
-}
-
-const SCHEMA_VERSION: i64 = 2;
-const SCHEMA: &str = r"
-CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_stories_url ON stories(url);
-CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, story_id INTEGER, kind TEXT, created INTEGER);
-CREATE TABLE IF NOT EXISTS sealed_pages(page INTEGER PRIMARY KEY, ids TEXT NOT NULL, created INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER);
-CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS diary(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT DEFAULT '', prev TEXT DEFAULT '', new TEXT DEFAULT '', text TEXT NOT NULL, created INTEGER NOT NULL, undone INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
-CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(task, day));
-CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS article_texts(story_id INTEGER PRIMARY KEY, body TEXT DEFAULT '', url TEXT DEFAULT '', fetched INTEGER DEFAULT 0, error TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS research_runs(story_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'queued', answer TEXT DEFAULT '', citations TEXT DEFAULT '[]', updated INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS maintenance(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
-CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
-";
-
-fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
-    let summary = if s.summary.is_empty() {
-        s.body.chars().take(280).collect::<String>()
-    } else {
-        s.summary.clone()
-    };
-    // I04: keep the previous revision immutably before overwriting; same URL
-    // only ever revises one story (syndication never adds an independent source).
-    let mut corrected = s.corrected;
-    let mut body_changed = false;
-    let mut existed = false;
-    // I05: independence is uncertain by default for copies. A distinct
-    // URL carrying the same normalized body as a stored story is a
-    // syndicated copy, not a second independent source; record 0 so
-    // the UI never presents repetition as corroboration.
-    let mut independent = s.independent;
-    if !s.body.trim().is_empty() {
-        let norm = |t: &str| -> String {
-            t.split_whitespace()
-                .map(str::to_lowercase)
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let want = norm(&s.body);
-        if let Ok(mut stmt) = conn.prepare("SELECT body FROM stories WHERE url<>?1") {
-            let dup: bool = stmt
-                .query_map(params![s.url], |r| r.get::<_, String>(0))
-                .is_ok_and(|rows| rows.flatten().any(|b| norm(&b) == want));
-            if dup {
-                independent = 0;
-            }
-        }
-    }
-    if let Ok(old) = conn.query_row(
-        "SELECT id,revision,url,title,summary,body,source FROM stories WHERE url=?1",
-        params![s.url],
-        |r| {
-            Ok((
-                r.get::<usize, i64>(0)?,
-                r.get::<usize, i64>(1)?,
-                r.get::<usize, String>(2)?,
-                r.get::<usize, String>(3)?,
-                r.get::<usize, String>(4)?,
-                r.get::<usize, String>(5)?,
-                r.get::<usize, String>(6)?,
-            ))
-        },
-    ) {
-        existed = true;
-        // I04: revise only when the body actually changes. An unchanged
-        // re-ingest is a metadata refresh: no snapshot, no revision
-        // bump, no FTS churn, no correction flag.
-        // Pure whitespace/tag-boundary normalization (same words) updates
-        // the stored text silently: no snapshot, no revision bump, no
-        // correction flag, because the publisher changed nothing.
-        let no_ws = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-        body_changed = no_ws(&old.5) != no_ws(&s.body);
-        if body_changed {
-            // Drop the stale FTS entry now, while stories still holds
-            // the old body (see the FTS insert below).
-            let _ = conn.execute("DELETE FROM stories_fts WHERE rowid=?1", params![old.0]);
-            let _ = conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![old.0, old.1, old.2, old.3, old.4, old.5, old.6, now()]);
-            // Correction propagation: a changed body means the story
-            // was corrected even if the new text does not say so, and
-            // stale listen segments for earlier revisions must not be
-            // served.
-            corrected = true;
-            let _ = conn.execute(
-                "DELETE FROM listen_cache WHERE key LIKE ?1",
-                params![format!("{}:%", old.0)],
-            );
-        }
-    }
-    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=CASE WHEN ?14 THEN stories.revision+1 ELSE stories.revision END,corrected=CASE WHEN ?14 THEN excluded.corrected ELSE stories.corrected END",
-        params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, independent, s.revision, i64::from(corrected), now(), body_changed])
-        .map_err(|e| e.to_string())?;
-    // External-content FTS: index by the real story rowid, looked up by
-    // URL after the upsert. last_insert_rowid() is unreliable on an
-    // ON CONFLICT DO UPDATE, which would index the revision under the
-    // previous insert's rowid and corrupt the index.
-    let rowid = conn
-        .query_row("SELECT id FROM stories WHERE url=?1", params![s.url], |r| {
-            r.get::<usize, i64>(0)
-        })
-        .unwrap_or(0);
-    if rowid > 0 && (!existed || body_changed) {
-        // Insert the fresh index entry. The stale one was deleted
-        // above, before the upsert: for an external-content table,
-        // DELETE reads the old terms from the content row, so deleting
-        // after the update removes the new terms and leaves stale ones
-        // indexed; and deleting a rowid with no index entry errors.
-        // Unchanged re-ingests skip this entirely: the entry is current.
-        let _ = conn.execute(
-            "INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,?2,?3,?4)",
-            params![rowid, s.title, summary, s.body],
-        );
-    }
-    Ok(())
-}
-
-fn load_stories(conn: &Connection) -> Vec<Story> {
-    feed_order(load_stories_sorted(conn))
-}
-
-fn load_stories_sorted(conn: &Connection) -> Vec<Story> {
-    let Ok(mut stmt) = conn.prepare("SELECT id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected FROM stories ORDER BY significance DESC, published DESC, id DESC") else { return vec![] };
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(Story {
-                id: r.get(0)?,
-                url: r.get(1)?,
-                title: r.get(2)?,
-                summary: r.get(3)?,
-                body: r.get(4)?,
-                source: r.get(5)?,
-                topic: r.get(6)?,
-                lang: r.get(7)?,
-                published: r.get(8)?,
-                significance: r.get(9)?,
-                independent: r.get(10)?,
-                revision: r.get(11)?,
-                corrected: r.get::<usize, i64>(12).unwrap_or(0) != 0,
-            })
-        })
-        .ok();
-    rows.map_or_default(|it| it.filter_map(Result::ok).collect())
 }
 fn get_story(conn: &Connection, id: i64) -> Option<Story> {
     conn.query_row("SELECT id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected FROM stories WHERE id=?1", [id], |r| Ok(Story { id: r.get(0)?, url: r.get(1)?, title: r.get(2)?, summary: r.get(3)?, body: r.get(4)?, source: r.get(5)?, topic: r.get(6)?, lang: r.get(7)?, published: r.get(8)?, significance: r.get(9)?, independent: r.get(10)?, revision: r.get(11)?, corrected: r.get::<usize, i64>(12).unwrap_or(0) != 0 })).ok()
@@ -953,6 +649,33 @@ fn feed_order(stories: Vec<Story>) -> Vec<Story> {
     feed_order_with(stories, |_| 0)
 }
 
+fn load_stories(conn: &Connection) -> Vec<Story> {
+    feed_order(load_stories_sorted(conn))
+}
+
+fn load_stories_sorted(conn: &Connection) -> Vec<Story> {
+    let Ok(mut stmt) = conn.prepare("SELECT id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected FROM stories ORDER BY significance DESC, published DESC, id DESC") else { return vec![] };
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Story {
+                id: r.get(0)?,
+                url: r.get(1)?,
+                title: r.get(2)?,
+                summary: r.get(3)?,
+                body: r.get(4)?,
+                source: r.get(5)?,
+                topic: r.get(6)?,
+                lang: r.get(7)?,
+                published: r.get(8)?,
+                significance: r.get(9)?,
+                independent: r.get(10)?,
+                revision: r.get(11)?,
+                corrected: r.get::<usize, i64>(12).unwrap_or(0) != 0,
+            })
+        })
+        .ok();
+    rows.map_or_default(|it| it.filter_map(Result::ok).collect())
+}
 fn load_stories_learned(conn: &Connection) -> Vec<Story> {
     feed_order_with(load_stories_sorted(conn), |t| topic_delta_live(conn, t))
 }

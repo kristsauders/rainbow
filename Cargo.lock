@@ -186,6 +186,7 @@ dependencies = [
  "rainbow-core",
  "rainbow-extract",
  "rainbow-fetch",
+ "rainbow-store",
  "rainbow-ui",
  "rusqlite",
  "serde_json",
@@ -234,6 +235,10 @@ version = "0.1.0"
 [[package]]
 name = "rainbow-store"
 version = "0.1.0"
+dependencies = [
+ "rainbow-core",
+ "rusqlite",
+]
 
 [[package]]
 name = "rainbow-tts"
