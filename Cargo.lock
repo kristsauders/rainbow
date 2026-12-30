@@ -183,6 +183,7 @@ name = "rainbow-cli"
 version = "0.1.0"
 dependencies = [
  "rainbow-core",
+ "rainbow-extract",
  "rainbow-fetch",
  "rainbow-ui",
  "rusqlite",
@@ -208,6 +209,10 @@ version = "0.1.0"
 [[package]]
 name = "rainbow-extract"
 version = "0.1.0"
+dependencies = [
+ "rainbow-core",
+ "serde_json",
+]
 
 [[package]]
 name = "rainbow-fetch"

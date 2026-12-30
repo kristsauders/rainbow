@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 rainbow-core = { path = "../rainbow-core" }
 rainbow-fetch = { path = "../rainbow-fetch" }
+rainbow-extract = { path = "../rainbow-extract" }
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 serde_json = "1"
 rainbow-ui = { path = "../rainbow-ui" }

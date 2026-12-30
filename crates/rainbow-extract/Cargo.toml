@@ -7,3 +7,7 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+rainbow-core = { path = "../rainbow-core" }
+serde_json = "1"
