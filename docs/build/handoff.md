@@ -754,3 +754,13 @@ Next: I06 (prepared pages, sealing, resume).
 Status reasons fixed; CSP/nosniff on all responses; default bind
 loopback. Live-server E2E verified headers and 403 gates.
 Next: U02, then X01 (TLS decision).
+
+## I06 closed 2026-12-30
+Sealing extracted to tested helpers; sealed pages serve pinned ids
+with no ranking; empty beyond-the-end slices never sealed. E2E temp
+home: page 1 byte-identical on repeat, page 999 past-end and unsealed,
+anchor redirects. Self-review note: the sealed-branch exhaustion_state
+call sees by-id story count, so empty/past-end there is unreachable
+(empty slices are never sealed); distinct states are exercised on the
+first-delivery path and unit tests. Next: U02 (FTS, saved IDs, feedback,
+snippets), then X01 (TLS decision).

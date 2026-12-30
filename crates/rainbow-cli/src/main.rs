@@ -1222,6 +1222,90 @@ fn load_stories_learned(conn: &Connection) -> Vec<Story> {
     feed_order_with(load_stories_sorted(conn), |t| topic_delta_live(conn, t))
 }
 
+#[allow(clippy::cast_possible_wrap)]
+/// I06: return the sealed ids for a page, if any.
+fn sealed_ids(conn: &Connection, pg: usize) -> Option<Vec<i64>> {
+    conn.query_row::<String, _, _>(
+        "SELECT ids FROM sealed_pages WHERE page=?1",
+        [pg as i64],
+        |r| r.get::<usize, String>(0),
+    )
+    .ok()
+    .and_then(|s| serde_json::from_str(&s).ok())
+}
+
+#[allow(clippy::cast_possible_wrap)]
+/// I06: pin a page on first delivery. A sealed page is returned
+/// unchanged; an empty beyond-the-end slice is never sealed, so
+/// new stories can still claim that page number. On a lost race
+/// the winner's ids are re-read.
+fn prepare_page(conn: &Connection, ordered_ids: &[i64], pg: usize) -> Vec<i64> {
+    if let Some(ids) = sealed_ids(conn, pg) {
+        return ids;
+    }
+    let slice: Vec<i64> = ordered_ids
+        .iter()
+        .skip((pg - 1) * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .copied()
+        .collect();
+    if slice.is_empty() {
+        return slice;
+    }
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO sealed_pages(page,ids,created) VALUES(?1,?2,?3)",
+        params![
+            pg as i64,
+            serde_json::to_string(&slice).unwrap_or_default(),
+            now()
+        ],
+    );
+    sealed_ids(conn, pg).unwrap_or(slice)
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+/// I06: resolve an anchor against sealed pages only. `None` means
+/// the caller may rank the current feed to find it; sealed pages
+/// themselves never trigger ranking.
+fn resolve_anchor_sealed(conn: &Connection, anchor: i64) -> Option<usize> {
+    let Ok(mut stmt) = conn.prepare("SELECT page, ids FROM sealed_pages ORDER BY page") else {
+        return None;
+    };
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?))
+        })
+        .ok()?;
+    for row in rows.flatten() {
+        if serde_json::from_str::<Vec<i64>>(&row.1)
+            .unwrap_or_default()
+            .contains(&anchor)
+        {
+            return Some(row.0.max(1) as usize);
+        }
+    }
+    None
+}
+
+/// I06: load stories by sealed ids, preserving sealed order,
+/// without any ranking pass.
+fn load_stories_by_ids(conn: &Connection, ids: &[i64]) -> Vec<Story> {
+    ids.iter().filter_map(|id| get_story(conn, *id)).collect()
+}
+
+/// I06: distinct exhaustion states: `empty` (no stories at all),
+/// `past-end` (stories exist but this page is beyond them),
+/// `none` otherwise.
+fn exhaustion_state(story_count: usize, ids_len: usize) -> &'static str {
+    if story_count == 0 {
+        "empty"
+    } else if ids_len == 0 {
+        "past-end"
+    } else {
+        "none"
+    }
+}
+
 /// Control ranking: significance only, no learned or explicit
 /// deltas. `rainbow ranking compare` diffs this against the
 /// learned ranking so preference effects stay inspectable.
@@ -2452,23 +2536,12 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 .unwrap_or(1)
                 .max(1);
             // Resume: ?anchor=<story id> jumps to the sealed page holding it.
+            // Sealed pages never re-rank; only an unsealed anchor falls
+            // back to a ranked lookup (which then seals its page).
             if let Some(anchor) = params.get("anchor").and_then(|v| v.parse::<i64>().ok()) {
-                if let Ok(mut stmt) = conn.prepare("SELECT page, ids FROM sealed_pages") {
-                    let sealed: Vec<(i64, String)> = match stmt.query_map([], |r| {
-                        Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?))
-                    }) {
-                        Ok(rows) => rows.filter_map(Result::ok).collect(),
-                        Err(_) => Vec::new(),
-                    };
-                    for (page_no, ids) in sealed {
-                        if serde_json::from_str::<Vec<i64>>(&ids)
-                            .unwrap_or_default()
-                            .contains(&anchor)
-                        {
-                            respond_redirect(stream, &format!("/feed?page={page_no}"));
-                            return;
-                        }
-                    }
+                if let Some(page_no) = resolve_anchor_sealed(&conn, anchor) {
+                    respond_redirect(stream, &format!("/feed?page={page_no}"));
+                    return;
                 }
                 let stories_now = load_stories_learned(&conn);
                 if let Some(pos) = stories_now.iter().position(|s| s.id == anchor) {
@@ -2476,30 +2549,47 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     return;
                 }
             }
-            let stories = load_stories_learned(&conn);
-            // Seal first delivery of each page: later calls return the pinned ids.
-            let sealed: Option<String> = conn
-                .query_row::<String, _, _>(
-                    "SELECT ids FROM sealed_pages WHERE page=?1",
-                    [pg],
-                    |r| r.get::<usize, String>(0),
-                )
-                .ok();
-            let ids: Vec<i64> = if let Some(ids) = sealed {
-                serde_json::from_str(&ids).unwrap_or_default()
-            } else {
-                let slice: Vec<i64> = stories
-                    .iter()
-                    .skip((pg - 1) * PAGE_SIZE)
-                    .take(PAGE_SIZE)
-                    .map(|s| s.id)
-                    .collect();
-                let _ = conn.execute(
-                    "INSERT OR IGNORE INTO sealed_pages(page,ids,created) VALUES(?1,?2,?3)",
-                    params![pg, serde_json::to_string(&slice).unwrap_or_default(), now()],
+            // Sealed page: serve pinned ids in pinned order, no ranking.
+            if let Some(ids) = sealed_ids(&conn, pg) {
+                let stories = load_stories_by_ids(&conn, &ids);
+                let mut cards = String::new();
+                for s in &stories {
+                    cards.push_str(&card(s));
+                }
+                let state = exhaustion_state(stories.len(), ids.len());
+                let (empty, exhausted) = match state {
+                    "empty" => (
+                        "<p>No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string(),
+                        String::new(),
+                    ),
+                    "past-end" => (
+                        String::new(),
+                        "<p>You've reached the end of the current feed. New stories appear on page 1.</p>".to_string(),
+                    ),
+                    _ => (String::new(), String::new()),
+                };
+                let next = if ids.len() == PAGE_SIZE {
+                    format!(
+                        "<p><a class=\"btn\" href=\"/feed?page={}\">Next page</a></p>",
+                        pg + 1
+                    )
+                } else {
+                    String::new()
+                };
+                let html = page(
+                    "Feed",
+                    &format!(
+                        "<h1>Rainbow</h1>{empty}{exhausted}{cards}{next}{js}",
+                        js = save_js()
+                    ),
                 );
-                slice
-            };
+                respond(stream, 200, "text/html; charset=utf-8", &html);
+                return;
+            }
+            // First delivery: rank once, then seal and serve the pinned slice.
+            let stories = load_stories_learned(&conn);
+            let ordered: Vec<i64> = stories.iter().map(|s| s.id).collect();
+            let ids = prepare_page(&conn, &ordered, pg);
             let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
             let mut cards = String::new();
             for id in &ids {
@@ -2507,16 +2597,17 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     cards.push_str(&card(s));
                 }
             }
-            let exhausted = if !stories.is_empty() && ids.is_empty() {
-                "<p>You've reached the end of the current feed. New stories appear on page 1.</p>"
-                    .to_string()
-            } else {
-                String::new()
-            };
-            let empty = if stories.is_empty() {
-                "<p>No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string()
-            } else {
-                String::new()
+            let state = exhaustion_state(stories.len(), ids.len());
+            let (empty, exhausted) = match state {
+                "empty" => (
+                    "<p>No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string(),
+                    String::new(),
+                ),
+                "past-end" => (
+                    String::new(),
+                    "<p>You've reached the end of the current feed. New stories appear on page 1.</p>".to_string(),
+                ),
+                _ => (String::new(), String::new()),
             };
             let next = if ids.len() == PAGE_SIZE && pg * PAGE_SIZE < stories.len() {
                 format!(
@@ -6561,6 +6652,40 @@ mod tests {
         assert!(stories[0].body.contains("album release"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn i06_sealed_page_is_immutable_and_unsealed_past_end_not_sealed() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let first = prepare_page(&conn, &[1, 2, 3], 1);
+        assert_eq!(first, vec![1, 2, 3]);
+        // A reordered/ranked feed cannot change a delivered page.
+        assert_eq!(prepare_page(&conn, &[3, 2, 1], 1), vec![1, 2, 3]);
+        // Beyond-the-end pages are not sealed, so new stories can claim them.
+        assert_eq!(prepare_page(&conn, &[1, 2], 2), Vec::<i64>::new());
+        assert!(sealed_ids(&conn, 2).is_none());
+        let many: Vec<i64> = (1..=21).collect();
+        assert_eq!(prepare_page(&conn, &many, 2), vec![21]);
+    }
+
+    #[test]
+    fn i06_exhaustion_states_and_anchor_and_non_news_projection() {
+        assert_eq!(exhaustion_state(0, 0), "empty");
+        assert_eq!(exhaustion_state(5, 0), "past-end");
+        assert_eq!(exhaustion_state(5, 3), "none");
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,significance,published) VALUES('https://example.com/music','Album','m','music body','Ex','music',0,100)", []).unwrap();
+        conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,significance,published) VALUES('https://example.com/news','News','n','news body','Ex','world',50,90)", []).unwrap();
+        let sealed = prepare_page(&conn, &[1, 2], 1);
+        assert_eq!(resolve_anchor_sealed(&conn, 2), Some(1));
+        assert_eq!(resolve_anchor_sealed(&conn, 99), None);
+        // Non-news subject traverses the shared feed projection and sealed page.
+        let by_ids = load_stories_by_ids(&conn, &sealed);
+        assert_eq!(by_ids.iter().map(|s| s.id).collect::<Vec<_>>(), sealed);
+        let stories = load_stories(&conn);
+        assert!(stories.iter().any(|s| s.topic == "music"));
+    }
+
     #[test]
     fn r01_browser_is_opt_in_isolated_and_no_fallback() {
         // Off by default: nothing runs, nothing is logged.
