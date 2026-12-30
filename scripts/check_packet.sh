@@ -36,6 +36,9 @@ case "${1:-}" in
   E02)
     cargo test --workspace e02_ -- --nocapture
     ;;
+  X04)
+    sh scripts/smoke_clean.sh 8303
+    ;;
   X03)
     cargo test --workspace x03_ -- --nocapture
     ;;

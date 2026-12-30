@@ -35,7 +35,7 @@ def main():
         results[name] = {"ok": code == 0, "exit": code, "last_line": tail[0][:200]}
         print(f"{name}: {'ok' if code == 0 else 'FAIL'} ({code})")
     # Provider readiness is reported, not assumed: no llama-swap contact.
-    validate = run(["./target/debug/rainbow", "validate"])
+    validate = run(["./target/release/rainbow", "validate"])
     gaps = [
         "live model providers not exercised (local release uses extractive fallback)",
         "browser/screenshot and real-phone checks not yet run",

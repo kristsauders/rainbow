@@ -782,3 +782,6 @@ LAN test cannot be run. Needs an owner decision: vendor
 a TLS crate (rustls) or defer HTTPS transport explicitly.
 Do not mark X01 done until then.
 Next: Phase 4 U01/U03/E02.
+
+## X04 closed 2026-12-30
+smoke_clean and release_receipt now use the release build; X04 case runs smoke_clean on port 8303: init x2, sources, doctor, serve 200, backup/restore to a moved home. Next: R00 receipt from a clean temp home (X01 TLS and E03 TTS remain recorded gaps).

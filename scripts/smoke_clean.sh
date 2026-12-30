@@ -6,8 +6,8 @@ set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 PORT="${1:-8282}"
-BIN="${BIN:-./target/debug/rainbow}"
-cargo build -p rainbow-cli >/dev/null
+BIN="${BIN:-./target/release/rainbow}"
+cargo build --release -p rainbow-cli >/dev/null
 HOME_DIR="$(mktemp -d)"
 trap 'kill "${PID:-}" 2>/dev/null || true; rm -rf "$HOME_DIR"' EXIT
 export RAINBOW_HOME="$HOME_DIR"
