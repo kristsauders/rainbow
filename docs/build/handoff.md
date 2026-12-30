@@ -1172,3 +1172,57 @@ Grounded-or-absent gists built per docs/synthesis.md §4:
 
 S03 next (how-coverage-differs comparison), then S04 live rollout, then the
 README polish task.
+
+## S03 how-coverage-differs closed 2026-12-30
+
+Grounded-or-absent coverage comparison per docs/synthesis.md §5:
+- `story_comparisons(story_id, revision, body, model, citations, created)`,
+  SCHEMA v4 (idempotent migration + pre-migration backup), retention cascade
+  covers it. Pinned to the revision; a corrected story shows no stale panel.
+- `comparison@1` prompt on the same provider seam as the other tasks; daily
+  budget via resolve_strategy; `agent.comparison.strategy` / `model.comparison.*`
+  accepted by the generic config rules. validate and doctor now report the
+  summary and comparison tasks too.
+- Gate: built only when the story has >=1 independent related version
+  (same_event cluster; wire copies with independent=0 do not count). The
+  single-source case renders a panel that says every stored version traces to
+  one origin and stops — no manufactured balance. No related versions: no panel.
+- generate_comparison: grounded only in the cluster's stored texts. Thin
+  sources (<160 chars) excluded. Model path keeps only guard-passing lines
+  (numbers/quotes verbatim in the combined cluster text); INSUFFICIENT or any
+  failure falls back. Extractive fallback = each source's best sentence,
+  validated at exact offsets; fewer than 2 validated passages means no
+  comparison. Citations are offset-validated passages pointing at each
+  cluster member's story.
+- Job worker handles kind=comparison; the scheduler enqueues up to 10 head
+  stories per tick that have an eligible cluster and no current-revision
+  comparison. Read path never calls a model.
+- Read page renders "How coverage differs" under "Other sources", labelled
+  generated (model named, or "selected by code, not a model"); citations link
+  to each cluster member's story page. /api/story carries `comparison`.
+- Tests: 4 unit (cluster gate + single-source note, extractive generation with
+  per-citation validation, job lifecycle + revision pinning, enqueue gating)
+  + 1 HTTP e2e (the fixture wire-copy pair says single-source; an unrelated
+  story gets no panel; API null). 133 unit + 17 e2e green.
+- E2E temp home /tmp/opencode/rb-s03: the real worker generated the extractive
+  comparison for a seeded clustered pair; the page rendered the panel with
+  per-source lines and linked citations; the API returned it.
+- Gates: fmt/clippy -D warnings clean, validate_build ok, check_packet S03 pass.
+
+## Owner clarifications recorded 2026-12-30 (decisions.md)
+
+- Color: ui.md §2 had misquoted the owner ("no color at all"). The owner's
+  actual principle: not cliché and on the nose, nothing rainbow-everywhere,
+  but tasteful designed color/gradients are welcome when they add value and
+  keep the instant feel. ui.md §2 and the AGENTS.md rule line were rewritten
+  to match (commit 70a87cf).
+- README: its own contained product page, not a brief-heavy doc-link list;
+  screenshot/demo and maybe diagrams (tracked in improvements.md).
+- Local LLM agents: okay at ANY stage, not just crawling/ingestion/processing
+  — ranking, importance, source discovery included ("if ... can be better with
+  agents then let's go, and anywhere else too"). Standing rules still apply:
+  grounding guards, budgets, fetch guards never weakened, ranking/threshold
+  changes validated with the eval harness and recorded. Prefer the
+  already-loaded model on the shared GPU.
+
+S04 next (live rollout with the model), then the README polish task.

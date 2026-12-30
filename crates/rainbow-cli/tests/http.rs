@@ -699,3 +699,34 @@ fn http_thin_fixtures_get_no_gist_panel() {
         api.body
     );
 }
+
+#[test]
+fn http_single_source_comparison_says_so_and_unrelated_gets_no_panel() {
+    let srv = start();
+    // Fixture story 1 has a related version (story 2) but it is a wire
+    // copy with independence not recorded: the panel says so and stops.
+    let page = req(&srv.base, "GET", "/story/1", &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("How coverage differs"),
+        "single-source panel present"
+    );
+    assert!(
+        page.body.contains("one origin"),
+        "says so, no manufactured balance"
+    );
+    // Fixture story 3 has no related versions: no comparison panel at all.
+    let page3 = req(&srv.base, "GET", "/story/3", &[], None).unwrap();
+    assert_eq!(page3.status, 200);
+    assert!(
+        !page3.body.contains("How coverage differs"),
+        "no panel without related versions"
+    );
+    // The API carries the comparison field (null until one is generated).
+    let api = req(&srv.base, "GET", "/api/story/1", &[], None).unwrap();
+    assert!(
+        api.body.contains("\"comparison\":null"),
+        "API reports no stored comparison: {}",
+        api.body
+    );
+}

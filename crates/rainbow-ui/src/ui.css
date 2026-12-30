@@ -161,3 +161,8 @@ figure{margin:1.5rem 0}
 .gist blockquote,.cites blockquote{margin:.5rem 0;padding:.1rem 0 .1rem .8rem;border-left:3px solid var(--line);color:var(--mut);font-size:.92rem}
 .cites summary{cursor:pointer;color:var(--mut);font-size:.85rem;min-height:32px}
 .cites ul{list-style:none;padding:0;margin:.4rem 0}
+
+/* S03: the how-coverage-differs panel. */
+.comparison .cmp-lines{list-style:none;padding:0;margin:.5rem 0}
+.comparison .cmp-lines li{padding:.35rem 0;border-bottom:1px solid var(--line);max-width:66ch}
+.comparison .cmp-lines li:last-child{border-bottom:0}

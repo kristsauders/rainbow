@@ -441,14 +441,18 @@ answer. The first four change what he will experience or something he decided.
   (## Open); the task text now carries this guidance.
 - **Status:** accepted (owner).
 
-## 2026-12-30: Local LLM agents are welcome at crawling, ingestion and processing (owner)
+## 2026-12-30: Local LLM agents are welcome at any stage (owner)
 - **Decision:** Owner (2026-12-30): "It's okay to use local LLM agents at
   various stages like crawling and ingestion and processing. Be efficient and
   performant but agents can help too. Local agents are basically free."
-- **How:** Model-backed steps (extraction, cleaning, clustering, synthesis) may
-  run on the local models without extractive-only caution. The standing rules
-  still apply: grounding guards where claims are shown, daily budgets, fetch
-  guards never weakened, and ranking/threshold changes still need an evaluation
-  result plus a decision entry. Prefer the already-loaded model on the shared
-  GPU so nothing gets evicted; stay efficient and keep the read path fast.
+  Clarified the same day: "local LLM agents are ok to use at any stage, not
+  just the ones I listed. If ranking or identifying important reads or finding
+  new sources can be better with agents then let's go, and anywhere else too."
+- **How:** Model-backed steps may run anywhere in the pipeline (extraction,
+  cleaning, clustering, significance, source discovery, synthesis) without
+  extractive-only caution. The standing rules still apply: grounding guards
+  where claims are shown, daily budgets, fetch guards never weakened, and
+  ranking/threshold changes are validated with the evaluation harness and
+  recorded before they ship. Prefer the already-loaded model on the shared GPU
+  so nothing gets evicted; stay efficient and keep the read path fast.
 - **Status:** accepted (owner).

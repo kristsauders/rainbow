@@ -1771,6 +1771,175 @@ fn enqueue_head_summaries(conn: &Connection, cap: usize) -> i64 {
     i64::try_from(enqueued).unwrap_or(0)
 }
 
+// ---- S03: how coverage differs (grounded or absent) ----
+
+/// The comparison cluster for a story: the story itself plus related
+/// versions whose independence is recorded. Wire copies (independent=0)
+/// do not count, so a story whose only related versions are wire copies
+/// has no cluster: one source means one source, no manufactured balance.
+fn comparison_cluster(conn: &Connection, s: &Story) -> Option<Vec<Story>> {
+    let rel = related_versions(conn, s);
+    let independent: Vec<Story> = rel.into_iter().filter(|o| o.independent == 1).collect();
+    if independent.is_empty() {
+        return None;
+    }
+    let mut cluster = vec![s.clone()];
+    cluster.extend(independent.into_iter().take(4));
+    Some(cluster)
+}
+
+/// S03: produce the comparison for a story, pinned to its current
+/// revision. Grounded only in the stored texts of the cluster's sources.
+/// The model path keeps only guard-passing lines; any failure falls back
+/// to the validated per-source passages. None means nothing grounded
+/// exists (single source, thin texts, or no validated passages).
+fn generate_comparison(conn: &Connection, s: &Story) -> Option<(String, String, String)> {
+    use std::fmt::Write as _;
+    let cluster = comparison_cluster(conn, s)?;
+    let mut texts: Vec<(String, String, Story)> = Vec::new();
+    for c in &cluster {
+        let body = display_body(conn, c);
+        if body.chars().count() < 160 {
+            continue; // thin sources are not compared
+        }
+        texts.push((c.source.trim().to_string(), body, c.clone()));
+    }
+    if texts.len() < 2 {
+        return None;
+    }
+    // Extractive passages: each source's own best sentence on the event,
+    // validated at exact offsets. Never an invention.
+    let mut lines = String::new();
+    let mut cites: Vec<EvidencePassage> = Vec::new();
+    for (source, body, story) in &texts {
+        let terms = keywords(&story.title);
+        let Some(sent) = best_sentence(body, &terms) else {
+            continue;
+        };
+        let Some((start, end)) = find_evidence(body, &sent) else {
+            continue;
+        };
+        let ev = EvidencePassage {
+            story_id: story.id,
+            revision: story.revision,
+            start,
+            end,
+            excerpt: sent.clone(),
+        };
+        if !validate_evidence(body, &ev) {
+            continue;
+        }
+        let _ = writeln!(lines, "{source}: {sent}");
+        cites.push(ev);
+    }
+    if cites.len() < 2 {
+        return None;
+    }
+    let extractive_body = lines.trim().to_string();
+    let entries = config_entries();
+    let (strategy, _) = resolve_strategy(&entries, conn, "comparison", now());
+    if strategy == "model"
+        && let Some(pr) = provider_for(&entries, "comparison")
+        && let Some((_, sys)) = prompt_for("comparison")
+    {
+        let combined: String = texts
+            .iter()
+            .map(|(source, body, _)| format!("--- {source} ---\n{body}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let user = format!(
+            "Story {} (revision {}): {}\n\n{}",
+            s.id, s.revision, s.title, combined
+        );
+        if let Some(reply) = chat_completion(&pr.endpoint, &pr.model, sys, &user)
+            && reply.trim() != "INSUFFICIENT"
+        {
+            let kept = guard_summary_sentences(&reply, &combined);
+            if !kept.is_empty() {
+                return Some((kept.join("\n"), pr.model.clone(), citations_json(&cites)));
+            }
+        }
+    }
+    Some((
+        extractive_body,
+        "extractive".to_string(),
+        citations_json(&cites),
+    ))
+}
+
+fn store_comparison(
+    conn: &Connection,
+    story_id: i64,
+    revision: i64,
+    body: &str,
+    model: &str,
+    citations: &str,
+) {
+    let _ = conn.execute(
+        "INSERT INTO story_comparisons(story_id,revision,body,model,citations,created) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,created=excluded.created",
+        params![story_id, revision, body, model, citations, now()],
+    );
+}
+
+/// The comparison for a story at its current revision, or None when a
+/// correction bumped the revision or none was generated.
+fn comparison_for(conn: &Connection, story_id: i64, revision: i64) -> Option<Value> {
+    conn.query_row(
+        "SELECT revision,body,model,citations FROM story_comparisons WHERE story_id=?1 AND revision=?2",
+        params![story_id, revision],
+        |r| {
+            Ok(json!({
+                "revision": r.get::<_, i64>(0)?,
+                "body": r.get::<_, String>(1)?,
+                "model": r.get::<_, String>(2)?,
+                "citations": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or_else(|_| Value::Array(Vec::new())),
+            }))
+        },
+    )
+    .ok()
+}
+
+/// S03: enqueue comparison jobs for head stories that have an eligible
+/// cluster (at least one independent related version) and lack a
+/// comparison for their current revision. Bounded per run.
+fn enqueue_head_comparisons(conn: &Connection, cap: usize) -> i64 {
+    let Ok(mut st) = conn.prepare("SELECT ids FROM sealed_pages WHERE page=1") else {
+        return 0;
+    };
+    let Some(ids_json) = st.query_row([], |r| r.get::<_, String>(0)).ok() else {
+        return 0;
+    };
+    let ids: Vec<i64> = serde_json::from_str(&ids_json).unwrap_or_default();
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if comparison_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if comparison_cluster(conn, &story).is_none() {
+            continue;
+        }
+        let pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='comparison' AND payload=?1 AND status IN ('queued','leased')",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if pending > 0 {
+            continue;
+        }
+        enqueue_job(conn, "comparison", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
 /// T08: conservative event matching. Titles must share at least three
 /// meaningful words and a 0.6 Jaccard overlap, from different sources.
 /// Ambiguous pairs stay separate rather than merging guesses together.
@@ -1931,6 +2100,74 @@ fn gist_html(conn: &Connection, s: &Story) -> String {
         "<section class=\"panel gist\"><h2>The gist</h2><p class=\"note\">{note}</p><p class=\"gist-body\">{body}</p>{cites_html}</section>",
         body = esc(body)
     )
+}
+
+/// S03: the "How coverage differs" panel, rendered under "Other sources".
+/// A stored comparison for the current revision renders with its passages;
+/// related versions that are all wire copies say so and stop (no
+/// manufactured balance); an eligible cluster with no comparison yet, or
+/// no related versions at all, renders nothing (grounded or absent).
+fn comparison_html(conn: &Connection, s: &Story) -> String {
+    use std::fmt::Write as _;
+    let rel = related_versions(conn, s);
+    if rel.is_empty() {
+        return String::new();
+    }
+    if let Some(cmp) = comparison_for(conn, s.id, s.revision) {
+        let body = cmp["body"].as_str().unwrap_or("").trim();
+        if body.is_empty() {
+            return String::new();
+        }
+        let model = cmp["model"].as_str().unwrap_or("");
+        let note = if model == "extractive" {
+            "Selected from each source's stored text by code, not a model.".to_string()
+        } else {
+            format!(
+                "Generated by the local model ({}) from the stored texts of these sources; numbers and quotes were checked against them.",
+                esc(model)
+            )
+        };
+        let mut lines = String::new();
+        for line in body.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let _ = write!(lines, "<li>{}</li>", esc(line));
+        }
+        let mut cites = String::new();
+        if let Some(arr) = cmp["citations"].as_array() {
+            for c in arr {
+                let Some(excerpt) = c["excerpt"].as_str() else {
+                    continue;
+                };
+                if excerpt.trim().is_empty() {
+                    continue;
+                }
+                let cid = c["story_id"].as_i64().unwrap_or(0);
+                let _ = write!(
+                    cites,
+                    "<li><blockquote><a href=\"/story/{cid}\">{excerpt}</a></blockquote></li>",
+                    cid = cid,
+                    excerpt = esc(excerpt)
+                );
+            }
+        }
+        let cites_html = if cites.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<details class=\"cites\"><summary>Passages it rests on</summary><ul>{cites}</ul></details>"
+            )
+        };
+        return format!(
+            "<section class=\"panel comparison\"><h2>How coverage differs</h2><p class=\"note\">{note}</p><ul class=\"cmp-lines\">{lines}</ul>{cites_html}</section>"
+        );
+    }
+    if rel.iter().all(|o| o.independent != 1) {
+        return "<section class=\"panel comparison\"><h2>How coverage differs</h2><p class=\"note\">Every stored version of this event traces to one origin, so there is no comparison to make. It is counted once, not as independent coverage.</p></section>".to_string();
+    }
+    String::new()
 }
 
 fn why(s: &Story) -> String {
@@ -2874,7 +3111,8 @@ fn handle(stream: &mut TcpStream) {
                     })).collect::<Vec<_>>(),
                     "figures": figures_from(&figures_for_story(&conn, &s)),
                     "timeline": timeline_html(&s.body),
-                    "gist": summary_for(&conn, s.id, s.revision)
+                    "gist": summary_for(&conn, s.id, s.revision),
+                    "comparison": comparison_for(&conn, s.id, s.revision)
                 })
                 .to_string(),
             );
@@ -2913,11 +3151,12 @@ fn handle(stream: &mut TcpStream) {
             };
             let related = related_html(&conn, &s);
             let gist = gist_html(&conn, &s);
+            let comparison = comparison_html(&conn, &s);
             let why_text = why_clustered(&conn, &s);
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}{gist}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">Weight up</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}{comparison}{gist}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">Weight up</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -2934,6 +3173,7 @@ fn handle(stream: &mut TcpStream) {
                     why = why_text,
                     figures = figures_from(&figures_for_story(&conn, &s)),
                     related = related,
+                    comparison = comparison,
                     gist = gist,
                     research_initial = research_result(&conn, s.id).map_or_default(|r| esc(r
                         .get("answer")
@@ -3652,8 +3892,9 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             let upkeep = maintenance_tick(&conn, now());
             let pruned = auto_prune_if_due(&conn, now());
             let gists = enqueue_head_summaries(&conn, 10);
+            let comparisons = enqueue_head_comparisons(&conn, 10);
             println!(
-                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}"
+                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}"
             );
         }
     });
@@ -3798,7 +4039,7 @@ fn cmd_validate() {
             pr.policy
         );
     }
-    for task in ["ask", "research", "figures"] {
+    for task in ["ask", "research", "figures", "summary", "comparison"] {
         if let Some((v, _)) = prompt_for(task) {
             let model_on =
                 strategy_for(&entries, task) == "model" && provider_available(&entries, task);
@@ -3872,7 +4113,7 @@ fn cmd_doctor() {
     let (_, unknown) =
         parse_config(&std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default());
     let mut model_tasks: Vec<&str> = Vec::new();
-    for task in ["ask", "research", "figures"] {
+    for task in ["ask", "research", "figures", "summary", "comparison"] {
         if strategy_for(&entries, task) == "model" && provider_available(&entries, task) {
             model_tasks.push(task);
         }
@@ -5025,6 +5266,7 @@ fn prune_old_at(conn: &Connection, days: i64, at: i64) -> i64 {
         "research_runs",
         "embeddings",
         "story_summaries",
+        "story_comparisons",
     ] {
         let _ = conn.execute(
             &format!("DELETE FROM {table} WHERE story_id NOT IN (SELECT id FROM stories)"),
@@ -6032,6 +6274,19 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
         } else {
             fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
         }
+    } else if kind == "comparison" {
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && let Some(story) = get_story(conn, story_id)
+            && let Some((body, model, citations)) = generate_comparison(conn, &story)
+        {
+            store_comparison(conn, story_id, story.revision, &body, &model, &citations);
+            commit_job(conn, id, owner, now);
+        } else {
+            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+        }
     } else if kind == "ping" {
         commit_job(conn, id, owner, now);
     } else {
@@ -6917,6 +7172,203 @@ mod tests {
             .unwrap();
         let s2 = get_story(&conn, id).unwrap();
         assert_eq!(gist_html(&conn, &s2), "", "stale gist is not shown");
+    }
+
+    #[test]
+    fn s03_cluster_needs_independent_related_version_and_single_source_says_so() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let title = "Bridge opens after long crossing debate";
+        let body_a = "The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region. The debate covered cost and safety for many months.";
+        let body_b = "The bridge finally opened, ending a debate that lasted many months. Local officials framed the crossing as a fresh start for the region. Critics noted that the cost grew during the debate.";
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/a',?1,'Alpha',?2,'world',1,10,1)",
+            params![title, body_a],
+        )
+        .unwrap();
+        let a = conn.last_insert_rowid();
+        // Wire copy: same event, independence not recorded.
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://other.com/b',?1,'Beta',?2,'world',1,9,0)",
+            params![title, body_b],
+        )
+        .unwrap();
+        let b = conn.last_insert_rowid();
+        let sa = get_story(&conn, a).unwrap();
+        let sb = get_story(&conn, b).unwrap();
+        // Viewing the independent story: only a wire copy relates, so no
+        // cluster — one source means one source.
+        assert!(comparison_cluster(&conn, &sa).is_none());
+        // The panel says so and stops; no manufactured balance.
+        let html = comparison_html(&conn, &sa);
+        assert!(
+            html.contains("How coverage differs"),
+            "panel present: {html}"
+        );
+        assert!(html.contains("one origin"), "says so: {html}");
+        // Viewing the wire copy: the independent story relates, so it has
+        // a cluster (its coverage is compared, not counted as the same).
+        let cluster = comparison_cluster(&conn, &sb).unwrap();
+        assert_eq!(cluster.len(), 2);
+        // A story with no related versions gets no comparison panel at all.
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/c','Unrelated cooking story','Gamma','A cooking story with no relation to the bridge event at all and nothing in common with it.','world',1,5,1)",
+            [],
+        )
+        .unwrap();
+        let c = get_story(&conn, conn.last_insert_rowid()).unwrap();
+        assert_eq!(comparison_html(&conn, &c), "");
+    }
+
+    #[test]
+    fn s03_generate_comparison_is_extractive_and_cites_each_source() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let title = "Bridge opens after long crossing debate";
+        let body_a = "The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region. The debate covered cost and safety for many months.";
+        let body_b = "The bridge finally opened, ending a debate that lasted many months. Local officials framed the crossing as a fresh start for the region. Critics noted that the cost grew during the debate.";
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/a',?1,'Alpha',?2,'world',1,10,1)",
+            params![title, body_a],
+        )
+        .unwrap();
+        let a = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/b',?1,'Beta',?2,'world',1,9,1)",
+            params![title, body_b],
+        )
+        .unwrap();
+        let _b = conn.last_insert_rowid();
+        let sa = get_story(&conn, a).unwrap();
+        let (body, model, cites_json) = generate_comparison(&conn, &sa).unwrap();
+        assert_eq!(model, "extractive", "no provider in tests: extractive");
+        assert!(body.contains("Alpha:"), "per-source line: {body}");
+        assert!(body.contains("Beta:"), "per-source line: {body}");
+        let cites: Value = serde_json::from_str(&cites_json).unwrap();
+        let arr = cites.as_array().unwrap();
+        assert!(arr.len() >= 2, "one passage per source: {arr:?}");
+        // Every citation validates against its own story's stored text.
+        for c in arr {
+            let sid = c["story_id"].as_i64().unwrap();
+            let story = get_story(&conn, sid).unwrap();
+            let ev = EvidencePassage {
+                story_id: sid,
+                revision: story.revision,
+                start: usize::try_from(c["start"].as_u64().unwrap()).unwrap(),
+                end: usize::try_from(c["end"].as_u64().unwrap()).unwrap(),
+                excerpt: c["excerpt"].as_str().unwrap().to_string(),
+            };
+            assert!(
+                validate_evidence(&display_body(&conn, &story), &ev),
+                "citation validates at offsets"
+            );
+        }
+        // A story with no related versions produces no comparison.
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/c','Choir marks its anniversary with a spring concert','Delta',?1,'world',1,8,1)",
+            [body_a],
+        )
+        .unwrap();
+        let solo = get_story(&conn, conn.last_insert_rowid()).unwrap();
+        assert!(generate_comparison(&conn, &solo).is_none());
+    }
+
+    #[test]
+    fn s03_comparison_job_runs_and_pins_revision() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let title = "Bridge opens after long crossing debate";
+        let body_a = "The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region. The debate covered cost and safety for many months.";
+        let body_b = "The bridge finally opened, ending a debate that lasted many months. Local officials framed the crossing as a fresh start for the region. Critics noted that the cost grew during the debate.";
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/a',?1,'Alpha',?2,'world',1,10,1)",
+            params![title, body_a],
+        )
+        .unwrap();
+        let a = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/b',?1,'Beta',?2,'world',1,9,1)",
+            params![title, body_b],
+        )
+        .unwrap();
+        let _b = conn.last_insert_rowid();
+        enqueue_job(&conn, "comparison", &a.to_string());
+        let job = conn
+            .query_row("SELECT id FROM jobs WHERE kind='comparison'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        // No provider configured in the test environment: extractive path.
+        assert!(run_one_job(&conn, "test-worker", 100).is_some());
+        let cmp = comparison_for(&conn, a, 1);
+        assert!(cmp.is_some(), "comparison stored by the worker");
+        let cmp = cmp.unwrap();
+        assert_eq!(cmp["model"], "extractive");
+        assert!(cmp["body"].as_str().unwrap().contains("Alpha:"));
+        let done: i64 = conn
+            .query_row("SELECT status='done' FROM jobs WHERE id=?1", [job], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_ne!(done, 0, "job committed");
+        // A correction bumps the revision: the new revision awaits a new
+        // comparison; the old one stays pinned to its revision.
+        conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [a])
+            .unwrap();
+        assert!(comparison_for(&conn, a, 2).is_none());
+        assert!(comparison_for(&conn, a, 1).is_some());
+    }
+
+    #[test]
+    fn s03_enqueue_head_comparisons_gates_on_cluster_and_state() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let insert = |url: &str, title: &str, source: &str, independent: i64| {
+            conn.execute(
+                "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,?2,?3,'body text long enough for the thin floor of comparisons','world',1,5,?4)",
+                params![url, title, source, independent],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let t1 = "Bridge opens after long crossing debate";
+        let t2 = "River festival draws record crowds";
+        let t3 = "Transit plans add night bus routes";
+        let t4 = "Museum reopens after renovation";
+        let story_a = insert("https://ex.com/a", t1, "Alpha", 1);
+        let story_b = insert("https://ex.com/b", t1, "Beta", 1); // story_a's independent related
+        let story_c = insert("https://ex.com/c", t2, "Gamma", 1);
+        let _d = insert("https://ex.com/d", t2, "Delta", 0); // story_c's wire copy: story_c ineligible
+        let story_e = insert("https://ex.com/e", t3, "Epsilon", 1);
+        let _e2 = insert("https://ex.com/e2", t3, "Zeta", 1); // story_e eligible
+        let story_f = insert("https://ex.com/f", t4, "Eta", 1);
+        let _f2 = insert("https://ex.com/f2", t4, "Theta", 1); // story_f eligible
+        store_comparison(&conn, story_e, 1, "already compared", "extractive", "[]");
+        enqueue_job(&conn, "comparison", &story_f.to_string());
+        let ids = vec![story_a, story_b, story_c, story_e, story_f];
+        conn.execute(
+            "INSERT INTO sealed_pages(page,ids,created) VALUES(1,?1,1)",
+            [serde_json::to_string(&ids).unwrap()],
+        )
+        .unwrap();
+        let n = enqueue_head_comparisons(&conn, 10);
+        assert_eq!(
+            n, 2,
+            "only story_a and story_b are eligible and unprocessed: {n}"
+        );
+        let pending: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='comparison' AND status IN ('queued','leased')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            pending, 3,
+            "story_a, story_b plus story_f's pre-existing job"
+        );
+        // The cap bounds a single run.
+        assert_eq!(enqueue_head_comparisons(&conn, 0), 0);
     }
 
     #[test]

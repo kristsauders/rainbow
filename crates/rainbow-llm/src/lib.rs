@@ -145,6 +145,10 @@ pub fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
             "summary@1",
             "Write a short factual summary (2-4 sentences) of the supplied story text. State only facts present in the text: no opinions, no speculation, no added context. If the text is too thin to summarize faithfully, reply with exactly INSUFFICIENT.",
         )),
+        "comparison" => Some((
+            "comparison@1",
+            "You are comparing how different news sources cover the same event. The stored text of each source is given, labelled with its name. Write one short line per source saying what it emphasizes or how it frames the event. Then, only where the texts support it, list claims the sources agree on, claims they dispute, and facts only one source reports. Ground everything strictly in the supplied texts: no outside knowledge, no invented claims, no ideology or political labels, no false balance. If the texts are too thin or do not actually overlap, reply with exactly INSUFFICIENT.",
+        )),
         _ => None,
     }
 }
