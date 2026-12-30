@@ -16,6 +16,12 @@ pub const KNOWN_KEYS: &[&str] = &[
     // R01: anonymous browser harvesting, opt-in.
     "fetch.articles.enabled",
     "fetch.articles.max_per_ingest",
+    // Backlog drain: full articles for visible (significance > 0) stories
+    // whose feed body is thin (< 160 chars) and never fetched. Jobs per
+    // scheduler tick; 0 disables. Added 2026-12-30 after measuring 125
+    // visible thin stories the first-come first-served ingest budget
+    // never revisited.
+    "fetch.articles.backlog_per_tick",
     "fetch.browser.enabled",
     "fetch.browser.allow",
     "fetch.browser.proxy",

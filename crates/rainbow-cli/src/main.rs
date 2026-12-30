@@ -4883,6 +4883,47 @@ fn article_fetch_config(entries: &[(String, String)]) -> (bool, usize) {
     (enabled, max)
 }
 
+/// Backlog drain (2026-12-30): jobs per scheduler tick for full articles
+/// of visible thin stories. Default 5 (same order as the per-ingest cap);
+/// 0 disables. The first-come first-served ingest budget only ever fetches
+/// the first stories inserted per run, so a measured 125 visible (sig > 0)
+/// stories with < 160-char feed bodies had no article and no retry path.
+fn article_backlog_config(entries: &[(String, String)]) -> usize {
+    config_value(entries, "fetch.articles.backlog_per_tick")
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(5, |v| v.clamp(0, 20))
+}
+
+/// Enqueue up to `budget` article jobs for the most visible stories that
+/// have a thin feed body (< 160 chars, the same floor the summary and
+/// cluster paths use) and no `article_texts` row yet (success or failure:
+/// one attempt per story, failures included). Most significant first, so
+/// the drain works on stories readers actually see.
+fn enqueue_thin_article_fetches(conn: &Connection, budget: usize) -> i64 {
+    if budget == 0 {
+        return 0;
+    }
+    let mut enqueued = 0;
+    if let Ok(mut st) = conn.prepare(
+        "SELECT id FROM stories
+         WHERE LENGTH(body) < 160 AND significance > 0
+           AND id NOT IN (SELECT story_id FROM article_texts)
+         ORDER BY significance DESC, published DESC, id DESC
+         LIMIT ?1",
+    ) && let Ok(rows) = st
+        .query_map(params![i64::try_from(budget).unwrap_or(i64::MAX)], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map(|it| it.filter_map(Result::ok).collect::<Vec<i64>>())
+    {
+        for id in rows {
+            enqueue_job(conn, "article", &id.to_string());
+            enqueued += 1;
+        }
+    }
+    enqueued
+}
+
 fn store_article_success(conn: &Connection, story_id: i64, url: &str, body: &str) {
     let _ = conn.execute(
         "INSERT INTO article_texts(story_id,body,url,fetched,error) VALUES(?1,?2,?3,?4,'') ON CONFLICT(story_id) DO UPDATE SET body=excluded.body,url=excluded.url,fetched=excluded.fetched,error=''",
@@ -5011,6 +5052,13 @@ fn maybe_refresh_head_visit(conn: &Connection, now_ts: i64, min_secs: i64) -> bo
 fn spawn_scheduler(stop: Arc<AtomicBool>) {
     let entries = config_entries();
     let (enabled, interval, refresh_secs) = scheduler_config(&entries);
+    // The backlog drain rides the owner's article-fetch master switch:
+    // fetch.articles.enabled = false stops both the per-ingest fetches and
+    // the drain (2026-12-30).
+    let (articles_enabled, backlog) = {
+        let (en, _) = article_fetch_config(&entries);
+        (en, article_backlog_config(&entries))
+    };
     if !enabled {
         return;
     }
@@ -5050,6 +5098,11 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             let comparisons = enqueue_head_comparisons(&conn, 10);
             let saved_gists = enqueue_saved_summaries(&conn, 5);
             let clusters = enqueue_cluster_judgments(&conn, 10);
+            let articles = if articles_enabled {
+                enqueue_thin_article_fetches(&conn, backlog)
+            } else {
+                0
+            };
             let jobs_pruned = prune_finished_jobs(&conn, now());
             // Regular maintenance telemetry: run the same detection pass the
             // `rainbow health` command uses and log anything it finds, so a
@@ -5063,7 +5116,7 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
                 );
             }
             println!(
-                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, jobs_pruned={jobs_pruned}"
+                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
             );
         }
     });
@@ -7823,6 +7876,22 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
         } else {
             fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
         }
+    } else if kind == "article" {
+        // Backlog drain: one guarded fetch attempt per story. maybe_fetch_article
+        // records success or a failure row (which also excludes the story
+        // from future drains), so the job commits once the attempt ran.
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && let Some(story) = get_story(conn, story_id)
+            && !has_full_article(conn, story_id)
+        {
+            let _ = maybe_fetch_article(conn, story_id, &story.url);
+            commit_job(conn, id, owner, now);
+        } else {
+            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+        }
     } else if kind == "ping" {
         commit_job(conn, id, owner, now);
     } else {
@@ -8971,6 +9040,104 @@ mod tests {
         assert!(opens_with_name_pile(
             "Willis Student performance No year in education"
         ));
+    }
+
+    #[test]
+    fn s06_article_backlog_drain_selects_visible_thin_untried() {
+        // Backlog drain (2026-12-30): the ingest budget only fetches the
+        // first stories inserted per run, leaving visible thin stories
+        // unfetched forever. The drain selects stories with a < 160-char
+        // body, significance > 0 (visible), and no article_texts row yet
+        // (success or failure: one attempt per story).
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let long = "x".repeat(160);
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published,body) VALUES
+             ('https://ex.com/a','A','world',30,100,'short body here'),
+             ('https://ex.com/b','B','world',0,100,'thin but filler'),
+             ('https://ex.com/c','C','world',30,101,?1),
+             ('https://ex.com/d','D','world',30,99,'short body again')",
+            params![long],
+        )
+        .unwrap();
+        // story 4 already tried (a failure row counts as tried).
+        conn.execute(
+            "INSERT INTO article_texts(story_id,body,url,fetched,error) VALUES (4,'','https://ex.com/d',1,'boom')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(enqueue_thin_article_fetches(&conn, 5), 1);
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE kind='article'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(payload, "1", "only the visible thin untried story");
+        // The budget caps the batch.
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published,body) VALUES
+             ('https://ex.com/e','E','world',20,98,'thin e'),
+             ('https://ex.com/f','F','world',10,97,'thin f')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(enqueue_thin_article_fetches(&conn, 1), 1);
+        // Zero disables the drain entirely.
+        conn.execute("DELETE FROM jobs", []).unwrap();
+        assert_eq!(enqueue_thin_article_fetches(&conn, 0), 0);
+        let jobs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM jobs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(jobs, 0);
+    }
+
+    #[test]
+    fn s06_article_backlog_config_defaults_and_clamps() {
+        let (entries, unknown) = parse_config("[fetch.articles]\nbacklog_per_tick = \"5\"\n");
+        assert!(unknown.is_empty(), "key must be known: {unknown:?}");
+        assert_eq!(article_backlog_config(&entries), 5);
+        assert_eq!(article_backlog_config(&[]), 5, "default when absent");
+        let (over, _) = parse_config("[fetch.articles]\nbacklog_per_tick = \"99\"\n");
+        assert_eq!(article_backlog_config(&over), 20, "clamped to 20");
+        let (off, _) = parse_config("[fetch.articles]\nbacklog_per_tick = \"0\"\n");
+        assert_eq!(article_backlog_config(&off), 0, "0 disables");
+    }
+
+    #[test]
+    fn s06_article_job_records_guarded_failure_and_commits() {
+        // A loopback URL is refused by the SSRF guard, so the attempt runs
+        // without network: a failure row is recorded and the job commits
+        // (the attempt happened). The story then has an article_texts row,
+        // so future drains skip it.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published,body) VALUES('http://127.0.0.1/x','T','world',30,1,'short body')",
+            [],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        enqueue_job(&conn, "article", &id.to_string());
+        assert_eq!(run_one_job(&conn, "w1", 100), Some(1));
+        let (body, err_len): (String, i64) = conn
+            .query_row(
+                "SELECT body, LENGTH(error) FROM article_texts WHERE story_id=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(body, "", "failure row keeps body empty");
+        assert!(err_len > 0, "failure reason recorded");
+        let status: String = conn
+            .query_row("SELECT status FROM jobs WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "done");
+        assert_eq!(
+            enqueue_thin_article_fetches(&conn, 5),
+            0,
+            "tried story is excluded from future drains"
+        );
     }
 
     #[test]

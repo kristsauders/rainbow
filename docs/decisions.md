@@ -670,3 +670,36 @@ answer. The first four change what he will experience or something he decided.
   guard which would remove content).
 - **Status:** accepted (reversible; revert path: drop the partition,
   iterate `scored` directly).
+
+## 2026-12-30 — Article backlog drain for visible thin stories
+- **Decision:** the scheduler tick enqueues up to
+  `fetch.articles.backlog_per_tick` (default 5, clamp 0..20, 0 disables)
+  article jobs per tick for stories with a < 160-char feed body,
+  significance > 0, and no `article_texts` row yet, most significant
+  first. The drain rides the `fetch.articles.enabled` master switch.
+- **Why:** measured 2026-12-30: 711 thin stories (< 160 chars), only 32
+  with a full article, 678 never attempted. The per-ingest budget
+  (max_per_ingest = 5) is first-come first-served over stories inserted
+  each run, so it only ever touches the first few stories per source
+  order; 125 visible (sig > 0) thin stories — the ones readers see on
+  feed and topic pages — had no article and no retry path. The owner
+  approved full-article download "where a feed only carries the
+  description"; these are exactly that case. The other 553 thin stories
+  are significance-0 filler the feed hides, so the drain skips them.
+- **How:** `enqueue_thin_article_fetches` + an "article" job kind in
+  `run_one_job` (payload = story id; one guarded `maybe_fetch_article`
+  attempt, success or a failure row, then commit; the failure row also
+  excludes the story from future drains, so one attempt per story).
+  Guards unchanged: SSRF check, size cap, no sessions. Unit tests cover
+  selection (thin + visible + untried), budget cap, zero-disable, config
+  default/clamp, and the guarded-failure commit path. E2E temp home
+  (5s ticks): tick 1 enqueued 1 job, attempt recorded "private IP
+  blocked" failure, job done, tick 2 excluded the story.
+- **Alternatives considered:** raising max_per_ingest (rejected: the
+  budget is per-run first-come, raising it does not revisit the backlog);
+  draining all thin stories including filler (rejected: 553 hidden
+  sig-0 stories, mostly HN/Lemmy stubs, no reading value); oldest-first
+  ordering (rejected: significance-first works on what readers see and
+  the budget outpaces thin-story arrival, so no starvation in practice).
+- **Status:** accepted (reversible; revert path: set
+  fetch.articles.backlog_per_tick = 0 or remove the enqueue call).

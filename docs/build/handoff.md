@@ -2337,3 +2337,18 @@ soft misfire) and a genuine sentence took its place; the panel shows the
 extractive attribution. Guard confirmed working end to end. Note for the record: "Every Monday ..." style openers are
 demoted too (found while testing); acceptable because the runner-up is
 also real prose. Gates green (203 tests).
+
+## Article backlog drain (2026-12-30, committed)
+
+Whole-system review measured the article-fetch gap: 711 thin stories
+(< 160-char feed bodies), 32 with full articles, 678 never attempted.
+The per-ingest budget is first-come first-served per run, so 125 visible
+(sig > 0) thin stories had no article and no retry path; the other 553
+are sig-0 filler the feed hides. Fix: the scheduler tick enqueues up to
+fetch.articles.backlog_per_tick (default 5, 0 disables, rides the
+fetch.articles.enabled master switch) "article" jobs for thin visible
+untried stories, most significant first; one guarded attempt per story
+(a failure row records and excludes). Unit tests + temp-home e2e (5s
+ticks: enqueue, guarded "private IP blocked" failure, commit, exclusion
+on the next tick). Gates green (206 tests). Live: default budget 5/tick
+will drain the 125-story backlog over ~a day, then idle.

@@ -9,6 +9,17 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: article backlog drain for visible thin stories.
+  Measured 711 thin stories, 678 never fetched (the per-ingest budget is
+  first-come first-served per run); 125 visible (sig > 0) stories had no
+  article and no retry path. The scheduler now enqueues up to
+  `fetch.articles.backlog_per_tick` (default 5, 0 disables, gated by
+  `fetch.articles.enabled`) article jobs per tick for thin visible
+  untried stories, one guarded attempt each (failure rows record and
+  exclude). Unit tests + temp-home e2e verify selection, budget,
+  config, and the guarded-failure path. Decision entry in
+  docs/decisions.md. Gates: fmt/clippy clean, 206 tests, validate_build
+  ok, check_packet pass.
 - 2026-12-30 Processing: extractive gists no longer open with glued
   feed furniture. Story 1578's gist started "Willis Student performance
   No year in education ..." (a period inside "Daniel J. Willis" split
