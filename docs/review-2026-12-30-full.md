@@ -245,7 +245,7 @@ feed refresh), not instantly.
   Inline script and style are acceptable for v1 prototyping, but scripts
   can use CSP hashes or be served as static files once JS/CSS are split out.
   Remove `'unsafe-inline'` where possible and keep the CSP test updated.
-- [ ] **T29 Architecture is one 8,100-line main.rs with 13 placeholder crates.**
+- [ ] **T29 Architecture is one 8,100-line main.rs with 13 placeholder crates.** PARTIAL 2026-12-30: UI assets moved to the `rainbow-ui` crate (`CSS`/`JS` exports, cli depends on it); remaining split (store, fetch, server routes, HTML templates, CLI) and HTTP integration tests still open.
   Every `crates/rainbow-*/src/lib.rs` is a 1-2 line placeholder; the whole
   app (HTTP, store, fetch, parse, ranking, UI, CLI) lives in
   `crates/rainbow-cli/src/main.rs`. Split along architecture boundaries and

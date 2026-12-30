@@ -868,3 +868,6 @@ Ingest fetches up to 3 sources in parallel with sequential writes, source backof
 
 ## Task T31 fixed 2026-12-30
 Previous/Next pager links and sheet Tab focus trap. 115 tests, clippy clean, E2E /tmp/opencode/e2e-t31.
+
+## Task T29 partial 2026-12-30
+Moved ui.css and ui.js into the rainbow-ui crate (exports CSS/JS; rainbow-cli depends on rainbow-ui). Remaining: split the rest of main.rs into the architecture crates and add HTTP integration tests. T28 CSP hardening still open.

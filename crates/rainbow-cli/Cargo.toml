@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 serde_json = "1"
+rainbow-ui = { path = "../rainbow-ui" }
 
 [lints]
 workspace = true

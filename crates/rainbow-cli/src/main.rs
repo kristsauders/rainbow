@@ -2936,8 +2936,8 @@ fn relative_time(published: i64, now_ts: i64) -> String {
         format!("{mon} {d}, {y}")
     }
 }
-const CSS: &str = include_str!("ui.css");
-const JS: &str = include_str!("ui.js");
+const CSS: &str = rainbow_ui::CSS;
+const JS: &str = rainbow_ui::JS;
 const DESIGN_STUDY: &str = include_str!("../../../docs/design-study.html");
 
 /// U01: render stored body as real paragraphs (blank-line split;
