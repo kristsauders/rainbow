@@ -4472,8 +4472,9 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             let comparisons = enqueue_head_comparisons(&conn, 10);
             let saved_gists = enqueue_saved_summaries(&conn, 5);
             let clusters = enqueue_cluster_judgments(&conn, 10);
+            let jobs_pruned = prune_finished_jobs(&conn, now());
             println!(
-                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}"
+                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, jobs_pruned={jobs_pruned}"
             );
         }
     });
@@ -5874,6 +5875,21 @@ fn prune_old_at(conn: &Connection, days: i64, at: i64) -> i64 {
         [],
     );
     n
+}
+
+/// Jobs are payload-keyed (not `story_id`), so the story cascade above misses
+/// them. Bound the table on its own: drop finished (done/failed) jobs older
+/// than a week. Recent failures stay for debugging; this caps the re-enqueue
+/// churn from failed payloads instead of letting the table grow forever.
+fn prune_finished_jobs(conn: &Connection, now_ts: i64) -> i64 {
+    let cutoff = now_ts - 7 * 86_400;
+    conn.execute(
+        "DELETE FROM jobs WHERE status IN ('done','failed') AND COALESCE(done_at, created) < ?1",
+        [cutoff],
+    )
+    .unwrap_or(0)
+    .try_into()
+    .unwrap_or(0)
 }
 
 /// S01: retention window in days. Owner decision 2026-12-30: default 30 so
@@ -7659,6 +7675,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn prune_finished_jobs_bounds_the_table_and_keeps_recent_and_open() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now: i64 = 1_000_000;
+        let old = now - 10 * 86_400;
+        let recent = now - 86_400;
+        // An old done job, an old failed job, a recent done job, and open
+        // (queued/leased) jobs at any age: only the old finished ones go.
+        let add = |status: &str, created: i64, done_at: Option<i64>| {
+            conn.execute(
+                "INSERT INTO jobs(kind,payload,status,created,done_at) VALUES('summary','p',?1,?2,?3)",
+                params![status, created, done_at],
+            )
+            .unwrap();
+        };
+        add("done", old, Some(old));
+        add("failed", old, None);
+        add("done", recent, Some(recent));
+        add("queued", old, None);
+        add("leased", old, None);
+        assert_eq!(prune_finished_jobs(&conn, now), 2, "old done+failed go");
+        let left: Vec<String> = conn
+            .prepare("SELECT status FROM jobs ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(
+            left,
+            vec![
+                "done".to_string(),
+                "queued".to_string(),
+                "leased".to_string()
+            ],
+            "recent finished and all open jobs survive"
+        );
+    }
     #[test]
     fn s02_sentence_guard_drops_unverifiable_numbers_and_quotes() {
         let source =
