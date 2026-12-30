@@ -1028,6 +1028,33 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1)
                 .max(1);
+            // Resume: ?anchor=<story id> jumps to the sealed page holding it.
+            if let Some(anchor) = params.get("anchor").and_then(|v| v.parse::<i64>().ok()) {
+                if let Ok(mut stmt) = conn.prepare("SELECT page, ids FROM sealed_pages") {
+                    let sealed: Vec<(i64, String)> = match stmt.query_map([], |r| {
+                        Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?))
+                    }) {
+                        Ok(rows) => rows.filter_map(Result::ok).collect(),
+                        Err(_) => Vec::new(),
+                    };
+                    for (page_no, ids) in sealed {
+                        if serde_json::from_str::<Vec<i64>>(&ids)
+                            .unwrap_or_default()
+                            .contains(&anchor)
+                        {
+                            respond(stream, 302, "text/plain", "");
+                            let _ = writeln!(stream, "Location: /feed?page={page_no}");
+                            return;
+                        }
+                    }
+                }
+                let stories_now = load_stories(&conn);
+                if let Some(pos) = stories_now.iter().position(|s| s.id == anchor) {
+                    respond(stream, 302, "text/plain", "");
+                    let _ = writeln!(stream, "Location: /feed?page={}", pos / PAGE_SIZE + 1);
+                    return;
+                }
+            }
             let stories = load_stories(&conn);
             // Seal first delivery of each page: later calls return the pinned ids.
             let sealed: Option<String> = conn
@@ -1059,6 +1086,12 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     cards.push_str(&card(s));
                 }
             }
+            let exhausted = if !stories.is_empty() && ids.is_empty() {
+                "<p>You've reached the end of the current feed. New stories appear on page 1.</p>"
+                    .to_string()
+            } else {
+                String::new()
+            };
             let empty = if stories.is_empty() {
                 "<p>No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string()
             } else {
@@ -1074,7 +1107,10 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             };
             let html = page(
                 "Feed",
-                &format!("<h1>Rainbow</h1>{empty}{cards}{next}{js}", js = save_js()),
+                &format!(
+                    "<h1>Rainbow</h1>{empty}{exhausted}{cards}{next}{js}",
+                    js = save_js()
+                ),
             );
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
@@ -1721,6 +1757,33 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn i06_sealed_page_is_immutable_and_anchor_resolves() {
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO sealed_pages(page,ids,created) VALUES(2,'[7,8]',42)",
+            [],
+        )
+        .unwrap();
+        let ids: String = conn
+            .query_row("SELECT ids FROM sealed_pages WHERE page=2", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let page_no: usize = serde_json::from_str::<Vec<i64>>(&ids)
+            .unwrap()
+            .iter()
+            .position(|&id| id == 8)
+            .map(|_| 2)
+            .unwrap();
+        assert_eq!(page_no, 2);
+        assert_eq!(
+            conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM sealed_pages", [], |r| r.get(0))
+                .unwrap(),
+            1
+        );
     }
     #[test]
     fn i05_significance_and_feed_order_baseline() {

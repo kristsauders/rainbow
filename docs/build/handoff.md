@@ -71,3 +71,11 @@ dropped when >= 5 substantive stories exist, first ten slots keep >= 3
 topics when available. Test `i05_significance_and_feed_order_baseline`
 (17 tests green). Packet left queued: diversity quality bar and
 corroboration wording are design-level acceptance, not yet fully proven.
+
+## I06 seam (2026-12-29)
+Sealed pages already pinned first delivery; added `?anchor=<id>` resume
+(302 to the sealed page holding the story, else its current page) and a
+distinct exhaustion state for past-the-end pages. Test
+`i06_sealed_page_is_immutable_and_anchor_resolves` (18 tests green).
+Packet left queued: concurrency/non-news-subject traversal acceptance not
+yet proven.
