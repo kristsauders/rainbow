@@ -1310,7 +1310,7 @@ fn cmd_reindex(args: &[String]) {
 /// E05: typed timeline entries from dated sentences in stored text.
 /// The full sentence is kept as the text equivalent / source.
 fn extract_timeline(text: &str) -> Vec<String> {
-    const MONTHS: [&str; 24] = [
+    const MONTHS: [&str; 23] = [
         "Jan",
         "January",
         "Feb",
