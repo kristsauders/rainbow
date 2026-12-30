@@ -2154,27 +2154,191 @@ fn same_event(a: &Story, b: &Story) -> bool {
 }
 
 /// All other stored versions of the same event, capped for the story view.
+/// Token rule first; pairs the model judged equivalent (S05, cached in
+/// `cluster_judgments`) count too. The read path never calls the model.
 fn related_versions(conn: &Connection, s: &Story) -> Vec<Story> {
+    let same = model_same_set(conn);
     load_stories_sorted(conn)
         .into_iter()
-        .filter(|o| same_event(s, o))
+        .filter(|o| same_event(s, o) || same.contains(&cluster_key(&s.url, &o.url)))
         .take(10)
         .collect()
 }
 
 /// Keep the first (highest-ranked) version of each event for the feed.
-fn dedupe_versions(stories: Vec<Story>) -> Vec<Story> {
+/// The token rule is the fast floor; a cached model "same" (S05) also
+/// merges, never the reverse, so an unjudged pair behaves as before.
+fn dedupe_versions(conn: &Connection, stories: Vec<Story>) -> Vec<Story> {
+    let same = model_same_set(conn);
     let mut out: Vec<Story> = Vec::new();
     for s in stories {
-        if !out.iter().any(|kept| same_event(kept, &s)) {
+        let dup = out
+            .iter()
+            .any(|kept| same_event(kept, &s) || same.contains(&cluster_key(&kept.url, &s.url)));
+        if !dup {
             out.push(s);
         }
     }
     out
 }
 
+// ---- S05: model-assisted clustering seam ----
+// Evaluated in docs/eval-clustering-2026-12-30.md: the model keeps the
+// token rule's merges (8/8) and recovers near-miss duplicates (26/40)
+// while rejecting similar-but-different pairs. Conservative wiring per
+// the eval's conclusion: the token rule stays the fast floor; the model
+// only judges loose-floor pairs (shared >= 2 meaningful title tokens,
+// different sources, rule did not merge); verdicts are cached in
+// cluster_judgments; only a cached "same" merges, so an unreachable
+// model or spent budget degrades to today's behaviour.
+
+/// Canonical pair key: the two URLs sorted, joined with a pipe.
+fn cluster_key(a: &str, b: &str) -> String {
+    if a <= b {
+        format!("{a}|{b}")
+    } else {
+        format!("{b}|{a}")
+    }
+}
+
+/// Every cached "same" pair, for render-time use without per-pair queries.
+/// The table is bounded by the daily cluster budget, so loading it is cheap.
+fn model_same_set(conn: &Connection) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if let Ok(mut st) = conn.prepare("SELECT key FROM cluster_judgments WHERE verdict=1")
+        && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+    {
+        out.extend(rows.filter_map(Result::ok));
+    }
+    out
+}
+
+fn store_cluster_judgment(conn: &Connection, a: &str, b: &str, same: bool, model: &str) {
+    let _ = conn.execute(
+        "INSERT INTO cluster_judgments(key,verdict,model,created) VALUES(?1,?2,?3,?4) ON CONFLICT(key) DO UPDATE SET verdict=excluded.verdict,model=excluded.model,created=excluded.created",
+        params![cluster_key(a, b), i64::from(same), model, now()],
+    );
+}
+
+/// Strict JSON verdict ({\"same\": true/false}); anything else is None so
+/// the job retries rather than caching a guess.
+fn parse_cluster_verdict(reply: &str) -> Option<bool> {
+    let v: Value = serde_json::from_str(reply.trim()).ok()?;
+    v.get("same")?.as_bool()
+}
+
+fn story_by_url(conn: &Connection, url: &str) -> Option<Story> {
+    conn.query_row(
+        "SELECT id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected FROM stories WHERE url=?1",
+        [url],
+        |r| Ok(Story { id: r.get(0)?, url: r.get(1)?, title: r.get(2)?, summary: r.get(3)?, body: r.get(4)?, source: r.get(5)?, topic: r.get(6)?, lang: r.get(7)?, published: r.get(8)?, significance: r.get(9)?, independent: r.get(10)?, revision: r.get(11)?, corrected: r.get::<usize, i64>(12).unwrap_or(0) != 0 }),
+    )
+    .ok()
+}
+
+/// The model call for one pair: same prompt wording and user format as the
+/// evaluation (`scripts/eval_clustering.py`). Budget claimed per run; no
+/// model, no verdict (the caller fails the job for a later retry).
+fn generate_cluster_verdict(conn: &Connection, a: &Story, b: &Story) -> Option<(bool, String)> {
+    let entries = config_entries();
+    let (strategy, _) = resolve_strategy(&entries, conn, "cluster", now());
+    if strategy != "model" {
+        return None;
+    }
+    let pr = provider_for(&entries, "cluster")?;
+    let (_, sys) = prompt_for("cluster")?;
+    let user = format!(
+        "Headline A ({}): {}\nHeadline B ({}): {}",
+        a.source, a.title, b.source, b.title
+    );
+    let reply = chat_completion(&pr.endpoint, &pr.model, sys, &user)?;
+    let same = parse_cluster_verdict(&reply)?;
+    Some((same, pr.model.clone()))
+}
+
+/// Loose-floor candidate pairs for the model pass. Different sources, each
+/// title >= 3 meaningful tokens (as `same_event` and the eval require),
+/// shared >= 2, the rule did not merge, not already judged, no job pending.
+/// Ranked by overlap then recency; the scan is bounded to the newest
+/// `scan` stories so one tick cannot blow up.
+fn cluster_candidates(conn: &Connection, cap: usize, scan: usize, now_ts: i64) -> Vec<(i64, i64)> {
+    let since = now_ts - 30 * 86_400;
+    let stories: Vec<Story> = load_stories_sorted(conn)
+        .into_iter()
+        .filter(|s| s.published >= since)
+        .take(scan)
+        .collect();
+    let mut judged: HashSet<String> = HashSet::new();
+    if let Ok(mut st) = conn.prepare("SELECT key FROM cluster_judgments")
+        && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+    {
+        judged.extend(rows.filter_map(Result::ok));
+    }
+    let mut pending: HashSet<String> = HashSet::new();
+    if let Ok(mut st) = conn
+        .prepare("SELECT payload FROM jobs WHERE kind='cluster' AND status IN ('queued','leased')")
+        && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+    {
+        pending.extend(rows.filter_map(Result::ok));
+    }
+    let toks: Vec<Vec<String>> = stories.iter().map(|s| title_tokens(&s.title)).collect();
+    let mut out: Vec<(usize, i64, i64, i64)> = Vec::new();
+    for i in 0..stories.len() {
+        if toks[i].len() < 3 {
+            continue;
+        }
+        let set: HashSet<&String> = toks[i].iter().collect();
+        for j in i + 1..stories.len() {
+            if toks[j].len() < 3 {
+                continue;
+            }
+            let (a, b) = (&stories[i], &stories[j]);
+            if a.source == b.source || same_event(a, b) {
+                continue;
+            }
+            let shared = toks[j].iter().filter(|t| set.contains(*t)).count();
+            if shared < 2 {
+                continue;
+            }
+            let key = cluster_key(&a.url, &b.url);
+            if judged.contains(&key) || pending.contains(&key) {
+                continue;
+            }
+            out.push((shared, a.published.max(b.published), a.id, b.id));
+        }
+    }
+    out.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| y.1.cmp(&x.1)));
+    out.into_iter()
+        .take(cap)
+        .map(|(_, _, a, b)| (a, b))
+        .collect()
+}
+
+/// S05: enqueue model judgments for loose-floor pairs, bounded per tick.
+/// Only when the cluster strategy is model; the daily budget is claimed
+/// per job run, and a spent budget simply fails the job for later.
+fn enqueue_cluster_judgments(conn: &Connection, cap: usize) -> i64 {
+    let entries = config_entries();
+    if strategy_for(&entries, "cluster") != "model" {
+        return 0;
+    }
+    let mut enqueued = 0;
+    for (a_id, b_id) in cluster_candidates(conn, cap, 250, now()) {
+        let (Some(a), Some(b)) = (get_story(conn, a_id), get_story(conn, b_id)) else {
+            continue;
+        };
+        let payload = cluster_key(&a.url, &b.url);
+        let _ = conn.execute(
+            "INSERT INTO jobs(kind,payload,created) VALUES('cluster',?1,?2)",
+            params![payload, now()],
+        );
+        enqueued += 1;
+    }
+    i64::from(enqueued)
+}
+
 fn render_feed_cards(conn: &Connection, stories: &[Story], now_ts: i64) -> String {
-    render_cards(conn, &dedupe_versions(stories.to_vec()), now_ts)
+    render_cards(conn, &dedupe_versions(conn, stories.to_vec()), now_ts)
 }
 
 fn why_clustered(conn: &Connection, s: &Story) -> String {
@@ -3312,7 +3476,7 @@ fn handle(stream: &mut TcpStream) {
                 return;
             }
             // First delivery: rank once, then seal and serve the pinned slice.
-            let stories = dedupe_versions(load_stories_learned_lite(&conn));
+            let stories = dedupe_versions(&conn, load_stories_learned_lite(&conn));
             let ordered: Vec<i64> = stories.iter().map(|s| s.id).collect();
             let ids = prepare_page(&conn, &ordered, pg);
             let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
@@ -4303,8 +4467,9 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             let gists = enqueue_head_summaries(&conn, 10);
             let comparisons = enqueue_head_comparisons(&conn, 10);
             let saved_gists = enqueue_saved_summaries(&conn, 5);
+            let clusters = enqueue_cluster_judgments(&conn, 10);
             println!(
-                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}"
+                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}"
             );
         }
     });
@@ -4342,7 +4507,7 @@ fn serve(bind: &str) {
     }
 }
 /// T14: safe default config with an opt-in local model example.
-const DEFAULT_CONFIG_TEMPLATE: &str = "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n\n# Retention: stories older than this many days are pruned once a day (saved kept). 0 disables.\n[retention]\nstory_days = 30\n\n# Optional local model provider (loopback only; extractive fallback stays when unreachable or the daily budget is spent).\n# [agent]\n# ask.strategy = \"model\"\n# research.strategy = \"model\"\n# [model.ask]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.research]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n";
+const DEFAULT_CONFIG_TEMPLATE: &str = "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n\n# Retention: stories older than this many days are pruned once a day (saved kept). 0 disables.\n[retention]\nstory_days = 30\n\n# Optional local model provider (loopback only; extractive fallback stays when unreachable or the daily budget is spent).\n# [agent]\n# ask.strategy = \"model\"\n# research.strategy = \"model\"\n# summary.strategy = \"model\"\n# comparison.strategy = \"model\"\n# cluster.strategy = \"model\"\n# [model.ask]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.research]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.summary]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.comparison]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.cluster]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n";
 
 fn cmd_init() {
     let conn = open_db();
@@ -4449,7 +4614,14 @@ fn cmd_validate() {
             pr.policy
         );
     }
-    for task in ["ask", "research", "figures", "summary", "comparison"] {
+    for task in [
+        "ask",
+        "research",
+        "figures",
+        "summary",
+        "comparison",
+        "cluster",
+    ] {
         if let Some((v, _)) = prompt_for(task) {
             let model_on =
                 strategy_for(&entries, task) == "model" && provider_available(&entries, task);
@@ -4523,7 +4695,14 @@ fn cmd_doctor() {
     let (_, unknown) =
         parse_config(&std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default());
     let mut model_tasks: Vec<&str> = Vec::new();
-    for task in ["ask", "research", "figures", "summary", "comparison"] {
+    for task in [
+        "ask",
+        "research",
+        "figures",
+        "summary",
+        "comparison",
+        "cluster",
+    ] {
         if strategy_for(&entries, task) == "model" && provider_available(&entries, task) {
             model_tasks.push(task);
         }
@@ -6696,6 +6875,26 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             && let Some((body, model, citations)) = generate_comparison(conn, &story)
         {
             store_comparison(conn, story_id, story.revision, &body, &model, &citations);
+            commit_job(conn, id, owner, now);
+        } else {
+            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+        }
+    } else if kind == "cluster" {
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        // Payload is the canonical URL-pair key (pipe-joined; '|' never
+        // appears in a valid URL).
+        let judged = payload
+            .split_once('|')
+            .and_then(|(au, bu)| {
+                let (a, b) = (story_by_url(conn, au)?, story_by_url(conn, bu)?);
+                let (same, model) = generate_cluster_verdict(conn, &a, &b)?;
+                store_cluster_judgment(conn, &a.url, &b.url, same, &model);
+                Some(())
+            })
+            .is_some();
+        if judged {
             commit_job(conn, id, owner, now);
         } else {
             fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
@@ -9453,7 +9652,7 @@ mod tests {
             why_text.contains("Reported by 2 independent sources"),
             "{why_text}"
         );
-        let kept: Vec<i64> = dedupe_versions(load_stories_sorted(&conn))
+        let kept: Vec<i64> = dedupe_versions(&conn, load_stories_sorted(&conn))
             .iter()
             .map(|s| s.id)
             .collect();
@@ -9465,6 +9664,135 @@ mod tests {
         assert_eq!(moon_versions, 1, "one feed card per event");
         let html = related_html(&conn, &sm);
         assert!(html.contains("Copy B") && html.contains("revision 1"));
+    }
+    #[test]
+    fn s05_cluster_seam_loose_floor_cache_and_merge() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        // Canonical key is order-independent.
+        assert_eq!(
+            cluster_key("https://b/2", "https://a/1"),
+            "https://a/1|https://b/2"
+        );
+        // Strict verdict parse: only {"same": bool} counts, anything else
+        // retries instead of caching a guess.
+        assert_eq!(parse_cluster_verdict("{\"same\": true}"), Some(true));
+        assert_eq!(parse_cluster_verdict("{\"same\": false}"), Some(false));
+        assert_eq!(parse_cluster_verdict("not json"), None);
+        assert_eq!(parse_cluster_verdict("{\"other\": 1}"), None);
+
+        let now_ts = now();
+        let add = |url: &str, title: &str, source: &str| -> i64 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',?4,10,1)",
+                params![url, title, source, now_ts],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        // Near-miss pair: different sources, exactly 2 shared meaningful
+        // tokens, below the token rule's floor (that is the seam's point).
+        let story_a = add(
+            "https://a.example/meta",
+            "Meta AI chief apologizes for calling humans stupid",
+            "Source A",
+        );
+        let story_b = add(
+            "https://b.example/meta",
+            "Meta AI boss apologises over slur call against staff",
+            "Source B",
+        );
+        let sa = get_story(&conn, story_a).unwrap();
+        let sb = get_story(&conn, story_b).unwrap();
+        assert!(
+            !same_event(&sa, &sb),
+            "fixture must sit below the token rule"
+        );
+        // No judgment yet: both survive dedupe, and the pair is a candidate.
+        let kept: Vec<i64> = dedupe_versions(&conn, load_stories_sorted(&conn))
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert!(kept.contains(&story_a) && kept.contains(&story_b));
+        let cands = cluster_candidates(&conn, 10, 250, now_ts);
+        assert!(
+            cands.contains(&(story_a, story_b)) || cands.contains(&(story_b, story_a)),
+            "loose-floor pair is a candidate: {cands:?}"
+        );
+        // A pending cluster job takes the pair out of the candidate pool.
+        enqueue_job(&conn, "cluster", &cluster_key(&sa.url, &sb.url));
+        assert!(
+            !cluster_candidates(&conn, 10, 250, now_ts)
+                .iter()
+                .any(|(x, y)| (*x == story_a && *y == story_b) || (*x == story_b && *y == story_a))
+        );
+        // Cache a "same" verdict: dedupe merges to one card and the story
+        // view lists the other version.
+        store_cluster_judgment(&conn, &sa.url, &sb.url, true, "test-model");
+        assert!(model_same_set(&conn).contains(&cluster_key(&sa.url, &sb.url)));
+        let kept2: Vec<i64> = dedupe_versions(&conn, load_stories_sorted(&conn))
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(kept2.len(), 1, "model-same pair merges to one card");
+        let rel = related_versions(&conn, &get_story(&conn, story_a).unwrap());
+        assert!(
+            rel.iter().any(|o| o.id == story_b),
+            "related lists the version"
+        );
+        // Judged pairs never re-enter the candidate pool.
+        assert!(
+            !cluster_candidates(&conn, 10, 250, now_ts)
+                .iter()
+                .any(|(x, y)| (*x == story_a && *y == story_b) || (*x == story_b && *y == story_a))
+        );
+    }
+    #[test]
+    fn s05_cluster_candidates_skip_same_source_thin_and_strong_pairs() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now_ts = now();
+        let add = |url: &str, title: &str, source: &str| -> i64 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',?4,10,1)",
+                params![url, title, source, now_ts],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        // Same source is never a candidate (corroboration is per-source).
+        let one = add(
+            "https://a.example/x",
+            "Senate passes funding bill after marathon session",
+            "Src",
+        );
+        let two = add(
+            "https://b.example/x",
+            "Senate passes funding bill after marathon session",
+            "Src",
+        );
+        // Thin title: fewer than 3 meaningful tokens, skipped.
+        let thin = add("https://c.example/x", "Big news today", "Src");
+        // Strong pair: the token rule already merges it, no model needed.
+        let moon1 = add(
+            "https://d.example/y",
+            "Moon landing anniversary prompts new look at lunar samples",
+            "Src2",
+        );
+        let moon2 = add(
+            "https://e.example/y",
+            "Moon landing anniversary prompts new look at lunar samples",
+            "Src3",
+        );
+        let cands = cluster_candidates(&conn, 10, 250, now_ts);
+        let has = |x: i64, y: i64| {
+            cands
+                .iter()
+                .any(|(p, q)| (*p == x && *q == y) || (*p == y && *q == x))
+        };
+        assert!(!has(one, two), "same-source pair skipped");
+        assert!(!has(one, thin), "thin title skipped");
+        assert!(!has(moon1, moon2), "token-rule pair skipped (same_event)");
     }
     #[test]
     fn t07_extract_article_ignores_nav_scripts_and_stores_full_text() {

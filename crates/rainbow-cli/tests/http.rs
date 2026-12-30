@@ -773,6 +773,59 @@ fn http_comparison_panel_renders_with_linked_citations() {
 }
 
 #[test]
+fn http_model_judged_duplicate_merges_in_feed_and_lists_related() {
+    // S05: a cached model "same" verdict merges the near-duplicate out of
+    // the feed and lists it as another version on the story page. The pair
+    // sits below the token rule (3 shared tokens, ratio < 0.6), so only the
+    // judgment can merge it.
+    let srv = start();
+    let (id_a, id_b) = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://alpha.example/crane','Harbor crane collapse halts shipping lane','Alpha Daily','A crane collapsed at the harbor and halted the shipping lane. Officials closed the berth while engineers assess the damage and the delay to freight traffic.','world',1,10,1); INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://beta.example/crane','Crane collapse at harbor delays ferry service','Beta Post','A crane fell at the harbor and ferry service was delayed. The operator rerouted boats while crews inspect the damaged berth and estimate how long the repairs will take.','world',1,9,1); INSERT INTO cluster_judgments(key,verdict,model,created) VALUES('https://alpha.example/crane|https://beta.example/crane',1,'test-model',1);",
+        )
+        .unwrap();
+        let id_a: i64 = conn
+            .query_row(
+                "SELECT id FROM stories WHERE url='https://alpha.example/crane'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let id_b: i64 = conn
+            .query_row(
+                "SELECT id FROM stories WHERE url='https://beta.example/crane'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (id_a, id_b)
+    };
+    // First feed delivery seals page 1 with dedupe already applied.
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(feed.status, 200);
+    assert!(
+        feed.body.contains("Harbor crane collapse"),
+        "kept version shows"
+    );
+    assert!(
+        !feed.body.contains("Crane collapse at harbor"),
+        "judged duplicate is merged out of the feed"
+    );
+    // The story page lists the merged version as another source.
+    let page = req(&srv.base, "GET", &format!("/story/{id_a}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("Beta Post"),
+        "related panel lists the judged version"
+    );
+    assert!(
+        page.body.contains(&format!("/story/{id_b}")),
+        "related panel links to it"
+    );
+}
+
+#[test]
 fn x01_https_local_test_through_a_trusted_local_proxy() {
     // Architecture §7: authenticated LAN use requires HTTPS through a
     // configured trusted local proxy or direct TLS, and the release check

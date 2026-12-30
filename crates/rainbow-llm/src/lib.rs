@@ -149,6 +149,12 @@ pub fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
             "comparison@1",
             "You are comparing how different news sources cover the same event. The stored text of each source is given, labelled with its name. Write one short line per source saying what it emphasizes or how it frames the event. Then, only where the texts support it, list claims the sources agree on, claims they dispute, and facts only one source reports. Ground everything strictly in the supplied texts: no outside knowledge, no invented claims, no ideology or political labels, no false balance. If the texts are too thin or do not actually overlap, reply with exactly INSUFFICIENT.",
         )),
+        // S05: identical wording to the evaluated prompt in
+        // scripts/eval_clustering.py (docs/eval-clustering-2026-12-30.md).
+        "cluster" => Some((
+            "cluster@1",
+            "You judge news equivalence. You are told two headlines from different outlets. Answer whether both describe the same real-world event (same incident/decision/development, not merely a similar topic). Reply with JSON only: {\"same\": true} or {\"same\": false}.",
+        )),
         _ => None,
     }
 }

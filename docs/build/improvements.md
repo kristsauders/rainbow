@@ -171,21 +171,29 @@ decision entry.
 
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
-  LLM-assisted event clustering is evaluated (docs/eval-clustering-2026-12-30.md:
-  model keeps the token rule's 8/8 merges and recovers 26/40 near-miss
-  duplicates). Wiring it is a dedup-behaviour change: needs a decision entry
-  plus the conservative loose-floor guard before it ships. LLM boilerplate
-  extraction at ingest and title/summary cleaning passes remain candidates.
-  Prefer the already-loaded model; ranking/threshold changes still need an
-  evaluation result plus a decision entry.
-- Thin topics: math (arXiv math.HO) and community (Slashdot, Kottke) still
-  carry few sources; the starter pack is 37 as of 2026-12-30. More verified
-  feeds still welcome where they stay under the 1 MB fetch guard and fit the
-  news model. Acceptance: each candidate probed with curl AND re-fetched
-  through the real ingest path in a temp home; only then added. Rejected so
-  far: Reddit .rss (404), Atlas Obscura (403), MathOverflow/AMS/MetaFilter
-  (403), Hacker News (RSS descriptions are just "Comments"), full arXiv math
-  listing (1.6 MB, over the guard). Do not retry these without a new reason.
+  LLM-assisted event clustering is WIRED (S05, 2026-12-30): conservative seam
+  per docs/eval-clustering-2026-12-30.md and the S05 decision entry (token
+  rule stays the floor, loose-floor pairs judged, cached verdicts merge only
+  on "same", daily budget, no model on the read path). Watch the first live
+  judgments for quality. LLM boilerplate extraction at ingest and
+  title/summary cleaning passes remain candidates. Prefer the already-loaded
+  model; ranking/threshold changes still need an evaluation result plus a
+  decision entry.
+- Thin topics: math still carries few sources; the starter pack is 39 as of
+  2026-12-30 (added London Math Society for math; Quanta main feed already
+  covers a lot of math). arXiv math.HO and the community additions (Slashdot,
+  Kottke) await their first scheduler tick. More verified feeds still welcome
+  where they stay under the 1 MB fetch guard and fit the news model.
+  Acceptance: each candidate probed with curl AND re-fetched through the real
+  ingest path in a temp home; only then added. Rejected so far: Reddit .rss
+  (404), Atlas Obscura (403), MathOverflow/AMS/MetaFilter (403), Hacker News
+  (RSS descriptions are just "Comments"), full arXiv math listing (1.6 MB,
+  over the guard), Quanta math category feed (single stub item), Tildes RSS
+  (returns HTML, not a feed), LMS is low-frequency society news (kept anyway
+  as the only verified live math feed besides Tao/arXiv), plus dead
+  candidate feeds (scott-aaronson, Quanta API host, mrob, plus.maths, 3blue1brown,
+  aofa.princeton, numberworld, newton.ac.uk). Do not retry these without a
+  new reason.
 - T34 seam: the remaining main.rs bulk (HTTP handler, job queue, maintenance,
   rendering) needs a store/context seam before it can move into
   rainbow-server/rainbow-engine cleanly. Paused at a safe committed state

@@ -1409,3 +1409,28 @@ plus the loose-floor guard; left open in improvements.md.
 Next candidates: wire the clustering seam behind a decision entry (eval
 exists), more verified sources for math/community, or the T34 seam
 refactor. Registry queue still only E03 (deferred) and R03 (blocked).
+
+## S05 clustering seam + thin-topic source 2026-12-30
+
+Model-assisted clustering is wired (S05, registry packet, decision entry in
+decisions.md). Conservative seam per docs/eval-clustering-2026-12-30.md:
+token rule stays the floor; only loose-floor pairs (different sources, >=2
+shared title tokens, rule did not merge) are judged by strata-qwen4 via the
+job worker; verdicts cached in cluster_judgments; only a cached "same"
+merges (feed dedupe + related versions); no model on the read path; daily
+budget 10. Live config enables cluster.strategy=model. Revert path:
+agent.cluster.strategy=extractive. First live judgments not yet observed
+(first scheduler tick after this deploy will enqueue them).
+
+Thin topics: added London Math Society (verified via curl + real ingest in a
+temp home). Quanta math category feed rejected (single stub item); Tildes
+rejected (returns HTML). Sources now 39; Slashdot/Kottke/arXiv math.HO/LMS
+await their first scheduler tick (service restarted 13:05, tick ~13:16).
+
+Gates: fmt/clippy -D warnings clean, 142 unit + 23 e2e pass, validate_build
+ok (45 packets), check_packet full suite passed. Committed after this note.
+
+Next candidates: watch the first live cluster judgments for quality (any
+bad merges -> tighten the floor or revert), LLM boilerplate extraction at
+ingest, title cleaning, T34 seam. Registry queue still only E03 (deferred)
+and R03 (blocked).

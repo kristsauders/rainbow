@@ -456,3 +456,29 @@ answer. The first four change what he will experience or something he decided.
   recorded before they ship. Prefer the already-loaded model on the shared GPU
   so nothing gets evicted; stay efficient and keep the read path fast.
 - **Status:** accepted (owner).
+
+## 2026-12-30: Model-assisted event clustering, conservatively wired (S05)
+- **Decision:** Wire the evaluated model clustering (docs/eval-clustering-2026-12-30.md)
+  into the feed, conservatively: the token rule stays the fast floor; the model
+  only judges loose-floor pairs (different sources, >=2 shared meaningful title
+  tokens, rule did not merge); verdicts are cached in `cluster_judgments`; only a
+  cached "same" merges. No model on the read path; daily budget per task.
+- **Why:** The evaluation showed the model keeps the token rule's 8/8 merges and
+  recovers 26/40 near-miss duplicates (spelling/possessive variants the token
+  floor misses) while rejecting similar-but-different pairs. The owner's
+  2026-12-30 decision ("local LLM agents are ok at any stage ... if ranking or
+  identifying important reads ... can be better with agents then let's go")
+  covers this: dedupe is exactly identifying important reads. The standing rule
+  required an evaluation result plus a decision entry before wiring; both now exist.
+- **How:** S05 packet: `cluster@1` prompt identical to the evaluated one,
+  scheduler enqueues <=10 judgments/tick behind `agent.cluster.strategy=model`,
+  per-run daily budget (default 10), strict JSON verdict parse (unparseable
+  replies fail the job for retry, never cache a guess), cached verdicts only
+  merge at render time. A spent budget or unreachable model degrades to
+  today's token-rule behaviour.
+- **Alternatives considered:** Auto-merge on model verdict alone (rejected:
+  a hallucinated "same" could dedupe unrelated news; the loose floor keeps a
+  deterministic guard). No wiring at all (rejected: leaves measured duplicates
+  in the feed).
+- **Status:** accepted (owner's 2026-12-30 local-agents decision plus the
+  recorded evaluation; revert path: set agent.cluster.strategy=extractive).
