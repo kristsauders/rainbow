@@ -2216,14 +2216,54 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 );
             }
             "/api/ask" => {
-                let mut ans = ask(
-                    &conn,
-                    v.get("question").and_then(Value::as_str).unwrap_or(""),
-                );
+                let q = v.get("question").and_then(Value::as_str).unwrap_or("");
+                let mut ans = ask(&conn, q);
                 let entries = config_entries();
-                let (strategy, fallback) = resolve_strategy(&entries, &conn, "ask", now());
+                let (strategy, mut fallback) = resolve_strategy(&entries, &conn, "ask", now());
+                if strategy == "model" {
+                    // Grounded only: the model sees validated excerpts and
+                    // citations stay the extractive ones. Any failure falls
+                    // back to the extractive answer, never to invention.
+                    if let (Some(pr), Some((_, sys))) =
+                        (provider_for(&entries, "ask"), prompt_for("ask"))
+                    {
+                        let evidence: Vec<String> = ans
+                            .get("citations")
+                            .and_then(Value::as_array)
+                            .map_or_default(|cs| {
+                                cs.iter()
+                                    .filter_map(|c| c.get("excerpt").and_then(Value::as_str))
+                                    .map(str::to_string)
+                                    .collect()
+                            });
+                        if evidence.is_empty() {
+                            fallback = Some("no validated evidence to ground model answer");
+                        } else if let Some(reply) = chat_completion(
+                            &pr.endpoint,
+                            &pr.model,
+                            sys,
+                            &format!("Question: {q}\nEvidence:\n{}", evidence.join("\n")),
+                        ) {
+                            if let Some(obj) = ans.as_object_mut() {
+                                obj.insert("answer".into(), Value::String(reply));
+                            }
+                        } else {
+                            fallback = Some("model call failed");
+                        }
+                    }
+                }
                 if let Some(obj) = ans.as_object_mut() {
-                    obj.insert("strategy".into(), Value::String(strategy.into()));
+                    obj.insert(
+                        "strategy".into(),
+                        Value::String(
+                            if fallback.is_some() && strategy == "model" {
+                                "extractive"
+                            } else {
+                                strategy
+                            }
+                            .into(),
+                        ),
+                    );
                     if let Some(reason) = fallback {
                         obj.insert("fallback".into(), Value::String(reason.into()));
                     }
@@ -2302,6 +2342,12 @@ struct Provider {
     task: String,
     endpoint: String,
     policy: String,
+    model: String,
+}
+fn provider_for(entries: &[(String, String)], task: &str) -> Option<Provider> {
+    providers_from_config(entries)
+        .into_iter()
+        .find(|pr| pr.task == task && is_local_endpoint(&pr.endpoint))
 }
 fn providers_from_config(entries: &[(String, String)]) -> Vec<Provider> {
     let mut out = Vec::new();
@@ -2309,20 +2355,97 @@ fn providers_from_config(entries: &[(String, String)]) -> Vec<Provider> {
         if let Some(rest) = k.strip_prefix("model.")
             && let Some((task, field)) = rest.rsplit_once('.')
         {
-            if field == "endpoint" {
-                out.push(Provider {
+            match field {
+                "endpoint" => out.push(Provider {
                     task: task.to_string(),
                     endpoint: v.clone(),
                     policy: "loaded-only".into(),
-                });
-            } else if field == "policy"
-                && let Some(pr) = out.iter_mut().find(|pr| pr.task == task)
-            {
-                pr.policy.clone_from(v);
+                    model: String::new(),
+                }),
+                "policy" => {
+                    if let Some(pr) = out.iter_mut().find(|pr| pr.task == task) {
+                        pr.policy.clone_from(v);
+                    }
+                }
+                "model" => {
+                    if let Some(pr) = out.iter_mut().find(|pr| pr.task == task) {
+                        pr.model.clone_from(v);
+                    }
+                }
+                _ => {}
             }
         }
     }
     out
+}
+
+/// E04/E06: local OpenAI-compatible chat completion via curl (no extra
+/// crates). Loopback/LAN endpoints only (checked by callers via
+/// `provider_for`). `model` is resolved from config or by asking the
+/// endpoint's `/models` for its first loaded model. Returns the reply
+/// text, or None on any transport/parse failure so callers fall back.
+fn chat_completion(endpoint: &str, model: &str, system: &str, user: &str) -> Option<String> {
+    let base = endpoint.trim_end_matches('/');
+    let url = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    };
+    let model = if model.is_empty() {
+        let out = Command::new("curl")
+            .args(["-sS", "--max-time", "10", &format!("{base}/models")])
+            .output()
+            .ok()?;
+        let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+        v.get("data")?
+            .as_array()?
+            .first()?
+            .get("id")?
+            .as_str()?
+            .to_string()
+    } else {
+        model.to_string()
+    };
+    let payload = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}
+        ],
+        "temperature": 0.2,
+        "max_tokens": 512
+    });
+    let out = Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "120",
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            &payload.to_string(),
+            &url,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let text = v
+        .get("choices")?
+        .as_array()?
+        .first()?
+        .get("message")?
+        .get("content")?
+        .as_str()?;
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text.trim().to_string())
+    }
 }
 fn is_local_endpoint(ep: &str) -> bool {
     ep.starts_with("http://localhost")
@@ -2480,7 +2603,7 @@ fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             let value = v.trim().trim_matches('"').to_string();
             if KNOWN_KEYS.contains(&key.as_str())
                 || (key.starts_with("model.")
-                    && ["endpoint", "policy", "daily_limit"]
+                    && ["endpoint", "policy", "daily_limit", "model"]
                         .contains(&key.rsplit('.').next().unwrap_or("")))
                 || (key.starts_with("agent.") && key.ends_with(".strategy"))
             {
@@ -4574,6 +4697,25 @@ mod tests {
             is_local_endpoint("http://192.168.202.132:9292")
                 && !is_local_endpoint("https://api.example.com")
         );
+    }
+    #[test]
+    fn e04_model_field_parsed_and_remote_provider_rejected() {
+        let entries = vec![
+            (
+                "model.ask.endpoint".into(),
+                "http://127.0.0.1:9292/v1".into(),
+            ),
+            ("model.ask.model".into(), "test-model".into()),
+            (
+                "model.research.endpoint".into(),
+                "https://remote.example.com/v1".into(),
+            ),
+        ];
+        let pr = provider_for(&entries, "ask").expect("local ask provider");
+        assert_eq!(pr.model, "test-model");
+        assert_eq!(pr.endpoint, "http://127.0.0.1:9292/v1");
+        assert!(provider_for(&entries, "research").is_none());
+        assert_eq!(prompt_for("research").map(|(v, _)| v), Some("research@1"));
     }
     #[test]
     fn e03_listen_segments_strip_urls_and_partition_cache() {

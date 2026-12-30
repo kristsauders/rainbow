@@ -578,3 +578,18 @@ Packet left queued: simulated
 month, scheduled backup/drill
 and cited-passage retention
 audit remain.
+
+## E06 live model execution (2026-12-30)
+`/api/ask` now calls a local
+OpenAI-compatible endpoint (curl)
+when `agent.ask.strategy=model`
+and a local provider is configured,
+grounded only on validated
+extractive excerpts; citations stay
+extractive, any failure falls back
+with a `fallback` reason. Verified
+live in a temp home against
+127.0.0.1:9292: model answered,
+citations preserved. Packet left
+queued: research model path and
+offline replay of both strategies.
