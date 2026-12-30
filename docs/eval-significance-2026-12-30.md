@@ -1,0 +1,133 @@
+# Evaluation: the significance marker list is too narrow (2026-12-30)
+
+Question: does the current significance scorer surface the content the
+owner actually wants to read, or is it hiding substantive stories because
+they do not mention a major world event?
+
+Method: read-only analysis of the live store (1700 stories, 57 sources).
+No code changed, no ranking touched. This is the measurement the rules
+require before any ranking/threshold change is wired.
+
+## What the scorer does today
+
+`score_significance` (rainbow-extract) starts at 0 and adds points only
+for a fixed list of major-event markers in the title+body:
+
+    ceasefire 40, earthquake 40, war 30, invade 35, election 30,
+    president 15, prime minister 15, summit 15, breakthrough 20,
+    nobel 25, deadline 10, explosion 30, flood 20, wildfire 20,
+    pandemic 35
+
+No marker -> significance 0. `feed_order` then drops every significance-0
+story once the corpus holds >= 5 substantive ones, and `topic_feed_html`
+applies that same global drop before filtering by topic. So anything that
+does not mention a major world event is hidden from both the main feed and
+its topic page.
+
+## What that hides (measured)
+
+Overall: 1150 of 1700 stories (68%) are significance 0.
+
+By topic, visible vs hidden:
+
+| topic     | total | visible | hidden |
+| --------- | ----- | ------- | ------ |
+| world     | 285   | 158     | 127    |
+| ai-tech   | 235   | 97      | 138    |
+| community | 223   | 38      | 185    |
+| ny        | 181   | 18      | 163    |
+| us        | 154   | 49      | 105    |
+| sports    | 115   | 23      | 92     |
+| science   | 107   | 40      | 67     |
+| culture   | 89    | 25      | 64     |
+| music     | 68    | 16      | 52     |
+| education | 66    | 28      | 38     |
+| health    | 60    | 13      | 47     |
+| astronomy | 56    | 25      | 31     |
+| math      | 45    | 15      | 30     |
+| ham-radio | 16    | 5       | 11     |
+
+Every topic loses most of its content. Even "world", the topic the marker
+list is tuned for, hides 127 of 285.
+
+The hidden 1150 break down by body length:
+
+- 580 thin (< 160 chars): HN "Comments" stubs, link-only posts, image/meme
+  posts. Genuinely low value; hiding these is correct.
+- 340 short (160-500): mixed teaser text.
+- 230 substantial (500+ chars): real articles with real bodies.
+
+The substantial hidden stories are not junk. Samples:
+
+- ai-tech: "A deep dive into an NSO zero-click iMessage exploit",
+  "AI Agents Are Destroying Online Privacy", "A NASA Climate Change
+  Program Is Thriving Under Trump", "A fast, formally verified Wasm
+  compiler".
+- science/health: "Do drummers face higher death risk? An analysis of the
+  Spinal..." (a medical-analysis piece).
+- sports: NFL injury and practice reports ("Xavier Worthy remains out of
+  Chiefs practice", "49ers put Romello Height on IR").
+
+These score 0 only because none of them says "ceasefire", "war",
+"election", "president" or "pandemic". A tech, science or health reader
+would consider the NSO exploit and the drummers study substantive; the
+scorer does not.
+
+## The tension
+
+The owner added topic feeds (BBC Sport, MedPage Today, Universe Today,
+Healthcare Dive, ...) to get coverage on those topics. But 90-100% of
+several of those sources' stories score 0, so the topic pages they were
+added for are nearly empty: sports shows 23 of 115, music 16 of 68,
+health 13 of 60. The sources are working; the scorer is discarding most of
+what they publish.
+
+This is the same content-fit dynamic that rejected arXiv math.GM and
+Nautilus earlier (evergreen/abstract content scores 0 under a news-marker
+scorer), but here it is not a bad source, it is a marker list that only
+recognises one kind of news.
+
+## Options (none wired; this needs an owner decision)
+
+1. **Keep as-is.** The feed is a major-events tracker; everything else is
+   filler by design. Cheapest, but the topic pages stay sparse and
+   substantive tech/science/health news stays hidden.
+2. **Broaden the marker list** with domain markers (security/exploit,
+   NASA/space, disease/outbreak, election-adjacent science, major league
+   results, chart-topping, FDA/approval, ...). Surfaces more real
+   content. Risk: the list grows into a taste exercise, and niche items
+   (an NFL injury report) start competing with major events. Any marker
+   change is a ranking change and needs this evaluation plus a decision
+   entry before wiring.
+3. **Make the filler drop per-topic** instead of global: a topic page
+   shows that topic's stories unless that topic alone has >= 5
+   substantive ones. Topic pages fill out (sports would show its injury
+   reports), while the main feed stays major-events-first. This changes
+   `feed_order`/`topic_feed_html` behaviour, so it also needs a decision.
+4. **Two-tier display:** keep the major-events feed as the head, but add
+   an "everything else" / per-topic browse that does not drop filler. More
+   surface area, more to maintain.
+5. **Prune mostly-filler sources** (Sky & Telescope 10/10 hidden,
+   Stereogum 43/44, Lobsters 24/25, Kottke 48/50). Reduces ingest noise,
+   but removes the owner's coverage of those topics and is a product
+   call; several were added deliberately.
+
+## Recommendation
+
+The data says the current scorer hides substantive, on-topic content the
+owner appears to want (the topic feeds are sparse, real tech/science/health
+stories score 0). Option 3 (per-topic filler drop) is the least invasive
+way to make topic pages useful without changing what the main feed means.
+Option 2 is the more thorough fix if the owner wants the main feed itself
+to carry more than major events. Either is a ranking change: per the
+standing rule it needs an evaluation result (this document) plus a
+decision entry in docs/decisions.md before any code is wired, and the
+owner should pick the direction. Nothing here is wired.
+
+## What would change this decision
+
+- The owner states the feed should stay major-events-only (option 1), or
+  picks a direction (2/3/4/5).
+- A marker/threshold change is evaluated against a pinned query set
+  (the existing scripts/eval_search.py and eval_ask.py patterns) before
+  wiring, with a decision entry.

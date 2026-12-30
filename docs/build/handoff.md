@@ -2438,3 +2438,13 @@ screenshots/taste), E03 TTS install (owner decision), R03 phone (no
 hardware). T34 seam is a paused large refactor. Nothing safe and
 non-owner-dependent is left queued; the drain completion is the only
 pending automatic event.
+
+Significance evaluation (2026-12-30, docs only, owner decision pending):
+whole-system review measured that the major-event marker scorer hides 68%
+of the store (1150/1700 sig-0), including 230 substantial real articles,
+and leaves topic pages sparse (sports 23/115 visible, health 13/60).
+Full data, samples and five options in
+docs/eval-significance-2026-12-30.md; open item added to improvements.md.
+Recommendation: per-topic filler drop as least invasive, or broadened
+markers for a fuller main feed. NOT wired - ranking change, needs the
+owner's direction first.

@@ -645,6 +645,19 @@ decision entry.
 
 ## Open
 
+- Significance scorer is too narrow (evaluation 2026-12-30,
+  docs/eval-significance-2026-12-30.md, owner decision needed): the
+  major-event marker list (ceasefire/war/election/president/pandemic/...)
+  scores everything else 0, and feed_order drops sig-0 once >= 5
+  substantive stories exist, so 1150 of 1700 stories are hidden, including
+  230 substantial (500+ char) real articles (NSO zero-click exploit
+  analysis, drummer-death-risk medical study, NASA climate program) and
+  whole topic feeds going sparse (sports 23 visible of 115, health 13 of
+  60). The evaluation lays out five options (keep as-is, broaden markers,
+  per-topic filler drop, two-tier display, prune mostly-filler sources)
+  and recommends the per-topic filler drop as least invasive. Any change
+  is a ranking change: needs the owner to pick a direction, then an
+  eval-verified implementation plus a decision entry. Nothing wired.
 - EarthSky digest bodies (seen 2026-12-30, story 742): the "Read more"
   label half is fixed at ingest (## Done, 2026-12-30). Content-shape
   review 2026-12-30: the feed item carries 31 `<h2>` headings that mark
