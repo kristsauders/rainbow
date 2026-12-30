@@ -113,6 +113,8 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         .unwrap_or(0);
     if current >= SCHEMA_VERSION {
         add_source_health_columns(conn)?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);")
+            .map_err(|e| format!("story_revisions table: {e}"))?;
         return Ok(());
     }
     if path.exists() {
@@ -162,6 +164,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_stories_url ON stories(url);
 CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, story_id INTEGER, kind TEXT, created INTEGER);
 CREATE TABLE IF NOT EXISTS sealed_pages(page INTEGER PRIMARY KEY, ids TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER);
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
@@ -327,6 +330,25 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
     } else {
         s.summary.clone()
     };
+    // I04: keep the previous revision immutably before overwriting; same URL
+    // only ever revises one story (syndication never adds an independent source).
+    if let Ok(old) = conn.query_row(
+        "SELECT id,revision,url,title,summary,body,source FROM stories WHERE url=?1",
+        params![s.url],
+        |r| {
+            Ok((
+                r.get::<usize, i64>(0)?,
+                r.get::<usize, i64>(1)?,
+                r.get::<usize, String>(2)?,
+                r.get::<usize, String>(3)?,
+                r.get::<usize, String>(4)?,
+                r.get::<usize, String>(5)?,
+                r.get::<usize, String>(6)?,
+            ))
+        },
+    ) {
+        let _ = conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![old.0, old.1, old.2, old.3, old.4, old.5, old.6, now()]);
+    }
     conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=stories.revision+1,corrected=excluded.corrected",
         params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, s.independent, s.revision, i64::from(s.corrected), now()])
         .map_err(|e| e.to_string())?;
@@ -641,7 +663,9 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
 // ---- seed fictional corpus (clearly labelled fixtures, no real articles) ----
 fn seed(conn: &Connection) {
     let n: i64 = conn
-        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| {
+            r.get::<usize, i64>(0)
+        })
         .unwrap_or(0);
     if n > 0 {
         return;
@@ -1216,15 +1240,20 @@ fn cmd_validate() {
 fn cmd_doctor() {
     let conn = open_db();
     let n: i64 = conn
-        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| {
+            r.get::<usize, i64>(0)
+        })
         .unwrap_or(0);
     let s: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM sources", [], |r| {
+            r.get::<usize, i64>(0)
+        })
         .unwrap_or(0);
     println!(
         "db={} stories={n} sources={s} fts5={}",
         db_path().display(),
-        conn.query_row::<String, _, _>("SELECT sqlite_version()", [], |r| r.get(0))
+        conn.query_row::<String, _, _>("SELECT sqlite_version()", [], |r| r
+            .get::<usize, String>(0))
             .unwrap_or_default()
     );
     let _ = conn;
@@ -1444,7 +1473,7 @@ fn cmd_sources(args: &[String]) {
 fn verify_db(path: &str) -> Result<(), String> {
     let conn = Connection::open(path).map_err(|e| format!("open {path}: {e}"))?;
     let ok: String = conn
-        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .query_row("PRAGMA integrity_check", [], |r| r.get::<usize, String>(0))
         .map_err(|e| format!("integrity_check: {e}"))?;
     if ok != "ok" {
         return Err(format!("integrity_check failed: {ok}"));
@@ -1452,7 +1481,7 @@ fn verify_db(path: &str) -> Result<(), String> {
     let tables: Vec<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type='table'")
         .map_err(|e| e.to_string())?
-        .query_map([], |r| r.get(0))
+        .query_map([], |r| r.get::<usize, String>(0))
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
         .collect();
@@ -1610,13 +1639,56 @@ mod tests {
     fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
         let id: Option<i64> = conn.query_row(
         "SELECT id FROM jobs WHERE status='queued' OR (status='leased' AND lease_until<?1) ORDER BY id LIMIT 1",
-        [now], |r| r.get(0)).ok();
+        [now], |r| r.get::<usize, i64>(0)).ok();
         let id = id?;
         let _ = conn.execute("UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 WHERE id=?3", (owner, now + 60, id));
         Some(id)
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn i04_same_url_revises_and_distinct_urls_stay_separate() {
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mk = |url: &str, title: &str| Story {
+            id: 0,
+            url: url.into(),
+            title: title.into(),
+            summary: "s".into(),
+            body: "b".into(),
+            source: "Wire".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        insert_story(&conn, &mk("https://ex.com/a", "Big event")).unwrap();
+        insert_story(&conn, &mk("https://ex.com/a", "Big event (updated)")).unwrap();
+        insert_story(&conn, &mk("https://ex.com/b", "Big event")).unwrap(); // similar title, distinct URL: stay separate
+        let (rev, indep): (i64, i64) = conn
+            .query_row(
+                "SELECT revision, independent FROM stories WHERE url='https://ex.com/a'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((rev, indep), (2, 1));
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM stories", [], |r| r
+                .get::<usize, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM story_revisions", [], |r| r
+                .get::<usize, i64>(0))
+                .unwrap(),
+            1
+        );
     }
     #[test]
     fn i01_fetch_policy_blocks_private() {
@@ -1692,11 +1764,15 @@ mod tests {
         assert!(migrate(path, &conn).is_ok());
         assert!(migrate(path, &conn).is_ok()); // second open is a no-op
         let v: i64 = conn
-            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| {
+                r.get::<usize, i64>(0)
+            })
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
         let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM stories", [], |r| {
+                r.get::<usize, i64>(0)
+            })
             .unwrap();
         assert_eq!(n, 0);
     }

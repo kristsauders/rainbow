@@ -53,3 +53,12 @@ the others (verified live: several ok, errors recorded in the same run).
 Validators are not yet captured from response headers, so 304 is exercised
 by code path only. Packets left queued pending full acceptance.
 Automation interval reduced 45 -> 15 minutes (2026-12-29).
+
+## I04 seam (2026-12-29)
+`story_revisions` table (created on existing DBs regardless of schema
+version): previous revision is snapshotted immutably before a same-URL
+update, revision increments, `independent` is preserved on re-ingest so
+syndication never adds a source, and distinct URLs stay separate even with
+identical titles. Test `i04_same_url_revises_and_distinct_urls_stay_separate`
+(16 tests green). Packet left queued: W06 fixture pairs and redirect-merge
+acceptance not yet exercised end to end.
