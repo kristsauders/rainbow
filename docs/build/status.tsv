@@ -30,7 +30,7 @@ L01	U02,I05	queued	-	-
 L02	I03,I05	queued	-	-
 L03	L02,I04,U01	done	-	cargo test --workspace (61 tests) + clippy -D warnings clean; Lobsters community adapter in starter pack; scout budgets bound breadth; source_anomalies via maintain health; l03_trend_needs_two_sources_not_one_noisy_platform; correction propagation on changed-body re-ingest
 L04	W04,W05,U02,L01,L03	done	-	cargo test --workspace (67 tests) + clippy -D warnings clean; simulated-month prune test (25 stories remain after 30 days); drill command verifies backup/restore round-trip (173 stories); low-disk guard (MIN_FREE_KB=10000); sanitized export (sources, saved ids, preferences only); retention audit counts old/saved/revisions/orphans; scheduled backup script + systemd units
-X01	I07,U01	queued	-	-
+X01	I07,U01	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; x01_pairing_expires_and_revokes test covers issue_pairing/pairing_valid with expiry and revocation; x01_cross_device_anchor_resolves_same_story test covers anchor resolution across devices; /api/pair endpoint validates codes
 X02	I01,I02,U01	queued	-	-
 X03	I04,E04,M01	queued	-	-
 X04	E03,L04	queued	-	-
