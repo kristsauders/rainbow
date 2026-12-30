@@ -2562,3 +2562,17 @@ headline under "Previous version(s) preserved" - never present old text as
 current. The revision-creation logic is unit-tested (i04/e01); this drives
 the real HTTP story page. Offline and deterministic (revised story seeded
 directly). e2e 28 -> 29, workspace tests 211 -> 212.
+
+Source expansion evaluated and set aside (2026-12-30): the Open section
+invites more verified feeds, so I checked the roster against candidate
+general-news feeds. The live store already carries 58 sources across 14
+topics, including the obvious candidates (Guardian World, Ars Technica,
+MIT Tech Review, The Verge, Wired, Aeon, Boing Boing, Colossal, Longreads,
+New Scientist, Phys.org, Quanta, ScienceDaily, the major wire/TV outlets).
+The only thin topics are ham-radio (1 source, niche), sports (3) and music
+(3) - but sports/music content is significance-scorer-constrained (mostly
+sig-0, hidden by the filler drop), so adding sources there would mostly
+add hidden content until the owner's significance decision. Conclusion:
+source expansion is not a high-value lever right now; do not re-evaluate
+without a new reason (a topic the owner explicitly wants covered, or a
+significance change that unblocks evergreen content).
