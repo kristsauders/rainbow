@@ -9,6 +9,27 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 S04 live rollout with the model (synthesis §7): article fetch
+  enabled in the live config (guards unchanged, cap 5/ingest), summary and
+  comparison strategies on, all four model tasks pinned to the already-loaded
+  `strata-qwen4` at the llama-swap loopback endpoint (llama-swap runs each big
+  model alone on the 3090, so pinning avoids evicting the loaded model).
+  Hand-checked live samples: story 906 (Lemmy.world, Iranian army statement)
+  got a `strata-qwen4` gist whose every fact traces to offset-validated
+  citations in the stored body; story 208 (MIT Technology Review) likewise.
+  Scheduler batch: 10 head summaries in one run, model budget bounded
+  (budget_claims). Comparison on a real cluster: story 12 (BBC World News,
+  "Google says cutting-edge AI code stolen in Christmas hack") against its
+  Lemmy.world version — the model's note separates what the sources agree
+  on, what only one reports, and names the forum post as a non-original
+  repost; every entity checked by hand against the stored texts (Paul Spain
+  / Gorilla Cyber Security, Artex, Jake Moore, MicroWave, Gemini 4
+  Hydrogen/Carbon, DeepSeek, MoonShot all present in the cluster). The thin
+  BBC body initially blocked this (honest abstention, no budget wasted);
+  full-article fetch filled it (4969 chars). Also added during rollout:
+  `rainbow fetch-article <id>` (guarded per-story fetch, same path as
+  ingest) and a `split_sentences` fix — dots inside words ("Lemmy.world")
+  no longer break a model line into fragments; regression test added.
 - 2026-12-30 Sources: added 9 verified RSS feeds to the starter pack (world,
   ai-tech, science, us, astronomy) and synced them into the live DB. Each was
   confirmed through the real ingest path, not just curl. Dropped arXiv math

@@ -1560,13 +1560,23 @@ fn sentence_grounded(sentence: &str, source: &str) -> bool {
 }
 
 /// Split prose into sentences on . ! ? terminators, keeping the terminator.
+/// A terminator only ends a sentence when whitespace, end of input, or a
+/// closing quote/bracket follows it: dots inside words (Lemmy.world), URLs,
+/// and version numbers stay intact.
 fn split_sentences(text: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut out = Vec::new();
     let mut start = 0;
-    for (i, c) in text.char_indices() {
+    for (idx, &(i, c)) in chars.iter().enumerate() {
         if matches!(c, '.' | '!' | '?') {
-            out.push(&text[start..=i]);
-            start = i + c.len_utf8();
+            let ends = match chars.get(idx + 1) {
+                None => true,
+                Some(&(_, n)) => n.is_whitespace() || matches!(n, '"' | '\'' | ')' | ']' | '*'),
+            };
+            if ends {
+                out.push(&text[start..=i]);
+                start = i + c.len_utf8();
+            }
         }
     }
     if start < text.len() {
@@ -6318,6 +6328,46 @@ fn cmd_enqueue(args: &[String]) {
     println!("queued job {id} ({kind})");
 }
 
+/// `rainbow fetch-article <story_id>`: fetch and store one story's full
+/// article text through the same guarded path ingest uses (SSRF check,
+/// size cap, no sessions, no bypassing refusals). Lets thin feed
+/// descriptions be filled on demand instead of waiting for a fresh ingest.
+fn cmd_fetch_article(args: &[String]) {
+    let Some(id_str) = args.first() else {
+        err_exit("usage: rainbow fetch-article <story_id>");
+    };
+    let Ok(id) = id_str.parse::<i64>() else {
+        err_exit("story id must be a number");
+    };
+    let conn = open_db();
+    let Some(story) = get_story(&conn, id) else {
+        err_exit(&format!("no story {id}"));
+    };
+    if has_full_article(&conn, id) {
+        println!("story {id} already has a full article");
+        return;
+    }
+    if maybe_fetch_article(&conn, id, &story.url) {
+        let len: i64 = conn
+            .query_row(
+                "SELECT length(body) FROM article_texts WHERE story_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        println!("story {id}: stored {len} chars of article text");
+    } else {
+        let err: String = conn
+            .query_row(
+                "SELECT COALESCE(error,'') FROM article_texts WHERE story_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        err_exit(&format!("story {id}: fetch failed: {err}"));
+    }
+}
+
 fn cmd_worker(args: &[String]) {
     // `rainbow worker once [owner]`: claim one job and commit it as
     // the owner. `rainbow worker run [owner] [rounds]`: loop until
@@ -6424,11 +6474,12 @@ fn main() {
         Some("diary") => cmd_diary(&args[1..]),
         Some("learning") => cmd_learning(&args[1..]),
         Some("enqueue") => cmd_enqueue(&args[1..]),
+        Some("fetch-article") => cmd_fetch_article(&args[1..]),
         Some("worker") => cmd_worker(&args[1..]),
         Some("ranking") => cmd_ranking(&args[1..]),
         _ => {
             println!(
-                "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | validate | backup [path] | restore <path>"
+                "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow fetch-article <id>       # full text for one story (guarded)\n  rainbow doctor | validate | backup [path] | restore <path>"
             );
         }
     }
@@ -7020,6 +7071,26 @@ mod tests {
             guard_summary_sentences("INSUFFICIENT", source),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn split_sentences_keeps_dots_inside_words_intact() {
+        // Regression: "Lemmy.world" used to split at its dot, mangling the
+        // source label into a "world:** ..." fragment (found in the S04
+        // live comparison sample).
+        let parts = split_sentences("Framed by Lemmy.world: a user repost. Done.");
+        assert_eq!(
+            parts,
+            vec!["Framed by Lemmy.world: a user repost.", " Done."]
+        );
+        assert_eq!(
+            split_sentences("Version 0.1 shipped."),
+            vec!["Version 0.1 shipped."]
+        );
+        let reply = "**Lemmy.world:** A user-submitted repost with enough words to pass.";
+        let kept = guard_summary_sentences(reply, "any source text");
+        assert_eq!(kept.len(), 1, "the whole labelled line survives: {kept:?}");
+        assert!(kept[0].starts_with("**Lemmy.world:**"), "{}", kept[0]);
     }
 
     #[test]

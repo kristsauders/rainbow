@@ -1226,3 +1226,46 @@ Grounded-or-absent coverage comparison per docs/synthesis.md §5:
   already-loaded model on the shared GPU.
 
 S04 next (live rollout with the model), then the README polish task.
+
+## S04 live rollout closed 2026-12-30
+
+- Live config (`data/config.toml`, backup `config.toml.bak-2026-12-30-s04`):
+  article fetch enabled (owner-approved 2026-12-30, guards unchanged: 1 MB cap,
+  SSRF block, per-ingest limit, no sessions, no bypassing refusals; cap 5 per
+  ingest), summary + comparison strategies on, all four model tasks (ask,
+  research, summary, comparison) pinned to `strata-qwen4` at the llama-swap
+  loopback endpoint. Pinning matters: llama-swap routing runs each big model
+  alone on the 3090, so targeting a different model would evict the loaded one
+  (the host session's). `validate` accepts all keys; provider available on
+  every task.
+- Live samples verified: story 906 (Lemmy.world, Iranian army statement) got a
+  `strata-qwen4` gist whose facts all trace to offset-validated citations
+  (checked by hand against the stored body); story 208 likewise. Scheduler
+  enqueued 10 head summaries in one batch; budget_claims shows model use is
+  bounded. Thin-source guard confirmed live: a comparison job for the thin BBC
+  version of a 2-source cluster abstained honestly, no model budget wasted.
+- Comparison on a real cluster: after `rainbow fetch-article 12` filled the
+  thin BBC body (4969 chars, same guarded path as ingest), story 12's
+  comparison against the Lemmy.world version generated on the model path.
+  Hand-checked: per-source framing, agreed vs one-source-only claims, the
+  forum post flagged as a non-original repost; every entity (Paul Spain /
+  Gorilla Cyber Security, Artex, Jake Moore, MicroWave, Gemini 4
+  Hydrogen/Carbon, DeepSeek, MoonShot) present in the stored cluster texts.
+  Sample recorded in improvements.md ## Done.
+- Code added during rollout (gates re-run, committed with S04):
+  - `rainbow fetch-article <story_id>`: on-demand guarded fetch for one story
+    (SSRF check, size cap, no sessions), reusing maybe_fetch_article.
+  - `split_sentences` fix: a terminator only ends a sentence when whitespace,
+    end, or a closing quote/bracket follows, so dots inside words ("Lemmy.world")
+    no longer fragment model lines into "world:** ..." scraps. Found by
+    hand-checking the first live comparison. Regression test added
+    (split_sentences_keeps_dots_inside_words_intact).
+- Gates: fmt/clippy -D warnings clean, 134 unit + 17 e2e pass, validate_build
+  ok, check_packet S04 pass. Deployed: service active on the new binary, feed
+  200. Storage bounded: retention story_days=30, cascade covers comparisons.
+
+README polish next (owner guidance in improvements.md ## Open): self-contained
+product page, concise, demo/screenshot, diagrams okay, no brief-heavy doc-link
+lists. After that: review the whole system for more work (sources, processing,
+e2e, UI) per the standing direction.
+
