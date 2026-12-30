@@ -2765,21 +2765,57 @@ fn meta_line(s: &Story, now_ts: i64) -> String {
 /// summary in Reading, and quiet Save/Listen actions. Topic, revision,
 /// significance and the Why sentence stay in the story view where they
 /// answer a question instead of repeating on every row.
-fn card_with(s: &Story, now_ts: i64, lead: bool) -> String {
+fn card_inner(s: &Story, now_ts: i64, lead: bool, saved: bool) -> String {
     let summary = truncate_words(&plain_text(&s.summary), 240);
     let lede = if summary.trim().is_empty() {
         String::new()
     } else {
         format!("<p class=\"lede\">{}</p>", esc(&summary))
     };
+    let save_btn = if saved {
+        format!(
+            "<button class=\"ghost\" onclick=\"unsave({},this)\">Remove</button>",
+            s.id
+        )
+    } else {
+        format!(
+            "<button class=\"ghost\" onclick=\"save({},this)\">Save</button>",
+            s.id
+        )
+    };
     format!(
-        "<article class=\"card{lead_cls}\" id=\"story-{id}\"><h2><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a></h2>{meta}{lede}<div class=\"acts\"><button class=\"ghost\" onclick=\"save({id},this)\">Save</button><button class=\"ghost\" onclick=\"speakStory({id})\">Listen</button></div></article>",
+        "<article class=\"card{lead_cls}\" id=\"story-{id}\"><h2><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" onclick=\"speakStory({id})\">Listen</button></div></article>",
         lead_cls = if lead { " lead" } else { "" },
         id = s.id,
         title = esc(&s.title),
         meta = meta_line(s, now_ts),
         lede = lede,
+        save_btn = save_btn,
     )
+}
+fn card_with(s: &Story, now_ts: i64, lead: bool) -> String {
+    card_inner(s, now_ts, lead, false)
+}
+fn saved_ids(conn: &Connection) -> Vec<i64> {
+    conn.prepare("SELECT story_id FROM saved ORDER BY saved_at DESC")
+        .ok()
+        .map_or_default(|mut st| {
+            st.query_map([], |r| r.get::<usize, i64>(0))
+                .map_or_default(|it| it.filter_map(Result::ok).collect())
+        })
+}
+fn save_story(conn: &Connection, id: i64) -> bool {
+    if get_story(conn, id).is_none() {
+        return false;
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO saved(story_id,saved_at) VALUES(?1,?2)",
+        params![id, now()],
+    )
+    .is_ok()
+}
+fn unsave_story(conn: &Connection, id: i64) {
+    let _ = conn.execute("DELETE FROM saved WHERE story_id=?1", [id]);
 }
 fn render_cards(stories: &[Story], now_ts: i64) -> String {
     let mut out = String::new();
@@ -3340,13 +3376,7 @@ fn handle(stream: &mut TcpStream) {
             return;
         }
         if path == "/saved" {
-            let ids: Vec<i64> =
-                match conn.prepare("SELECT story_id FROM saved ORDER BY saved_at DESC") {
-                    Ok(mut st) => st
-                        .query_map([], |r| r.get::<usize, i64>(0))
-                        .map_or_default(|it| it.filter_map(Result::ok).collect()),
-                    Err(_) => Vec::new(),
-                };
+            let ids = saved_ids(&conn);
             let stories = load_stories(&conn);
             let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
             let saved_stories: Vec<Story> = ids
@@ -3356,7 +3386,12 @@ fn handle(stream: &mut TcpStream) {
             let cards = if saved_stories.is_empty() {
                 "<p class=\"empty\">Nothing saved yet. Open a story and press Save, or press <kbd>s</kbd> on a card.</p>".to_string()
             } else {
-                render_cards(&saved_stories, now())
+                let now_ts = now();
+                let mut out = String::new();
+                for (i, s) in saved_stories.iter().enumerate() {
+                    out.push_str(&card_inner(s, now_ts, i == 0, true));
+                }
+                out
             };
             respond(
                 stream,
@@ -3382,6 +3417,16 @@ fn handle(stream: &mut TcpStream) {
                 200,
                 "text/html; charset=utf-8",
                 &page("What changed", &diary_html(&conn)),
+            );
+            return;
+        }
+        if path == "/api/saved" {
+            let ids = saved_ids(&conn);
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({"ids": ids}).to_string(),
             );
             return;
         }
@@ -3414,11 +3459,29 @@ fn handle(stream: &mut TcpStream) {
         };
         match path.as_str() {
             "/api/save" => {
-                if let Some(id) = v.get("story_id").and_then(Value::as_i64) {
-                    let _ = conn.execute(
-                        "INSERT OR IGNORE INTO saved(story_id,saved_at) VALUES(?1,?2)",
-                        params![id, now()],
+                let Some(id) = v.get("story_id").and_then(Value::as_i64) else {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"story_id required\"}",
                     );
+                    return;
+                };
+                if save_story(&conn, id) {
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"story not found\"}",
+                    );
+                }
+            }
+            "/api/unsave" => {
+                if let Some(id) = v.get("story_id").and_then(Value::as_i64) {
+                    unsave_story(&conn, id);
                 }
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
@@ -7465,6 +7528,28 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t11_save_validates_story_and_unsave_removes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        assert!(!save_story(&conn, 999));
+        assert_eq!(saved_ids(&conn), Vec::<i64>::new());
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','A','s','b','S','world')",
+            [],
+        )
+        .unwrap();
+        let id: i64 = conn
+            .query_row("SELECT id FROM stories LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(save_story(&conn, id));
+        assert!(save_story(&conn, id), "save is idempotent");
+        assert_eq!(saved_ids(&conn), vec![id]);
+        assert!(card_inner(&get_story(&conn, id).unwrap(), 0, false, true).contains("unsave("));
+        unsave_story(&conn, id);
+        assert_eq!(saved_ids(&conn), Vec::<i64>::new());
+        assert!(JS.contains("function unsave") && JS.contains("'/api/saved'"));
+    }
     #[test]
     fn t17_ingest_limits_and_ui_defaults_come_from_config() {
         let (iv, mx) = ingest_limits_from(&parse_config("").0);

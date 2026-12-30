@@ -94,7 +94,7 @@ feed refresh), not instantly.
 
 ## P1: product gaps against the design and brief
 
-- [ ] **T06 LAN mutations are unauthenticated.**
+- [ ] **T06 LAN mutations are unauthenticated.** BLOCKED on owner decision: choose whether LAN writes require pairing (which needs the T12 browser pairing flow first) or stay open on the private LAN; live server is bound 0.0.0.0 intentionally for phone access.
   POST `/api/save`, `/api/feedback`, `/api/prefer` and `/api/pair` require
   no pairing, session or CSRF token; the `Origin` check only runs when the
   header exists, so any client on the LAN can change preferences, saved
@@ -129,7 +129,7 @@ feed refresh), not instantly.
   diary page has no Undo button (CLI only). Add More/Less/Topic weight,
   useful/not-useful and undo controls, record explicit feedback, and prove
   ranking changes in a test.
-- [ ] **T11 Saved cannot be undone and accepts orphan ids.**
+- [x] **T11 Saved cannot be undone and accepts orphan ids.** FIXED 2026-12-30: `/api/save` validates the story exists (404 otherwise), `/api/unsave` removes, `/api/saved` returns ids for hydrating Saved state in the feed, and `/saved` cards show Remove. Test `t11_save_validates_story_and_unsave_removes`. E2E `/tmp/opencode/e2e-t11`: invalid save 404, valid 200, `/saved` has Remove, unsave empties ids.
   Saved is insert-only (`INSERT OR IGNORE`); there is no remove endpoint or
   button, and POST `/api/save` with a nonexistent `story_id` returned 200
   and created an orphan row (removed manually during review). Validate the
