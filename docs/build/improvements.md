@@ -573,9 +573,17 @@ decision entry.
   as volume grows. LLM boilerplate extraction at ingest was evaluated
   2026-12-30 (docs/eval-boilerplate-2026-12-30.md, decision entry in
   docs/decisions.md): the safe publisher-furniture shapes are wired
-  deterministically (## Done); the model pass for caption/headline
-  paragraphs stays a candidate that needs a guard first, because the
-  eval measured 3 false-positives on prose-like lines. Title/summary
+  deterministically (## Done). The model pass for caption/headline
+  paragraphs stays deferred, and the guard design was assessed the same
+  day: "model flag + no terminal punctuation" is not safe, because real
+  quote paragraphs end in a closing quote (522 p7-8, 11 p6/p18, 13
+  p26/p40, 248 p5/p9) and BBC leads genuinely lack a final period (177
+  p0 is caption-shaped and may be prose). Even "no terminal punctuation
+  AND no closing quote" leaves ambiguous cases; a trailing-block-only
+  variant would catch the related-headline noise but miss inline
+  captions. The residual noise is low-frequency and low-damage (a few
+  paragraphs on ~6 of 38 fetched articles); revisit only if the owner
+  reports reading damage. Title/summary
   cleaning passes remain candidates. Prefer the already-loaded
   model; ranking/threshold changes still need an evaluation result plus a
   decision entry.
