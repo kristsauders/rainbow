@@ -1434,3 +1434,46 @@ Next candidates: watch the first live cluster judgments for quality (any
 bad merges -> tighten the floor or revert), LLM boilerplate extraction at
 ingest, title cleaning, T34 seam. Registry queue still only E03 (deferred)
 and R03 (blocked).
+
+## S05 live evidence + jobs prune + health telemetry 2026-12-30
+
+S05 verified live. The ~13:16 scheduler tick (service started 13:05:59) ran
+on the S05 binary: all four pending sources fetched OK (Slashdot, Kottke,
+arXiv math.HO, London Math Society; last_status=ok, fail_count=0) and it
+enqueued 10 cluster jobs. The job worker drained all 10 (status=done) and
+cached 10 cluster_judgments: 7 "same", 3 "different". Quality hand-checked:
+the "same" merges form two coherent event clusters (a New Year prisoner-swap
+cluster across CBS/France24/NBC/PBS and a Cuba-strikes cluster across
+CBS/France24/Politico/Guardian); the "different" verdicts correctly kept a
+Kyiv kindergarten strike and an unrelated BBC article out of the swap
+cluster. No bad merges, so the loose floor stays as is.
+
+Jobs prune (fabad18): the jobs table is payload-keyed so the story retention
+cascade misses it, and every enqueue path only excludes queued/leased, so a
+permanently-failed payload re-enqueued forever. `prune_finished_jobs` now
+drops done/failed jobs older than 7 days each tick (recent finished + all
+open jobs survive); unit test covers old-done/old-failed/recent-done and
+queued/leased. Recorded the underlying churn as a backlog candidate.
+
+Health telemetry (owner request 2026-12-30): clean reusable detection so
+regular maintenance can spot problems without anyone asking. One
+deterministic pass (`health_checks`, split into per-area helpers: sources,
+feed, jobs, budget, disk) used by BOTH the new `rainbow health` command and
+the scheduler tick, so on-demand and automatic checks agree. `rainbow health`
+prints counts + issues and exits 1 on any error (scriptable). The tick logs
+each issue as `scheduler: health [<sev>] <area>: <msg>`. Checks: enabled
+sources failing (>=3 fails or bad status), never-fetched, stale (not fetched
+in max(6*interval, 1h)); no story in 24h; job backlog >100 queued, leases
+stuck past expiry, >20 failures in 24h; model daily budgets exhausted; disk
+headroom (<100 MiB error, <500 MiB warn). 2 unit tests + temp-home e2e
+(fresh home flags never-fetched + stale fixture feed, exits 1). Gates green:
+fmt/clippy -D warnings clean, 145 unit + 23 e2e, validate_build ok.
+
+Also pending deploy: the link-only readability fix (43085ed) stops Lemmy-style
+link submissions rendering a raw link block. Committed; needs the release
+rebuild + restart to go live.
+
+Next: deploy everything (release rebuild + restart), confirm /story link-only
+prose is clean and the tick logs health, then continue from improvements.md
+## Open (LLM boilerplate extraction, attribute-junk cleanup, title cleaning,
+T34 seam).

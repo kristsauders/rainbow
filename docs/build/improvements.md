@@ -9,6 +9,23 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Maintenance: health telemetry (owner request: clean, useful
+  telemetry/logs so the system's state can be checked regularly and problems
+  spotted). One deterministic detection pass (`health_checks`, split into
+  per-area helpers for sources/feed/jobs/budget/disk) shared by a new
+  `rainbow health` command and the scheduler tick, so on-demand and automatic
+  checks agree. `rainbow health` prints counts + issues and exits 1 on any
+  error (scriptable); the tick logs each finding as `scheduler: health [...]`.
+  Covers failing/never-fetched/stale sources, a stalled feed (no story in
+  24h), job backlog/stuck leases/failed bursts, exhausted model budgets, and
+  disk headroom. 2 unit tests + temp-home e2e; gates green (145 unit + 23
+  e2e, fmt/clippy clean, validate ok).
+- 2026-12-30 Storage: bound the jobs table. Jobs are payload-keyed, so the
+  story retention cascade misses them and every enqueue path only excludes
+  queued/leased, letting a permanently-failed payload re-enqueue forever.
+  `prune_finished_jobs` now drops done/failed jobs older than 7 days each
+  tick (recent finished + all open jobs survive); unit test covers the cases.
+  The underlying failed-payload churn is still recorded under ## Open.
 - 2026-12-30 UI/processing: reading surface cleanup (owner feedback: cards
   were clipped with ellipses mid-phrase and the read view was a dense block
   with raw links). Cards now lead with whole sentences (sentence-aware

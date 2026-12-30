@@ -4473,6 +4473,17 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             let saved_gists = enqueue_saved_summaries(&conn, 5);
             let clusters = enqueue_cluster_judgments(&conn, 10);
             let jobs_pruned = prune_finished_jobs(&conn, now());
+            // Regular maintenance telemetry: run the same detection pass the
+            // `rainbow health` command uses and log anything it finds, so a
+            // stalled source, stuck lease or exhausted budget shows up in the
+            // journal without anyone asking.
+            let issues = health_checks(&conn, now());
+            for issue in &issues {
+                println!(
+                    "scheduler: health [{}] {}: {}",
+                    issue.severity, issue.area, issue.message
+                );
+            }
             println!(
                 "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, jobs_pruned={jobs_pruned}"
             );
@@ -4732,6 +4743,261 @@ fn cmd_doctor() {
     let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
     println!("disk_free_mb={free_mb}");
     println!("ok: local server needs no credentials; model providers are optional.");
+}
+
+/// Health telemetry (owner 2026-12-30): one deterministic detection pass
+/// used by both `rainbow health` and the scheduler tick, so regular
+/// maintenance and on-demand checks agree. Empty result = healthy.
+/// severity is "warn" (worth knowing) or "error" (act on it). Cheap enough
+/// to run every tick (a few indexed queries + one df).
+#[derive(Clone)]
+struct HealthIssue {
+    severity: &'static str,
+    area: &'static str,
+    message: String,
+}
+
+fn health_checks(conn: &Connection, now: i64) -> Vec<HealthIssue> {
+    let entries = config_entries();
+    let (_, interval, _) = scheduler_config(&entries);
+    let mut issues = health_source_issues(conn, now, interval);
+    issues.extend(health_feed_issues(conn, now));
+    issues.extend(health_job_issues(conn, now));
+    issues.extend(health_budget_issues(conn, now, &entries));
+    issues.extend(health_disk_issues());
+    issues
+}
+
+/// Sources: enabled ones failing, stuck, stale, or never fetched.
+fn health_source_issues(conn: &Connection, now: i64, interval: u64) -> Vec<HealthIssue> {
+    let mut issues = Vec::new();
+    let stale_secs: i64 = i64::try_from(interval.max(600) * 6)
+        .unwrap_or(i64::MAX)
+        .max(3600);
+    let Ok(mut st) = conn
+        .prepare("SELECT name, last_checked, last_status, fail_count FROM sources WHERE enabled=1")
+    else {
+        return issues;
+    };
+    let Ok(rows) = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
+    }) else {
+        return issues;
+    };
+    let mut failing: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    let mut never: Vec<String> = Vec::new();
+    for row in rows.filter_map(Result::ok) {
+        let (name, last_checked, last_status, fail_count) = row;
+        if fail_count >= 3 {
+            failing.push(format!("{name} ({fail_count} fails)"));
+        } else if last_checked == 0 {
+            never.push(name);
+        } else if now - last_checked > stale_secs {
+            stale.push(name);
+        } else if !last_status.is_empty() && last_status != "ok" && last_status != "not-modified" {
+            failing.push(format!("{name} ({last_status})"));
+        }
+    }
+    if !failing.is_empty() {
+        issues.push(HealthIssue {
+            severity: "error",
+            area: "sources",
+            message: format!("failing sources: {}", failing.join(", ")),
+        });
+    }
+    if !stale.is_empty() {
+        issues.push(HealthIssue {
+            severity: "warn",
+            area: "sources",
+            message: format!(
+                "stale sources (not fetched in {}h): {}",
+                stale_secs / 3600,
+                stale.join(", ")
+            ),
+        });
+    }
+    if !never.is_empty() {
+        issues.push(HealthIssue {
+            severity: "warn",
+            area: "sources",
+            message: format!(
+                "{} source(s) never fetched yet: {}",
+                never.len(),
+                never.join(", ")
+            ),
+        });
+    }
+    issues
+}
+
+/// Feed freshness: no story in 24h means the pipeline stalled.
+fn health_feed_issues(conn: &Connection, now: i64) -> Vec<HealthIssue> {
+    let mut issues = Vec::new();
+    let newest: i64 = conn
+        .query_row("SELECT COALESCE(MAX(published),0) FROM stories", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    if newest > 0 && now - newest > 86_400 {
+        issues.push(HealthIssue {
+            severity: "error",
+            area: "feed",
+            message: format!(
+                "no story in the last 24h (newest {})",
+                relative_time(newest, now)
+            ),
+        });
+    }
+    issues
+}
+
+/// Job queue health: backlog, stuck leases, and a day of failures.
+fn health_job_issues(conn: &Connection, now: i64) -> Vec<HealthIssue> {
+    let mut issues = Vec::new();
+    let queued: i64 = conn
+        .query_row("SELECT COUNT(*) FROM jobs WHERE status='queued'", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    let stuck: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE status='leased' AND lease_until < ?1",
+            [now - 120],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let failed_day: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE status='failed' AND COALESCE(done_at,created) > ?1",
+            [now - 86_400],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if queued > 100 {
+        issues.push(HealthIssue {
+            severity: "warn",
+            area: "jobs",
+            message: format!("job backlog: {queued} queued"),
+        });
+    }
+    if stuck > 0 {
+        issues.push(HealthIssue {
+            severity: "error",
+            area: "jobs",
+            message: format!("{stuck} lease(s) stuck past expiry"),
+        });
+    }
+    if failed_day > 20 {
+        issues.push(HealthIssue {
+            severity: "warn",
+            area: "jobs",
+            message: format!("{failed_day} job(s) failed in the last 24h"),
+        });
+    }
+    issues
+}
+
+/// Model budgets exhausted today (informational: falls back to extractive).
+fn health_budget_issues(
+    conn: &Connection,
+    now: i64,
+    entries: &[(String, String)],
+) -> Vec<HealthIssue> {
+    let mut issues = Vec::new();
+    let day = now.div_euclid(86_400);
+    for task in ["ask", "research", "summary", "comparison", "cluster"] {
+        if strategy_for(entries, task) != "model" {
+            continue;
+        }
+        let limit = entries
+            .iter()
+            .find(|(k, _)| k == &format!("model.{task}.daily_limit"))
+            .and_then(|(_, v)| v.parse::<i64>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(10);
+        let used: i64 = conn
+            .query_row(
+                "SELECT used FROM budget_claims WHERE task=?1 AND day=?2",
+                params![task, day],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if used >= limit {
+            issues.push(HealthIssue {
+                severity: "warn",
+                area: "budget",
+                message: format!(
+                    "{task} daily budget exhausted ({used}/{limit}); using extractive fallback"
+                ),
+            });
+        }
+    }
+    issues
+}
+
+/// Disk headroom (writes stop at the 10 MiB floor; warn well before).
+fn health_disk_issues() -> Vec<HealthIssue> {
+    let mut issues = Vec::new();
+    if let Some(kb) = available_kb(&data_dir()) {
+        if kb < 100 * 1024 {
+            issues.push(HealthIssue {
+                severity: "error",
+                area: "disk",
+                message: format!("only {} MiB free on the data volume", kb / 1024),
+            });
+        } else if kb < 500 * 1024 {
+            issues.push(HealthIssue {
+                severity: "warn",
+                area: "disk",
+                message: format!("{} MiB free on the data volume", kb / 1024),
+            });
+        }
+    }
+    issues
+}
+
+fn cmd_health() {
+    let conn = open_db();
+    let now = now();
+    let issues = health_checks(&conn, now);
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+    let stories = count("SELECT COUNT(*) FROM stories");
+    let recent_24h = count(&format!(
+        "SELECT COUNT(*) FROM stories WHERE published > {}",
+        now - 86_400
+    ));
+    let recent_7d = count(&format!(
+        "SELECT COUNT(*) FROM stories WHERE published > {}",
+        now - 7 * 86_400
+    ));
+    let enabled_sources = count("SELECT COUNT(*) FROM sources WHERE enabled=1");
+    let healthy_sources = count(
+        "SELECT COUNT(*) FROM sources WHERE enabled=1 AND last_status IN ('ok','not-modified')",
+    );
+    let jobs_queued = count("SELECT COUNT(*) FROM jobs WHERE status='queued'");
+    let jobs_leased = count("SELECT COUNT(*) FROM jobs WHERE status='leased'");
+    let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
+    println!("rainbow health @ {}", relative_time(now, now));
+    println!(
+        "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} leased={jobs_leased} disk_free_mb={free_mb}"
+    );
+    if issues.is_empty() {
+        println!("issues: none");
+        return;
+    }
+    println!("issues ({}):", issues.len());
+    for i in &issues {
+        println!("  [{}] {}: {}", i.severity, i.area, i.message);
+    }
+    if issues.iter().any(|i| i.severity == "error") {
+        std::process::exit(1);
+    }
 }
 struct FetchJob {
     url: String,
@@ -7073,6 +7339,7 @@ fn main() {
             serve(&bind);
         }
         Some("doctor") => cmd_doctor(),
+        Some("health") => cmd_health(),
         Some("validate") => cmd_validate(),
         Some("ingest") => cmd_ingest(&args[1..]),
         Some("add-source") => cmd_add_source(&args[1..]),
@@ -7712,6 +7979,90 @@ mod tests {
                 "leased".to_string()
             ],
             "recent finished and all open jobs survive"
+        );
+    }
+    #[test]
+    fn health_checks_flags_failing_stale_and_stuck_sources_and_jobs() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now: i64 = 1_000_000;
+        // A healthy source, one with a high fail count, one never fetched,
+        // and one checked long ago (stale).
+        conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('good','https://a',1,?1,'ok',0)",
+            params![now],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('bad','https://b',1,?1,'error',5)",
+            params![now],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('never','https://c',1,0,'',0)",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('stale','https://d',1,?1,'ok',0)",
+            params![now - 100 * 3600],
+        ).unwrap();
+        // A job stuck past its lease, plus recent feed activity.
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,lease_until,created) VALUES('summary','p','leased',?1,?2)",
+            params![now - 600, now - 60],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://e','t','world',1,?1)",
+            params![now - 3600],
+        ).unwrap();
+
+        let issues = health_checks(&conn, now);
+        let areas: Vec<&str> = issues.iter().map(|i| i.area).collect();
+        assert!(areas.contains(&"sources"), "source issues reported");
+        assert!(areas.contains(&"jobs"), "stuck lease reported");
+        let msgs: Vec<String> = issues.iter().map(|i| i.message.clone()).collect();
+        assert!(
+            msgs.iter().any(|m| m.contains("bad")),
+            "failing source named: {msgs:?}"
+        );
+        assert!(
+            msgs.iter().any(|m| m.contains("never")),
+            "never-fetched source named: {msgs:?}"
+        );
+        assert!(
+            msgs.iter().any(|m| m.contains("stale")),
+            "stale source named: {msgs:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.severity == "error"),
+            "failing source is an error"
+        );
+        // The healthy source must not be named.
+        assert!(
+            !msgs.iter().any(|m| m.contains("good")),
+            "healthy source not flagged: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn health_checks_clean_database_reports_no_issues() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now: i64 = 1_000_000;
+        conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('good','https://a',1,?1,'ok',0)",
+            params![now],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://e','t','world',1,?1)",
+            params![now - 60],
+        ).unwrap();
+        let issues = health_checks(&conn, now);
+        assert!(
+            issues.is_empty(),
+            "fresh healthy state has no issues: {:?}",
+            issues
+                .iter()
+                .map(|i| (&i.area, &i.message))
+                .collect::<Vec<_>>()
         );
     }
     #[test]
