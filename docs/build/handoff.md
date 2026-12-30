@@ -2641,3 +2641,11 @@ and local LLM use. Findings for the next session:
   config leaves it extractive. Deterministic/no-model paths: ingest/fetch,
   article extraction/cleanup, hash embeddings (T43), significance markers,
   learned preferences, Scout transitions; TTS deferred.
+
+Head refresh e2e added (2026-12-30): committed
+http_head_refreshes_on_clean_visit_and_explicit_refresh, covering T03's
+real owner flow over the HTTP socket: pinned head inside the refresh
+window, clean visit after the window picks up the newer story (re-sealing
+byte-identically), and explicit `?refresh=1` forces an immediate
+recomposition with 302 to `/feed`. Offline, temp home, deterministic; e2e
+29 -> 30, workspace unit tests stay 178. No production code changed.

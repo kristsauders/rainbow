@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: committed e2e for the head refresh owner flow
+  (http_head_refreshes_on_clean_visit_and_explicit_refresh). Drives the
+  real HTTP server: a delivered head stays pinned while the refresh window
+  is open, a clean visit after the window (backdated seal) picks up a
+  newer story and re-seals byte-identically, and `/feed?refresh=1` forces
+  an immediate recomposition with a 302 to `/feed`. Offline and
+  deterministic. e2e 29 -> 30, workspace 178 unit unchanged.
 - 2026-12-30 Backup: cut the online-copy chunk pause from 10 s to 1 ms.
   `cmd_backup`/`cmd_restore`/`run_drill` copied via rusqlite's backup API
   in 100-page chunks but slept 10 s between chunks, so a 12 MB database

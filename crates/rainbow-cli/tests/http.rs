@@ -1388,6 +1388,102 @@ fn cli_fetch_article_refuses_guarded_idempotent_and_unknown() {
 }
 
 #[test]
+fn http_head_refreshes_on_clean_visit_and_explicit_refresh() {
+    // T03 owner flow end to end: a delivered head stays pinned while the
+    // refresh window is open, then a plain reload picks up newer stories once
+    // the window has passed; an explicit ?refresh=1 forces it immediately and
+    // redirects to the clean URL. The recomposed head is sealed again.
+    let srv = start();
+    let first = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(first.status, 200);
+    let before_ids: Vec<i64> = first
+        .body
+        .match_indices("/story/")
+        .filter_map(|(i, _)| {
+            first.body[i + 7..]
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|n| n.parse().ok())
+        })
+        .collect();
+    assert!(!before_ids.is_empty(), "seeded head has stories");
+
+    // A newer story arrives while the window is still open: the pinned head
+    // must not change under the reader.
+    let new_id: i64 = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://example.com/fresh-head','Fresh head story','Fresh summary','A fresh story body long enough to be substantive for the feed.','TestWire','world',9999999999,100,0)",
+            [],
+        )
+        .unwrap();
+        conn.query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    let pinned = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert!(
+        !pinned.body.contains(&format!("href=\"/story/{new_id}\"")),
+        "head stays pinned inside the refresh window"
+    );
+    assert_eq!(pinned.body, first.body, "pinned head is unchanged");
+
+    // Backdate the seal past the window: a clean visit recomposes the head.
+    {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "UPDATE sealed_pages SET created = created - 3600 WHERE page=1",
+            [],
+        )
+        .unwrap();
+    }
+    let refreshed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(refreshed.status, 200);
+    assert_eq!(
+        first_story_id(&refreshed.body),
+        new_id,
+        "newest significant story leads the recomposed head"
+    );
+    assert!(
+        refreshed
+            .body
+            .contains(&format!("href=\"/story/{new_id}\"")),
+        "new story appears on the clean visit"
+    );
+    let again = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(
+        again.body, refreshed.body,
+        "the recomposed head is sealed again"
+    );
+
+    // Explicit refresh forces an immediate recomposition even inside the
+    // window and redirects to the plain feed URL.
+    let second_id: i64 = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://example.com/forced-head','Forced head story','Forced summary','Another fresh story body long enough to be substantive for the feed.','TestWire','world',9999999998,99,0)",
+            [],
+        )
+        .unwrap();
+        conn.query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    let forced = req(&srv.base, "GET", "/feed?refresh=1", &[], None).unwrap();
+    assert_eq!(forced.status, 302, "explicit refresh redirects");
+    assert!(
+        forced.headers.contains("location: /feed"),
+        "redirects to the clean feed URL: {}",
+        forced.headers
+    );
+    let forced_feed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert!(
+        forced_feed
+            .body
+            .contains(&format!("href=\"/story/{second_id}\"")),
+        "forced refresh surfaces the newest story immediately"
+    );
+}
+
+#[test]
 fn http_corrected_story_shows_notice_and_preserved_prior_version() {
     // End-to-end guard for the correction/revision trust path: when a
     // story has been revised, the story page must show the "Correction:"
