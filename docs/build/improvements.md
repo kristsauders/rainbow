@@ -169,6 +169,15 @@ decision entry.
 
 ## Open
 
+- Link-only posts carry no readable content: 75 Lemmy stories are link
+  submissions whose body is just "submitted by x to y N points | M comments
+  <url>" (14 have no text at all). The readability fix (43085ed) stops those
+  rendering a raw link block, but the real news lives at the linked URL, which
+  the system never fetches (fetch.articles targets the story URL, i.e. the
+  Lemmy post). Candidate: extract the boilerplate link at ingest and fetch that
+  article (SSRF guard + 1 MB cap unchanged) so link posts carry real text.
+  Needs care: the extracted host can be anything, and this changes what gets
+  fetched, so evaluate before wiring. Recorded 2026-12-30.
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
   LLM-assisted event clustering is WIRED (S05, 2026-12-30): conservative seam
