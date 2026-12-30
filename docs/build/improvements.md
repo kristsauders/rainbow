@@ -708,6 +708,24 @@ decision entry.
 
 ## Open
 
+- Read-aware feed rotation and a real visit seam (owner question
+  2026-12-30, product/ranking direction needs owner confirmation):
+  current feed has no read state and no `reads`/`events`/`position`
+  tables. Page 1 re-ranks all stories after the 10-minute refresh window
+  when a newer story exists, so stories the reader opened can reappear on
+  every refreshed head; pages 2+ stay sealed until an anchor conflict and
+  can go stale or overlap newer pages (live check 2026-12-30: sealed pages
+  2 and 6/7 shared 3 story ids). The design docs already intend `reads`
+  (subject + revision last seen) and "Changed since you read it", unseen
+  stories without unread counts/badges, and "Since you were last here"
+  after an absence. Recommended bounded implementation: record local
+  opened/read revision on story open only; keep delivered pages immutable;
+  on a clean visit (no anchor) outside the refresh window, recompose page
+  1 from the current ranking excluding already-read current revisions
+  (a corrected revision may re-enter with the changed notice); later
+  pages belong to the same visit generation and never change underfoot;
+  read memory expires with retention. Needs evaluation + decision entry
+  because it changes feed composition; do not wire silently.
 - Embedding partition drifts between manual reindexes (observed
   2026-12-30, deliberately deferred, do not build without a new reason):
   new stories carry no vector and revised stories keep their old-revision

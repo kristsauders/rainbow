@@ -2617,3 +2617,27 @@ this session: no unresolved TODO/FIXME markers in the codebase; feed
 determinism holds (byte-identical repeat /feed on the 1754+ story store);
 health warnings all known/expected (historical failed jobs, daily model
 budget -> extractive).
+
+Owner question recorded (2026-12-30): long-term user flow, read-state reset
+and local LLM use. Findings for the next session:
+- Live feed has no read state: no `reads`, `events` or `position` tables
+  (live schema has saved/feedback/diary/preferences only). Page 1 re-ranks
+  all stories after the 10 min `ingest.head_refresh_secs` window whenever a
+  newer story exists, so opened stories can reappear; pages 2+ stay sealed
+  and can go stale/duplicate (live: pages 2 and 6/7 share 3 ids).
+  Retention (30 days, saved kept) is the only automatic way old stories
+  leave. Long-term design docs already intend `reads` (revision last seen),
+  unseen-story composition, "Changed since you read it" and "Since you were
+  last here"; recorded as an Open product/ranking item in improvements.md
+  with a bounded recommendation (mark opened on open, recompose only on a
+  clean visit outside the refresh window, keep delivered pages immutable,
+  expire read memory with retention). Needs owner confirmation, eval and
+  decision entry before wiring.
+- Local LLM use live now: all five tasks (`ask`, `research`, `summary`,
+  `comparison`, `cluster`) point at already-loaded `strata-qwen4` on
+  llama-swap loopback, 10/day budget, extractive fallback. Current stored
+  output: 26 gists (9 model/17 extractive), 5 comparisons (4 model/1
+  extractive), 10 cluster judgments (7 same). Figures seam exists but live
+  config leaves it extractive. Deterministic/no-model paths: ingest/fetch,
+  article extraction/cleanup, hash embeddings (T43), significance markers,
+  learned preferences, Scout transitions; TTS deferred.
