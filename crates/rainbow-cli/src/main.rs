@@ -470,35 +470,121 @@ fn check_url(url: &str) -> Result<(), String> {
     }
     Ok(())
 }
-#[allow(dead_code)]
-fn fetch_url(url: &str) -> Result<String, FetchError> {
-    check_url(url).map_err(FetchError::Blocked)?;
-    // Use curl for TLS + redirects; bounded size/time, no cookies, identity encoding.
+/// One curl request, no redirects. Headers go to a temp file so body and
+/// headers are never confused. Returns (http status, headers, body).
+fn curl_once(
+    url: &str,
+    extra_headers: &[(String, String)],
+) -> Result<(i32, String, Vec<u8>), FetchError> {
+    let header_path = std::env::temp_dir().join(format!(
+        "rainbow-headers-{}-{}.txt",
+        std::process::id(),
+        now()
+    ));
+    let mut args: Vec<String> = vec![
+        "-sS".into(),
+        "--max-time".into(),
+        "20".into(),
+        "--max-filesize".into(),
+        "1048576".into(),
+        "-A".into(),
+        "Rainbow/0.1 (+local news reader)".into(),
+        "-H".into(),
+        "Accept-Encoding: identity".into(),
+        "-D".into(),
+        header_path.to_string_lossy().into_owned(),
+        "-w".into(),
+        "\n%{http_code}".into(),
+    ];
+    for (k, v) in extra_headers {
+        args.extend(["-H".into(), format!("{k}: {v}")]);
+    }
+    args.push(url.into());
     let out = Command::new("curl")
-        .args([
-            "-sS",
-            "-L",
-            "--max-redirs",
-            "3",
-            "--max-time",
-            "20",
-            "--max-filesize",
-            "1048576",
-            "-A",
-            "Rainbow/0.1 (+local news reader)",
-            "-H",
-            "Accept-Encoding: identity",
-            url,
-        ])
+        .args(&args)
         .output()
         .map_err(|e| FetchError::Curl(format!("curl unavailable: {e}")))?;
+    let headers = std::fs::read_to_string(&header_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&header_path);
     if !out.status.success() {
         return Err(FetchError::Http(out.status.code().unwrap_or(-1)));
     }
-    if out.stdout.is_empty() {
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let Some((body, code)) = text.rsplit_once('\n') else {
+        return Err(FetchError::Empty);
+    };
+    let status: i32 = code.trim().parse().unwrap_or(-1);
+    Ok((status, headers, body.as_bytes().to_vec()))
+}
+
+fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    headers.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if k.eq_ignore_ascii_case(name) {
+            Some(v.trim())
+        } else {
+            None
+        }
+    })
+}
+
+/// Resolve a (possibly relative) redirect target against the current URL.
+fn resolve_location(current: &str, location: &str) -> String {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location.to_string();
+    }
+    let Some(scheme_end) = current.find("://") else {
+        return location.to_string();
+    };
+    let after = &current[scheme_end + 3..];
+    let host_end = after.find('/').unwrap_or(after.len());
+    let origin = &current[..scheme_end + 3 + host_end];
+    if location.starts_with('/') {
+        format!("{origin}{location}")
+    } else {
+        // Relative to the directory of the current path.
+        let dir = current[..current.rfind('/').unwrap_or(scheme_end + 2)].to_string();
+        format!("{dir}/{location}")
+    }
+}
+
+const MAX_REDIRECTS: usize = 3;
+
+/// Fetch following redirects hop-by-hop: every `Location` is re-checked
+/// with `check_url` before the next request, so a public URL cannot
+/// bounce the fetch into a private address. Returns final headers + body.
+fn fetch_hop_by_hop(
+    url: &str,
+    extra_headers: &[(String, String)],
+) -> Result<(i32, String, Vec<u8>), FetchError> {
+    let mut current = url.to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        check_url(&current).map_err(FetchError::Blocked)?;
+        let (status, headers, body) = curl_once(&current, extra_headers)?;
+        if (300..400).contains(&status)
+            && let Some(loc) = header_value(&headers, "location")
+        {
+            if hop == MAX_REDIRECTS {
+                return Err(FetchError::Http(status));
+            }
+            current = resolve_location(&current, loc);
+            continue;
+        }
+        return Ok((status, headers, body));
+    }
+    Err(FetchError::Http(-1))
+}
+
+#[allow(dead_code)]
+fn fetch_url(url: &str) -> Result<String, FetchError> {
+    let (status, _headers, body) = fetch_hop_by_hop(url, &[])?;
+    if !status.to_string().starts_with('2') {
+        return Err(FetchError::Http(status));
+    }
+    if body.is_empty() {
         return Err(FetchError::Empty);
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// I03: conditional fetch. Sends stored validators, returns Fresh body with
@@ -514,54 +600,29 @@ fn fetch_conditional(
     etag: &str,
     last_modified: &str,
 ) -> Result<FetchOutcome, FetchError> {
-    check_url(url).map_err(FetchError::Blocked)?;
-    let mut args: Vec<String> = vec![
-        "-sS".into(),
-        "-L".into(),
-        "--max-redirs".into(),
-        "3".into(),
-        "--max-time".into(),
-        "20".into(),
-        "--max-filesize".into(),
-        "1048576".into(),
-        "-A".into(),
-        "Rainbow/0.1 (+local news reader)".into(),
-        "-H".into(),
-        "Accept-Encoding: identity".into(),
-        "-w".into(),
-        "%{http_code}".into(),
-    ];
+    let mut extra: Vec<(String, String)> = Vec::new();
     if !etag.is_empty() {
-        args.extend(["-H".into(), format!("If-None-Match: {etag}")]);
+        extra.push(("If-None-Match".into(), etag.to_string()));
     }
     if !last_modified.is_empty() {
-        args.extend(["-H".into(), format!("If-Modified-Since: {last_modified}")]);
+        extra.push(("If-Modified-Since".into(), last_modified.to_string()));
     }
-    args.push(url.into());
-    let out = Command::new("curl")
-        .args(&args)
-        .output()
-        .map_err(|e| FetchError::Curl(format!("curl unavailable: {e}")))?;
-    if !out.status.success() {
-        return Err(FetchError::Http(out.status.code().unwrap_or(-1)));
-    }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let Some((body, code)) = text.rsplit_once('\n') else {
-        return Err(FetchError::Empty);
-    };
-    if code.trim() == "304" {
+    let (status, headers, body) = fetch_hop_by_hop(url, &extra)?;
+    if status == 304 {
         return Ok(FetchOutcome::NotModified);
     }
-    if !code.trim().starts_with('2') {
-        return Err(FetchError::Http(code.trim().parse().unwrap_or(-1)));
+    if !status.to_string().starts_with('2') {
+        return Err(FetchError::Http(status));
     }
     if body.is_empty() {
         return Err(FetchError::Empty);
     }
     Ok(FetchOutcome::Fresh(
-        body.to_string(),
-        String::new(),
-        String::new(),
+        String::from_utf8_lossy(&body).into_owned(),
+        header_value(&headers, "etag").unwrap_or("").to_string(),
+        header_value(&headers, "last-modified")
+            .unwrap_or("")
+            .to_string(),
     ))
 }
 
@@ -1592,11 +1653,46 @@ fn cmd_media(args: &[String]) {
         if kind == "still" { "jpg" } else { "mp4" }
     );
     let out_path = dir.join(&out_name);
-    let dl = std::process::Command::new("curl")
-        .args(["--max-time", "30", "--max-redirs", "3", "-sS", "-L", "-o"])
-        .arg(&tmp_in)
-        .arg(url)
-        .status();
+    // Same policy interface as fetch_hop_by_hop: no -L; each Location is
+    // re-checked with check_url before the next request.
+    let mut current_url = url.clone();
+    let mut dl = Err(std::io::Error::other("no attempt"));
+    for hop in 0..=MAX_REDIRECTS {
+        if check_url(&current_url).is_err() {
+            break;
+        }
+        let header_path = std::env::temp_dir().join(format!(
+            "rainbow-media-headers-{}-{hop}.txt",
+            std::process::id()
+        ));
+        let status = std::process::Command::new("curl")
+            .args(["--max-time", "30", "-sS", "-D"])
+            .arg(&header_path)
+            .args(["-o"])
+            .arg(&tmp_in)
+            .arg(&current_url)
+            .status();
+        let headers = std::fs::read_to_string(&header_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&header_path);
+        let code: i32 = headers
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        if (300..400).contains(&code)
+            && let Some(loc) = header_value(&headers, "location")
+        {
+            if hop == MAX_REDIRECTS {
+                dl = Err(std::io::Error::other("too many redirects"));
+                break;
+            }
+            current_url = resolve_location(&current_url, loc);
+            continue;
+        }
+        dl = status;
+        break;
+    }
     let encoded = match (
         dl,
         encode_args(
@@ -5802,12 +5898,42 @@ mod tests {
 
     #[test]
     fn i01_fetch_policy_byte_limits_and_delays() {
-        // fetch_url uses curl with --max-time and --max-filesize.
-        // The policy is enforced by the curl invocation, not by Rust code.
-        // Verify the policy is documented and the function exists.
-        let result = fetch_url("https://example.com/nonexistent-feed-12345.xml");
-        // Should fail (404 or network error), not crash
-        assert!(result.is_err() || result.is_ok());
+        // Bounds live in curl_once (--max-time 20, --max-filesize 1048576)
+        // and MAX_REDIRECTS; every hop goes through check_url first.
+        assert_eq!(MAX_REDIRECTS, 3);
+        // Private initial URLs are refused before any request is made.
+        assert!(matches!(
+            fetch_url("http://127.0.0.1:9/feed.xml"),
+            Err(FetchError::Blocked(_))
+        ));
+        assert!(matches!(
+            fetch_hop_by_hop("http://10.0.0.1/feed.xml", &[]),
+            Err(FetchError::Blocked(_))
+        ));
+    }
+
+    #[test]
+    fn i01_redirect_resolution_and_header_parsing() {
+        assert_eq!(
+            resolve_location("https://ex.com/a/b.xml", "https://other.com/f.xml"),
+            "https://other.com/f.xml"
+        );
+        assert_eq!(
+            resolve_location("https://ex.com/a/b.xml", "/f.xml"),
+            "https://ex.com/f.xml"
+        );
+        assert_eq!(
+            resolve_location("https://ex.com/a/b.xml", "c.xml"),
+            "https://ex.com/a/c.xml"
+        );
+        let h = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/x\r\nETag: \"v1\"\r\n\r\n";
+        assert_eq!(header_value(h, "location"), Some("http://127.0.0.1/x"));
+        assert_eq!(header_value(h, "etag"), Some("\"v1\""));
+        assert_eq!(header_value(h, "last-modified"), None);
+        // A redirect target is a plain URL: check_url blocks private ones,
+        // which is what fetch_hop_by_hop runs before each hop.
+        assert!(check_url(&resolve_location("https://ex.com/a", "/x")).is_ok());
+        assert!(check_url("http://127.0.0.1/x").is_err());
     }
     #[test]
     fn w04_backup_verify_fails_closed() {

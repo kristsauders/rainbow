@@ -711,9 +711,21 @@ Tests: `r02_experiment_missing_data_changes_no_policy`,
 against_control`, `r02_export_never_includes_feedback_or_experiments`
 (75 tests green, clippy clean). CLI verified live in a temp home.
 
-## Queue state (2026-12-30)
-All packets done except R03 (real-phone benchmark), which is blocked
-on physical phone hardware and marked blocked in status.tsv. Nothing
-eligible remains; the next step needs the owner (a phone) or new
-child-packet decisions (R01 follow-ups: OpenAPI mapping, community
-kinds, rules-enforcing proxy).
+## Queue state (2026-12-30, corrected by audit)
+The claim above that all packets were done was withdrawn. A full
+packet-by-packet audit against `docs/build/work.md` reopened 24
+packets to `doing` in `status.tsv`: W03, I01, I03, I04, I05, I06, I07,
+U01, U02, U03, E02, E03, E05, L01, L02, L03, L04, X01, X02, X03, X04,
+M03, M04, R00. Still done: W01, W02, W04, W05, W06, E01, E04, E06,
+M01, M02, R01, R02, R04. R03 stays `blocked` (physical phone hardware).
+See `docs/review-2026-12-30-audit.md` for reproduced defects and
+`docs/review-2026-12-30-ui-and-plan.md` for the ordered next-work
+plan. Nothing is built from those reviews; build only from the plan's
+phases, in order, and do not mark a packet done without fresh evidence
+against its full acceptance criteria.
+
+## I01 closed 2026-12-30
+Hop-by-hop guarded fetch (see status.tsv evidence). Self-review also
+fixed the glued -w status parse; all 11 starter sources ingest in a
+temp home. Note: fetch_conditional now stores etags, which helps the
+Phase 2 I03 304 gate, but 304 behaviour itself is still untested there.

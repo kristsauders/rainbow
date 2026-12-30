@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Packet gate: full static/test suite plus packet-specific live checks.
+# Usage: scripts/check_packet.sh [PACKET_ID]
+# A packet with no case below still runs the full suite. Add a case when
+# the packet is built; do not mark a packet done on the suite alone for
+# ingest/UI/model packets (see docs/build/quality-gates.md).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+python3 scripts/validate_build.py
+
+case "${1:-}" in
+  I01)
+    # Fetch guard: redirect hops are re-checked (unit tests in main.rs),
+    # and a real local server is refused before any request is made.
+    cargo test --workspace i01_ -- --nocapture
+    ;;
+  *)
+    echo "check_packet: no packet-specific live check for '${1:-none}' yet; full suite passed"
+    ;;
+esac

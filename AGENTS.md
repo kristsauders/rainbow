@@ -43,6 +43,19 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+python3 scripts/validate_build.py
+scripts/check_packet.sh <PACKET_ID>
 ```
 
 Then say what you did, what you checked and what you did not.
+
+## Packet closure (owner instruction, 2026-12-30)
+
+Read `docs/build/quality-gates.md` before closing any packet. At the
+end of every packet: do a fresh self-review of your own diff against
+the packet's full acceptance criteria and the North Star, run the
+suite above, and do an end-to-end check on a real fixture or live
+starter pack in a temp home. Only then mark the packet `done` with
+fresh evidence. Never mark a packet done on partial evidence, and
+find major system issues proactively instead of waiting to be asked.
+TTS (E03) is deferred until the owner decides on an install.
