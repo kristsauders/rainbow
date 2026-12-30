@@ -532,3 +532,12 @@ prints top 10 of each and whether they match.
 Live: prefer world 3 changes learned top 10,
 control unchanged. All L01 seams now present;
 packet left queued until full acceptance audit.
+
+## L03 anomaly baseline (2026-12-29)
+`source_anomalies` flags per source a >=3x
+prior-week daily-average spike (>=5 recent)
+or silence (>=5 prior, none in 24h);
+`maintain health` prints them. Live DB
+flags several just-ingested sources, as
+expected. Packet left queued: discovery
+sweep and correction propagation remain.

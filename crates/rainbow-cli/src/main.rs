@@ -3603,9 +3603,60 @@ fn cmd_export_data() {
     println!("{}", sanitized_export(&conn));
 }
 
+/// L03: per-source anomaly baseline. A source is anomalous when
+/// its last 24h volume is at least 3x its prior 7-day daily
+/// average and at least 5 stories, or when it has no stories in
+/// 24h despite having >5 older ones. Returns (source, recent,
+/// baseline daily average).
+#[allow(clippy::cast_precision_loss)]
+fn source_anomalies(conn: &Connection, now: i64) -> Vec<(String, i64, f64)> {
+    let mut out = Vec::new();
+    let Ok(mut st) = conn.prepare("SELECT name FROM sources ORDER BY name") else {
+        return out;
+    };
+    let names: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    drop(st);
+    for name in names {
+        let count = |from: i64, to: i64| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM stories WHERE source=?1 AND published>=?2 AND published<?3",
+                params![name, from, to],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+        };
+        let recent = count(now - 86_400, now + 1);
+        let prior = count(now - 8 * 86_400, now - 86_400);
+        let baseline = prior as f64 / 7.0;
+        let silent = recent == 0 && prior >= 5;
+        let spike = recent >= 5 && recent as f64 >= 3.0 * baseline.max(1.0);
+        if silent || spike {
+            out.push((name, recent, baseline));
+        }
+    }
+    out
+}
+
 fn cmd_maintain(args: &[String]) {
+    if args.first().map(String::as_str) == Some("health") {
+        let conn = open_db();
+        let anomalies = source_anomalies(&conn, now());
+        if anomalies.is_empty() {
+            println!("no source anomalies");
+        }
+        for (name, recent, baseline) in anomalies {
+            println!("anomaly: {name} recent={recent} baseline/day={baseline:.1}");
+        }
+        return;
+    }
     if args.first().map(String::as_str) != Some("prune") {
-        eprintln!("usage: rainbow maintain prune <days>  # keeps saved stories");
+        eprintln!("usage: rainbow maintain prune <days> | health  # keeps saved stories");
         std::process::exit(2);
     }
     let Ok(days) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
@@ -4146,6 +4197,51 @@ mod tests {
             "export must not leak bodies or feedback"
         );
     }
+    #[test]
+    fn l03_source_anomaly_flags_spike_and_silence_not_steady_source() {
+        let dir = std::env::temp_dir().join(format!("rb-l03anom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for s in ["Steady", "Spiky", "Silent"] {
+            conn.execute(
+                "INSERT INTO sources(name,url) VALUES(?1,?2)",
+                params![s, format!("https://ex.com/{s}")],
+            )
+            .unwrap();
+        }
+        let ins = |c: &Connection, src: &str, pub_: i64| {
+            c.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision) VALUES(?1,?2,'','',?3,'world','en',?4,10,1,1)",
+                params![format!("https://ex.com/{src}/{pub_}"), "T", src, pub_],
+            )
+            .unwrap();
+        };
+        let now = 1_760_000_000;
+        // Steady: 2/day for 8 days. Spiky: 1/day prior, 6 today.
+        // Silent: 6 in prior week, none today.
+        for d in 1..=8i64 {
+            ins(&conn, "Steady", now - d * 86_400);
+            ins(&conn, "Steady", now - d * 86_400 + 3600);
+            if d > 1 {
+                ins(&conn, "Spiky", now - d * 86_400);
+            }
+        }
+        for h in 0..6i64 {
+            ins(&conn, "Spiky", now - 3600 * (h + 1));
+        }
+        for d in 2..=6i64 {
+            ins(&conn, "Silent", now - d * 86_400);
+        }
+        let anomalies = source_anomalies(&conn, now);
+        let names: Vec<&str> = anomalies.iter().map(|a| a.0.as_str()).collect();
+        assert!(names.contains(&"Spiky"), "spike flagged: {names:?}");
+        assert!(names.contains(&"Silent"), "silence flagged: {names:?}");
+        assert!(!names.contains(&"Steady"), "steady not flagged: {names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn l03_trend_needs_two_sources_not_one_noisy_platform() {
         let mk = |source: &str| Story {
