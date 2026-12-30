@@ -2552,3 +2552,13 @@ president 6.6 ms; /story/906 27.7 ms, inside the 50 ms tap-to-visible
 budget (the story page carries a model gist, a comparison and related
 stories). No budget breaches at production size. System healthy; drain
 continuing autonomously (~104 thin stories left, 5/tick).
+
+Correction/revision e2e (2026-12-30): committed http_corrected_story_
+shows_notice_and_preserved_prior_version, the end-to-end guard for the
+trust-critical revision path: a revised story (revision 2, corrected) with
+a preserved prior revision must render the "Correction:" notice, carry the
+current revision in the byline, and list the prior version's original
+headline under "Previous version(s) preserved" - never present old text as
+current. The revision-creation logic is unit-tested (i04/e01); this drives
+the real HTTP story page. Offline and deterministic (revised story seeded
+directly). e2e 28 -> 29, workspace tests 211 -> 212.

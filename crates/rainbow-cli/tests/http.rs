@@ -1386,3 +1386,58 @@ fn cli_fetch_article_refuses_guarded_idempotent_and_unknown() {
     );
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn http_corrected_story_shows_notice_and_preserved_prior_version() {
+    // End-to-end guard for the correction/revision trust path: when a
+    // story has been revised, the story page must show the "Correction:"
+    // notice and preserve (and link) the earlier version, never present
+    // the old text as current. The revision-creation logic is unit-tested;
+    // this drives the real HTTP story page. Offline and deterministic: the
+    // revised story and its prior revision are seeded directly.
+    let srv = start();
+    let (id, old_title): (i64, String) = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/revised-story','Revised headline: budget final','Updated after correction.','The corrected article body, longer than the minimum, so the page renders prose paragraphs about the revised budget figure.','TestWire','us','en',1,40,1,2,1,1)",
+            [],
+        )
+        .unwrap();
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        let old_title = "Original headline: budget preliminary".to_string();
+        // Preserve the pre-correction revision, as insert_story does.
+        conn.execute(
+            "INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at)
+             VALUES(?1,1,?2,?3,'Old summary.','The original, superseded article body.','TestWire',1)",
+            rusqlite::params![id, "https://example.com/revised-story", old_title],
+        )
+        .unwrap();
+        (id, old_title)
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200, "the revised story renders");
+    assert!(
+        page.body.contains("Correction:"),
+        "the correction notice is shown"
+    );
+    assert!(
+        page.body.contains("revision 2"),
+        "the byline carries the current revision"
+    );
+    assert!(
+        page.body.contains("Previous version(s) preserved"),
+        "the prior version is preserved, not discarded"
+    );
+    assert!(
+        page.body.contains(&old_title),
+        "the preserved prior revision lists its original headline"
+    );
+    // The current (corrected) headline is what renders as the page title.
+    assert!(
+        page.body.contains("Revised headline: budget final"),
+        "the current headline is the story title"
+    );
+}

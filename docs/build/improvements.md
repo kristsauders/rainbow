@@ -9,6 +9,12 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: committed e2e for the correction/revision trust
+  path (http_corrected_story_shows_notice_and_preserved_prior_version):
+  a revised story must show the "Correction:" notice and preserve the
+  prior version's headline, never present old text as current. Complements
+  the revision-creation unit tests by driving the real HTTP story page.
+  Offline and deterministic. e2e 28 -> 29, workspace 211 -> 212.
 - 2026-12-30 Processing: cleared one comment-junk article (story 494).
   Whole-system quality review of the 56 fetched article texts found
   exactly one real case: a Lemmy.world link post whose fetched "article"
