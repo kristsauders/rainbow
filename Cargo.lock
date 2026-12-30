@@ -182,6 +182,7 @@ version = "0.1.0"
 name = "rainbow-cli"
 version = "0.1.0"
 dependencies = [
+ "rainbow-config",
  "rainbow-core",
  "rainbow-extract",
  "rainbow-fetch",
