@@ -625,3 +625,13 @@ claims first pages then extractive
 fallback. Packet left queued:
 false-balance fixture / timeline
 acceptance audit remains.
+
+## L04 retention audit (2026-12-30)
+`rainbow maintain audit <days>`
+reports old/saved stories, retained
+prior revisions and orphaned
+revisions (story pruned). Live on
+the real DB: 0 old, 0 revisions.
+Packet left queued: simulated
+month and scheduled backup/drill
+remain.

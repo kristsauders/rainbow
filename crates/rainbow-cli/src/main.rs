@@ -3758,6 +3758,31 @@ fn prune_old(conn: &Connection, days: i64) -> i64 {
     .unwrap_or(0)
 }
 
+/// L04 cited-passage retention audit: counts stories older than
+/// `days` (total and saved), preserved prior revisions, and
+/// orphaned revisions whose story was pruned. Orphans are a
+/// warning, not an error: citations to pruned stories lose their
+/// passage unless the revision was kept.
+fn retention_audit(conn: &Connection, now: i64, days: i64) -> (i64, i64, i64, i64) {
+    let cutoff = now - days * 86_400;
+    let q = |sql: &str| -> i64 { conn.query_row(sql, [cutoff], |r| r.get(0)).unwrap_or(0) };
+    let old_total = q("SELECT COUNT(*) FROM stories WHERE published < ?1");
+    let old_saved = q(
+        "SELECT COUNT(*) FROM stories WHERE published < ?1 AND id IN (SELECT story_id FROM saved)",
+    );
+    let revisions = conn
+        .query_row("SELECT COUNT(*) FROM story_revisions", [], |r| r.get(0))
+        .unwrap_or(0);
+    let orphans = conn
+        .query_row(
+            "SELECT COUNT(*) FROM story_revisions WHERE story_id NOT IN (SELECT id FROM stories)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    (old_total, old_saved, revisions, orphans)
+}
+
 /// L04: sanitized JSON export: sources, saved ids and explicit
 /// preferences only. No bodies, feedback or learned state leaves.
 fn sanitized_export(conn: &Connection) -> String {
@@ -3954,8 +3979,20 @@ fn cmd_maintain(args: &[String]) {
         }
         return;
     }
+    if args.first().map(String::as_str) == Some("audit") {
+        let Ok(days) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
+            eprintln!("days must be an integer");
+            std::process::exit(2);
+        };
+        let conn = open_db();
+        let (old, saved, revs, orphans) = retention_audit(&conn, now(), days);
+        println!("older than {days} days: {old} stories ({saved} saved)");
+        println!("prior revisions retained: {revs}");
+        println!("orphaned revisions (story pruned): {orphans}");
+        return;
+    }
     if args.first().map(String::as_str) != Some("prune") {
-        eprintln!("usage: rainbow maintain prune <days> | health | disk  # keeps saved stories");
+        eprintln!("usage: rainbow maintain prune <days> | health | disk | audit <days>");
         std::process::exit(2);
     }
     let Ok(days) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
@@ -4508,6 +4545,28 @@ mod tests {
             "export must not leak bodies or feedback"
         );
     }
+
+    #[test]
+    fn l04_retention_audit_counts_old_saved_revisions_and_orphans() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now = 1_000_000;
+        let old = now - 100 * 86_400;
+        conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/a','A','world',1,?1)", [old]).unwrap();
+        let a = conn.last_insert_rowid();
+        conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/b','B','world',1,?1)", [old]).unwrap();
+        let b = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+            params![b, now],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,body,saved_at) VALUES(?1,1,'https://ex.com/a','A','prior passage',?2)", params![a, now]).unwrap();
+        conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,body,saved_at) VALUES(999,1,'https://ex.com/gone','G','lost passage',?1)", [now]).unwrap();
+        assert_eq!(retention_audit(&conn, now, 90), (2, 1, 2, 1));
+        assert_eq!(retention_audit(&conn, now, 200), (0, 0, 2, 1));
+    }
+
     #[test]
     fn l03_source_anomaly_flags_spike_and_silence_not_steady_source() {
         let dir = std::env::temp_dir().join(format!("rb-l03anom-{}", std::process::id()));
