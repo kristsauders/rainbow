@@ -1595,6 +1595,18 @@ fn cmd_validate() {
             pr.policy
         );
     }
+    for task in ["ask", "research"] {
+        if let Some((v, _)) = prompt_for(task) {
+            println!(
+                "prompt {task}: {v} (provider {} => model output, else extractive fallback)",
+                if provider_available(&entries, task) {
+                    "available"
+                } else {
+                    "unavailable"
+                }
+            );
+        }
+    }
     if !unknown.is_empty() {
         for k in &unknown {
             eprintln!(
