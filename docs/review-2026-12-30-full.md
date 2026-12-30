@@ -256,7 +256,7 @@ feed refresh), not instantly.
   built)"; `serve()` prints a hardcoded LAN IP in its startup banner; the
   handoff docs describe earlier state. Update README/handoff, scrub the
   hardcoded address, and record the new scheduler/cadence once built.
-- [ ] **T31 Small UX and accessibility gaps.**
+- [x] **T31 Small UX and accessibility gaps.** FIXED 2026-12-30: feed pager now has Previous and Next links (`pager_html`), the full-screen sheet traps Tab focus inside the dialog, Saved state and sheet Ask/Research already done in T10/T12/T15. Test `t31_pager_has_previous_and_next_and_sheet_traps_focus`. E2E `/tmp/opencode/e2e-t31`: page 1 shows Next, page 2 shows Previous and Next.
   Feed has no Previous-page link or page indicator; the story sheet lacks
   Ask/Research/related; Saved cards still show "Save" with no "Saved"
   state; focus trap inside the full-screen sheet is not enforced beyond

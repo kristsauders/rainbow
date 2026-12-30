@@ -3064,6 +3064,28 @@ fn record_feedback(conn: &Connection, sid: i64, kind: &str) -> bool {
 fn unsave_story(conn: &Connection, id: i64) {
     let _ = conn.execute("DELETE FROM saved WHERE story_id=?1", [id]);
 }
+/// T31: feed pager with Previous and Next links.
+fn pager_html(pg: usize, has_next: bool) -> String {
+    let mut links = Vec::new();
+    if pg > 1 {
+        links.push(format!(
+            "<a class=\"btn\" href=\"/feed?page={}\">Previous page</a>",
+            pg - 1
+        ));
+    }
+    if has_next {
+        links.push(format!(
+            "<a class=\"btn\" href=\"/feed?page={}\">Next page</a>",
+            pg + 1
+        ));
+    }
+    if links.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"pager\">{}</p>", links.join(" "))
+    }
+}
+
 fn render_cards(stories: &[Story], now_ts: i64) -> String {
     let mut out = String::new();
     for (i, s) in stories.iter().enumerate() {
@@ -3372,14 +3394,7 @@ fn handle(stream: &mut TcpStream) {
                 } else {
                     String::new()
                 };
-                let next = if ids.len() == PAGE_SIZE {
-                    format!(
-                        "<p class=\"pager\"><a class=\"btn\" href=\"/feed?page={}\">Next page</a></p>",
-                        pg + 1
-                    )
-                } else {
-                    String::new()
-                };
+                let next = pager_html(pg, ids.len() == PAGE_SIZE);
                 let html = page("Feed", &format!("{newer}{empty}{exhausted}{cards}{next}"));
                 respond(stream, 200, "text/html; charset=utf-8", &html);
                 return;
@@ -3406,14 +3421,7 @@ fn handle(stream: &mut TcpStream) {
                 ),
                 _ => (String::new(), String::new()),
             };
-            let next = if ids.len() == PAGE_SIZE && pg * PAGE_SIZE < stories.len() {
-                format!(
-                    "<p class=\"pager\"><a class=\"btn\" href=\"/feed?page={}\">Next page</a></p>",
-                    pg + 1
-                )
-            } else {
-                String::new()
-            };
+            let next = pager_html(pg, ids.len() == PAGE_SIZE && pg * PAGE_SIZE < stories.len());
             let html = page("Feed", &format!("{empty}{exhausted}{cards}{next}"));
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
@@ -9031,6 +9039,17 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t31_pager_has_previous_and_next_and_sheet_traps_focus() {
+        let p1 = pager_html(1, true);
+        assert!(p1.contains("Next page") && !p1.contains("Previous page"));
+        let p2 = pager_html(2, true);
+        assert!(p2.contains("Previous page") && p2.contains("/feed?page=1"));
+        assert!(p2.contains("Next page") && p2.contains("/feed?page=3"));
+        assert_eq!(pager_html(1, false), "");
+        assert!(pager_html(2, false).contains("Previous page"));
+        assert!(JS.contains("e.key==='Tab'") && JS.contains("querySelectorAll('a[href],button"));
+    }
     #[test]
     fn t27_sha256_and_pair_rate_limit() {
         assert_eq!(

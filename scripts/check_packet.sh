@@ -65,6 +65,9 @@ case "${1:-}" in
   T27)
     cargo test --workspace t27_ -- --nocapture
     ;;
+  T31)
+    cargo test --workspace t31_ -- --nocapture
+    ;;
   T21)
     cargo test --workspace t21_ -- --nocapture
     ;;

@@ -865,3 +865,6 @@ Backup timer installed and enabled (next run 03:15, one manual run produced data
 
 ## Tasks T21 and T27 fixed 2026-12-30
 Ingest fetches up to 3 sources in parallel with sequential writes, source backoff 300s-3600s with skip; pairing hashes moved to SHA-256 with 10/min rate limit. 114 tests, clippy clean, E2E /tmp/opencode/e2e-t21.
+
+## Task T31 fixed 2026-12-30
+Previous/Next pager links and sheet Tab focus trap. 115 tests, clippy clean, E2E /tmp/opencode/e2e-t31.
