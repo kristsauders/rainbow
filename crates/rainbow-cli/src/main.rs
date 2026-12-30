@@ -7954,6 +7954,81 @@ mod tests {
         assert_eq!(jf[0].body, "Prose kept.");
     }
     #[test]
+    fn parse_feed_drops_read_more_link_labels() {
+        // EarthSky digest items carry "Read more: <headline>" related-link
+        // anchors between sections; the anchor text is navigational, not
+        // article prose, and drops at ingest (feed body and summary).
+        let rss = parse_feed(
+            "<rss><channel><item><title>Night sky guide</title><link>https://ex.com/1</link><content:encoded><![CDATA[<p>Saturn shines in the evening sky. It is the lone bright planet visible at nightfall.</p><p><a href=\"https://ex.com/other\">Read more: Spica, the bright beacon of Virgo</a></p><p>The moon near Antares rewards a look before dawn.</p>]]></content:encoded><description>Guide text. <a href=\"https://ex.com/other\">Read more: Spica</a></description></item></channel></rss>",
+            "EarthSky",
+            "space",
+        );
+        assert_eq!(rss.len(), 1);
+        let body = &rss[0].body;
+        assert!(body.contains("Saturn shines in the evening sky"), "{body}");
+        assert!(
+            body.contains("The moon near Antares rewards a look before dawn"),
+            "{body}"
+        );
+        assert!(
+            !body.contains("Read more") && !body.contains("Spica"),
+            "related-link label leaked into body: {body}"
+        );
+        assert!(
+            !rss[0].summary.contains("Read more"),
+            "label leaked into summary: {:?}",
+            rss[0].summary
+        );
+        // Ordinary links and prose that merely contains the words stay.
+        let rss2 = parse_feed(
+            "<rss><channel><item><title>T2</title><link>https://ex.com/2</link><content:encoded><![CDATA[<p>Read the full analysis at <a href=\"https://ex.com/r\">the source</a> for more detail on the finding.</p>]]></content:encoded></item></channel></rss>",
+            "S",
+            "world",
+        );
+        assert!(
+            rss2[0].body.contains("the source"),
+            "ordinary link text kept: {:?}",
+            rss2[0].body
+        );
+        // An anchor without a closing tag is kept (conservative).
+        let rss3 = parse_feed(
+            "<rss><channel><item><title>T3</title><link>https://ex.com/3</link><content:encoded><![CDATA[<p>Truncated item with <a href=\"https://ex.com/x\">Read more: never closed</p>]]></content:encoded></item></channel></rss>",
+            "S",
+            "world",
+        );
+        assert!(
+            rss3[0].body.contains("never closed"),
+            "unclosed anchor kept: {:?}",
+            rss3[0].body
+        );
+        // EarthSky's label-paragraph shape: <p>Read more:</p> followed by
+        // a paragraph holding only the related-headline link; both drop.
+        let rss4 = parse_feed(
+            "<rss><channel><item><title>T4</title><link>https://ex.com/4</link><content:encoded><![CDATA[<p>Bottom line: Look for bright Venus before sunrise.</p><p>Read more:</p><p><a href=\"https://ex.com/why\">Why is Venus so bright?</a></p><p>It will be at its greatest distance in January.</p>]]></content:encoded></item></channel></rss>",
+            "EarthSky",
+            "space",
+        );
+        let body4 = &rss4[0].body;
+        assert!(body4.contains("Bottom line"), "{body4}");
+        assert!(body4.contains("greatest distance in January"), "{body4}");
+        assert!(
+            !body4.contains("Read more") && !body4.contains("Why is Venus"),
+            "label + headline paragraph leaked: {body4}"
+        );
+        // A lone-anchor paragraph NOT preceded by a "Read more:" label is
+        // kept (the label is what marks the unit navigational).
+        let rss5 = parse_feed(
+            "<rss><channel><item><title>T5</title><link>https://ex.com/5</link><content:encoded><![CDATA[<p>See also</p><p><a href=\"https://ex.com/arch\">the full archive</a></p>]]></content:encoded></item></channel></rss>",
+            "S",
+            "world",
+        );
+        assert!(
+            rss5[0].body.contains("the full archive"),
+            "unlabelled lone anchor kept: {:?}",
+            rss5[0].body
+        );
+    }
+    #[test]
     fn cdata_and_dates() {
         // Regression: BBC titles are CDATA; strip_tags used to eat them.
         assert_eq!(strip_tags("<![CDATA[Hello World]]>"), "Hello World");

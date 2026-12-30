@@ -75,10 +75,12 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                             .unwrap_or("")
                             .to_string()
                     },
-                    |h| strip_tags(&strip_non_text_blocks(h)),
+                    |h| strip_tags(&strip_read_more_anchors(&strip_non_text_blocks(h))),
                 );
                 let content: String = content.chars().take(8000).collect();
-                let summary = plain_text(it.get("summary").and_then(Value::as_str).unwrap_or(""));
+                let summary = plain_text(&strip_read_more_anchors(
+                    it.get("summary").and_then(Value::as_str).unwrap_or(""),
+                ));
                 let lang = it
                     .get("language")
                     .and_then(Value::as_str)
@@ -122,6 +124,11 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
         // the blocks from the item before any field extraction keeps every field
         // (content:encoded, content, description, summary) clean.
         let cleaned = strip_non_text_blocks(b);
+        // Drop navigational "Read more" link labels before any field
+        // extraction, so neither the body nor the (tag-stripped) summary
+        // keeps the anchor text.
+        let cleaned = strip_read_more_anchors(&cleaned);
+        let cleaned = strip_read_more_label_blocks(&cleaned);
         let b = cleaned.as_str();
         let title = tag_inner(b, "title").filter(|t| !t.trim().is_empty());
         let Some(title) = title else { continue };
@@ -169,6 +176,145 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
             revision: 1,
             corrected: false,
         });
+    }
+    out
+}
+
+/// Remove "Read more:" label paragraphs and the related-headline link
+/// paragraph that follows them (`EarthSky` digest shape: `<p>Read
+/// more:</p><p><a>Headline</a></p>`). The label is navigational; the
+/// headline is a related-article link, not this story's prose. A label
+/// with anything other than a lone-anchor paragraph after it is still
+/// dropped (the label itself is never article text).
+fn strip_read_more_label_blocks(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    let mut drop_next_anchor_para = false;
+    while i < html.len() {
+        let Some(rel) = lower[i..].find("<p") else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        let start = i + rel;
+        let after = start + 2;
+        // Element boundary: "<p " or "<p>", so <pre>/<picture> survive.
+        let Some(next) = html[after..].chars().next() else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        if next != '>' && !next.is_whitespace() {
+            out.push_str(&html[i..after]);
+            i = after;
+            continue;
+        }
+        let Some(gt_rel) = html[after..].find('>') else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        let inner_start = after + gt_rel + 1;
+        let Some(end_rel) = lower[inner_start..].find("</p>") else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        let inner_end = inner_start + end_rel + 4;
+        let inner = &html[inner_start..inner_start + end_rel];
+        out.push_str(&html[i..start]);
+        let text = plain_text(inner).trim().to_lowercase();
+        let bare = text.trim_end_matches([':', '.', '!']).trim();
+        if bare == "read more" {
+            drop_next_anchor_para = true;
+            i = inner_end;
+            continue;
+        }
+        if drop_next_anchor_para {
+            drop_next_anchor_para = false;
+            if is_single_anchor_para(inner) {
+                i = inner_end;
+                continue;
+            }
+        }
+        out.push_str(&html[start..inner_end]);
+        i = inner_end;
+    }
+    out
+}
+
+/// True when a paragraph's content is exactly one `<a>` element and no
+/// other text (a related-headline link paragraph).
+fn is_single_anchor_para(inner: &str) -> bool {
+    let lower = inner.to_ascii_lowercase();
+    if lower.matches("</a>").count() != 1 {
+        return false;
+    }
+    let Some(a_open_rel) = lower.find("<a") else {
+        return false;
+    };
+    let after_open = a_open_rel + 2;
+    if !lower[after_open..]
+        .chars()
+        .next()
+        .is_none_or(|c| c == '>' || c.is_whitespace())
+    {
+        return false;
+    }
+    let Some(gt_rel) = lower[after_open..].find('>') else {
+        return false;
+    };
+    let inner_start = after_open + gt_rel + 1;
+    let Some(close_rel) = lower[inner_start..].find("</a>") else {
+        return false;
+    };
+    let inner_end = inner_start + close_rel + 4;
+    // Everything outside the anchor must be whitespace.
+    let outside = format!("{}{}", &inner[..a_open_rel], &inner[inner_end..]);
+    plain_text(&outside).trim().is_empty()
+}
+
+/// Remove navigational link labels: `<a>` elements whose anchor text
+/// starts with "read more" (`EarthSky`'s "Read more: …" related links,
+/// generic "Read more" labels). The story page already links the
+/// original, and a related-link label is not article prose. Article text
+/// that merely contains the words is untouched; only whole anchor
+/// elements drop, and an anchor without a closing tag is kept (safe).
+fn strip_read_more_anchors(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    while i < html.len() {
+        let Some(rel) = lower[i..].find("<a") else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        let start = i + rel;
+        let after = start + 2;
+        // Element boundary: "<a " or "<a>", so <abbr>/<article> survive.
+        let Some(next) = html[after..].chars().next() else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        if next != '>' && !next.is_whitespace() {
+            out.push_str(&html[i..after]);
+            i = after;
+            continue;
+        }
+        let Some(gt_rel) = html[after..].find('>') else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        let inner_start = after + gt_rel + 1;
+        let Some(close_rel) = lower[inner_start..].find("</a>") else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        let inner_end = inner_start + close_rel + 4;
+        let inner = &html[inner_start..inner_start + close_rel];
+        let text = plain_text(inner).trim().to_lowercase();
+        out.push_str(&html[i..start]);
+        if !text.starts_with("read more") {
+            out.push_str(&html[start..inner_end]);
+        }
+        i = inner_end;
     }
     out
 }
@@ -281,6 +427,10 @@ pub fn extract_article(html: &str) -> Option<String> {
         };
         cleaned.replace_range(start..start + 4 + end + 3, " ");
     }
+    // Drop navigational "Read more" link labels before paragraph
+    // extraction; their anchor text would otherwise join the prose.
+    let cleaned = strip_read_more_anchors(&cleaned);
+    let cleaned = strip_read_more_label_blocks(&cleaned);
     let lower = cleaned.to_ascii_lowercase();
     let scope = if let (Some(a), Some(b)) = (lower.find("<article"), lower.rfind("</article>")) {
         if b > a { &cleaned[a..b] } else { &cleaned }

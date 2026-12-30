@@ -1963,3 +1963,33 @@ pass). Deployed, live-verified (437/1312/1321 clean).
 Next: improvements.md ## Open — EarthSky digest split (ingest-level, own
 review), figures DOI remainder, new verified sources, or local-agent
 boilerplate evaluation.
+
+## Ingest: "Read more" link labels drop at parse time (2026-12-30, committed)
+
+The EarthSky digest follow-up from the trailing-labels pass. Their feed
+carries related-link labels two ways: anchor text ("Read more: <headline>"
+inside <a>, the "Visible planets" item had 15) and a label paragraph
+followed by a lone-anchor headline paragraph ("Venus before sunrise").
+Both rendered literally in stored bodies; the display-level end-pop only
+covered the last sentence.
+
+Fix in rainbow-extract, before field extraction:
+- `strip_read_more_anchors`: removes <a> elements whose anchor text
+  starts with "read more" (whole elements; prose with the words, ordinary
+  links, unclosed anchors stay).
+- `strip_read_more_label_blocks`: removes "Read more:" label paragraphs
+  and the lone-anchor paragraph after them (unlabelled lone-anchor
+  paragraphs stay).
+Both run in parse_feed (RSS + JSON, body and summary) and extract_article.
+
+Evidence: 1 new unit test (inline anchor, summary, ordinary link,
+unclosed anchor, label+headline shape, unlabelled control); gates green
+(165 unit + 23 e2e + 2 core = 192, fmt/clippy -D warnings clean,
+validate_build ok, check_packet pass). Real-feed check: EarthSky feed
+re-fetched through the real ingest path in a temp home — both digest
+stories store clean, prose intact. Existing live bodies refresh when the
+scheduler next ingests the feed (revision bump); no manual re-ingest.
+
+Next: improvements.md ## Open — EarthSky full digest split (if it still
+reads badly after refresh), figures DOI remainder, new verified sources,
+local-agent boilerplate evaluation.

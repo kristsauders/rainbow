@@ -9,6 +9,27 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Ingest: navigational "Read more" labels drop at parse time.
+  EarthSky digest items carry related-link labels two ways: anchor text
+  ("…<a>Read more: Spica, the bright beacon of Virgo</a>…", the
+  "Visible planets" item had 15) and a label paragraph followed by a
+  lone-anchor headline paragraph ("<p>Read more:</p><p><a>Why is
+  Venus so bright?</a></p>"). Both rendered literally in stored bodies.
+  `strip_read_more_anchors` removes `<a>` elements whose anchor text
+  starts with "read more" (whole elements only; prose containing the
+  words, ordinary links and unclosed anchors stay);
+  `strip_read_more_label_blocks` removes "Read more:" label paragraphs
+  and the lone-anchor paragraph after them (a lone-anchor paragraph
+  without a label stays). Both run in `parse_feed` before field
+  extraction (RSS + JSON Feed, body and summary) and in
+  `extract_article` before paragraph extraction. Verified with the real
+  EarthSky feed through the ingest path in a temp home: both digest
+  stories store clean, prose intact. 1 new unit test (inline anchor,
+  summary, ordinary link, unclosed anchor, label+headline shape,
+  unlabelled lone-anchor control); gates green (165 unit + 23 e2e + 2
+  core = 192, fmt/clippy -D warnings clean, validate_build ok,
+  check_packet pass). Existing live bodies refresh when the scheduler
+  next ingests the feed (revision bump).
 - 2026-12-30 Display: trailing link labels drop from the end of bodies.
   A whole-store scan for uncovered trailer shapes found Chalkbeat's
   "Click here to continue reading." (437), Spin's "To see our running
@@ -418,14 +439,12 @@ decision entry.
 
 ## Open
 
-- EarthSky digest bodies (seen 2026-12-30, story 742): some EarthSky
-  items store several roundup entries concatenated into one body, each
-  ending in a "Read more: <headline>" related-link label (742 carries 13
-  mid-body labels; the trailing one already drops). The display-level
-  end-pop does not touch mid-body labels on purpose. A real fix is
-  ingest-level: split such bodies into items at "Read more:" boundaries
-  (or keep the first item only). Needs its own review of the feed's
-  content shape before wiring.
+- EarthSky digest bodies (seen 2026-12-30, story 742): the "Read more"
+  label half is fixed at ingest (## Done, 2026-12-30). What remains, if
+  it still reads badly after a refresh: the digest items concatenate
+  several roundup entries into one body; a full split into separate
+  stories would be the next step. Needs its own review of the feed's
+  content shape first.
 - Figures quality, remainder (measured 2026-12-30): the value-shape check
   and provenance filter are done (## Done). The markup-leak half was
   fixed 2026-12-30: the body cleaner now drops whole HTML attribute
