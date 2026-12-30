@@ -2216,23 +2216,48 @@ fn title_tokens(title: &str) -> Vec<String> {
     out
 }
 
-fn same_event(a: &Story, b: &Story) -> bool {
+/// Precomputed per-story comparison keys: title tokens and the
+/// normalized source, built once. The O(n^2) dedupe loop used to
+/// re-tokenize both titles per pair (~1.6k re-tokenizations per story
+/// on a 1.6k store; first-delivery pages paid ~388ms, measured
+/// 2026-12-30).
+struct EventKeys {
+    id: i64,
+    url: String,
+    source: String,
+    tokens: Vec<String>,
+}
+
+fn keys_for(s: &Story) -> EventKeys {
+    EventKeys {
+        id: s.id,
+        url: s.url.clone(),
+        source: s.source.trim().to_lowercase(),
+        tokens: title_tokens(&s.title),
+    }
+}
+
+/// The token rule on precomputed keys — identical to the rule
+/// `same_event` applies; `same_event` delegates so there is one rule.
+fn same_event_keys(a: &EventKeys, b: &EventKeys) -> bool {
     if a.id == b.id || a.url == b.url {
         return false;
     }
-    if a.source.trim().to_lowercase() == b.source.trim().to_lowercase() {
+    if a.source == b.source {
         return false;
     }
-    let ta = title_tokens(&a.title);
-    let tb = title_tokens(&b.title);
-    if ta.len() < 3 || tb.len() < 3 {
+    if a.tokens.len() < 3 || b.tokens.len() < 3 {
         return false;
     }
-    let set_a: HashSet<&String> = ta.iter().collect();
-    let set_b: HashSet<&String> = tb.iter().collect();
+    let set_a: HashSet<&String> = a.tokens.iter().collect();
+    let set_b: HashSet<&String> = b.tokens.iter().collect();
     let shared = set_a.intersection(&set_b).count();
     let union = set_a.union(&set_b).count();
     shared >= 3 && union > 0 && shared * 10 >= union * 6
+}
+
+fn same_event(a: &Story, b: &Story) -> bool {
+    same_event_keys(&keys_for(a), &keys_for(b))
 }
 
 /// All other stored versions of the same event, capped for the story view.
@@ -2252,13 +2277,19 @@ fn related_versions(conn: &Connection, s: &Story) -> Vec<Story> {
 /// merges, never the reverse, so an unjudged pair behaves as before.
 fn dedupe_versions(conn: &Connection, stories: Vec<Story>) -> Vec<Story> {
     let same = model_same_set(conn);
+    // Comparison keys built once (see EventKeys); the pair loop and
+    // the rule are unchanged from the same_event form.
+    let keys: Vec<EventKeys> = stories.iter().map(keys_for).collect();
     let mut out: Vec<Story> = Vec::new();
-    for s in stories {
-        let dup = out
-            .iter()
-            .any(|kept| same_event(kept, &s) || same.contains(&cluster_key(&kept.url, &s.url)));
+    let mut kept: Vec<usize> = Vec::new();
+    for (i, s) in stories.into_iter().enumerate() {
+        let dup = kept.iter().any(|&j| {
+            same_event_keys(&keys[j], &keys[i])
+                || same.contains(&cluster_key(&keys[j].url, &keys[i].url))
+        });
         if !dup {
             out.push(s);
+            kept.push(i);
         }
     }
     out

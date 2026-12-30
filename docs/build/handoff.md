@@ -2264,3 +2264,19 @@ Ordering unchanged (same values, same comparator); unit test pins
 delta-map equivalence with topic_delta_live and that learned order
 still honours explicit preferences. Live after deploy: topic pages
 13-16ms (was 1.86-1.94s), home 2ms. Gates green (202 tests).
+
+## Dedupe pair-loop performance (2026-12-30, committed)
+
+Follow-up to the topic-sort fix: first delivery of an unsealed /feed
+page paid ~388ms. Profiling by elimination pointed at dedupe_versions:
+the O(n^2) pair loop re-tokenized both titles per comparison (~1.6k
+re-tokenizations per story on a 1.6k store) and built two HashSets per
+pair. Fix: EventKeys precomputes tokens + normalized source once per
+story; same_event_keys applies the identical rule; same_event delegates
+so there is one rule; dedupe_versions keeps the same kept-set and
+model-set semantics. All 202 tests pass (s05/dedupe/related pin the
+behaviour). Live after deploy: first delivery 388 -> 129ms, sealed
+pages 1.5ms, past-end 388 -> 125ms, home 2ms. The remaining ~129ms is
+the per-pair set intersections, one-time per page on the threaded
+server; further micro-optimisation not worth the complexity. The
+scheduler head-refresh path benefits too. Gates green (202 tests).

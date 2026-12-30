@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Performance: feed first-delivery pages 388ms -> 129ms.
+  `dedupe_versions`' O(n^2) pair loop re-tokenized both titles per
+  comparison and built two HashSets per pair. `EventKeys` precomputes
+  tokens + normalized source once per story; `same_event_keys` applies
+  the identical rule and `same_event` delegates to it (one rule);
+  dedupe semantics unchanged (kept-set + cached model verdicts). All
+  202 tests pass. Sealed pages stay at 1.5ms; the remaining one-time
+  cost is per-pair set intersections, acceptable on the threaded
+  server. Gates: fmt/clippy clean, 202 tests, validate_build ok,
+  check_packet pass.
 - 2026-12-30 Performance: topic pages 1.9s -> 13ms. The learned-order
   sort comparators called `topic_delta_live` per comparison (a few DB
   queries each), so a 1.6k-story store paid ~34k queries per
