@@ -23,7 +23,9 @@ local release has no owner approval gate. Agents use the documented defaults.
   evidence and proceed within the build profile.
 - **Check both visual modes.** Provide screenshots and test evidence; personal taste
   feedback can come after the first release.
-- **No rainbow imagery or color themes.** See `docs/ui.md` §2.
+- **The name is not literal imagery.** No on-the-nose rainbow gimmicks; tasteful,
+  designed color is welcome when it adds value and keeps the instant feel.
+  See `docs/ui.md` §2.
 - **Never weaken** the fetch guard, access rules, grounding checks or privacy limits to pass a test.
 - **Never optimize for time spent.** See `docs/learning.md` §1.
 - **Keep news rules inside the news domain**, so music, books and films can join later.

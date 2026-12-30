@@ -419,3 +419,36 @@ answer. The first four change what he will experience or something he decided.
   default behaviour, which is why it is recorded here); `0` disables. The
   scheduler runs the prune once a day; `rainbow maintain prune/audit` stay.
 - **Status:** accepted (owner).
+
+## 2026-12-30: Color is allowed when designed; the brief was misquoted (owner correction)
+- **Correction:** `docs/ui.md` §2 had been written as a blanket "no color" rule.
+  That was not the owner's words. Owner (2026-12-30): "I just said don't be
+  cliche and on the nose and make everything rainbow. It can have some color or
+  gradient if it looks good and adds value and maintains instant feel
+  performance. It just needs to be tasteful and designed, not random."
+- **How:** ui.md §2 rewritten to the owner's actual principle: the name is not a
+  literal theme (no gimmick rainbow imagery), but tasteful, designed color or
+  gradients are welcome when they add value and keep the instant feel. The
+  AGENTS.md rule line was updated to match.
+- **Status:** accepted (owner).
+
+## 2026-12-30: README is a self-contained product page (owner direction)
+- **Direction:** Owner (2026-12-30): the README should not lean on the original
+  brief and must not be a list of links to other docs. It is its own contained,
+  clean document explaining Rainbow as a product, with a screenshot or demo and
+  maybe a diagram or two.
+- **How:** Tracked as the README polish task in `docs/build/improvements.md`
+  (## Open); the task text now carries this guidance.
+- **Status:** accepted (owner).
+
+## 2026-12-30: Local LLM agents are welcome at crawling, ingestion and processing (owner)
+- **Decision:** Owner (2026-12-30): "It's okay to use local LLM agents at
+  various stages like crawling and ingestion and processing. Be efficient and
+  performant but agents can help too. Local agents are basically free."
+- **How:** Model-backed steps (extraction, cleaning, clustering, synthesis) may
+  run on the local models without extractive-only caution. The standing rules
+  still apply: grounding guards where claims are shown, daily budgets, fetch
+  guards never weakened, and ranking/threshold changes still need an evaluation
+  result plus a decision entry. Prefer the already-loaded model on the shared
+  GPU so nothing gets evicted; stay efficient and keep the read path fast.
+- **Status:** accepted (owner).

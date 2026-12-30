@@ -12,17 +12,23 @@ store screenshot. It is quiet at first glance and rewards a closer look.
 
 The coolness should come from precision, speed and restraint.
 
-## 2. The name stays out of the picture
+## 2. The name is not a theme; color is allowed when designed
 
-Never: rainbow stripes, arcs, prisms or refraction; multi-hue gradients; a color
-per topic, source or viewpoint; spectrum metaphors in the copy; a colorful logo.
+The name stays out of the imagery: no rainbow stripes, arcs, prisms or
+refraction, no spectrum metaphors in the copy, no colorful logo. The name
+appears as plain text in the browser tab and on the About page. The app icon
+is one simple form, with no letter R.
 
-The name appears as plain text in the browser tab and on the About page. The app
-icon is one simple black-and-white form, with no letter R.
+Color and gradients are welcome when they are tasteful, designed and add value
+while keeping the instant feel. What is not welcome is color for its own sake:
+random palettes, anything cliché and on the nose, or a hue that codes a
+viewpoint. The test is whether the color earns its place and the page still
+feels instant.
 
-**The world supplies the color.** Photographs and figures carry it, and the
-interface around them is ink and paper. A picture from Mars should be the most
-vivid thing on the screen.
+**The world often supplies the color.** Photographs and figures carry it, and
+the interface stays quiet around them. A picture from Mars should still be the
+most vivid thing on the screen — but a considered accent or gradient in the
+interface is fine when it helps.
 
 Also avoid what currently marks a design as generic: cream paper with a serif and
 a terracotta accent, near-black with one neon accent, glass blur, glowing borders,

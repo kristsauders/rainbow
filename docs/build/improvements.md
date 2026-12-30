@@ -55,12 +55,20 @@ decision entry.
 ## Open
 
 - README polish (owner 2026-12-30): make the README read like one of the best
-  on GitHub, polished like a product page rather than a dev project. Concise
-  explanations, a demo (screenshot or short capture of the feed and a story),
-  clear value proposition up front, still honest about what it is. Acceptance:
-  a stranger understands what Rainbow is and how it works within a minute of
-  reading; the page renders well on GitHub; demo assets are the project's own
-  (no copyrighted article content).
+  on GitHub, polished like a product page rather than a dev project. Owner
+  direction: it is its own contained, clean document — do not lean on the
+  original brief and do not reduce it to a list of links to other docs.
+  Concise explanations, a demo (screenshot or short capture of the feed and a
+  story), maybe a diagram or two, clear value proposition up front, still
+  honest about what it is. Acceptance: a stranger understands what Rainbow is
+  and how it works within a minute of reading; the page renders well on
+  GitHub; demo assets are the project's own (no copyrighted article content).
+- Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
+  okay at crawling/ingestion/processing; be efficient and performant.
+  Candidates to spec and evaluate before wiring: LLM-assisted event clustering
+  (same_event is title-token matching only), LLM boilerplate extraction at
+  ingest, title/summary cleaning passes. Ranking/threshold changes still need
+  an evaluation result plus a decision entry; prefer the already-loaded model.
 - Thin topics: community (1 source) and math (1 source) still need more
   verified feeds that stay under the 1 MB fetch guard and fit the news model.
   Culture was filled 2026-12-30 (Boing Boing, Longreads, Aeon, Colossal, all
