@@ -9,6 +9,12 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: committed e2e for the backup/restore round-trip
+  (cli_backup_restore_roundtrip_keeps_stories). Covers the real
+  `rainbow backup` / `rainbow restore` CLI the scheduled script and
+  disaster recovery use (the unit tests only covered the scratch drill):
+  backup the seeded corpus, wipe the live stories, restore, assert every
+  story returns. e2e 24 -> 25, workspace 207 -> 208.
 - 2026-12-30 Testing: committed e2e for the article backlog drain
   (http_article_job_fetch_is_guarded_and_records_failure). The suite
   already covered research/summary/comparison/cluster jobs but not the

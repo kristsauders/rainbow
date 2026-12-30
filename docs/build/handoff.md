@@ -2455,3 +2455,11 @@ payloads enqueued (the exclusion works in production, not just in the
 unit test). Articles with text 47 -> 53, thin-visible-untried backlog
 112 -> 107. The drain is progressing normally (~5 per 10-min tick, ~3.5 h
 to finish the backlog). No intervention needed.
+
+Backup/restore e2e (2026-12-30): committed cli_backup_restore_roundtrip_
+keeps_stories, a data-safety guard for the exact commands the scheduled
+backup script and disaster recovery use (rainbow backup / rainbow
+restore), which the unit tests did not cover (they cover the scratch-to-
+scratch drill). It backs up the seeded corpus, wipes the live stories,
+restores, and asserts every story comes back. Deterministic (CLI, no
+timing). e2e 24 -> 25, workspace tests 207 -> 208.

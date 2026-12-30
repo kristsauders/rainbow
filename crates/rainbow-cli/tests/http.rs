@@ -1105,3 +1105,52 @@ fn topics_index_and_topic_feed_browse() {
     assert_eq!(none.status, 200);
     assert!(none.body.contains("No stories tagged not-a-topic"));
 }
+
+#[test]
+fn cli_backup_restore_roundtrip_keeps_stories() {
+    // Data-safety guard for the commands the scheduled backup script and
+    // disaster recovery actually use (`rainbow backup` / `rainbow restore`),
+    // as opposed to the scratch-to-scratch `rainbow drill` the unit tests
+    // cover. Backup the seeded corpus, wipe the live stories, restore, and
+    // confirm every story comes back.
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-bkr-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    let db = home.join("rainbow.sqlite3");
+    let seeded: i64 = {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert!(seeded > 0, "init seeds the fixture corpus");
+    // Back up to a file; the command only publishes a verified archive.
+    let backup = home.join("e2e-backup.sqlite3");
+    let backup_str = backup.to_string_lossy().into_owned();
+    let _ = run(&home, &["backup", &backup_str]);
+    assert!(backup.exists(), "backup file was published");
+    // Wipe the live stories so the restore has something to prove.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("DELETE FROM stories", []).unwrap();
+        let now: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(now, 0, "live stories wiped before restore");
+    }
+    // Restore and confirm the corpus is back.
+    let _ = run(&home, &["restore", &backup_str]);
+    let restored: i64 = {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(restored, seeded, "restore brings every story back");
+    let _ = std::fs::remove_dir_all(&home);
+}
