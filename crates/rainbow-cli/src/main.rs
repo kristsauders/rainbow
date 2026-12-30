@@ -860,9 +860,11 @@ fn extract_figures(text: &str) -> Vec<Figure> {
 }
 
 fn figures_html(text: &str) -> String {
+    use std::fmt::Write as _;
     let mut html = String::new();
     for f in extract_figures(text) {
-        html.push_str(&format!(
+        let _ = write!(
+            html,
             "<p class=\"figure\"><strong>{}</strong> {} <span class=\"sr\">Figure from source: {}</span></p>",
             esc(&f.value),
             if f.unit.is_empty() {
@@ -871,7 +873,7 @@ fn figures_html(text: &str) -> String {
                 format!("{} ", esc(&f.unit))
             },
             esc(&f.sentence)
-        ));
+        );
     }
     html
 }
