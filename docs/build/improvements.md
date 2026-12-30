@@ -699,6 +699,20 @@ decision entry.
 
 ## Open
 
+- Embedding partition drifts between manual reindexes (observed
+  2026-12-30, deliberately deferred, do not build without a new reason):
+  new stories carry no vector and revised stories keep their old-revision
+  vector until someone runs `rainbow reindex` (the partition is only
+  refreshed manually; `insert_story` drops the stale FTS entry and
+  listen_cache on a body revision but not the embedding). `search_ranked`
+  is the FTS-empty fallback only, hashed keyword co-occurrence is not a
+  semantic signal (T43 decision), and FTS is the primary path and stays
+  in sync, so the drift is low-impact. Reindex run 2026-12-30 refreshed
+  the live partition 173 -> 561 visible-story vectors. Revisit only if
+  the embedding path ever becomes primary or the owner wants semantic
+  search to work well; then the right fix is an incremental per-story
+  refresh in the ingest/revision path, not a full reindex per ingest.
+
 - Significance scorer is too narrow (evaluation 2026-12-30,
   docs/eval-significance-2026-12-30.md, owner decision needed): the
   major-event marker list (ceasefire/war/election/president/pandemic/...)

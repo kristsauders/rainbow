@@ -2592,3 +2592,13 @@ arrived after it and the once-a-day gate is due tomorrow - not a bug);
 backup timer enabled, first automatic run tonight 03:15; jobs table has
 no stuck rows; FTS consistent (0 orphans, 1738/1738); process 12.9 MB RSS,
 2.2% CPU; WAL + busy_timeout=5000 in force.
+
+Embedding drift observation (2026-12-30, deferred): insert_story
+(rainbow-store) drops the stale FTS entry and listen_cache segments when a
+story body is revised, but not the story's embedding vector; the partition
+only refreshes on a manual `reindex`. New stories likewise have no vector
+until reindex. Low impact: search_ranked is the FTS-empty fallback only,
+hashed vectors are not semantic (T43), and FTS is primary and in sync.
+Recorded in improvements.md ## Open with a "revisit only if" condition;
+not built (touching the hot ingest path for a negligible fallback-signal
+inconsistency is not worth it).
