@@ -22,7 +22,7 @@ E03	E01,U01	queued	-	-
 E04	W02,W05	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; e04_providers_local_only_and_versioned_prompts test covers local-only endpoints/versioned prompts/is_local_endpoint; e04_budget_exhaustion_falls_back_to_extractive + e04_budget_claims_are_atomic_and_per_task cover atomic claims and fallback; remote endpoints refused by default
 E05	E01,E04,U01	queued	-	-
 E06	E02,E04	queued	-	-
-M01	W06,E04	queued	-	-
+M01	W06,E04	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; m01_eval_report_is_deterministic_and_suite_is_checked test covers validate_suite (duplicate IDs, missing prompt_version) and build_report determinism (byte-identical across runs); timing excluded from report
 M02	M01,E05,E06,E03	queued	-	-
 M03	M02	queued	-	-
 M04	M03	queued	-	-
