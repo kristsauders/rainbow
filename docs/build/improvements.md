@@ -469,21 +469,26 @@ decision entry.
   title/summary cleaning passes remain candidates. Prefer the already-loaded
   model; ranking/threshold changes still need an evaluation result plus a
   decision entry.
-- Thin topics: math still carries few sources; the starter pack is 39 as of
-  2026-12-30 (added London Math Society for math; Quanta main feed already
-  covers a lot of math). arXiv math.HO and the community additions (Slashdot,
-  Kottke) await their first scheduler tick. More verified feeds still welcome
-  where they stay under the 1 MB fetch guard and fit the news model.
-  Acceptance: each candidate probed with curl AND re-fetched through the real
-  ingest path in a temp home; only then added. Rejected so far: Reddit .rss
-  (404), Atlas Obscura (403), MathOverflow/AMS/MetaFilter (403), Hacker News
-  (RSS descriptions are just "Comments"), full arXiv math listing (1.6 MB,
-  over the guard), Quanta math category feed (single stub item), Tildes RSS
-  (returns HTML, not a feed), LMS is low-frequency society news (kept anyway
-  as the only verified live math feed besides Tao/arXiv), plus dead
-  candidate feeds (scott-aaronson, Quanta API host, mrob, plus.maths, 3blue1brown,
-  aofa.princeton, numberworld, newton.ac.uk). Do not retry these without a
-  new reason.
+- Thin topics: math still carries few sources; the feed roster is 51 real
+  sources (52 with the synthetic fixture) as of 2026-12-30 (added London
+  Math Society for math; Quanta main feed already covers a lot of math;
+  STAT News added for health — curl probe 200/53KB RSS, temp-home re-fetch
+  stored 20 stories with real excerpts, live add as source 52). arXiv
+  math.HO and the community additions (Slashdot, Kottke) await their first
+  scheduler tick. More verified
+  feeds still welcome where they stay under the 1 MB fetch guard and fit
+  the news model.
+  Acceptance: each candidate probed with curl AND re-fetched through the
+  real ingest path in a temp home; only then added. Rejected so far:
+  Reddit .rss (404), Atlas Obscura (403), MathOverflow/AMS/MetaFilter
+  (403), Hacker News (RSS descriptions are just "Comments"), full arXiv
+  math listing (1.6 MB, over the guard), Quanta math category feed
+  (single stub item), Tildes RSS (returns HTML, not a feed), WHO news RSS
+  (both old and new URL shapes 404 — WHO dropped RSS, 2026-12-30), LMS is
+  low-frequency society news (kept anyway as the only verified live math
+  feed besides Tao/arXiv), plus dead candidate feeds (scott-aaronson,
+  Quanta API host, mrob, plus.maths, 3blue1brown, aofa.princeton,
+  numberworld, newton.ac.uk). Do not retry these without a new reason.
 - T34 seam: the remaining main.rs bulk (HTTP handler, job queue, maintenance,
   rendering) needs a store/context seam before it can move into
   rainbow-server/rainbow-engine cleanly. Paused at a safe committed state
