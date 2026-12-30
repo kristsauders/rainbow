@@ -2381,8 +2381,8 @@ fn page(title: &str, body: &str) -> String {
     )
 }
 const CSS: &str = r"
-:root{--bg:#faf7f2;--fg:#1d1a16;--mut:#6b6257;--card:#fff;--line:#e3dccd;--accent:#7a4a1f}
-[data-theme=dark]{--bg:#171512;--fg:#ece6dc;--mut:#a89e8f;--card:#221f1c;--line:#3a342e;--accent:#e0a85e}
+:root{--bg:#faf7f2;--fg:#1d1a16;--mut:#6b6257;--card:#fff;--line:#e3dccd;--accent:#7a4a1f;--accent-text:#fff;--focus:#1d6fd1;--s1:.5rem;--s2:1rem;--s3:1.5rem;--s4:2.5rem}
+[data-theme=dark]{--bg:#171512;--fg:#ece6dc;--mut:#b8ad9c;--card:#221f1c;--line:#3a342e;--accent:#e0a85e;--accent-text:#1d1a16;--focus:#8ec3ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
 header{display:flex;gap:1rem;align-items:center;padding:.75rem 1rem;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .brand{font-weight:700;text-decoration:none;color:inherit;font-size:1.25rem}nav a{color:inherit;margin-right:.75rem}
@@ -2392,13 +2392,18 @@ main{max-width:760px;margin:0 auto;padding:1rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;margin-bottom:1rem}
 [data-layout=index] .card{padding:.75rem}[data-layout=index] .lede,[data-layout=index] .why{display:none}[data-layout=index] .card button{display:none}.card h2{margin:.2rem 0}.card h2 a{color:inherit;text-decoration:none}
 .meta{color:var(--mut);font-size:.9rem}.why{color:var(--mut);font-size:.95rem}
-button,a.btn{cursor:pointer;background:var(--accent);color:#fff;border:0;border-radius:6px;padding:.45rem .8rem;text-decoration:none}
+button,a.btn{cursor:pointer;background:var(--accent);color:var(--accent-text);border:0;border-radius:6px;padding:.45rem .8rem;min-height:44px;min-width:44px;text-decoration:none;display:inline-flex;align-items:center}
 input,select{font:inherit;padding:.4rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px}
 [data-layout=reading] .card p.lede{font-size:1.15rem}
-:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+#sheet{position:fixed;inset:auto 1rem 1rem 1rem;max-height:85vh;overflow:auto;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:var(--s3);z-index:20;box-shadow:0 8px 40px rgba(0,0,0,.35)}
+@media(min-width:700px){#sheet{left:50%;right:auto;transform:translateX(-50%);width:640px}}
+#sheet-help{position:fixed;inset:2rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:var(--s3);z-index:30}
+.card{cursor:pointer}
+.card.selected{outline:3px solid var(--focus)}
 @media(max-width:700px){[data-layout=index] main{grid-template-columns:1fr}}
 ";
-const JS: &str = r"
+const JS: &str = r#"
 document.getElementById('layout').value=document.documentElement.dataset.layout;
 document.getElementById('theme').value=localStorage.getItem('rainbow-theme')||'system';
 document.getElementById('layout').addEventListener('change',e=>{localStorage.setItem('rainbow-layout',e.target.value);document.documentElement.dataset.layout=e.target.value;var u=new URL(location.href);u.searchParams.set('layout',e.target.value);history.replaceState(null,'',u.toString());});
@@ -2406,11 +2411,32 @@ document.getElementById('theme').addEventListener('change',e=>{localStorage.setI
 if(location.hash){var el=document.getElementById(location.hash.slice(1));if(el){el.setAttribute('tabindex','-1');el.focus();}}
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if((localStorage.getItem('rainbow-theme')||'system')==='system')document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';});
 var __speakState={};async function speakStory(id){if(!('speechSynthesis' in window))return;var key='rb-listen-'+id;if(speechSynthesis.speaking){speechSynthesis.cancel();localStorage.setItem(key,__speakState[id]||0);return;}if(!__speakState[id]){var r=await fetch('/api/listen/'+id);var d=await r.json();__speakState[id]={segs:d.segments,idx:parseInt(localStorage.getItem(key)||'0',10)||0};}var st=__speakState[id];if(st.idx>=st.segs.length){localStorage.removeItem(key);delete __speakState[id];return;}var u=new SpeechSynthesisUtterance(st.segs[st.idx]);u.onend=function(){st.idx++;localStorage.setItem(key,st.idx);if(st.idx<st.segs.length)speakStory(id);else{localStorage.removeItem(key);delete __speakState[id];}};speechSynthesis.speak(u);}
-";
+var __opener=null;async function openSheet(e,id,el){e.preventDefault();__opener=el||document.activeElement;var r;try{r=await fetch('/api/story/'+id);if(!r.ok)throw 0;}catch(e){location.href='/story/'+id;return false;}var d=await r.json();var sh=document.getElementById('sheet');if(!sh){sh=document.createElement('div');sh.id='sheet';document.body.appendChild(sh);}sh.setAttribute('role','dialog');sh.setAttribute('aria-modal','true');sh.setAttribute('aria-label',d.title);sh.innerHTML='<button onclick="closeSheet(true)">Close (Esc)</button><h1>'+d.title.replace(/</g,'&lt;')+'</h1><p class="meta">'+d.source+' · '+d.topic+' · revision '+d.revision+(d.corrected?' · corrected':'')+'</p>'+d.paragraphs.map(p=>'<p>'+p.replace(/</g,'&lt;').replace(/>/g,'&gt;')+'</p>').join('')+'<p><a class="btn" href="/story/'+d.id+'">Full story page</a> <a class="btn" href="'+d.url.replace(/"/g,'')+'" target="_blank" rel="noopener">Source</a></p>';history.pushState({sheet:id},'','/story/'+id);sh.querySelector('button').focus();return false;}
+function closeSheet(viaHistory){var sh=document.getElementById('sheet');if(!sh)return;sh.remove();if(viaHistory&&history.state&&history.state.sheet)history.back();else if(__opener&&document.contains(__opener))__opener.focus();}
+window.addEventListener('popstate',()=>{var sh=document.getElementById('sheet');if(sh){sh.remove();if(__opener&&document.contains(__opener))__opener.focus();}});
+document.addEventListener('keydown',e=>{var t=e.target;if(t&&(t.tagName==='INPUT'||t.tagName==='SELECT'||t.tagName==='TEXTAREA'))return;var cards=[...document.querySelectorAll('.card')];var cur=cards.findIndex(c=>c.contains(document.activeElement));if(e.key==='j'||e.key==='k'){e.preventDefault();var n=e.key==='j'?Math.min(cards.length-1,cur+1):Math.max(0,cur-1);cards.forEach(c=>c.classList.remove('selected'));if(cards[n]){cards[n].classList.add('selected');var a=cards[n].querySelector('h2 a');if(a)a.focus();}}else if(e.key==='Escape'){var sh=document.getElementById('sheet');if(sh){e.preventDefault();closeSheet(true);}}else if(e.key==='s'&&cur>=0){save(cards[cur].id.replace('story-',''));}else if(e.key==='l'&&cur>=0){speakStory(parseInt(cards[cur].id.replace('story-',''),10));}else if(e.key==='/'){e.preventDefault();location.href='/search';}else if(e.key==='?'){e.preventDefault();var h=document.getElementById('sheet-help');if(h)h.remove();else{var d=document.createElement('div');d.id='sheet-help';d.innerHTML='<h2>Keyboard</h2><p>j / k move between stories, Enter opens, Esc closes, s save, l listen, / search, ? this help.</p><button onclick="document.getElementById(\'sheet-help\').remove()">Close</button>';document.body.appendChild(d);d.querySelector('button').focus();}}});
+
+"#;
+
+/// U01: render stored body as real paragraphs (blank-line split;
+/// "# " lines become headings), escaping everything first.
+fn paragraphs(body: &str) -> String {
+    body.split("\n\n")
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(|b| {
+            if let Some(h) = b.strip_prefix("# ") {
+                format!("<h2>{}</h2>", esc(h.trim()))
+            } else {
+                format!("<p>{}</p>", esc(&b.replace('\n', " ")))
+            }
+        })
+        .collect()
+}
 
 fn card(s: &Story) -> String {
     format!(
-        "<article class=\"card\" id=\"story-{id}\"><h2><a href=\"/story/{id}\">{title}</a></h2><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p class=\"lede\">{summary}</p><p class=\"why\">{why}</p><a class=\"btn\" href=\"/story/{id}\">Read</a> <button onclick=\"save({id})\">Save</button> <button onclick=\"speakStory({id})\">Listen</button></article>",
+        "<article class=\"card\" id=\"story-{id}\"><h2><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a></h2><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p class=\"lede\">{summary}</p><p class=\"why\">{why}</p><a class=\"btn\" href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">Read</a> <button onclick=\"save({id})\">Save</button> <button onclick=\"speakStory({id})\">Listen</button></article>",
         id = s.id,
         title = esc(&s.title),
         source = esc(&s.source),
@@ -2770,6 +2796,18 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             respond(stream, 404, "text/plain; charset=utf-8", "asset not found");
             return;
         }
+        if let Some(rest) = path.strip_prefix("/api/story/")
+            && let Ok(id) = rest.parse::<i64>()
+            && let Some(s) = get_story(&conn, id)
+        {
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({"id": s.id, "title": s.title, "source": s.source, "topic": s.topic, "revision": s.revision, "corrected": s.corrected, "paragraphs": s.body.split("\n\n").map(str::trim).filter(|b| !b.is_empty()).collect::<Vec<_>>(), "url": s.url}).to_string(),
+            );
+            return;
+        }
         if let Some(rest) = path.strip_prefix("/story/")
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
@@ -2781,13 +2819,13 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p>{notice}<p>{body}</p>{assets}{figures}{timeline}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
+                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p>{notice}{paras}{assets}{figures}{timeline}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
                     rev = s.revision,
                     corr = if s.corrected { " · corrected" } else { "" },
-                    body = esc(&s.body),
+                    paras = paragraphs(&s.body),
                     notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
                     timeline = timeline_html(&s.body),
@@ -5953,6 +5991,19 @@ mod tests {
                 .unwrap(),
             42
         );
+    }
+    #[test]
+    fn u01_paragraphs_and_sheet_wiring() {
+        let p = paragraphs("First para\nline two\n\n# Heading\n\nSecond <b>para</b>.");
+        assert_eq!(p.matches("<p>").count(), 2);
+        assert!(p.contains("<h2>Heading</h2>"));
+        assert!(p.contains("&lt;b&gt;"));
+        assert!(
+            JS.contains("function openSheet")
+                && JS.contains("popstate")
+                && JS.contains("closeSheet")
+        );
+        assert!(CSS.contains("--accent-text") && CSS.contains("#sheet"));
     }
     #[test]
     fn u01_index_compact_and_anchor_focus_restore() {
