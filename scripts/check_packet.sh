@@ -24,6 +24,9 @@ case "${1:-}" in
     # pack in a temp home (see status.tsv evidence).
     cargo test --workspace i03_ -- --nocapture
     ;;
+  I05)
+    cargo test --workspace i05_ -- --nocapture
+    ;;
   *)
     echo "check_packet: no packet-specific live check for '${1:-none}' yet; full suite passed"
     ;;

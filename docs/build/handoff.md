@@ -744,3 +744,8 @@ on second run. Next: I04 (revisions), then I05 (significance).
 insert_story revises only on body change; FTS delete before upsert.
 Double-ingest E2E: 0 revisions >1, 0 snapshots, FTS president = 11.
 Next: I05 (significance baseline, independence honesty).
+
+## I05 closed 2026-12-30
+Significance base 0 so filler drops; duplicate bodies marked not
+independent. E2E: 193 stories, 60 substantive, 35 independent=0.
+Next: I06 (prepared pages, sealing, resume).

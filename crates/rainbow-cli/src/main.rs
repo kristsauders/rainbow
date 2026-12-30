@@ -352,6 +352,28 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
     let mut corrected = s.corrected;
     let mut body_changed = false;
     let mut existed = false;
+    // I05: independence is uncertain by default for copies. A distinct
+    // URL carrying the same normalized body as a stored story is a
+    // syndicated copy, not a second independent source; record 0 so
+    // the UI never presents repetition as corroboration.
+    let mut independent = s.independent;
+    if !s.body.trim().is_empty() {
+        let norm = |t: &str| -> String {
+            t.split_whitespace()
+                .map(str::to_lowercase)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let want = norm(&s.body);
+        if let Ok(mut stmt) = conn.prepare("SELECT body FROM stories WHERE url<>?1") {
+            let dup: bool = stmt
+                .query_map(params![s.url], |r| r.get::<_, String>(0))
+                .is_ok_and(|rows| rows.flatten().any(|b| norm(&b) == want));
+            if dup {
+                independent = 0;
+            }
+        }
+    }
     if let Ok(old) = conn.query_row(
         "SELECT id,revision,url,title,summary,body,source FROM stories WHERE url=?1",
         params![s.url],
@@ -389,7 +411,7 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
         }
     }
     conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=CASE WHEN ?14 THEN stories.revision+1 ELSE stories.revision END,corrected=CASE WHEN ?14 THEN excluded.corrected ELSE stories.corrected END",
-        params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, s.independent, s.revision, i64::from(corrected), now(), body_changed])
+        params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, independent, s.revision, i64::from(corrected), now(), body_changed])
         .map_err(|e| e.to_string())?;
     // External-content FTS: index by the real story rowid, looked up by
     // URL after the upsert. last_insert_rowid() is unreliable on an
@@ -802,7 +824,9 @@ fn cmd_browse(args: &[String]) {
 /// the score, capped at 100; nothing here reads taste or preferences.
 fn score_significance(title: &str, body: &str) -> i64 {
     let hay = format!("{} {}", title.to_lowercase(), body.to_lowercase());
-    let mut score: i64 = 5;
+    // I05: no marker, no significance. A base of 5 made every story
+    // "substantive" and disabled feed_order's filler drop.
+    let mut score: i64 = 0;
     for (marker, pts) in [
         ("ceasefire", 40),
         ("earthquake", 40),
@@ -824,7 +848,7 @@ fn score_significance(title: &str, body: &str) -> i64 {
             score += pts;
         }
     }
-    score.clamp(1, 100)
+    score.clamp(0, 100)
 }
 
 /// I05: baseline feed order. Major events lead regardless of taste;
@@ -2034,11 +2058,15 @@ fn figures_from(figures: &[Figure]) -> String {
 
 fn why(s: &Story) -> String {
     format!(
-        "Ranked by significance {}/100 (documented impact, not your taste). From {} ({}) with {} independent source(s) recorded. Revision {}.{}",
+        "Ranked by significance {}/100 (documented impact, not your taste). From {} ({}) with {}. Revision {}.{}",
         s.significance,
         esc(&s.source),
         esc(&s.topic),
-        s.independent,
+        if s.independent == 1 {
+            "independent reporting recorded"
+        } else {
+            "independence uncertain: same text as another story, counted once"
+        },
         s.revision,
         if s.corrected {
             " This revision carries a correction."
@@ -5839,6 +5867,53 @@ mod tests {
                 .collect::<std::collections::HashSet<_>>()
                 .len()
                 >= 3
+        );
+    }
+    #[test]
+    fn i05_duplicate_body_is_not_independent_and_filler_scores_zero() {
+        assert_eq!(
+            score_significance("Local club wins game", "A quiet afternoon."),
+            0
+        );
+        assert_eq!(score_significance("Ceasefire war earthquake", ""), 100);
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mk = |url: &str| Story {
+            id: 0,
+            url: url.into(),
+            title: "Same event".into(),
+            summary: String::new(),
+            body: "Wire text   about the event.".into(),
+            source: "W".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        insert_story(&conn, &mk("https://ex.com/1")).unwrap();
+        insert_story(&conn, &mk("https://ex.com/2")).unwrap();
+        let a: i64 = conn
+            .query_row(
+                "SELECT independent FROM stories WHERE url='https://ex.com/1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let b: i64 = conn
+            .query_row(
+                "SELECT independent FROM stories WHERE url='https://ex.com/2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((a, b), (1, 0), "first copy independent, duplicate not");
+        let s = get_story(&conn, 2).unwrap();
+        assert!(
+            why(&s).contains("independence uncertain"),
+            "why() must not claim corroboration"
         );
     }
     #[test]
