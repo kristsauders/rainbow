@@ -9,6 +9,20 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: capped bodies end at sentence boundaries. The
+  8000-char ingest cap was a bare char cut, so every capped story ended
+  mid-clause (29 live stories, e.g. EarthSky 742 ended "...the 3rd of 4
+  supermoon"; EdSource long-form ended mid-word). Both extract cap paths
+  (RSS body_text, JSON content) now use the existing sentence-aware
+  `truncate_lead`: cut at the last sentence boundary at or below the cap,
+  word-boundary fallback with a truncation mark when no boundary exists.
+  Cap unchanged; bodies under the cap untouched. Verified through the
+  real ingest path in a temp home (EdSource re-fetch: three capped bodies
+  now end "...she said.", "...public schools.", "...through November.").
+  i02 cap test updated (no-boundary run keeps cap + mark) and extended
+  with a whole-sentence case. Gates green (196, fmt/clippy -D warnings
+  clean, validate_build ok, check_packet pass). Existing live bodies
+  refresh when their feeds next change (revision bump).
 - 2026-12-30 Search: /search ranks FTS matches with bm25. A live search
   for "google ai code theft" returned the twenty oldest stories matching
   any single word ("Four predictions for cybersecurity in 2027" first);
@@ -484,11 +498,15 @@ decision entry.
 ## Open
 
 - EarthSky digest bodies (seen 2026-12-30, story 742): the "Read more"
-  label half is fixed at ingest (## Done, 2026-12-30). What remains, if
-  it still reads badly after a refresh: the digest items concatenate
-  several roundup entries into one body; a full split into separate
-  stories would be the next step. Needs its own review of the feed's
-  content shape first.
+  label half is fixed at ingest (## Done, 2026-12-30). Content-shape
+  review 2026-12-30: the feed item carries 31 `<h2>` headings that mark
+  the roundup entries; flattening to text drops them, so the stored body
+  is one concatenated digest (reads as an intentional newsletter, not
+  garbled). The mid-item truncation rough edge is softened by the
+  sentence-aware cap (## Done). A full split into separate stories would
+  need heading-aware splitting with URL/dedupe implications (one feed
+  item -> many stories) — a product decision for the owner, not a safe
+  default. Leave as-is unless the owner reports it reads badly.
 - Figures quality, remainder (measured 2026-12-30): the value-shape check
   and provenance filter are done (## Done). The markup-leak half was
   fixed 2026-12-30: the body cleaner now drops whole HTML attribute

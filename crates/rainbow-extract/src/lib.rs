@@ -4,6 +4,7 @@
 
 use rainbow_core::{
     Story, cdata, decode, parse_date, plain_text, split_blocks, strip_tags, tag_inner,
+    truncate_lead,
 };
 
 fn now() -> i64 {
@@ -77,7 +78,10 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                     },
                     |h| strip_tags(&strip_read_more_anchors(&strip_non_text_blocks(h))),
                 );
-                let content: String = content.chars().take(8000).collect();
+                // Sentence-aware cap: a long body ends at a sentence
+                // boundary, not mid-word (a bare char cut left the tail
+                // of every capped story dangling mid-clause).
+                let content = truncate_lead(&content, 8000);
                 let summary = plain_text(&strip_read_more_anchors(
                     it.get("summary").and_then(Value::as_str).unwrap_or(""),
                 ));
@@ -144,7 +148,7 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
             .or_else(|| tag_inner(b, "description"))
             .or_else(|| tag_inner(b, "summary"))
             .unwrap_or_default();
-        let body_text: String = strip_tags(&decode(&raw_body)).chars().take(8000).collect();
+        let body_text: String = truncate_lead(&strip_tags(&decode(&raw_body)), 8000);
         let published = tag_inner(b, "pubDate")
             .or_else(|| tag_inner(b, "published"))
             .or_else(|| tag_inner(b, "updated"))

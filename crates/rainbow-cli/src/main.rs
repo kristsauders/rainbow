@@ -7896,6 +7896,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
     #[test]
     fn private_ips_blocked() {
         assert!(is_private_ip(
@@ -11948,7 +11949,32 @@ mod tests {
             "x".repeat(20000)
         );
         let parsed = parse_feed(&big, "X", "world");
-        assert_eq!(parsed[0].body.chars().count(), 8000);
+        // No sentence boundary anywhere: the cap holds and the body
+        // carries the truncation mark (word-boundary fallback).
+        assert_eq!(parsed[0].body.chars().count(), 8001);
+        assert!(parsed[0].body.ends_with('…'));
+        // Sentence-aware cap: a body of real sentences ends at a
+        // sentence boundary, never mid-word.
+        let mut sentences = String::new();
+        for i in 0..400 {
+            let _ = write!(sentences, "Sentence number {i} holds a few words. ");
+        }
+        let big2 = format!(
+            r#"{{"items":[{{"title":"T","url":"https://ex.com/2","content_text":"{sentences}"}}]}}"#
+        );
+        let parsed2 = parse_feed(&big2, "X", "world");
+        let body2 = &parsed2[0].body;
+        assert!(body2.chars().count() <= 8000);
+        assert!(
+            body2.ends_with('.'),
+            "the capped body must end at a sentence"
+        );
+        // The tail is a whole sentence, not a fragment.
+        assert!(
+            body2.contains("Sentence number 205 holds a few words."),
+            "whole sentences survive the cut: {}",
+            body2.chars().rev().take(60).collect::<String>()
+        );
     }
     #[test]
     fn w03_migrations_idempotent() {

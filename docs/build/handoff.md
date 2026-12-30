@@ -2097,3 +2097,24 @@ Next: improvements.md ## Open — EarthSky full digest split (742 now
 reads clean; review whether a split is still needed), figures DOI
 remainder (preemptive), more verified sources, local-agent boilerplate
 evaluation.
+
+## Sentence-aware body cap (2026-12-30, committed)
+
+The 8000-char ingest cap was a bare char cut: 29 live stories ended
+mid-clause (EarthSky 742 "...the 3rd of 4 supermoon", EdSource long-form
+mid-word). Both extract cap paths now use the existing sentence-aware
+truncate_lead (cut at the last sentence boundary at or below the cap;
+word-boundary fallback + truncation mark when no boundary exists). Cap
+unchanged, short bodies untouched.
+
+EarthSky digest review (## Open updated): the feed item has 31 <h2>
+headings marking roundup entries; flattening drops them, so the body is
+one concatenated digest that reads as an intentional newsletter. A full
+split needs heading-aware splitting with URL/dedupe implications — owner
+product decision, left as-is.
+
+i02 cap test updated + extended (no-boundary run keeps cap + mark;
+sentence body ends whole). Gates green (196, fmt/clippy clean, validate
+ok, check_packet pass). Temp-home proof: EdSource re-fetch through the
+real ingest path, three capped bodies now end at complete sentences.
+Existing live bodies refresh when their feeds next change.
