@@ -1098,3 +1098,16 @@ should feel near-instant. All three addressed:
   http_feed_whole_card_opens_and_assets_cached). 132 total. Gates green.
 Note: the phone may have cached the OLD buggy ui.js before this deploy; the
 versioned URL (?v=) forces the fixed ui.js on the next load.
+
+## E2E coverage for on-demand paths, 2026-12-30
+
+Three more real-socket tests (15 e2e total, 135 workspace): ask grounded
+answer + E02 abstain, research job lifecycle (POST queues, the job worker
+thread in serve() drains it even with the scheduler off, result served,
+404 for unknown stories, "none" for never-queued), and anchor resume
+(302 to the sealed page holding the story; unknown anchor falls through to
+the normal feed). Facts worth keeping: research jobs run on spawn_job_worker
+(2s poll, unconditional in serve), NOT the scheduler; POST endpoints need an
+Origin header matching the base or they are rejected as cross-site; the
+fixture corpus (12 stories) fits one sealed page, so anchors always resolve
+to page 1 in tests.

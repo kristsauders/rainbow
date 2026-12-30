@@ -38,6 +38,12 @@ decision entry.
   config twice per request; now once. /feed is ~1.9ms server-side.
 - 2026-12-30 Tests: +3 (visit-refresh gating, asset versioning/favicon, e2e
   whole-card + cache headers). 132 total (120 unit + 12 e2e).
+- 2026-12-30 E2E: +3 real-socket tests for the on-demand paths that had no
+  HTTP coverage: ask (grounded extractive answer with validated citations,
+  plus E02 abstain on weak multi-word matches), research (404 for unknown
+  story, job queued, worker completes it, result served, "none" when never
+  queued), and anchor resume (302 to the sealed page, page still holds the
+  story, unknown anchor falls through). 135 total (120 unit + 15 e2e).
 
 ## Open
 

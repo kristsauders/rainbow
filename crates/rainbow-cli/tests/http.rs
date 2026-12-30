@@ -517,3 +517,150 @@ fn http_feed_whole_card_opens_and_assets_cached() {
         boot.headers
     );
 }
+
+#[test]
+fn http_ask_answers_from_stored_evidence_and_abstains_when_unsupported() {
+    let srv = start();
+    // A question whose terms appear in the fixture corpus gets an extractive
+    // answer grounded in stored text, with citations validated at offsets.
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/ask",
+        &[("Origin", &srv.base)],
+        Some(r#"{"question":"What did researchers learn about archived lunar material?"}"#),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    assert!(
+        ok.body.contains("From the stored evidence"),
+        "answer is grounded in stored text: {}",
+        ok.body
+    );
+    assert!(
+        ok.body.contains("\"strategy\":\"extractive\""),
+        "no model configured, so the extractive strategy is reported: {}",
+        ok.body
+    );
+    assert!(
+        ok.body.contains("\"checked\":true"),
+        "citations are validated at their exact offsets: {}",
+        ok.body
+    );
+    // A question with only weak matches must abstain, not guess (E02).
+    let abstain = req(
+        &srv.base,
+        "POST",
+        "/api/ask",
+        &[("Origin", &srv.base)],
+        Some(r#"{"question":"zzqqxx nonword about nothing stored"}"#),
+    )
+    .unwrap();
+    assert_eq!(abstain.status, 200, "{}", abstain.body);
+    assert!(
+        abstain.body.contains("could not find"),
+        "unsupported question abstains: {}",
+        abstain.body
+    );
+    assert!(
+        abstain.body.contains("\"citations\":[]"),
+        "abstaining carries no citations: {}",
+        abstain.body
+    );
+}
+
+#[test]
+fn http_research_job_runs_and_unknown_story_404s() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    // Unknown stories are rejected before any job is queued.
+    let missing = req(
+        &srv.base,
+        "POST",
+        "/api/research",
+        &[("Origin", &srv.base)],
+        Some(r#"{"story_id":999999}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        missing.status, 404,
+        "unknown story must 404: {}",
+        missing.body
+    );
+    let queued = req(
+        &srv.base,
+        "POST",
+        "/api/research",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"story_id":{id}}}"#)),
+    )
+    .unwrap();
+    assert_eq!(queued.status, 200, "{}", queued.body);
+    assert!(
+        queued.body.contains("\"queued\":true"),
+        "job is queued: {}",
+        queued.body
+    );
+    // The job worker drains queued jobs on its own; poll for the result.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let result;
+    loop {
+        let got = req(&srv.base, "GET", &format!("/api/research/{id}"), &[], None).unwrap();
+        assert_eq!(got.status, 200);
+        if got.body.contains("\"answer\"") {
+            result = got.body;
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "research job never completed, last body: {}",
+            got.body
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(
+        result.contains("Evidence for revision"),
+        "extractive evidence answer: {result}"
+    );
+    assert!(
+        result.contains(&format!("\"story_id\":{id}")),
+        "citation names the researched story: {result}"
+    );
+    // A story that was never queued reports "none".
+    let none = req(&srv.base, "GET", "/api/research/888888", &[], None).unwrap();
+    assert!(
+        none.body.contains("\"status\":\"none\""),
+        "never-queued story reports none: {}",
+        none.body
+    );
+}
+
+#[test]
+fn http_anchor_resume_redirects_to_its_sealed_page() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    // Resuming at a story from the sealed head redirects to that page.
+    let resume = req(&srv.base, "GET", &format!("/feed?anchor={id}"), &[], None).unwrap();
+    assert_eq!(resume.status, 302, "anchor resume is a redirect");
+    assert!(
+        resume.headers.contains("location: /feed?page=1"),
+        "redirects to the sealed page: {}",
+        resume.headers
+    );
+    let page = req(&srv.base, "GET", "/feed?page=1", &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains(&format!("href=\"/story/{id}\"")),
+        "the resumed page still holds the anchored story"
+    );
+    // An anchor that matches nothing falls through to the normal feed.
+    let unknown = req(&srv.base, "GET", "/feed?anchor=999999", &[], None).unwrap();
+    assert_eq!(unknown.status, 200, "unknown anchor serves the feed");
+    assert!(
+        !unknown.headers.contains("location:"),
+        "no redirect for an unknown anchor: {}",
+        unknown.headers
+    );
+}
