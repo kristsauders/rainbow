@@ -1762,6 +1762,12 @@ fn assets_html(conn: &Connection, story_id: i64) -> String {
     }).collect()
 }
 fn cmd_media(args: &[String]) {
+    // Low-disk order (architecture §9): media stops first, then
+    // fetching; reads never stop. Refuse before any download.
+    if !disk_writes_ok(&data_dir()) {
+        eprintln!("low disk: refusing media writes; feed reads unaffected");
+        return;
+    }
     if args.first().is_none_or(|a| a != "import") || args.len() < 4 {
         err_exit(
             "usage: rainbow media import <story_id> <url> [credit]  (authorized media only; re-encoded locally)",
@@ -4934,8 +4940,16 @@ fn cmd_maintain(args: &[String]) {
         println!("orphaned revisions (story pruned): {orphans}");
         return;
     }
+    if args.first().map(String::as_str) == Some("vacuum") {
+        // Nightly compaction (architecture §9), after prune/backup.
+        let conn = open_db();
+        conn.execute_batch("VACUUM")
+            .unwrap_or_else(|e| err_exit(&format!("vacuum: {e}")));
+        println!("vacuum ok");
+        return;
+    }
     if args.first().map(String::as_str) != Some("prune") {
-        eprintln!("usage: rainbow maintain prune <days> | health | disk | audit <days>");
+        eprintln!("usage: rainbow maintain prune <days> | health | disk | audit <days> | vacuum");
         std::process::exit(2);
     }
     let Ok(days) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
