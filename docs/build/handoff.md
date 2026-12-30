@@ -844,3 +844,6 @@ Feedback controls in story page/sheet, topic adjust, diary undo, reset learned s
 
 ## Task T12 fixed 2026-12-30
 /pair page plus /api/pair now issues a 30-day HttpOnly SameSite=Lax rainbow_pair session cookie (random token row); media auth accepts it. 107 tests, clippy clean, E2E /tmp/opencode/e2e-t12.
+
+## Task T13 fixed 2026-12-30
+Starter pack expanded to 19 verified feeds covering world, us, ai-tech, science, education, math, astronomy, community; per-topic counts shown on install. 107 tests, clippy clean, E2E /tmp/opencode/e2e-t13.

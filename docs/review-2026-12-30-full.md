@@ -141,7 +141,7 @@ feed refresh), not instantly.
   `Cookie: rainbow_pair=<code>` but nothing sets that cookie. Add a pairing
   page and cookie flow (HttpOnly, SameSite, expiring), keep the HTTPS
   warning, and rate-limit attempts.
-- [ ] **T13 Source pack coverage is narrow.**
+- [x] **T13 Source pack coverage is narrow.** FIXED 2026-12-30: starter pack expanded from 11 to 19 verified feeds: PBS NewsHour and Politico (us), Chalkbeat and Inside Higher Ed (education), Terence Tao (math), NASA and Sky & Telescope (astronomy), Lemmy.world (community), alongside world/ai-tech/science. `describe_pack` reports per-topic counts. Scheduled Scout discovery is tracked under T16. Test `opml_roundtrip` asserts 19 sources and all eight brief topics. E2E `/tmp/opencode/e2e-t13`: install printed 8 topics with counts.
   The starter pack is 11 English feeds: 4 world, 4 ai-tech, 3 science. The
   live DB has 111 ai-tech, 107 world, 26 science, and only 1-2 stories for
   astronomy, culture, education and math. There is no US news pack,
