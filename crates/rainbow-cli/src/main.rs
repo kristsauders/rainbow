@@ -865,7 +865,48 @@ fn ask(conn: &Connection, q: &str) -> Value {
         .next()
         .unwrap_or(&best.body)
         .to_string();
-    json!({"answer": format!("From the stored evidence: {}. (Extractive answer, no model used.)", sentence), "citations": [{"story_id": best.id, "title": best.title, "url": best.url, "excerpt": sentence}]})
+    // E01: only present a passage that validates at its exact offsets.
+    let ev = find_evidence(&best.body, &sentence)
+        .map(|(start, end)| EvidencePassage {
+            story_id: best.id,
+            revision: best.revision,
+            start,
+            end,
+            excerpt: sentence.clone(),
+        })
+        .filter(|e| validate_evidence(&best.body, e));
+    match ev {
+        Some(e) => {
+            json!({"answer": format!("From the stored evidence: {}. (Extractive answer, no model used.)", sentence), "citations": [{"story_id": e.story_id, "revision": e.revision, "start": e.start, "end": e.end, "title": best.title, "url": best.url, "excerpt": e.excerpt, "checked": true}]})
+        }
+        None => {
+            json!({"answer": "I found a likely story, but the supporting passage could not be verified at exact offsets, so I am not presenting it as checked evidence.", "citations": []})
+        }
+    }
+}
+
+/// E01: an evidence passage is exact: offsets into the stored body,
+/// the story revision it came from, and the excerpt itself.
+#[derive(Debug, Clone, PartialEq)]
+struct EvidencePassage {
+    story_id: i64,
+    revision: i64,
+    start: usize,
+    end: usize,
+    excerpt: String,
+}
+
+fn find_evidence(body: &str, needle: &str) -> Option<(usize, usize)> {
+    let lo = body.to_lowercase();
+    let nn = needle.to_lowercase();
+    let start = lo.find(&nn)?;
+    Some((start, start + nn.len()))
+}
+
+fn validate_evidence(body: &str, ev: &EvidencePassage) -> bool {
+    ev.start <= ev.end
+        && ev.end <= body.len()
+        && body.get(ev.start..ev.end).is_some_and(|s| s == ev.excerpt)
 }
 
 // ---- HTML ----
@@ -1817,6 +1858,26 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn e01_evidence_offsets_and_validation() {
+        let body = "The river rose two metres overnight. People moved to higher ground.";
+        let (s, e) = find_evidence(body, "rose two metres").unwrap();
+        assert_eq!((s, e), (10, 25));
+        let ev = EvidencePassage {
+            story_id: 9,
+            revision: 3,
+            start: s,
+            end: e,
+            excerpt: "rose two metres".into(),
+        };
+        assert!(validate_evidence(body, &ev));
+        let bad = EvidencePassage {
+            excerpt: "rose three metres".into(),
+            ..ev
+        };
+        assert!(!validate_evidence(body, &bad));
+        assert_eq!(find_evidence(body, "missing phrase"), None);
     }
     #[test]
     fn u02_save_is_idempotent() {

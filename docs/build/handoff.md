@@ -99,3 +99,10 @@ Saved uses INSERT OR IGNORE (stable first saved_at); feedback kinds are
 validated and duplicates within 60s are dropped. Test
 `u02_save_is_idempotent` (21 tests green); bad kind returns 400 live.
 Packet left queued: search snippet safety and keyboard-access audit.
+
+## E01 seam (2026-12-29)
+Ask citations now carry exact start/end offsets + story revision and
+are only shown as checked when `validate_evidence` confirms the
+excerpt at those offsets; otherwise abstain. Test
+`e01_evidence_offsets_and_validation` (22 tests green). Packet left
+queued: correction overlay on old story views not yet implemented.
