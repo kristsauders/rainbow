@@ -608,7 +608,11 @@ decision entry.
   low-frequency society news (kept anyway as the only verified live math
   feed besides Tao/arXiv), plus dead candidate feeds (scott-aaronson,
   Quanta API host, mrob, plus.maths, 3blue1brown, aofa.princeton,
-  numberworld, newton.ac.uk). Do not retry these without a new reason.
+  numberworld, newton.ac.uk). Astronomy re-checked 2026-12-30: Space.com
+  all-feed is 1.16 MB (over the guard); NASA news-release/feed and Sky &
+  Telescope were probed but rejected as duplicates of existing sources 18
+  and 19 (same publisher/same URL). Do not retry these without a new
+  reason.
 - T34 seam: the remaining main.rs bulk (HTTP handler, job queue, maintenance,
   rendering) needs a store/context seam before it can move into
   rainbow-server/rainbow-engine cleanly. Paused at a safe committed state

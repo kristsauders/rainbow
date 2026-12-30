@@ -2210,3 +2210,14 @@ guard for science full-text sources. Regression test
 doi_citation_sentences_never_yield_figures; decision entry in
 docs/decisions.md. Gates green (199 tests). The Open item is fully
 resolved and removed from the list.
+
+## Astronomy source re-check (2026-12-30): no additions
+
+Probed Space.com all-feed (1.16 MB, over the 1 MB guard — rejected),
+NASA news-release/feed (216KB, real content) and Sky & Telescope
+(17KB, real content) through curl + temp-home re-fetch (20 stories,
+6/20 sig>0, 0 stubs). Then found both are already covered: Sky &
+Telescope is source 19 with the identical URL, NASA is source 18 (the
+probed feed is the same publisher's news-release subset — adding it
+would duplicate). Recorded in the improvements.md rejection list.
+Astronomy keeps EarthSky + NASA + S&T (36 stories).
