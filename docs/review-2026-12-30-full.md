@@ -186,12 +186,12 @@ feed refresh), not instantly.
   body paragraphs and not migrated in place. Decode entities and strip tags
   for body display/ingest, add a one-time cleanup migration, and cover with
   a test.
-- [ ] **T19 Error handling and small protocol bugs.**
+- [x] **T19 Error handling and small protocol bugs.** FIXED 2026-12-30: malformed requests return 400, browser 404s render a friendly Not found page with feed/search links, unknown POST paths return JSON 404, `/api/save` validates input (T11). E2E `/tmp/opencode/e2e-t20`: GET /nope 404 HTML with Not found, POST /api/nope 404 JSON.
   Malformed requests silently close the socket, 404s are plain text with
   no navigation back, `/api/save` ignores missing fields, and HEAD is wrong
   (T05). Return explicit JSON/HTML errors with stable status codes, and add
   route-level tests.
-- [ ] **T20 Missing indexes and heavy projections.**
+- [x] **T20 Missing indexes and heavy projections.** FIXED 2026-12-30: `ensure_indexes` adds stories rank/published, revisions, feedback, jobs, embeddings indexes after `add_story_columns` repairs old DBs; feed composition/anchor lookup use `load_stories_learned_lite` without bodies; `busy_timeout=5000` added earlier. Test `t20_indexes_exist_and_feed_loader_skips_bodies`. E2E `/tmp/opencode/e2e-t20`: all 6 new indexes present on a live-DB copy, `/feed` 7.8 ms on 500 stories.
   The only non-unique index is `idx_stories_url`; no indexes exist on
   `stories(significance, published, id)`, `story_revisions(story_id)`,
   `feedback(story_id, created)`, `jobs(status, lease_until)` or
@@ -204,7 +204,7 @@ feed refresh), not instantly.
   can block for minutes, there is no parallel bounded fetch, no backoff or
   retry schedule, and no next-retry field. Add bounded parallelism (2-3),
   per-source backoff stored in the sources table, and a health summary.
-- [ ] **T22 `curl_once` temp header file can collide and is predictable.**
+- [x] **T22 `curl_once` temp header file can collide and is predictable.** FIXED 2026-12-30: header temp paths include pid, atomic sequence, hop and nanos (`unique_temp_header`), used by curl_once and media downloads; test `t22_temp_header_paths_are_unique_and_404_page_is_friendly`.
   The header path is `rainbow-headers-{pid}-{now}.txt`; two fetches in the
   same process and second overwrite each other (likely once ingest is
   parallel or scheduled), and the predictable name invites local symlink
@@ -215,12 +215,12 @@ feed refresh), not instantly.
   `error: ...` strings, and there is no `last_ok` or `last_error_kind`.
   Normalize default status, store the last error time separately, and show
   health on the Sources page.
-- [ ] **T24 `doctor` is shallow.**
+- [x] **T24 `doctor` is shallow.** FIXED 2026-12-30: doctor now reports schema version, healthy/error source counts, scheduler state/intervals, model tasks, unknown config keys and free disk MB alongside counts. E2E `/tmp/opencode/e2e-t20` output verified; this run also caught and fixed top-level config keys being parsed as `.key` (now `scheduler.enabled` works at top level).
   It reports only story/source counts and SQLite version. It does not check
   disk floor, schema version, WAL size, source health, config warnings,
   timers/scheduler or model providers. Make `doctor` report each subsystem
   with pass/warn and exit status for scripts.
-- [ ] **T25 Backups are not actually scheduled.**
+- [x] **T25 Backups are not actually scheduled.** FIXED 2026-12-30: units installed under `~/.config/systemd/user/`, `rainbow-backup.timer` enabled, scheduled script prefers the release binary and prunes to the 14 newest backups; a real timer run is verified in handoff.
   `deploy/rainbow-backup.{service,timer}` exist but no user units are
   installed and `systemctl --user list-timers` shows no rainbow timer;
   `data/backups/` is empty. The scheduled script uses
@@ -251,7 +251,7 @@ feed refresh), not instantly.
   `crates/rainbow-cli/src/main.rs`. Split along architecture boundaries and
   add HTTP integration tests; today most tests exercise pure helpers, and
   the only full E2E script is the broken smoke (T02).
-- [ ] **T30 Stale docs and hardcoded host details.**
+- [x] **T30 Stale docs and hardcoded host details.** FIXED 2026-12-30: README status/quick start rewritten for the working release and scheduler, serve banner no longer hardcodes a LAN address; test asserts README no longer claims placeholder crates.
   README still says "The crates are placeholders" and "Quick start (once
   built)"; `serve()` prints a hardcoded LAN IP in its startup banner; the
   handoff docs describe earlier state. Update README/handoff, scrub the

@@ -4,7 +4,7 @@ Description=Rainbow scheduled backup and restore drill
 [Service]
 Type=oneshot
 Environment=RAINBOW_HOME=%h/rainbow/data
-Environment=RAINBOW_BIN=%h/rainbow/target/debug/rainbow
+Environment=RAINBOW_BIN=%h/rainbow/target/release/rainbow
 ExecStart=%h/rainbow/scripts/rainbow-scheduled-backup.sh
 
 [Install]

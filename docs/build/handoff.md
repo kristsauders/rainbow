@@ -856,3 +856,6 @@ Research is a queued job with a background worker, persisted in research_runs; A
 
 ## Task T16 fixed 2026-12-30
 Scheduler runs maintenance: experiment finalize/propose, Scout sweep, daily 0600 private-report.md in data folder; weekly worth-it prompt on Preferences. 110 tests, clippy clean, E2E /tmp/opencode/e2e-t16.
+
+## Tasks T19, T20, T22, T24, T25, T30 fixed 2026-12-30
+Friendly 404s and JSON POST 404; indexes plus lite feed loader; unique temp header paths; doctor reports schema/sources/scheduler/models/disk; README and serve banner updated; backup units installed and timer enabled. 112 tests, clippy clean.

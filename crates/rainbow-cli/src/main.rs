@@ -153,6 +153,50 @@ fn cleanup_stored_text(conn: &Connection) -> usize {
     changed
 }
 
+/// T20: indexes live outside SCHEMA so old DBs get missing columns first.
+fn ensure_indexes(conn: &Connection) {
+    let _ = conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_stories_rank ON stories(significance DESC,published DESC,id DESC);
+         CREATE INDEX IF NOT EXISTS idx_stories_published ON stories(published DESC);
+         CREATE INDEX IF NOT EXISTS idx_story_revisions_story ON story_revisions(story_id);
+         CREATE INDEX IF NOT EXISTS idx_feedback_story ON feedback(story_id,created);
+         CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status,lease_until);
+         CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);",
+    );
+}
+fn add_story_columns(conn: &Connection) -> Result<(), String> {
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(stories)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    if cols.is_empty() {
+        return Ok(());
+    }
+    for (col, ty) in [
+        ("summary", "TEXT DEFAULT ''"),
+        ("body", "TEXT DEFAULT ''"),
+        ("source", "TEXT DEFAULT ''"),
+        ("topic", "TEXT DEFAULT 'world'"),
+        ("lang", "TEXT DEFAULT 'en'"),
+        ("published", "INTEGER DEFAULT 0"),
+        ("significance", "INTEGER DEFAULT 0"),
+        ("independent", "INTEGER DEFAULT 1"),
+        ("revision", "INTEGER DEFAULT 1"),
+        ("corrected", "INTEGER DEFAULT 0"),
+        ("created", "INTEGER DEFAULT 0"),
+        ("full_text", "INTEGER DEFAULT 0"),
+    ] {
+        if !cols.iter().any(|c| c == col) {
+            conn.execute_batch(&format!("ALTER TABLE stories ADD COLUMN {col} {ty}"))
+                .map_err(|e| format!("add stories.{col}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// W03: versioned migrations. Backs up the existing file before applying a
 /// pending migration so a failure never leaves the only copy damaged.
 fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
@@ -178,6 +222,8 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         conn.execute_batch(SCHEMA)
             .map_err(|e| format!("apply schema: {e}"))?;
         add_source_health_columns(conn)?;
+        add_story_columns(conn)?;
+        ensure_indexes(conn);
         let _ = cleanup_stored_text(conn);
         conn.execute(
             "INSERT INTO schema_version(version) VALUES(?1)",
@@ -188,6 +234,8 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         conn.execute_batch(SCHEMA)
             .map_err(|e| format!("apply schema: {e}"))?;
         add_source_health_columns(conn)?;
+        add_story_columns(conn)?;
+        ensure_indexes(conn);
     }
     Ok(())
 }
@@ -749,17 +797,25 @@ fn resolve_public_target(url: &str) -> Result<(String, u16, std::net::IpAddr), S
     Ok((host, port, addrs[0].ip()))
 }
 
+static TEMP_HEADER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn unique_temp_header(tag: &str, hop: usize) -> std::path::PathBuf {
+    let seq = TEMP_HEADER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    std::env::temp_dir().join(format!(
+        "rainbow-{tag}-{}-{seq}-{hop}-{nanos}.txt",
+        std::process::id()
+    ))
+}
+
 fn curl_once(
     url: &str,
     extra_headers: &[(String, String)],
     pin: Option<(&str, u16, std::net::IpAddr)>,
     timeout_secs: u64,
 ) -> Result<(i32, String, Vec<u8>), FetchError> {
-    let header_path = std::env::temp_dir().join(format!(
-        "rainbow-headers-{}-{}.txt",
-        std::process::id(),
-        now()
-    ));
+    let header_path = unique_temp_header("headers", 0);
     let mut args: Vec<String> = vec![
         "-sS".into(),
         "--max-time".into(),
@@ -1480,6 +1536,33 @@ fn feed_order(stories: Vec<Story>) -> Vec<Story> {
 fn load_stories_learned(conn: &Connection) -> Vec<Story> {
     feed_order_with(load_stories_sorted(conn), |t| topic_delta_live(conn, t))
 }
+/// T20: feed composition and anchor lookup never need full bodies.
+fn load_stories_lite(conn: &Connection) -> Vec<Story> {
+    let Ok(mut stmt) = conn.prepare("SELECT id,url,title,summary,source,topic,lang,published,significance,independent,revision,corrected FROM stories ORDER BY significance DESC, published DESC, id DESC") else { return vec![] };
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Story {
+                id: r.get(0)?,
+                url: r.get(1)?,
+                title: r.get(2)?,
+                summary: r.get(3)?,
+                body: String::new(),
+                source: r.get(4)?,
+                topic: r.get(5)?,
+                lang: r.get(6)?,
+                published: r.get(7)?,
+                significance: r.get(8)?,
+                independent: r.get(9)?,
+                revision: r.get(10)?,
+                corrected: r.get::<usize, i64>(11).unwrap_or(0) != 0,
+            })
+        })
+        .ok();
+    rows.map_or_default(|it| it.filter_map(Result::ok).collect())
+}
+fn load_stories_learned_lite(conn: &Connection) -> Vec<Story> {
+    feed_order_with(load_stories_lite(conn), |t| topic_delta_live(conn, t))
+}
 
 #[allow(clippy::cast_possible_wrap)]
 /// I06: return the sealed ids for a page, if any.
@@ -2056,10 +2139,7 @@ fn cmd_media(args: &[String]) {
         let Ok((host, port, ip)) = resolve_public_target(&current_url) else {
             break;
         };
-        let header_path = std::env::temp_dir().join(format!(
-            "rainbow-media-headers-{}-{hop}.txt",
-            std::process::id()
-        ));
+        let header_path = unique_temp_header("media-headers", hop);
         let addr = if ip.is_ipv6() {
             format!("[{ip}]")
         } else {
@@ -3151,6 +3231,14 @@ fn query_params(target: &str) -> HashMap<String, String> {
     m
 }
 
+fn respond_not_found(stream: &mut TcpStream, _path: &str) {
+    let body = page(
+        "Not found",
+        "<div class=\"page-head\"><h1 class=\"page-title\">Not found</h1></div><p class=\"empty\">Nothing lives at this address. <a href=\"/feed\">Back to the feed</a> or <a href=\"/search\">search</a>.</p>",
+    );
+    respond(stream, 404, "text/html; charset=utf-8", &body);
+}
+
 #[allow(clippy::too_many_lines)]
 fn handle(stream: &mut TcpStream) {
     let (method, target, body, headers) = match parse_request(stream) {
@@ -3208,7 +3296,7 @@ fn handle(stream: &mut TcpStream) {
             // T03: explicit refresh recomposes the head page now; anchors
             // and later pages stay pinned.
             if params.contains_key("refresh") && params.get("page").is_none_or(|p| p == "1") {
-                let ordered: Vec<i64> = load_stories_learned(&conn)
+                let ordered: Vec<i64> = load_stories_learned_lite(&conn)
                     .into_iter()
                     .map(|s| s.id)
                     .collect();
@@ -3229,7 +3317,7 @@ fn handle(stream: &mut TcpStream) {
                     respond_redirect(stream, &format!("/feed?page={page_no}"));
                     return;
                 }
-                let stories_now = load_stories_learned(&conn);
+                let stories_now = load_stories_learned_lite(&conn);
                 if let Some(pos) = stories_now.iter().position(|s| s.id == anchor) {
                     let target = pos / PAGE_SIZE + 1;
                     // T03: after a head refresh the old story may sit on a
@@ -3281,7 +3369,7 @@ fn handle(stream: &mut TcpStream) {
                 return;
             }
             // First delivery: rank once, then seal and serve the pinned slice.
-            let stories = dedupe_versions(load_stories_learned(&conn));
+            let stories = dedupe_versions(load_stories_learned_lite(&conn));
             let ordered: Vec<i64> = stories.iter().map(|s| s.id).collect();
             let ids = prepare_page(&conn, &ordered, pg);
             let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
@@ -3415,7 +3503,7 @@ fn handle(stream: &mut TcpStream) {
                 }
                 return;
             }
-            respond(stream, 404, "text/plain; charset=utf-8", "asset not found");
+            respond_not_found(stream, &path);
             return;
         }
         if let Some(rest) = path.strip_prefix("/api/story/")
@@ -3743,7 +3831,7 @@ fn handle(stream: &mut TcpStream) {
             );
             return;
         }
-        respond(stream, 404, "text/plain", "not found");
+        respond_not_found(stream, &path);
         return;
     }
     if method == "POST" {
@@ -4042,7 +4130,7 @@ fn handle(stream: &mut TcpStream) {
                         .to_string(),
                 );
             }
-            _ => respond(stream, 404, "text/plain", "not found"),
+            _ => respond(stream, 404, "application/json", "{\"error\":\"not found\"}"),
         }
         return;
     }
@@ -4353,7 +4441,7 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             while ran < 20 && run_one_job(&conn, "scheduler", now()).is_some() {
                 ran += 1;
             }
-            let ordered: Vec<i64> = load_stories_learned(&conn)
+            let ordered: Vec<i64> = load_stories_learned_lite(&conn)
                 .into_iter()
                 .map(|s| s.id)
                 .collect();
@@ -4377,7 +4465,7 @@ fn serve(bind: &str) {
     let listener =
         TcpListener::bind(bind).unwrap_or_else(|e| err_exit(&format!("bind {bind}: {e}")));
     println!(
-        "Rainbow listening on http://{bind}/  (LAN: use your machine IP, e.g. http://192.168.202.132:8181/)"
+        "Rainbow listening on http://{bind}/  (use this machine's LAN address from another device)"
     );
     let stop = Arc::new(AtomicBool::new(false));
     spawn_scheduler(Arc::clone(&stop));
@@ -4703,7 +4791,11 @@ fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
-            let key = format!("{}.{}", section, k.trim());
+            let key = if section.is_empty() {
+                k.trim().to_string()
+            } else {
+                format!("{}.{}", section, k.trim())
+            };
             let value = v.trim().trim_matches('"').to_string();
             if KNOWN_KEYS.contains(&key.as_str())
                 || (key.starts_with("model.")
@@ -4805,8 +4897,53 @@ fn cmd_doctor() {
             .get::<usize, String>(0))
             .unwrap_or_default()
     );
-    let _ = conn;
-    println!("ok: local server needs no model, credentials, or llama-swap.");
+    let ver: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version),0) FROM schema_version",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let ok_sources: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sources WHERE last_status IN ('ok','not-modified')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let err_sources: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sources WHERE enabled=1 AND last_checked>0 AND last_status NOT IN ('ok','not-modified')", [], |r| r.get(0))
+        .unwrap_or(0);
+    let entries = config_entries();
+    let (sched_on, iv, rf) = scheduler_config(&entries);
+    let (_, unknown) =
+        parse_config(&std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default());
+    let mut model_tasks: Vec<&str> = Vec::new();
+    for task in ["ask", "research", "figures"] {
+        if strategy_for(&entries, task) == "model" && provider_available(&entries, task) {
+            model_tasks.push(task);
+        }
+    }
+    println!("schema_version={ver}");
+    println!("sources_healthy={ok_sources}/{s} errors={err_sources}");
+    println!(
+        "scheduler={} interval_secs={iv} head_refresh_secs={rf}",
+        if sched_on { "on" } else { "off" }
+    );
+    println!(
+        "model_tasks={}",
+        if model_tasks.is_empty() {
+            "none (extractive)".to_string()
+        } else {
+            model_tasks.join(",")
+        }
+    );
+    if !unknown.is_empty() {
+        println!("config_unknown={}", unknown.join(","));
+    }
+    let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
+    println!("disk_free_mb={free_mb}");
+    println!("ok: local server needs no credentials; model providers are optional.");
 }
 fn cmd_ingest(args: &[String]) {
     if !disk_writes_ok(&data_dir()) {
@@ -8703,6 +8840,55 @@ mod tests {
     }
 
     #[test]
+    fn t20_indexes_exist_and_feed_loader_skips_bodies() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        ensure_indexes(&conn);
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='index'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        for idx in [
+            "idx_stories_rank",
+            "idx_stories_published",
+            "idx_feedback_story",
+            "idx_jobs_status",
+            "idx_embeddings_model",
+        ] {
+            assert!(names.iter().any(|n| n == idx), "missing index {idx}");
+        }
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','A','s','a very long body here','S','world')",
+            [],
+        )
+        .unwrap();
+        let full = load_stories(&conn);
+        assert_eq!(full[0].body, "a very long body here");
+        let lite = load_stories_learned_lite(&conn);
+        assert_eq!(lite[0].title, "A");
+        assert!(
+            lite[0].body.is_empty(),
+            "feed composition does not load bodies"
+        );
+    }
+    #[test]
+    fn t22_temp_header_paths_are_unique_and_404_page_is_friendly() {
+        let a = unique_temp_header("headers", 0);
+        let b = unique_temp_header("headers", 0);
+        assert_ne!(a, b);
+        assert!(a.to_string_lossy().contains("rainbow-headers-"));
+        let html = page("Not found", "<p>x</p>");
+        assert!(html.contains("Not found"));
+        assert!(
+            !std::fs::read_to_string("README.md")
+                .unwrap_or_default()
+                .contains("crates are placeholders")
+        );
+    }
+    #[test]
     fn t16_maintenance_finalizes_experiments_and_writes_private_report() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
@@ -9153,6 +9339,12 @@ mod tests {
     fn t03_scheduler_config_and_head_refresh_with_anchor_safe_pages() {
         let (enabled, iv, rf) = scheduler_config(&parse_config("").0);
         assert!(enabled && iv == 600 && rf == 600);
+        let (top, unknown_top) = parse_config("scheduler.enabled = \"false\"\n");
+        assert!(unknown_top.is_empty(), "unknown: {unknown_top:?}");
+        assert!(
+            !scheduler_config(&top).0,
+            "top-level scheduler.enabled is honoured"
+        );
         let (entries, unknown) = parse_config(
             "[ingest]\ninterval_secs = \"30\"\nhead_refresh_secs = \"15\"\n[scheduler]\nenabled = \"false\"\n",
         );

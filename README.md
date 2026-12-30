@@ -22,16 +22,22 @@ Agents: read [`AGENTS.md`](AGENTS.md).
 
 ## Status
 
-Design v0.5. The crates are placeholders. The [agent build queue](docs/build/README.md)
-leads to a working local release with two switchable layouts, each with dark mode.
-See [model evaluation](docs/model-evaluation.md) for the repeatable routing process.
+Working local release. One Rust binary plus a SQLite data folder: conditional RSS/Atom/JSON feed
+ingest every 10 minutes by default, sealed feed pages with a "Newer stories" refresh, Reading and
+Index layouts with light/dark/system themes, full-screen story reader, full-text extraction (opt-in),
+search, saved, feedback-driven preferences, Ask, research jobs, OPML source packs, pairing, backup
+and restore. The full review task list lives in `docs/review-2026-12-30-full.md`.
 
-## Quick start (once built)
+## Quick start
 
 ```sh
-cargo install --path crates/rainbow-cli   # or: cargo run -p rainbow-cli --
-rainbow init                               # scaffolds config + data dir
-rainbow serve                              # then open http://127.0.0.1:8181
+cargo build --release -p rainbow-cli
+export RAINBOW_HOME="$HOME/.local/share/rainbow"   # or any folder
+./target/release/rainbow init                       # scaffolds config, db and fixture corpus
+./target/release/rainbow sources install            # 19 verified starter feeds
+./target/release/rainbow ingest                     # fetch first stories
+./target/release/rainbow serve 0.0.0.0:8181         # open http://127.0.0.1:8181
 ```
 
-Until then: `cargo test` exercises the (growing) workspace.
+The server's in-process scheduler then ingests and refreshes the head page every 10 minutes.
+`rainbow validate` reports which tasks use a local model provider and which stay extractive.
