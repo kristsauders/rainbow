@@ -75,7 +75,7 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                             .unwrap_or("")
                             .to_string()
                     },
-                    strip_tags,
+                    |h| strip_tags(&strip_non_text_blocks(h)),
                 );
                 let content: String = content.chars().take(8000).collect();
                 let summary = plain_text(it.get("summary").and_then(Value::as_str).unwrap_or(""));
@@ -116,6 +116,13 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
     };
     // Bounded breadth: at most 100 items per feed fetch.
     for b in blocks.iter().take(100) {
+        // Feed items can embed inline <script>/<style>/<noscript>/<svg> (chart
+        // widgets, trackers, icons). strip_tags keeps the text between tags, so
+        // those would leak into the stored body/summary as JavaScript; removing
+        // the blocks from the item before any field extraction keeps every field
+        // (content:encoded, content, description, summary) clean.
+        let cleaned = strip_non_text_blocks(b);
+        let b = cleaned.as_str();
         let title = tag_inner(b, "title").filter(|t| !t.trim().is_empty());
         let Some(title) = title else { continue };
         let url = tag_inner(b, "link")
@@ -199,6 +206,20 @@ pub fn strip_html_block(html: &str, tag: &str) -> String {
     out
 }
 
+/// Blocks whose content is never visible article prose. A feed body sometimes
+/// embeds a full page or a chart widget with inline `<script>` / `<style>`;
+/// `strip_tags` removes the tags but keeps the text between them, which would
+/// leak JavaScript into the stored body. Removing these blocks first — as
+/// `extract_article` already does for fetched pages — keeps feed text clean.
+/// The tags are disjoint, so removal order does not matter.
+fn strip_non_text_blocks(html: &str) -> String {
+    let mut out = html.to_string();
+    for tag in ["script", "style", "noscript", "svg"] {
+        out = strip_html_block(&out, tag);
+    }
+    out
+}
+
 /// Conservative paragraph extraction from a cleaned HTML block.
 pub fn extract_paragraphs(html: &str) -> Vec<String> {
     let lower = html.to_ascii_lowercase();
@@ -248,10 +269,8 @@ pub fn extract_paragraphs(html: &str) -> Vec<String> {
 /// Returns None when there is not enough real prose, so callers fall back
 /// to the publisher's feed description instead of showing nav clutter.
 pub fn extract_article(html: &str) -> Option<String> {
-    let mut cleaned = html.to_string();
-    for tag in [
-        "script", "style", "noscript", "svg", "nav", "header", "footer", "aside",
-    ] {
+    let mut cleaned = strip_non_text_blocks(html);
+    for tag in ["nav", "header", "footer", "aside"] {
         cleaned = strip_html_block(&cleaned, tag);
     }
     // Drop comments.

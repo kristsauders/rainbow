@@ -7490,6 +7490,50 @@ mod tests {
         assert_eq!(jf[0].body, "body text");
     }
     #[test]
+    fn parse_feed_strips_inline_script_and_style_from_body() {
+        // Regression (Hechinger story 753): a feed body can embed a chart
+        // widget's inline <script>/<style>; strip_tags keeps the text between
+        // tags, so the JS used to leak into the stored body. parse_feed now
+        // removes those blocks from the item before any field extraction.
+        let rss = parse_feed(
+            "<rss><channel><item><title>College closures</title><link>https://ex.com/1</link><content:encoded><![CDATA[<p>College enrollment is decreasing as birthrates fall.</p><script>var x = document.getElementById('chart'); table.src = x;</script><style>.chart{color:red}</style><p>Fewer students means fewer tuition dollars.</p>]]></content:encoded></item></channel></rss>",
+            "S",
+            "education",
+        );
+        assert_eq!(rss.len(), 1);
+        let body = &rss[0].body;
+        assert!(body.contains("College enrollment is decreasing"), "{body}");
+        assert!(
+            body.contains("Fewer students means fewer tuition dollars"),
+            "{body}"
+        );
+        assert!(
+            !body.contains("getElementById")
+                && !body.contains("table.src")
+                && !body.contains("color:red"),
+            "JS/CSS leaked into body: {body}"
+        );
+        // The description fallback path strips scripts too.
+        let rss2 = parse_feed(
+            "<rss><channel><item><title>T2</title><link>https://ex.com/2</link><description>Real prose here. <script>alert(1)</script></description></item></channel></rss>",
+            "S",
+            "world",
+        );
+        assert!(
+            rss2[0].body.contains("Real prose here."),
+            "{:?}",
+            rss2[0].body
+        );
+        assert!(!rss2[0].body.contains("alert"), "{:?}", rss2[0].body);
+        // The JSON Feed content_html path strips scripts and styles too.
+        let jf = parse_feed(
+            r#"{"items":[{"title":"T3","url":"https://ex.com/3","content_html":"<p>Prose kept.</p><script>alert(1)</script><style>.x{}</style>"}]}"#,
+            "S",
+            "world",
+        );
+        assert_eq!(jf[0].body, "Prose kept.");
+    }
+    #[test]
     fn cdata_and_dates() {
         // Regression: BBC titles are CDATA; strip_tags used to eat them.
         assert_eq!(strip_tags("<![CDATA[Hello World]]>"), "Hello World");

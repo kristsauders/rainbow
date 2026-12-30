@@ -9,6 +9,22 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: feed items with embedded inline `<script>`/`<style>`
+  (chart widgets, trackers) no longer leak JavaScript into stored bodies.
+  Root cause: `parse_feed` ran `strip_tags`, which removes tag brackets but
+  keeps the text between them, so a feed body embedding a full page or a
+  Datawrapper-style chart widget stored the JS as prose (live story 753,
+  Hechinger "College Closure Tracker", carried ~1.7 KB of chart code after
+  the article text). Fix: strip `script`/`style`/`noscript`/`svg` blocks from
+  each feed item before any field extraction — a new `strip_non_text_blocks`
+  helper in rainbow-extract, shared with `extract_article`, which already did
+  this for fetched pages. Covers content:encoded, content, description,
+  summary and the JSON Feed `content_html` path. Verified: unit test (RSS
+  CDATA, description fallback, JSON content_html); temp-home e2e ingesting
+  the real Hechinger feed stored 0 JS signals with prose intact; deployed and
+  the live 753 re-ingested clean (6628 -> 4669 chars, corrected, revision 2),
+  whole-store rescan 0 JS-contaminated bodies, live /story/753 renders clean.
+  Gates: fmt/clippy clean, 151 unit + 23 e2e, validate_build ok.
 - 2026-12-30 Link-only posts: evaluated ingest-time fetch of their embedded
   links; decided NOT to wire it. A fresh count of the live store (100
   Lemmy.world stories) shows only 22 are pure links (boilerplate + URL, no
@@ -232,17 +248,6 @@ decision entry.
 
 ## Open
 
-- One Hechinger story (753) where extraction produced raw JavaScript
-  (`...querySelectorAll("button[data-chart]"); for (const button of
-  buttons) { button.addEventListener(...)`) instead of prose. The
-  `data-<name>="..."` attribute residue that affected ~10 other stories is
-  now stripped at display (see Done, 2026-12-30), but this JS fragment is a
-  different pattern and is not caught. Candidate: teach rainbow-extract to
-  drop script-like runs, or treat a body that is mostly JS as a failed
-  extraction (show the description note / Open original). JS-fragment
-  stripping at display is risky (false positives on legitimate text), and
-  re-fetching 753 may fail the same way, so this stays a small backlog item.
-  Found 2026-12-30; root cause in rainbow-extract still open.
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
   LLM-assisted event clustering is WIRED (S05, 2026-12-30): conservative seam

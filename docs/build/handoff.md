@@ -1599,3 +1599,38 @@ no redeploy needed; workspace gates re-run green (docs-only commit).
 
 Next: continue improvements.md ## Open (Hechinger JS-fragment extraction in
 rainbow-extract, thin topics, T34 seam) or a fresh whole-system review.
+
+## Hechinger JS-fragment extraction fixed 2026-12-30
+
+The open item "extraction produced raw JavaScript" (live story 753) is fixed
+at the root cause, not at display. `parse_feed` ran `strip_tags`, which strips
+tag brackets but keeps the text between them, so a feed body embedding a full
+page or a Datawrapper-style chart widget stored the inline JS as prose. The
+Hechinger feed still carries such an inline script today (a 1.7 KB chart
+widget in the "College Closure Tracker" item).
+
+Fix: a new `strip_non_text_blocks` helper in rainbow-extract removes
+`script`/`style`/`noscript`/`svg` blocks from each feed item before any field
+extraction (so content:encoded, content, description and summary are all
+clean), applied to the JSON Feed `content_html` path too, and shared with
+`extract_article` (which already did this for fetched pages). No display-time
+regex, so no false positives on legitimate prose; the fetch guards are
+untouched.
+
+Evidence:
+- Unit test `parse_feed_strips_inline_script_and_style_from_body` (RSS CDATA
+  content:encoded, description fallback, JSON content_html).
+- Temp-home e2e (`/tmp/opencode/rb-hechinger-e2e`): imported the real Hechinger
+  feed, ingested through the real path with the release binary; 22 stories
+  stored, 0 JS/DOM signals, prose intact, and the College Closure Tracker body
+  clean.
+- Deployed (service restarted onto the 13:57 build, feed 200). Cleared the
+  Hechinger etag and re-ingested so the live 753 re-parsed: body 6628 -> 4669
+  chars, corrected=1, revision=2, 0 JS signals; whole-store rescan of 1378
+  stories shows 0 JS-contaminated bodies; live /story/753 renders clean.
+- Gates: fmt/clippy -D warnings clean, 151 unit + 23 e2e + 2 core pass,
+  validate_build ok (45 packets). check_packet.sh not applicable (improvements
+  item, not a work.md packet).
+
+Next: continue improvements.md ## Open (thin topics, T34 seam) or a fresh
+whole-system review.
