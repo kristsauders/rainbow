@@ -17,6 +17,7 @@ case "${1:-}" in
     # Fetch guard: redirect hops are re-checked (unit tests in main.rs),
     # and a real local server is refused before any request is made.
     cargo test --workspace i01_ -- --nocapture
+    cargo test --workspace t01_ -- --nocapture
     ;;
   I03)
     # Conditional-fetch decision and OPML escape roundtrip are unit tests;

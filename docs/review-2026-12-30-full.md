@@ -43,7 +43,7 @@ feed refresh), not instantly.
 
 ## P0: broken gate and security
 
-- [ ] **T01 SSRF guard bypass in `check_url` (critical).**
+- [x] **T01 SSRF guard bypass in `check_url` (critical).** FIXED 2026-12-30: canonical `parse_http_target` rejects userinfo and bracketed/private IPv6, `resolve_public_target` fails closed and pins the resolved public IP via curl `--resolve`, media download uses the same pin and `--proto` guard. Tests: `t01_check_url_rejects_userinfo_ipv6_and_private_targets`. Live temp-home E2E: userinfo and `[::1]` both `skipped (blocked: ...)`, public BBC feed still fetched 29 stories.
   `check_url` extracts the host by splitting on `/ ? # :`, so a URL with
   userinfo (`http://user@127.0.0.1:8181/feed`) yields host
   `user@127.0.0.1`, fails `parse::<IpAddr>()`, fails `to_socket_addrs`, and

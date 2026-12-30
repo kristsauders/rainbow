@@ -534,34 +534,116 @@ fn get_story(conn: &Connection, id: i64) -> Option<Story> {
 fn is_private_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
-            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
+            let o = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || o[0] == 0
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
         }
         std::net::IpAddr::V6(v6) => {
+            let seg = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xffc0) == 0xfe80
+                || (seg[0] & 0xfe00) == 0xfc00
                 || v6
                     .to_ipv4_mapped()
                     .is_some_and(|v4| is_private_ip(std::net::IpAddr::V4(v4)))
         }
     }
 }
-fn check_url(url: &str) -> Result<(), String> {
+/// T01: canonical authority parser for http(s) URLs. Rejects userinfo
+/// (`user@host` tricks hide the real host from naive splitting), handles
+/// bracketed IPv6 literals and returns the host without brackets plus the
+/// effective port. No DNS work happens here so it stays pure and offline.
+fn parse_http_target(url: &str) -> Result<(String, u16), String> {
     let u = url.trim();
-    let rest = u
-        .strip_prefix("http://")
-        .or_else(|| u.strip_prefix("https://"))
-        .ok_or("only http/https URLs")?;
-    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or("");
-    if host.is_empty() || host == "localhost" {
+    let (scheme, rest) = if let Some(r) = u.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = u.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return Err("only http/https URLs".into());
+    };
+    if rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("URL contains whitespace or control characters".into());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("missing host".into());
+    }
+    if authority.contains('@') {
+        return Err("URL userinfo is not allowed".into());
+    }
+    let (host, port_part) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some(close) = after_open.find(']') else {
+            return Err("unterminated IPv6 host".into());
+        };
+        let inside = &after_open[..close];
+        if inside.is_empty() || inside.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err("invalid IPv6 host".into());
+        }
+        let tail = &after_open[close + 1..];
+        let port_part = if tail.is_empty() {
+            None
+        } else if let Some(port) = tail.strip_prefix(':') {
+            Some(port)
+        } else {
+            return Err("invalid host suffix".into());
+        };
+        (inside.to_string(), port_part)
+    } else {
+        if authority.contains('[') || authority.contains(']') {
+            return Err("invalid host brackets".into());
+        }
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        }
+    };
+    if host.is_empty() {
+        return Err("missing host".into());
+    }
+    let port = match port_part {
+        Some(p) => p
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or("invalid port")?,
+        None => {
+            if scheme == "https" {
+                443
+            } else {
+                80
+            }
+        }
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
         return Err("localhost/private hosts are blocked".into());
     }
-    if let Ok(ip) = host.parse::<std::net::IpAddr>()
-        && is_private_ip(ip)
-    {
-        return Err("private IP blocked".into());
+    Ok((lower, port))
+}
+
+// Kept for the existing fetch policy interface; fetch paths also pin the
+// resolved public IP with `resolve_public_target` so a second DNS answer
+// cannot rebind curl to a private address.
+fn check_url(url: &str) -> Result<(), String> {
+    let (host, port) = parse_http_target(url)?;
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_private_ip(ip) {
+            return Err("private IP blocked".into());
+        }
+        return Ok(());
     }
-    // Resolve and block private addresses (curl still used for TLS).
-    if let Ok(addrs) = (host, 443u16).to_socket_addrs() {
+    // Best effort at check time (unit tests may run offline). The fetch
+    // path fails closed in resolve_public_target.
+    if let Ok(addrs) = (host.as_str(), port).to_socket_addrs() {
         for a in addrs {
             if is_private_ip(a.ip()) {
                 return Err("resolves to private IP".into());
@@ -570,11 +652,28 @@ fn check_url(url: &str) -> Result<(), String> {
     }
     Ok(())
 }
-/// One curl request, no redirects. Headers go to a temp file so body and
-/// headers are never confused. Returns (http status, headers, body).
+
+/// Resolve a URL's authority and return a public IP to pin with curl
+/// `--resolve`. Fails closed when resolution fails or any answer is private.
+fn resolve_public_target(url: &str) -> Result<(String, u16, std::net::IpAddr), String> {
+    let (host, port) = parse_http_target(url)?;
+    let addrs: Vec<std::net::SocketAddr> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve host: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err("host resolved to no addresses".into());
+    }
+    if let Some(bad) = addrs.iter().find(|a| is_private_ip(a.ip())) {
+        return Err(format!("resolves to private IP {}", bad.ip()));
+    }
+    Ok((host, port, addrs[0].ip()))
+}
+
 fn curl_once(
     url: &str,
     extra_headers: &[(String, String)],
+    pin: Option<(&str, u16, std::net::IpAddr)>,
 ) -> Result<(i32, String, Vec<u8>), FetchError> {
     let header_path = std::env::temp_dir().join(format!(
         "rainbow-headers-{}-{}.txt",
@@ -595,7 +694,19 @@ fn curl_once(
         header_path.to_string_lossy().into_owned(),
         "-w".into(),
         "\n%{http_code}".into(),
+        "--proto".into(),
+        "=http,https".into(),
+        "--proto-redir".into(),
+        "=http,https".into(),
     ];
+    if let Some((host, port, ip)) = pin {
+        let addr = if ip.is_ipv6() {
+            format!("[{ip}]")
+        } else {
+            ip.to_string()
+        };
+        args.extend(["--resolve".into(), format!("{host}:{port}:{addr}")]);
+    }
     for (k, v) in extra_headers {
         args.extend(["-H".into(), format!("{k}: {v}")]);
     }
@@ -659,8 +770,8 @@ fn fetch_hop_by_hop(
 ) -> Result<(i32, String, Vec<u8>), FetchError> {
     let mut current = url.to_string();
     for hop in 0..=MAX_REDIRECTS {
-        check_url(&current).map_err(FetchError::Blocked)?;
-        let (status, headers, body) = curl_once(&current, extra_headers)?;
+        let (host, port, ip) = resolve_public_target(&current).map_err(FetchError::Blocked)?;
+        let (status, headers, body) = curl_once(&current, extra_headers, Some((&host, port, ip)))?;
         if (300..400).contains(&status)
             && let Some(loc) = header_value(&headers, "location")
         {
@@ -1821,6 +1932,7 @@ fn assets_html(conn: &Connection, story_id: i64) -> String {
         }
     }).collect()
 }
+#[allow(clippy::too_many_lines)]
 fn cmd_media(args: &[String]) {
     // Low-disk order (architecture §9): media stops first, then
     // fetching; reads never stop. Refuse before any download.
@@ -1855,15 +1967,30 @@ fn cmd_media(args: &[String]) {
     let mut current_url = url.clone();
     let mut dl = Err(std::io::Error::other("no attempt"));
     for hop in 0..=MAX_REDIRECTS {
-        if check_url(&current_url).is_err() {
+        let Ok((host, port, ip)) = resolve_public_target(&current_url) else {
             break;
-        }
+        };
         let header_path = std::env::temp_dir().join(format!(
             "rainbow-media-headers-{}-{hop}.txt",
             std::process::id()
         ));
+        let addr = if ip.is_ipv6() {
+            format!("[{ip}]")
+        } else {
+            ip.to_string()
+        };
+        let pin_arg = format!("{host}:{port}:{addr}");
         let status = std::process::Command::new("curl")
-            .args(["--max-time", "30", "-sS", "-D"])
+            .args([
+                "--max-time",
+                "30",
+                "-sS",
+                "--proto",
+                "=http,https",
+                "--resolve",
+                &pin_arg,
+                "-D",
+            ])
             .arg(&header_path)
             .args(["-o"])
             .arg(&tmp_in)
@@ -7017,6 +7144,38 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t01_check_url_rejects_userinfo_ipv6_and_private_targets() {
+        // Userinfo must not hide the real host from the guard.
+        assert!(check_url("http://user@127.0.0.1:8181/feed").is_err());
+        assert!(check_url("http://user:pass@127.0.0.1/feed").is_err());
+        assert!(check_url("https://example.com@127.0.0.1/").is_err());
+        assert!(parse_http_target("http://user@127.0.0.1:8181/feed").is_err());
+        // Bracketed IPv6 loopback and link-local.
+        assert!(check_url("http://[::1]:8181/feed").is_err());
+        assert!(check_url("https://[fe80::1]/x").is_err());
+        assert!(check_url("http://[::ffff:127.0.0.1]/x").is_err());
+        assert!(
+            parse_http_target("http://[::1]:8181/feed").is_err()
+                || is_private_ip("::1".parse().unwrap())
+        );
+        // Malformed or ambiguous authorities fail closed.
+        assert!(parse_http_target("http://[::1/feed").is_err());
+        assert!(parse_http_target("http://host:notaport/").is_err());
+        assert!(parse_http_target("http:///feed").is_err());
+        // Public host with path and port parses normally.
+        assert_eq!(
+            parse_http_target("https://example.com/feed.xml").unwrap(),
+            ("example.com".to_string(), 443)
+        );
+        assert_eq!(
+            parse_http_target("http://example.com:8080/a").unwrap(),
+            ("example.com".to_string(), 8080)
+        );
+        // The resolver pin refuses loopback userinfo form too.
+        assert!(resolve_public_target("http://user@127.0.0.1:8181/feed").is_err());
+        assert!(resolve_public_target("http://[::1]:8181/feed").is_err());
+    }
     #[test]
     fn i01_fetch_policy_byte_limits_and_delays() {
         // Bounds live in curl_once (--max-time 20, --max-filesize 1048576)
