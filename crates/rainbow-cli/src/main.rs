@@ -2687,7 +2687,9 @@ fn scout_transition(conn: &Connection, id: i64, to: &str) -> Result<String, Stri
     };
     let allowed = matches!(
         (from.as_str(), to),
-        ("found" | "resting", "watched") | ("watched", "trial" | "resting") | ("trial", "kept" | "resting")
+        ("found" | "resting", "watched")
+            | ("watched", "trial" | "resting")
+            | ("trial", "kept" | "resting")
     );
     if !allowed {
         return Err(format!("transition {from} -> {to} not allowed"));
@@ -3062,7 +3064,10 @@ mod tests {
             .unwrap();
         }
         for id in 2..=11 {
-            assert!(scout_transition(&conn, id, "trial").is_ok(), "trial {id} within budget");
+            assert!(
+                scout_transition(&conn, id, "trial").is_ok(),
+                "trial {id} within budget"
+            );
         }
         assert!(
             scout_transition(&conn, 12, "trial").is_err(),
