@@ -1540,8 +1540,12 @@ fn extract_timeline(text: &str) -> Vec<String> {
 
 fn timeline_html(text: &str) -> String {
     // Clean HTML attribute residue first so a dated sentence carrying junk
-    // (data-...="...") does not render the raw attributes.
-    let entries = extract_timeline(&strip_attr_residue(text));
+    // (data-...="...") does not render the raw attributes, then drop
+    // trailing feed boilerplate so a credit sentence's year ("...Watch in
+    // 2027 appeared first on ...") is not mined as a timeline entry.
+    let cleaned =
+        strip_trailing_publisher_credit(&strip_trailing_read_more_at(&strip_attr_residue(text)));
+    let entries = extract_timeline(&cleaned);
     if entries.is_empty() {
         return String::new();
     }
@@ -1590,8 +1594,13 @@ fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
     // Strip HTML attribute residue some feeds leak into the body, so figures
     // are extracted from clean text; otherwise a junk run like
     // data-chronoton-post-id="1153980" gets picked up as a "figure".
-    let body = strip_attr_residue(&s.body);
-    let summary = strip_attr_residue(&s.summary);
+    // Trailing feed boilerplate drops too: its caption sentence ("The post
+    // <title> appeared first on <site>.") once became a figure's source.
+    let body =
+        strip_trailing_publisher_credit(&strip_trailing_read_more_at(&strip_attr_residue(&s.body)));
+    let summary = strip_trailing_publisher_credit(&strip_trailing_read_more_at(
+        &strip_attr_residue(&s.summary),
+    ));
     let mut out = enrich_figures(&body, &summary);
     let entries = config_entries();
     if figures_source(&entries, conn, now()) != "model" {
@@ -1679,15 +1688,26 @@ fn split_sentences(text: &str) -> Vec<&str> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut out = Vec::new();
     let mut start = 0;
-    for (idx, &(i, c)) in chars.iter().enumerate() {
+    for (idx, &(_, c)) in chars.iter().enumerate() {
         if matches!(c, '.' | '!' | '?') {
             let ends = match chars.get(idx + 1) {
                 None => true,
                 Some(&(_, n)) => n.is_whitespace() || matches!(n, '"' | '\'' | ')' | ']' | '*'),
             };
             if ends {
-                out.push(&text[start..=i]);
-                start = i + c.len_utf8();
+                // Closing quotes/brackets glued to the terminator belong to
+                // this sentence ("...battleship.'"), not an orphan fragment.
+                let mut last = idx;
+                while let Some(&(_, n)) = chars.get(last + 1) {
+                    if matches!(n, '"' | '\'' | ')' | ']' | '*') {
+                        last += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let end = chars[last].0 + chars[last].1.len_utf8();
+                out.push(&text[start..end]);
+                start = end;
             }
         }
     }
@@ -2921,6 +2941,121 @@ fn strip_trailing_placeholder(b: &str) -> String {
     b.to_string()
 }
 
+/// WordPress/Feedburner publisher credit: a body ending in "The post
+/// <title> appeared first on <site>." (or "The article …") repeats the
+/// headline and names the publisher; it is not article text. Drop that
+/// trailing credit whole — including when an HN-style "— Read the rest"
+/// label sits in front of it, and when an internal title boundary ("…Red
+/// Dot? appeared first on…") would otherwise split it — but only when the
+/// credit truly ends the body, so a mid-body mention is kept.
+fn strip_trailing_publisher_credit(b: &str) -> String {
+    const MARKER: &str = "appeared first on";
+    const LEADS: [&str; 3] = ["The post ", "The article ", "Read the rest"];
+    let Some(marker) = b.rfind(MARKER) else {
+        return b.to_string();
+    };
+    // Trailing only: the credit is "<site>." with nothing after it.
+    let tail = b[marker..].trim_end();
+    let Some(dot) = tail.rfind('.') else {
+        return b.to_string();
+    };
+    if dot + 1 != tail.len() {
+        return b.to_string();
+    }
+    let site = tail[MARKER.len()..dot].trim();
+    // A site name never carries a sentence terminator; if it does, the
+    // marker sits mid-body ("...appeared first on arXiv. More prose...")
+    // and this is not a trailing credit.
+    if site.is_empty()
+        || site.chars().count() > 60
+        || site.contains('.')
+        || site.contains('!')
+        || site.contains('?')
+    {
+        return b.to_string();
+    }
+    // The boilerplate region starts at the lead-in nearest the credit,
+    // bounded to a compact title; an HN-style "Read the rest" label between
+    // the content and the lead-in is the region start.
+    let before = &b[..marker];
+    let mut cut: Option<usize> = None;
+    for lead in LEADS {
+        if let Some(pos) = before.rfind(lead)
+            && marker - pos <= 300
+        {
+            cut = Some(cut.map_or(pos, |c: usize| c.min(pos)));
+        }
+    }
+    let Some(cut) = cut else {
+        return b.to_string();
+    };
+    let pre = b[..cut].trim_end();
+    // Drop a trailing em-dash/hyphen label separator ("…face. —").
+    let pre = pre
+        .strip_suffix('—')
+        .or_else(|| pre.strip_suffix('-'))
+        .map_or(pre, |p| p.trim_end());
+    // Boundary safety: the content must end at a sentence/paragraph
+    // boundary, not be glued mid-prose.
+    if let Some(lastc) = pre.chars().next_back()
+        && !matches!(
+            lastc,
+            '.' | '!' | '?' | '\n' | '\r' | '"' | ')' | ']' | '\'' | '*'
+        )
+    {
+        return b.to_string();
+    }
+    pre.to_string()
+}
+
+/// Feed trailer: "Read more of this story at <site>." as the final
+/// sentence (Slashdot's RSS adds it to every item). It points at the
+/// publisher's own page, which the story already links via "Open
+/// original", so the trailing sentence drops — but only when it truly
+/// ends the body and the site part is a plain name.
+fn strip_trailing_read_more_at(b: &str) -> String {
+    const MARKER: &str = "read more of this story at";
+    // ASCII-only marker: a byte-wise case-insensitive scan keeps byte
+    // offsets valid (to_lowercase can change string length on Unicode).
+    let m = MARKER.as_bytes();
+    let hay = b.as_bytes();
+    if m.len() > hay.len() {
+        return b.to_string();
+    }
+    let mut pos: Option<usize> = None;
+    for i in 0..=(hay.len() - m.len()) {
+        if hay[i..i + m.len()].eq_ignore_ascii_case(m) {
+            pos = Some(i);
+        }
+    }
+    let Some(pos) = pos else {
+        return b.to_string();
+    };
+    // Trailing only: "<site>." with nothing after it.
+    let tail = b[pos..].trim_end();
+    if !tail.ends_with('.') {
+        return b.to_string();
+    }
+    let site = tail[MARKER.len()..tail.len() - 1].trim();
+    if site.is_empty() || site.chars().count() > 60 || site.contains('.') {
+        return b.to_string();
+    }
+    let pre = b[..pos].trim_end();
+    let pre = pre
+        .strip_suffix('—')
+        .or_else(|| pre.strip_suffix('-'))
+        .map_or(pre, |p| p.trim_end());
+    if let Some(lastc) = pre.chars().next_back()
+        && !matches!(
+            lastc,
+            '.' | '!' | '?' | '\n' | '\r' | '"' | ')' | ']' | '\'' | '*'
+        )
+    {
+        return b.to_string();
+    }
+    pre.to_string()
+}
+
 fn readable_body(body: &str, title: &str) -> String {
     let mut b = strip_attr_residue(body).trim().to_string();
     // Hacker News and Lobsters describe a link submission with a bare
@@ -2959,6 +3094,12 @@ fn readable_body(body: &str, title: &str) -> String {
     }
     // Trailing placeholder link labels on an otherwise real body.
     b = strip_trailing_placeholder(&b);
+    // Trailing WordPress/Feedburner publisher credit ("The post <title>
+    // appeared first on <site>."), optionally behind an HN "Read the rest"
+    // label; it repeats the headline and names the publisher.
+    b = strip_trailing_publisher_credit(&b);
+    // Trailing "Read more of this story at <site>." feed trailer.
+    b = strip_trailing_read_more_at(&b);
     // Trailing provenance sentences: "Source: X", "From X via …",
     // anything mentioning "this rss feed".
     let mut kept: Vec<String> = Vec::new();
@@ -9736,6 +9877,91 @@ mod tests {
         assert!(!out.contains("www.example.com"), "{out}");
         assert!(!out.contains("Disqus comments"), "{out}");
         assert!(out.starts_with("Caption: A sample caption."), "{out}");
+    }
+    #[test]
+    fn readable_body_drops_trailing_publisher_credit() {
+        // WordPress/Feedburner credit: "The post <title> appeared first on
+        // <site>." repeats the headline and names the publisher; it is not
+        // article text.
+        let wp = "Rocket launches pick up in the New Year. The post Top Spaceflight Missions to Watch in 2027 appeared first on Sky & Telescope.";
+        assert_eq!(
+            readable_body(wp, ""),
+            "Rocket launches pick up in the New Year."
+        );
+        // The "The article …" variant drops the same way.
+        let article = "A gallery of glass sculptures. The article Carson Teal’s Stained-Glass Sculptures Illuminate appeared first on Colossal.";
+        assert_eq!(readable_body(article, ""), "A gallery of glass sculptures.");
+        // An HN-style "— Read the rest" label in front of the credit goes
+        // with it; the content before the label survives.
+        let hn = "A luminous metallic balloon trailing the battleship. — Read the rest The post In 1945, a US battleship opened fire on Venus appeared first on Boing Boing.";
+        assert_eq!(
+            readable_body(hn, ""),
+            "A luminous metallic balloon trailing the battleship."
+        );
+        // An internal title boundary ("?") does not leave a dangling
+        // "The post …" fragment: the whole credit drops.
+        let qmark = "This little object could have some big implications. The post Have We Found the Earliest Little Red Dot? appeared first on Sky & Telescope.";
+        assert_eq!(
+            readable_body(qmark, ""),
+            "This little object could have some big implications."
+        );
+        // A quoted sentence ending in an apostrophe before the label is a
+        // valid boundary too.
+        let quoted = "Sailors spotted 'a luminous metallic balloon trailing the battleship.' — Read the rest The post In 1945, a US battleship opened fire on Venus appeared first on Boing Boing.";
+        assert_eq!(
+            readable_body(quoted, ""),
+            "Sailors spotted 'a luminous metallic balloon trailing the battleship.'"
+        );
+    }
+    #[test]
+    fn readable_body_keeps_midbody_appeared_first_on() {
+        // The credit is only dropped when it ends the body. A mid-body
+        // mention of "appeared first on" is real prose and stays.
+        let mid = "The theory appeared first on arXiv in 2019, and a peer-reviewed version followed later that year.";
+        assert_eq!(readable_body(mid, ""), mid, "mid-body mention kept");
+        // A credit-shaped tail with real content after it is not trailing,
+        // so nothing is dropped.
+        let not_trailing =
+            "The post X appeared first on Y. But the story continued with more reporting.";
+        assert_eq!(
+            readable_body(not_trailing, ""),
+            not_trailing,
+            "non-trailing credit kept"
+        );
+    }
+    #[test]
+    fn readable_body_drops_trailing_read_more_at() {
+        // Slashdot's RSS adds "Read more of this story at Slashdot." to
+        // every item; the story page already links the original.
+        let sd = "China proposes expanding its mining ban. Read more of this story at Slashdot.";
+        assert_eq!(
+            readable_body(sd, ""),
+            "China proposes expanding its mining ban."
+        );
+        // The marker match is case-insensitive.
+        let mixed = "Some real text. READ MORE OF THIS STORY AT Slashdot.";
+        assert_eq!(readable_body(mixed, ""), "Some real text.");
+        // A mid-body mention, or one with prose after the trailer, stays.
+        let mid = "The crew said read more of this story at their site before the launch.";
+        assert_eq!(readable_body(mid, ""), mid, "mid-body mention kept");
+        let not_trailing =
+            "Read more of this story at Slashdot. But the item kept reporting after it.";
+        assert_eq!(
+            readable_body(not_trailing, ""),
+            not_trailing,
+            "non-trailing trailer kept"
+        );
+    }
+    #[test]
+    fn timeline_ignores_publisher_credit_year() {
+        // Regression: a WordPress credit whose repeated title carries a
+        // year ("...Watch in 2027 appeared first on ...") was mined as a
+        // timeline entry.
+        let body = "Launches pick up over the holiday. The post Top Spaceflight Missions to Watch in 2027 appeared first on Sky & Telescope.";
+        assert_eq!(timeline_html(body), "", "credit sentence not mined");
+        // A genuine dated sentence still produces a timeline.
+        let dated = "On Dec 2, 2026 the council voted. The post X appeared first on Y.";
+        assert!(timeline_html(dated).contains("Dec 2, 2026"));
     }
     #[test]
     fn placeholder_only_stories_get_no_figures_or_timeline() {

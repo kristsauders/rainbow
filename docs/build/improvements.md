@@ -9,6 +9,31 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Display: trailing feed boilerplate drops from prose,
+  figures and timeline. A fresh render-quality scan of the newest 120
+  stories (plus a whole-store sweep) found three residue patterns that
+  rendered literally: the WordPress/Feedburner publisher credit "The
+  post <title> appeared first on <site>." (104 stories, all at the body
+  end; 95 "The post", 9 "The article", 31 behind an HN-style "— Read the
+  rest" label), Slashdot's "Read more of this story at <site>." trailer
+  (15 stories), and the credit leaking into derived surfaces: a figure
+  whose source sentence was the credit (value "2027", label "appeared")
+  and a timeline entry mined from the credit's repeated title year.
+  Fix: `strip_trailing_publisher_credit` and `strip_trailing_read_more_at`
+  drop the trailing region whole (lead-in, label, separator) only when it
+  truly ends the body and the site part is a plain name (no sentence
+  terminator, <= 60 chars), so mid-body mentions stay; both also run
+  before figure and timeline extraction. `split_sentences` now keeps a
+  closing quote glued to a terminator with its sentence ("...battleship.'")
+  instead of orphaning it. Verified against the live store before wiring:
+  104/104 credits and 15/15 trailers strip cleanly with zero control
+  false-positives, no story empties out; deployed and live-checked (471/
+  821/120/822/1082 clean, 986/987/991 clean, prose intact, 471's bogus
+  "2027" timeline gone). 4 new unit tests (drop variants, case
+  insensitivity, mid-body kept, non-trailing kept, timeline credit
+  regression); gates green (162 unit + 23 e2e + 2 core = 189, fmt/clippy
+  -D warnings clean, validate_build ok, check_packet pass). Display-only:
+  stored bodies, grounding checks and the thin-body gates are untouched.
 - 2026-12-30 Scheduler: the cluster-enqueue path no longer queues jobs
   that could only fail. `enqueue_cluster_judgments` checked the cluster
   strategy but not the remaining daily budget; a cluster verdict has no

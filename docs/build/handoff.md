@@ -1861,3 +1861,46 @@ Next: continue improvements.md ## Open. The freshest candidates are the
 figures remainder (context-based, grounding-adjacent, own review) and new
 verified sources for thin topics; local-agent boilerplate extraction at
 ingest still needs an evaluation before wiring.
+
+## Trailing feed boilerplate strip (2026-12-30, committed)
+
+Fresh render-quality scan (newest 120 stories + whole-store sweep) found
+literal residue in rendered prose: the WordPress/Feedburner publisher
+credit "The post <title> appeared first on <site>." (104 stories, all at
+the body end), Slashdot's "Read more of this story at <site>." trailer
+(15), and the credit leaking into derived surfaces (a figure whose source
+sentence was the credit — value "2027", label "appeared" — and a timeline
+entry mined from the credit's repeated title year).
+
+The fix: `strip_trailing_publisher_credit` + `strip_trailing_read_more_at`
+drop the trailing boilerplate region whole (lead-in, "— Read the rest"
+label, em-dash separator) only when it truly ends the body and the site
+part is a plain name (no sentence terminator, <= 60 chars), so mid-body
+mentions are kept; both also run before figure and timeline extraction, so
+the credit can no longer become a figure source or a dated timeline entry.
+`split_sentences` keeps a closing quote glued to a terminator with its
+sentence instead of orphaning it (the display used to end "...battleship. '"
+with a stray space). Logic was simulated against the whole live store
+before wiring: 104/104 + 15/15 strip cleanly, zero control false-positives,
+no story empties.
+
+Evidence: 4 new unit tests (drop variants incl. HN label and internal
+title boundary, case insensitivity, mid-body and non-trailing kept,
+timeline credit regression); gates green (162 unit + 23 e2e + 2 core =
+189, fmt/clippy -D warnings clean, validate_build ok, check_packet pass).
+Deployed (release rebuilt, service restarted, active). Live-verified:
+471/821/120/822/1082 no longer render the credit, 986/987/991 no longer
+render the Slashdot trailer, prose intact on all, 471's bogus "2027"
+timeline section gone.
+
+Also seen in the same scan, not yet acted on: story 986's stored title is
+literally "Slashdot" with url the homepage (a one-off broken feed item,
+not a pattern — whole-store scan found no other source-name titles); 18
+stories showed `srcset=`/`&quot;` in prose but `&quot;` is single-escaped
+(renders as a quote, fine) and the `srcset=` leak is already covered by
+the figures value-shape remainder in improvements.md ## Open; 29 empty-
+prose stories were confirmed legitimate link-only items.
+
+Next: continue improvements.md ## Open — figures remainder (context-based,
+own review), new verified sources for thin topics, or local-agent
+boilerplate extraction at ingest (needs an evaluation first).
