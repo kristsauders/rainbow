@@ -1269,3 +1269,12 @@ product page, concise, demo/screenshot, diagrams okay, no brief-heavy doc-link
 lists. After that: review the whole system for more work (sources, processing,
 e2e, UI) per the standing direction.
 
+## esc_md rendering fix closed 2026-12-30
+
+Model-generated gist/comparison text showed literal `**` asterisks on the
+story page. `esc_md` (rainbow-core) escapes first, then pairs `**` into
+`<strong>`; unpaired markers stay literal, injection-safe (unit-tested).
+Applied to the gist body and comparison lines; live page verified. Gates:
+fmt/clippy clean, 134 unit + 17 e2e pass. Committed with the improvements.md
+record.
+

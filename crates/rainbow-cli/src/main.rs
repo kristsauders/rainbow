@@ -10,8 +10,8 @@ use rainbow_config::{
 };
 #[allow(unused_imports)]
 use rainbow_core::{
-    Figure, MONTHS, Story, cdata, days_from_civil, decode, decode_numeric, esc, esc_js, fnv,
-    keywords, parse_date, plain_text, split_blocks, strip_tags, tag_inner, truncate_words,
+    Figure, MONTHS, Story, cdata, days_from_civil, decode, decode_numeric, esc, esc_js, esc_md,
+    fnv, keywords, parse_date, plain_text, split_blocks, strip_tags, tag_inner, truncate_words,
 };
 #[allow(unused_imports)]
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
@@ -2108,7 +2108,7 @@ fn gist_html(conn: &Connection, s: &Story) -> String {
     };
     format!(
         "<section class=\"panel gist\"><h2>The gist</h2><p class=\"note\">{note}</p><p class=\"gist-body\">{body}</p>{cites_html}</section>",
-        body = esc(body)
+        body = esc_md(body)
     )
 }
 
@@ -2143,7 +2143,7 @@ fn comparison_html(conn: &Connection, s: &Story) -> String {
             if line.is_empty() {
                 continue;
             }
-            let _ = write!(lines, "<li>{}</li>", esc(line));
+            let _ = write!(lines, "<li>{}</li>", esc_md(line));
         }
         let mut cites = String::new();
         if let Some(arr) = cmp["citations"].as_array() {

@@ -8,6 +8,31 @@ pub fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Escape for HTML, then render the only markdown model output uses:
+/// `**bold**` -> `<strong>`. Escaping happens first, so nothing else in the
+/// text can become markup; an unpaired `**` stays literal.
+pub fn esc_md(s: &str) -> String {
+    let escaped = esc(s);
+    let mut out = String::with_capacity(escaped.len());
+    let mut rest = escaped.as_str();
+    while let Some(start) = rest.find("**") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 2..];
+        if let Some(end) = rest.find("**") {
+            out.push_str("<strong>");
+            out.push_str(&rest[..end]);
+            out.push_str("</strong>");
+            rest = &rest[end + 2..];
+        } else {
+            out.push_str("**");
+            out.push_str(rest);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn esc_js(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('\'', "\\'")
@@ -278,4 +303,30 @@ pub fn fnv(s: &str) -> u64 {
         h = h.wrapping_mul(0x1000_0000_01b3);
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn esc_md_renders_only_bold_and_escapes_everything_else() {
+        assert_eq!(
+            esc_md("**Lemmy.world:** a repost"),
+            "<strong>Lemmy.world:</strong> a repost"
+        );
+        assert_eq!(
+            esc_md("**Claims the sources agree on** (shared text)"),
+            "<strong>Claims the sources agree on</strong> (shared text)"
+        );
+        // Escaping happens first: markup in the text can never become HTML.
+        assert_eq!(
+            esc_md("<script>alert(1)</script>"),
+            "&lt;script&gt;alert(1)&lt;/script&gt;"
+        );
+        assert_eq!(esc_md("a <b> **c**"), "a &lt;b&gt; <strong>c</strong>");
+        // An unpaired `**` stays literal.
+        assert_eq!(esc_md("half **open"), "half **open");
+        assert_eq!(esc_md(""), "");
+    }
 }

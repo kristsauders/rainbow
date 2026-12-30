@@ -9,6 +9,14 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 UI: model-generated gist/comparison text renders its `**bold**`
+  instead of showing literal asterisks (found while verifying the S04
+  comparison sample on the live page). New `esc_md` in rainbow-core escapes
+  first, then converts paired `**` to `<strong>`; unpaired markers stay
+  literal and no other markup can emerge (unit-tested, including injection
+  cases). Applied to the gist body and the comparison lines; live page
+  verified (`<strong>BBC World News:</strong>` etc., feed 200). Gates:
+  fmt/clippy -D warnings clean, 134 unit + 17 e2e pass.
 - 2026-12-30 S04 live rollout with the model (synthesis §7): article fetch
   enabled in the live config (guards unchanged, cap 5/ingest), summary and
   comparison strategies on, all four model tasks pinned to the already-loaded
