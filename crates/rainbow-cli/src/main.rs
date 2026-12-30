@@ -2130,14 +2130,12 @@ fn score_case(case: &Value, output: &str) -> Value {
     let keywords: Vec<&str> = ann
         .get("keywords")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_else(|| Vec::new());
+        .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect());
     let meaning_ok = keywords.iter().all(|k| output.contains(k));
     let expected: Vec<&str> = ann
         .get("citations")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_else(|| Vec::new());
+        .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect());
     let mut produced = Vec::new();
     let mut rest = output;
     while let Some(start) = rest.find("[citation: ") {
