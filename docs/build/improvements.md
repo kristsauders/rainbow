@@ -583,8 +583,16 @@ decision entry.
   variant would catch the related-headline noise but miss inline
   captions. The residual noise is low-frequency and low-damage (a few
   paragraphs on ~6 of 38 fetched articles); revisit only if the owner
-  reports reading damage. Title/summary
-  cleaning passes remain candidates. Prefer the already-loaded
+  reports reading damage. Title/summary cleaning was evaluated
+  2026-12-30 and has no actionable remainder: the 69 HN "Comments"
+  stubs are already handled (readable_body strips them, placeholder
+  handling keeps them out of figures/timelines), the 129 Quanta "The
+  post X first appeared on Quanta Magazine" credits and the Slashdot
+  "Read more of this story at X" trailers are stripped by the existing
+  render-path cleaners (verified: none visible on story pages or the
+  home), and leading-CTA summaries are a one-off (story 79's MIT-TR
+  "Explains:" series branding; "Listen to jazz trio..." is content).
+  Prefer the already-loaded
   model; ranking/threshold changes still need an evaluation result plus a
   decision entry.
 - Thin topics: math still carries few sources; the feed roster is 55 real
