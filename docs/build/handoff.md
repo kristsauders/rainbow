@@ -951,3 +951,12 @@ subject rows, nothing to merge). Gates: fmt clean, tests pass,
 validate_build ok. Next buildable: T37 perf_check.sh, then T38, T40-T44
 (T39 needs owner go-ahead for live llama-swap run; T42 needs scheduler
 live verification).
+
+## T37 perf budgets measured 2026-12-30 (committed locally, not pushed)
+scripts/perf_check.sh seeds 500 synthetic stories (512 total with
+fixtures) in a temp home and times 5 runs per endpoint over real HTTP.
+2026-12-30 release binary: /feed median 1.2 ms (budget 10 ms, pass),
+/story/1 median 3.8 ms, /api/story/1 median 3.8 ms. Client-side
+budgets (first paint, frames, memory, JS bytes) still unmeasured;
+recorded here as open, not asserted. Gates: fmt/clippy clean, tests
+pass, validate_build ok.
