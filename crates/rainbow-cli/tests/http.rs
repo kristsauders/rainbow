@@ -471,6 +471,11 @@ fn http_saved_and_trends_api() {
         "saved list contains the id after saving: {}",
         after.body
     );
+    let saved_page = req(&srv.base, "GET", "/saved", &[], None).unwrap();
+    assert!(
+        saved_page.body.contains("id=\"saved-count\">1<"),
+        "saved page exposes a live count for client-side removal"
+    );
 }
 
 #[test]
@@ -698,6 +703,12 @@ fn http_thin_fixtures_get_no_gist_panel() {
         "API reports no gist: {}",
         api.body
     );
+    let d: serde_json::Value = serde_json::from_str(&api.body).unwrap();
+    assert_eq!(
+        d["gist_html"].as_str(),
+        Some(""),
+        "thin source renders no gist panel in the sheet"
+    );
 }
 
 #[test]
@@ -769,6 +780,15 @@ fn http_comparison_panel_renders_with_linked_citations() {
         api.body.contains("\"model\":\"extractive\""),
         "API reports the extractive model: {}",
         api.body
+    );
+    // The story sheet uses the same comparison panel as the full page, so
+    // multi-source framing is not hidden behind the "Full page" link.
+    let d: serde_json::Value = serde_json::from_str(&api.body).unwrap();
+    let sheet_panel = d["comparison_html"].as_str().unwrap_or("");
+    assert!(
+        sheet_panel.contains("How coverage differs")
+            && sheet_panel.contains("<blockquote><a href=\"/story/"),
+        "API carries the rendered comparison panel: {sheet_panel}"
     );
 }
 
@@ -1535,5 +1555,20 @@ fn http_corrected_story_shows_notice_and_preserved_prior_version() {
     assert!(
         page.body.contains("Revised headline: budget final"),
         "the current headline is the story title"
+    );
+    // The story sheet must not hide the correction: its API payload carries
+    // the same correction notice and asset slot as the full page.
+    let api = req(&srv.base, "GET", &format!("/api/story/{id}"), &[], None).unwrap();
+    assert_eq!(api.status, 200);
+    let d: serde_json::Value = serde_json::from_str(&api.body).unwrap();
+    let notice = d["notice"].as_str().unwrap_or("");
+    assert!(
+        notice.contains("Correction:") && notice.contains("Previous version(s) preserved"),
+        "API notice carries the correction warning: {notice}"
+    );
+    assert_eq!(
+        d["assets"].as_str(),
+        Some(""),
+        "API carries the sheet asset slot for parity"
     );
 }

@@ -9,6 +9,21 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 UI/trust: the story sheet now renders the same trust panels
+  as the full story page. `/api/story` gained `notice`, `assets`,
+  `gist_html` and `comparison_html` (the same server-rendered fragments
+  the full page uses), so opening a story from the feed no longer hides
+  correction warnings, media, "How coverage differs" or "The gist" behind
+  the Full page link. Also fixed focus handling: Close/Escape/popstate
+  restore the opener even after the sheet is removed; the help dialog
+  traps Tab and restores its opener; background shortcuts are suppressed
+  while a modal is open; nested sheet opens keep the original opener;
+  removing a saved story updates the live saved count and empty state.
+  Tests: extended `http_corrected_story_shows_notice_and_preserved_prior_version`,
+  `http_comparison_panel_renders_with_linked_citations`,
+  `http_thin_fixtures_get_no_gist_panel`, `http_saved_and_trends_api` and
+  `u01_paragraphs_and_sheet_wiring`; node --check on ui.js; full gates
+  green (178 unit + 30 e2e).
 - 2026-12-30 Testing: committed e2e for the head refresh owner flow
   (http_head_refreshes_on_clean_visit_and_explicit_refresh). Drives the
   real HTTP server: a delivered head stays pinned while the refresh window
@@ -715,6 +730,44 @@ decision entry.
 
 ## Open
 
+- Product/UX audit remaining items (static review 2026-12-30, recorded
+  for follow-up; sheet parity/focus/saved-count fixed above):
+  - Sentence-level grounding: gist/comparison citations are one aggregate
+    "Passages it rests on" list; docs/ui.md and decisions.md want each
+    sentence pressable with its exact supporting passage. Needs schema/generation
+    change (store per-sentence citation ids) before rendering.
+  - Image alt text is generic (`alt="Story image"`); carry publisher alt/caption
+    through asset metadata. Needs schema/import path.
+  - Touch targets below 44 px in header selects, inputs, index actions, sheet
+    close and citation summaries.
+  - Listen has no sentence progress marker or tap-to-jump; sheet gestures
+    (swipe down, outside tap, left/right story) are specified but absent.
+  - Feed uses Previous/Next links while ui.md says one endless feed; decide
+    infinite scroll vs an explicit interim pagination decision (no ranking
+    change either way).
+- Operations/retention audit findings (static review 2026-12-30, verify and
+  fix in priority order):
+  - Job claim is SELECT then UPDATE non-atomically and ignores UPDATE errors;
+    two workers can run one job. Result writes happen before the owner-checked
+    commit, so a stale worker can overwrite result rows. Claim atomically
+    (UPDATE ... RETURNING/rowid where status queued/expired) and make result
+    write + lease-checked completion one transaction.
+  - Worker lease/retry contract is weaker than architecture.md: fixed 60 s
+    lease, MAX_JOB_ATTEMPTS 3, no renewal/dedupe key/priority/dead state;
+    failed jobs have no done_at (pruning uses COALESCE(done_at,created)).
+  - Low-disk guard fails open when `df` fails (`available_kb().is_none_or`),
+    and a low-disk ingest job is still committed done by run_one_job.
+  - Backup copies only SQLite; referenced asset files under data/assets are
+    not copied/verified, so restore to a clean home loses media. Drill checks
+    story count on scratch copies, not the scheduled archive. Pre-restore
+    raw file copy can miss WAL-only commits.
+  - Retention suppresses SQL errors and writes last_auto_prune even on
+    failure; cascade omits assets (rows/files).
+  - Scheduled backup script uses set -e so a failed step skips retention;
+    `ls -1t` sorts by mtime not backup timestamp.
+  - config/rainbow.example.toml still says loader does not exist and lists
+    unknown storage/backups_kept keys; architecture timer docs say weekly but
+    timer is daily.
 - Read-aware feed rotation and a real visit seam (owner question
   2026-12-30, product/ranking direction needs owner confirmation):
   current feed has no read state and no `reads`/`events`/`position`

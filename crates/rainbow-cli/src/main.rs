@@ -4231,8 +4231,12 @@ fn handle(stream: &mut TcpStream) {
                     })).collect::<Vec<_>>(),
                     "figures": figures_from(&figures_for_story(&conn, &s)),
                     "timeline": story_timeline(&s),
+                    "notice": correction_notice(&conn, &s),
+                    "assets": assets_html(&conn, s.id),
                     "gist": summary_for(&conn, s.id, s.revision),
-                    "comparison": comparison_for(&conn, s.id, s.revision)
+                    "comparison": comparison_for(&conn, s.id, s.revision),
+                    "gist_html": gist_html(&conn, &s),
+                    "comparison_html": comparison_html(&conn, &s)
                 })
                 .to_string(),
             );
@@ -4429,7 +4433,7 @@ fn handle(stream: &mut TcpStream) {
                 &page(
                     "Saved",
                     &format!(
-                        "<div class=\"page-head\"><h1 class=\"page-title\">Saved</h1><p>{} saved</p></div>{cards}",
+                        "<div class=\"page-head\"><h1 class=\"page-title\">Saved</h1><p><span id=\"saved-count\">{}</span> saved</p></div>{cards}",
                         saved_stories.len()
                     ),
                 ),
@@ -10364,6 +10368,20 @@ mod tests {
                 && JS.contains("popstate")
                 && JS.contains("closeSheet")
         );
+        // Story-sheet parity and modal focus management: the sheet renders
+        // the same trust panels as the full page and restores/traps focus.
+        for needle in [
+            "d.notice",
+            "d.assets",
+            "d.comparison_html",
+            "d.gist_html",
+            "function trapFocus",
+            "function restoreOpener",
+            "function closeHelp",
+            "__helpOpener",
+        ] {
+            assert!(JS.contains(needle), "sheet JS missing {needle}");
+        }
         assert!(CSS.contains("--accent-text") && CSS.contains("#sheet"));
     }
     #[test]

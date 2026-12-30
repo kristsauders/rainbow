@@ -2642,6 +2642,19 @@ and local LLM use. Findings for the next session:
   article extraction/cleanup, hash embeddings (T43), significance markers,
   learned preferences, Scout transitions; TTS deferred.
 
+Story sheet parity and focus fix (2026-12-30): product/UX audit found the
+sheet hid correction notices, assets, gist and coverage comparison behind
+the Full page link. `/api/story` now includes `notice`, `assets`,
+`gist_html`, `comparison_html` and ui.js renders them in the same order;
+close/popstate restore the opener even after the sheet element is removed;
+help dialog traps Tab and restores focus; background shortcuts are blocked
+while a modal is open; nested sheet opens keep the opener; unsaving on
+/saved updates the count and empty state. Remaining audit findings are
+recorded in improvements.md ## Open (sentence-level grounding, alt text,
+touch targets, listen nav/gestures, pagination direction; operations audit
+items: atomic job claim/commit, lease contract, disk guard fail-closed,
+backup assets/WAL safety, retention error handling, backup script order).
+
 Head refresh e2e added (2026-12-30): committed
 http_head_refreshes_on_clean_visit_and_explicit_refresh, covering T03's
 real owner flow over the HTTP socket: pinned head inside the refresh
