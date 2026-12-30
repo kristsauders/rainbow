@@ -23,7 +23,7 @@ E04	W02,W05	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean;
 E05	E01,E04,U01	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; e05_figures_are_typed_and_sourced test covers typed figures (value/unit/sentence); e05_timeline_extracts_dated_sentences_only test covers timeline extraction; e05_figures_never_invent_a_counterclaim test covers no false balance; e05_enrichment tests cover model/extractive fallback paths
 E06	E02,E04	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; e06_strategies_switch_independently_and_fall_back test covers independent strategy switching and fallback to extractive when no provider; e06_bounded_retries_stop_and_cancel test covers retry limits and cancellation; e06_offline_replay_both_strategies test covers recorded_response replay for both strategies
 M01	W06,E04	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; m01_eval_report_is_deterministic_and_suite_is_checked test covers validate_suite (duplicate IDs, missing prompt_version) and build_report determinism (byte-identical across runs); timing excluded from report
-M02	M01,E05,E06,E03	queued	-	-
+M02	M01,E05,E06,E03	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; m02_role_scorers_score_dimensions_independently test covers bad citations/altered meaning/abstention scored independently; m02_slice_summaries_split_multilingual_and_uncertainty test covers per-slice results; build_report uses shared case IDs for incumbent and challenger
 M03	M02	queued	-	-
 M04	M03	queued	-	-
 L01	U02,I05	queued	-	-
