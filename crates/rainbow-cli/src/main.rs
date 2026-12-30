@@ -1586,6 +1586,19 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     "{\"error\":\"topic and weight required\"}",
                 );
             }
+            "/api/trends" => {
+                let stories = load_stories(&conn);
+                let trends: Vec<Value> = detect_trends(&stories)
+                    .iter()
+                    .map(|(t, n, srcs)| json!({"topic": t, "stories": n, "sources": srcs}))
+                    .collect();
+                respond(
+                    stream,
+                    200,
+                    "application/json",
+                    &json!({"trends": trends}).to_string(),
+                );
+            }
             "/api/ask" => {
                 let mut ans = ask(
                     &conn,
@@ -1949,6 +1962,7 @@ const STARTER_OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <outline text="MIT Technology Review" title="MIT Technology Review" type="rss" xmlUrl="https://www.technologyreview.com/feed/" topic="ai-tech"/>
 <outline text="Wired" title="Wired" type="rss" xmlUrl="https://www.wired.com/feed/rss" topic="ai-tech"/>
 <outline text="Hacker News" title="Hacker News" type="rss" xmlUrl="https://news.ycombinator.com/rss" topic="ai-tech"/>
+<outline text="Lobsters" title="Lobsters" type="rss" xmlUrl="https://lobste.rs/rss" topic="ai-tech"/>
 <outline text="arXiv cs.AI" title="arXiv cs.AI" type="rss" xmlUrl="https://export.arxiv.org/api/query?search_query=cat:%22cs.AI%22&start=0&max_results=20&sortBy=submittedDate&sortOrder=descending" topic="ai-tech"/>
 <outline text="Quanta Magazine" title="Quanta Magazine" type="rss" xmlUrl="https://www.quantamagazine.org/feed/" topic="science"/>
 <outline text="ScienceDaily" title="ScienceDaily" type="rss" xmlUrl="https://www.sciencedaily.com/rss/top.xml" topic="science"/>
@@ -2763,6 +2777,26 @@ fn cmd_scout(args: &[String]) {
     }
 }
 
+/// L03: a trend needs corroboration: >= 3 stories from >= 2
+/// distinct sources in the same topic. One noisy platform
+/// spiking alone never becomes a trend.
+fn detect_trends(stories: &[Story]) -> Vec<(String, usize, usize)> {
+    use std::collections::HashMap;
+    let mut counts: HashMap<&str, (usize, std::collections::HashSet<&str>)> = HashMap::new();
+    for s in stories {
+        let e = counts.entry(s.topic.as_str()).or_default();
+        e.0 += 1;
+        e.1.insert(s.source.as_str());
+    }
+    let mut out: Vec<(String, usize, usize)> = counts
+        .into_iter()
+        .filter(|(_, (n, srcs))| *n >= 3 && srcs.len() >= 2)
+        .map(|(t, (n, srcs))| (t.to_string(), n, srcs.len()))
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
 fn cmd_prefer(args: &[String]) {
     let (Some(topic), Some(w)) = (args.first(), args.get(1)) else {
         eprintln!("usage: rainbow prefer <topic> <weight -5..5>");
@@ -3027,6 +3061,35 @@ mod tests {
         );
         assert_eq!(none["status"], json!("no-promotion"));
         assert_eq!(none["routes"].as_array().unwrap().len(), 0);
+    }
+    #[test]
+    fn l03_trend_needs_two_sources_not_one_noisy_platform() {
+        let mk = |source: &str| Story {
+            id: 0,
+            url: String::new(),
+            title: String::new(),
+            summary: String::new(),
+            body: String::new(),
+            source: source.into(),
+            topic: "ai-tech".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        let single: Vec<Story> = (0..5).map(|_| mk("Lobsters")).collect();
+        assert!(
+            detect_trends(&single).is_empty(),
+            "one source is noise, not a trend"
+        );
+        let mut cross = single;
+        cross.push(mk("Hacker News"));
+        cross.push(mk("Hacker News"));
+        let trends = detect_trends(&cross);
+        assert_eq!(trends.len(), 1);
+        assert_eq!(trends[0], ("ai-tech".to_string(), 7, 2));
     }
     #[test]
     fn l02_scout_transitions_are_ordered_and_budgeted() {
@@ -3484,7 +3547,12 @@ mod tests {
                 .iter()
                 .any(|(n, u, _)| n == "BBC World News" && u.contains("bbci"))
         );
-        assert_eq!(sources.len(), 10);
+        assert_eq!(sources.len(), 11);
+        assert!(
+            sources
+                .iter()
+                .any(|(n, u, _)| n == "Lobsters" && u.contains("lobste.rs"))
+        );
     }
     #[test]
     fn escaping() {

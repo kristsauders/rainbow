@@ -205,3 +205,14 @@ CLI: rainbow scout [add|promote|rest].
 Test `l02_scout_transitions_are_ordered_and_budgeted`
 (33 tests green, clippy clean). Packet left
 queued: discovery sweep scheduling, fixture graph.
+
+## L03 seam (2026-12-29)
+Lobsters (https://lobste.rs/rss, verified 200
+2026-12-29) added as second community adapter
+beside Hacker News; starter pack now 11.
+`detect_trends` requires >= 3 stories from >= 2
+distinct sources per topic, so one noisy
+platform cannot create a trend. GET /api/trends.
+Test `l03_trend_needs_two_sources_not_one_noisy_platform`.
+Packet left queued: discovery sweep, correction
+propagation, anomaly baseline per source.
