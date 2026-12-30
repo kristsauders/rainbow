@@ -1529,7 +1529,12 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 .iter()
                 .map(|(t, n, srcs)| json!({"topic": t, "stories": n, "sources": srcs}))
                 .collect();
-            respond(stream, 200, "application/json", &json!({"trends": trends}).to_string());
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({"trends": trends}).to_string(),
+            );
             return;
         }
         respond(stream, 404, "text/plain", "not found");
