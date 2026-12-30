@@ -95,7 +95,9 @@ fn open_db() -> Connection {
     }
     let conn =
         Connection::open(&p).unwrap_or_else(|e| err_exit(&format!("open db {}: {e}", p.display())));
-    let _ = conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
+    let _ = conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+    );
     if migrate(&p, &conn).is_err() {
         err_exit("migration failed; previous DB preserved as .pre-migration backup");
     }
@@ -2871,6 +2873,17 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
         }
         if path == "/" || path == "/feed" {
             let params = query_params(&target);
+            // T03: explicit refresh recomposes the head page now; anchors
+            // and later pages stay pinned.
+            if params.contains_key("refresh") && params.get("page").is_none_or(|p| p == "1") {
+                let ordered: Vec<i64> = load_stories_learned(&conn)
+                    .into_iter()
+                    .map(|s| s.id)
+                    .collect();
+                let _ = refresh_head(&conn, &ordered, now(), 0, true);
+                respond_redirect(stream, "/feed");
+                return;
+            }
             let pg: usize = params
                 .get("page")
                 .and_then(|v| v.parse().ok())
@@ -2886,7 +2899,19 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 }
                 let stories_now = load_stories_learned(&conn);
                 if let Some(pos) = stories_now.iter().position(|s| s.id == anchor) {
-                    respond_redirect(stream, &format!("/feed?page={}", pos / PAGE_SIZE + 1));
+                    let target = pos / PAGE_SIZE + 1;
+                    // T03: after a head refresh the old story may sit on a
+                    // page sealed with a different slice; recompose that
+                    // page so the anchor still lands on the story.
+                    if let Some(pinned) = sealed_ids(&conn, target)
+                        && !pinned.contains(&anchor)
+                    {
+                        let _ = conn.execute(
+                            "DELETE FROM sealed_pages WHERE page=?1",
+                            params![i64::try_from(target).unwrap_or(1)],
+                        );
+                    }
+                    respond_redirect(stream, &format!("/feed?page={target}"));
                     return;
                 }
             }
@@ -2906,6 +2931,11 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     ),
                     _ => (String::new(), String::new()),
                 };
+                let newer = if pg == 1 && ids.len() == PAGE_SIZE && has_newer_stories(&conn, &ids) {
+                    "<p class=\"newer\"><a class=\"btn\" href=\"/feed?refresh=1\">Newer stories</a></p>".to_string()
+                } else {
+                    String::new()
+                };
                 let next = if ids.len() == PAGE_SIZE {
                     format!(
                         "<p class=\"pager\"><a class=\"btn\" href=\"/feed?page={}\">Next page</a></p>",
@@ -2914,7 +2944,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 } else {
                     String::new()
                 };
-                let html = page("Feed", &format!("{empty}{exhausted}{cards}{next}"));
+                let html = page("Feed", &format!("{newer}{empty}{exhausted}{cards}{next}"));
                 respond(stream, 200, "text/html; charset=utf-8", &html);
                 return;
             }
@@ -3469,6 +3499,113 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
     respond(stream, 405, "text/plain", "method not allowed");
 }
 
+/// T03: scheduler config with safe defaults (10 minutes for both the
+/// conditional ingest poll and the head-page recomposition window).
+fn config_value(entries: &[(String, String)], key: &str) -> Option<String> {
+    entries
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn scheduler_config(entries: &[(String, String)]) -> (bool, u64, u64) {
+    let enabled =
+        config_value(entries, "scheduler.enabled").is_none_or(|v| v != "false" && v != "0");
+    let interval = config_value(entries, "ingest.interval_secs")
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .map_or(600, |v| v as u64);
+    let refresh = config_value(entries, "ingest.head_refresh_secs")
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .map_or(600, |v| v as u64);
+    (enabled, interval, refresh)
+}
+
+/// True when a story exists that was stored after the page-1 seal (its id
+/// is higher than every pinned id). Drives the quiet "Newer stories" link.
+fn has_newer_stories(conn: &Connection, ids: &[i64]) -> bool {
+    let Some(max_pinned) = ids.iter().copied().max() else {
+        return false;
+    };
+    conn.query_row("SELECT COALESCE(MAX(id),0) FROM stories", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .is_ok_and(|max_id| max_id > max_pinned)
+}
+
+/// Re-seal the head page when new stories exist and the refresh window has
+/// passed, or immediately on explicit refresh. Returns true when it changed.
+fn refresh_head(
+    conn: &Connection,
+    ordered: &[i64],
+    now_ts: i64,
+    min_secs: i64,
+    force: bool,
+) -> bool {
+    let Some(ids) = sealed_ids(conn, 1) else {
+        return false;
+    };
+    if !force {
+        let created: i64 = conn
+            .query_row("SELECT created FROM sealed_pages WHERE page=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
+        if now_ts.saturating_sub(created) < min_secs {
+            return false;
+        }
+        if !has_newer_stories(conn, &ids) {
+            return false;
+        }
+    }
+    let _ = conn.execute("DELETE FROM sealed_pages WHERE page=1", []);
+    let _ = prepare_page(conn, ordered, 1);
+    true
+}
+
+fn spawn_scheduler(stop: Arc<AtomicBool>) {
+    let entries = config_entries();
+    let (enabled, interval, refresh_secs) = scheduler_config(&entries);
+    if !enabled {
+        return;
+    }
+    std::thread::spawn(move || {
+        loop {
+            for _ in 0..interval {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            // Conditional ingest on its own connection so network work
+            // never holds the serving connection's lock.
+            cmd_ingest(&[]);
+            let conn = open_db();
+            let mut ran = 0;
+            while ran < 20 && run_one_job(&conn, "scheduler", now()).is_some() {
+                ran += 1;
+            }
+            let ordered: Vec<i64> = load_stories_learned(&conn)
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            let changed = refresh_head(
+                &conn,
+                &ordered,
+                now(),
+                i64::try_from(refresh_secs).unwrap_or(600),
+                false,
+            );
+            println!("scheduler: tick done, jobs={ran}, head_refreshed={changed}");
+        }
+    });
+}
+
 fn serve(bind: &str) {
     let conn = open_db();
     seed(&conn);
@@ -3479,7 +3616,7 @@ fn serve(bind: &str) {
         "Rainbow listening on http://{bind}/  (LAN: use your machine IP, e.g. http://192.168.202.132:8181/)"
     );
     let stop = Arc::new(AtomicBool::new(false));
-    let _ = stop;
+    spawn_scheduler(Arc::clone(&stop));
     for mut s in listener.incoming().flatten() {
         let st = Arc::clone(&state);
         std::thread::spawn(move || handle(&mut s, &st));
@@ -3505,6 +3642,9 @@ const KNOWN_KEYS: &[&str] = &[
     "ui.layout",
     "ingest.max_per_feed",
     "ingest.timeout_secs",
+    "ingest.interval_secs",
+    "ingest.head_refresh_secs",
+    "scheduler.enabled",
     // R01: anonymous browser harvesting, opt-in.
     "fetch.browser.enabled",
     "fetch.browser.allow",
@@ -7144,6 +7284,75 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t03_scheduler_config_and_head_refresh_with_anchor_safe_pages() {
+        let (enabled, iv, rf) = scheduler_config(&parse_config("").0);
+        assert!(enabled && iv == 600 && rf == 600);
+        let (entries, unknown) = parse_config(
+            "[ingest]\ninterval_secs = \"30\"\nhead_refresh_secs = \"15\"\n[scheduler]\nenabled = \"false\"\n",
+        );
+        assert!(unknown.is_empty(), "unknown: {unknown:?}");
+        let (enabled, iv, rf) = scheduler_config(&entries);
+        assert!(!enabled && iv == 30 && rf == 15);
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for i in 0..25 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES(?1,?2,'s','b','Src','world',?3,10,?4)",
+                params![format!("https://ex.com/{i}"), format!("Story {i}"), 1000 + i, 5000],
+            )
+            .unwrap();
+        }
+        let ordered: Vec<i64> = load_stories(&conn).iter().map(|s| s.id).collect();
+        let page1 = prepare_page(&conn, &ordered, 1);
+        let page2 = prepare_page(&conn, &ordered, 2);
+        assert!(!has_newer_stories(&conn, &page1));
+        // A fresh story arrives after the seal.
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://ex.com/new','Breaking new story','s','b','Src','world',2000,100,5001)",
+            [],
+        )
+        .unwrap();
+        assert!(has_newer_stories(&conn, &page1));
+        let fresh_ordered: Vec<i64> = load_stories(&conn).iter().map(|s| s.id).collect();
+        let sealed_at: i64 = conn
+            .query_row("SELECT created FROM sealed_pages WHERE page=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        // Before the window passes the head stays pinned.
+        assert!(!refresh_head(
+            &conn,
+            &fresh_ordered,
+            sealed_at + 300,
+            600,
+            false
+        ));
+        assert_eq!(sealed_ids(&conn, 1).unwrap(), page1);
+        // After the window, the head recomposes and the new story leads.
+        assert!(refresh_head(
+            &conn,
+            &fresh_ordered,
+            sealed_at + 601,
+            600,
+            false
+        ));
+        let refreshed = sealed_ids(&conn, 1).unwrap();
+        assert_eq!(refreshed.len(), PAGE_SIZE);
+        assert!(refreshed.contains(&fresh_ordered[0]));
+        assert!(!has_newer_stories(&conn, &refreshed));
+        // Later sealed pages are untouched; explicit force refresh works.
+        assert_eq!(sealed_ids(&conn, 2).unwrap(), page2);
+        let old_head = refreshed.clone();
+        assert!(refresh_head(
+            &conn,
+            &fresh_ordered,
+            sealed_at + 602,
+            9999,
+            true
+        ));
+        assert_eq!(sealed_ids(&conn, 1).unwrap(), old_head);
+    }
     #[test]
     fn t01_check_url_rejects_userinfo_ipv6_and_private_targets() {
         // Userinfo must not hide the real host from the guard.

@@ -14,10 +14,11 @@ python3 scripts/validate_build.py
 
 case "${1:-}" in
   I01)
-    # Fetch guard: redirect hops are re-checked (unit tests in main.rs),
-    # and a real local server is refused before any request is made.
     cargo test --workspace i01_ -- --nocapture
     cargo test --workspace t01_ -- --nocapture
+    ;;
+  T03)
+    cargo test --workspace t03_ -- --nocapture
     ;;
   I03)
     # Conditional-fetch decision and OPML escape roundtrip are unit tests;

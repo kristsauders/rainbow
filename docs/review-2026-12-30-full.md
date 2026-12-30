@@ -63,7 +63,7 @@ feed refresh), not instantly.
   four copies of that marker. Fix the script paths and assertion, reset
   `config.toml` to a clean documented default or untrack it, then rerun the
   smoke and `scripts/release_receipt.py`.
-- [ ] **T03 No ingestion scheduler and no head recomposition.**
+- [x] **T03 No ingestion scheduler and no head recomposition.** FIXED 2026-12-30: `serve()` spawns an in-process scheduler (config `scheduler.enabled`, `ingest.interval_secs`, `ingest.head_refresh_secs`, default 600 s) that runs conditional `cmd_ingest`, drains worker jobs on its own DB connection, and calls `refresh_head`; page 1 re-seals only when newer stories exist and the window passed, explicit `/feed?refresh=1` forces it, pinned page 1 shows a `Newer stories` link when newer ids exist, and anchor fallback recomposes a conflicting target page. Test `t03_scheduler_config_and_head_refresh_with_anchor_safe_pages`. E2E in `/tmp/opencode/e2e-t03`: inserted story 250 while server ran, `Newer stories` link present, `?refresh=1` 302, new story in fresh feed, `?anchor=208` redirected to page 1 containing it; scheduler tick logged in `/tmp/opencode/e2e-t03s`.
   See the quick answer above. `serve()` has no background thread; deploy/
   contains only backup units and none are installed in the user manager or
   cron. `prepare_page` seals page 1 on first delivery and never re-seals;

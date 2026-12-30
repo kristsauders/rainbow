@@ -808,3 +808,6 @@ SSRF guard now parses authority canonically (rejects userinfo, validates bracket
 
 ## Task T02 fixed 2026-12-30
 smoke_clean now writes its user marker into `$RAINBOW_HOME/config.toml` (valid `[ingest] max_per_feed` key) instead of the repo root, and checks the new feed card markup instead of the removed h1. Root `config.toml` removed from git and ignored. Smoke passes; release receipt all 6 gates ok.
+
+## Task T03 fixed 2026-12-30
+serve() now starts an in-process scheduler (config: scheduler.enabled, ingest.interval_secs, ingest.head_refresh_secs; default 600 s) doing conditional ingest, worker drain and head-page refresh. Page 1 re-seals only when newer stories exist and the window passed; /feed?refresh=1 forces it; pinned page 1 shows a "Newer stories" link; anchor fallback recomposes a conflicting page. 98 tests, clippy clean, E2E /tmp/opencode/e2e-t03 and /tmp/opencode/e2e-t03s.

@@ -45,6 +45,7 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 .page-head p{margin:0;color:var(--mut);font-size:.85rem}
 .empty,.note{color:var(--mut);padding:1.5rem 0;max-width:58ch}
 .pager{margin:1.5rem 0 0;display:flex;gap:.75rem}
+.newer{margin:.6rem 0 0}.newer .btn{background:transparent;color:var(--accent);border:1px solid var(--line)}
 .pager .btn{background:transparent;color:var(--fg);border:1px solid var(--line)}
 .pager .btn:hover{background:var(--card)}
 
