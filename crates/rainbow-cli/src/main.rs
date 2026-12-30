@@ -5063,6 +5063,15 @@ fn cmd_diary(args: &[String]) {
     }
 }
 
+/// L01: learned state is derived from `feedback` (see `topic_delta`)
+/// plus non-preference diary entries. Reset clears both so learned
+/// deltas actually return to 0; explicit preferences and their
+/// diary entries are kept untouched.
+fn reset_learned_state(conn: &Connection) {
+    let _ = conn.execute("DELETE FROM feedback", []);
+    let _ = conn.execute("DELETE FROM diary WHERE kind != 'preference'", []);
+}
+
 fn cmd_learning(args: &[String]) {
     if args.first().map(String::as_str) != Some("reset") {
         eprintln!(
@@ -5071,9 +5080,7 @@ fn cmd_learning(args: &[String]) {
         std::process::exit(2);
     }
     let conn = open_db();
-    // Learned state is derived from feedback; reset clears the
-    // diary's learned entries only, never explicit preferences.
-    let _ = conn.execute("DELETE FROM diary WHERE kind != 'preference'", []);
+    reset_learned_state(&conn);
     println!("learned state reset (explicit preferences kept)");
 }
 
@@ -5809,6 +5816,50 @@ mod tests {
             "undo removes explicit, learned returns"
         );
         assert!(!undo_diary(&conn, diary_id), "undo is idempotent");
+    }
+    #[test]
+    fn l01_reset_clears_learned_state_but_keeps_explicit_preferences() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mk = |topic: &str| -> i64 {
+            conn.execute(
+                "INSERT INTO stories(url,title,topic,significance) VALUES(?1,'T',?2,10)",
+                params![format!("https://ex.com/{topic}"), topic],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let learned = mk("science");
+        for _ in 0..3 {
+            conn.execute(
+                "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+                params![learned, now()],
+            )
+            .unwrap();
+        }
+        assert_eq!(topic_delta(&conn, "science"), 3, "learned from feedback");
+        let explicit = mk("ai");
+        for _ in 0..3 {
+            conn.execute(
+                "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'not-useful',?2)",
+                params![explicit, now()],
+            )
+            .unwrap();
+        }
+        set_preference(&conn, "ai", 4);
+        reset_learned_state(&conn);
+        assert_eq!(
+            topic_delta(&conn, "science"),
+            0,
+            "reset clears learned delta"
+        );
+        assert_eq!(
+            topic_delta(&conn, "ai"),
+            4,
+            "reset keeps explicit preferences"
+        );
+        // Skipping / impressions record nothing, so they change nothing.
+        assert_eq!(topic_delta(&conn, "music"), 0);
     }
     #[test]
     fn e06_strategies_switch_independently_and_fall_back() {
