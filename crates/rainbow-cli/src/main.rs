@@ -2143,9 +2143,9 @@ fn cmd_eval(args: &[String]) {
             std::process::exit(2);
         };
         match flag.as_str() {
-            "--suite" => suite_path = v.clone(),
-            "--candidates" => cand_path = v.clone(),
-            "--out" => out_dir = v.clone(),
+            "--suite" => suite_path.clone_from(v),
+            "--candidates" => cand_path.clone_from(v),
+            "--out" => out_dir.clone_from(v),
             _ => {
                 eprintln!("unknown flag {flag}");
                 std::process::exit(2);
