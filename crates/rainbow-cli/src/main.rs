@@ -1448,7 +1448,7 @@ input,select{font:inherit;padding:.4rem;background:var(--card);color:var(--fg);b
 const JS: &str = r"
 document.getElementById('layout').value=document.documentElement.dataset.layout;
 document.getElementById('theme').value=localStorage.getItem('rainbow-theme')||'system';
-document.getElementById('layout').addEventListener('change',e=>{localStorage.setItem('rainbow-layout',e.target.value);document.documentElement.dataset.layout=e.target.value;history.replaceState(null,'','?layout='+e.target.value);});
+document.getElementById('layout').addEventListener('change',e=>{localStorage.setItem('rainbow-layout',e.target.value);document.documentElement.dataset.layout=e.target.value;var u=new URL(location.href);u.searchParams.set('layout',e.target.value);history.replaceState(null,'',u.toString());});
 document.getElementById('theme').addEventListener('change',e=>{localStorage.setItem('rainbow-theme',e.target.value);var t=e.target.value;document.documentElement.dataset.theme=(t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches))?'dark':'light';});
 if(location.hash){var el=document.getElementById(location.hash.slice(1));if(el){el.setAttribute('tabindex','-1');el.focus();}}
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if((localStorage.getItem('rainbow-theme')||'system')==='system')document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';});
@@ -4225,5 +4225,22 @@ mod tests {
             "other model partition untouched"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn u03_theme_before_paint_and_layout_preserves_anchor() {
+        // Theme/layout script sits in <head> before the stylesheet, so
+        // dark mode applies before first paint on reload.
+        let html = page("T", "<p>x</p>");
+        assert!(html.find("<script>(function()").unwrap() < html.find("<style>").unwrap());
+        assert!(layout_script().contains("prefers-color-scheme: dark"));
+        // System changes are listened to; layout switches keep the
+        // current URL (page + anchor hash) instead of resetting it.
+        assert!(JS.contains("addEventListener('change'"));
+        assert!(JS.contains("new URL(location.href)"));
+        assert!(!JS.contains("' ?layout='") && !JS.contains("'?layout='+"));
+        // Both layouts render the same card markup: index only compacts
+        // presentation, it does not drop stories or links.
+        assert!(CSS.contains("[data-layout=index] .card"));
+        assert!(!CSS.contains("[data-layout=index] .card{display:none}"));
     }
 }

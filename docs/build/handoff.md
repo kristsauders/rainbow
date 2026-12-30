@@ -285,3 +285,16 @@ home and doctor again. Passed on
 8181. Packet left queued: one release
 artifact packaging (cargo install path
 exercised, not a standalone tarball).
+
+## U03 seam (2026-12-29)
+Layout switches now preserve the
+current URL via URLSearchParams
+(previously '?layout=' reset page and
+anchor). Theme/layout script stays in
+<head> before the stylesheet, and a
+System-change listener follows OS
+dark-mode changes. Test
+`u03_theme_before_paint_and_layout_preserves_anchor`.
+Packet left queued: four-combination
+browser/screenshot checks at both
+widths and a11y/perf evidence.
