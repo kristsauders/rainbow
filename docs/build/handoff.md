@@ -550,3 +550,12 @@ model.figures daily budget only with a
 local provider; otherwise the honest
 extractive fallback. Packet left
 queued: live model enrichment execution.
+
+## Correction propagation (2026-12-29)
+Re-ingesting a URL with a changed
+body now sets `corrected` even if the
+new text does not say so, and deletes
+that story's listen_cache keys so
+stale segments are not served. Prior
+revisions stay immutable. Packet
+left queued: discovery sweep remains.

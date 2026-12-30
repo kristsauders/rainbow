@@ -348,6 +348,7 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
     };
     // I04: keep the previous revision immutably before overwriting; same URL
     // only ever revises one story (syndication never adds an independent source).
+    let mut corrected = s.corrected;
     if let Ok(old) = conn.query_row(
         "SELECT id,revision,url,title,summary,body,source FROM stories WHERE url=?1",
         params![s.url],
@@ -364,9 +365,19 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
         },
     ) {
         let _ = conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![old.0, old.1, old.2, old.3, old.4, old.5, old.6, now()]);
+        // Correction propagation: a changed body means the story was
+        // corrected even if the new text does not say so, and stale
+        // listen segments for earlier revisions must not be served.
+        if old.5 != s.body {
+            corrected = true;
+        }
+        let _ = conn.execute(
+            "DELETE FROM listen_cache WHERE key LIKE ?1",
+            params![format!("{}:%", old.0)],
+        );
     }
     conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=stories.revision+1,corrected=excluded.corrected",
-        params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, s.independent, s.revision, i64::from(s.corrected), now()])
+        params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, s.independent, s.revision, i64::from(corrected), now()])
         .map_err(|e| e.to_string())?;
     // External-content FTS: index by the real story rowid, not the URL.
     let rowid = if conn.changes() > 0 && s.id == 0 {
@@ -4695,6 +4706,54 @@ mod tests {
                 >= 3
         );
     }
+    #[test]
+    fn correction_propagation_marks_changed_body_and_drops_listen_cache() {
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS listen_cache(key TEXT PRIMARY KEY, segments TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        let mk = |body: &str| Story {
+            id: 0,
+            url: "https://ex.com/c".into(),
+            title: "Event".into(),
+            summary: "s".into(),
+            body: body.into(),
+            source: "Wire".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        insert_story(&conn, &mk("Original text here.")).unwrap();
+        conn.execute(
+            "INSERT INTO listen_cache(key,segments) VALUES('1:1:default:1.00','[]')",
+            [],
+        )
+        .unwrap();
+        insert_story(&conn, &mk("Corrected text here.")).unwrap();
+        let (rev, corr): (i64, i64) = conn
+            .query_row(
+                "SELECT revision, corrected FROM stories WHERE url='https://ex.com/c'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(rev, 2);
+        assert_eq!(corr, 1, "changed body propagates as a correction");
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM listen_cache", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
     #[test]
     fn i04_same_url_revises_and_distinct_urls_stay_separate() {
         let conn = Connection::open(":memory:").unwrap();
