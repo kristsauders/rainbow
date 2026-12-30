@@ -178,7 +178,7 @@ feed refresh), not instantly.
 
 ## P2: data quality, ingestion, performance
 
-- [ ] **T18 Body text still leaks HTML entities; 19 DB summaries keep markup.**
+- [x] **T18 Body text still leaks HTML entities; 19 DB summaries keep markup.** FIXED 2026-12-30: `strip_tags` only treats `<` as markup when a tag name follows (plain `x < 5` survives), `paragraphs()` and `/api/story` clean body blocks, and SCHEMA_VERSION 2 runs a one-time `cleanup_stored_text` migration that updates dirty bodies/summaries and reindexes FTS. Test `t18_plain_text_decodes_entities_and_keeps_plain_comparisons`. E2E `/tmp/opencode/e2e-t18` on a copy of the live DB: dirty rows 0, schema_version 2, pre-migration backup created, FTS `president` 7 hits, story 79 and Ask no longer contain `&nbsp;`.
   17 live stories contain raw entities/tags in `body` (e.g. MIT Technology
   Review story 79 starts `Explains:&nbsp;Let our writers...`); `/api/ask`
   returned `&nbsp;` in its answer, and `paragraphs()` escapes entities

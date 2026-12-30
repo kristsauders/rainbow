@@ -116,6 +116,43 @@ fn open_db() -> Connection {
     conn
 }
 
+/// T18: clean HTML entities/markup out of already stored bodies and
+/// summaries once, keeping the FTS index in step. Safe to call again.
+fn cleanup_stored_text(conn: &Connection) -> usize {
+    let rows: Vec<(i64, String, String)> = match conn.prepare("SELECT id,body,summary FROM stories")
+    {
+        Ok(mut st) => st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_or_default(|it| it.filter_map(Result::ok).collect()),
+        Err(_) => Vec::new(),
+    };
+    let mut changed = 0;
+    for (id, body, summary) in rows {
+        let new_body = plain_text(&body);
+        let new_summary = plain_text(&summary);
+        if new_body == body && new_summary == summary {
+            continue;
+        }
+        let _ = conn.execute("DELETE FROM stories_fts WHERE rowid=?1", [id]);
+        let _ = conn.execute(
+            "UPDATE stories SET body=?1,summary=?2 WHERE id=?3",
+            params![new_body, new_summary, id],
+        );
+        let _ = conn.execute(
+            "INSERT INTO stories_fts(rowid,title,summary,body) SELECT id,title,summary,body FROM stories WHERE id=?1",
+            [id],
+        );
+        changed += 1;
+    }
+    changed
+}
+
 /// W03: versioned migrations. Backs up the existing file before applying a
 /// pending migration so a failure never leaves the only copy damaged.
 fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
@@ -141,6 +178,7 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         conn.execute_batch(SCHEMA)
             .map_err(|e| format!("apply schema: {e}"))?;
         add_source_health_columns(conn)?;
+        let _ = cleanup_stored_text(conn);
         conn.execute(
             "INSERT INTO schema_version(version) VALUES(?1)",
             [SCHEMA_VERSION],
@@ -178,7 +216,7 @@ fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '');
@@ -222,23 +260,42 @@ fn strip_tags(s: &str) -> String {
         }
     }
     unwrapped.push_str(rest);
+    let chars: Vec<char> = unwrapped.chars().collect();
     let mut out = String::new();
     let mut in_tag = false;
-    for c in unwrapped.chars() {
-        match c {
-            '<' => {
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if !in_tag && c == '<' {
+            // Only treat `<` as markup when a tag name, closing slash,
+            // comment or declaration follows. Plain comparisons like
+            // `x < 5` must survive untouched.
+            let next = chars.get(i + 1).copied();
+            if next.is_some_and(|n| n.is_ascii_alphabetic() || n == '/' || n == '!' || n == '?') {
                 in_tag = true;
                 out.push(' ');
+            } else {
+                out.push('<');
             }
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(c),
-            _ => {}
+        } else if in_tag && c == '>' {
+            in_tag = false;
+            out.push(' ');
+        } else if !in_tag {
+            out.push(c);
         }
+        i += 1;
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Tag-boundary spaces must not detach punctuation: "para ." -> "para.".
+    let mut fixed = String::with_capacity(joined.len());
+    for c in joined.chars() {
+        if matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '%') && fixed.ends_with(' ')
+        {
+            fixed.pop();
+        }
+        fixed.push(c);
+    }
+    fixed
 }
 fn decode_numeric(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -2662,9 +2719,9 @@ fn paragraphs(body: &str) -> String {
         .filter(|b| !b.is_empty())
         .map(|b| {
             if let Some(h) = b.strip_prefix("# ") {
-                format!("<h2>{}</h2>", esc(h.trim()))
+                format!("<h2>{}</h2>", esc(&plain_text(h)))
             } else {
-                format!("<p>{}</p>", esc(&b.replace('\n', " ")))
+                format!("<p>{}</p>", esc(&plain_text(b)))
             }
         })
         .collect()
@@ -3131,11 +3188,12 @@ fn handle(stream: &mut TcpStream) {
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
         {
-            let paras: Vec<&str> = s
+            let paras: Vec<String> = s
                 .body
                 .split("\n\n")
                 .map(str::trim)
                 .filter(|b| !b.is_empty())
+                .map(plain_text)
                 .collect();
             respond(
                 stream,
@@ -6890,7 +6948,11 @@ mod tests {
         let p = paragraphs("First para\nline two\n\n# Heading\n\nSecond <b>para</b>.");
         assert_eq!(p.matches("<p>").count(), 2);
         assert!(p.contains("<h2>Heading</h2>"));
-        assert!(p.contains("&lt;b&gt;"));
+        assert!(
+            p.contains("Second para.</p>"),
+            "display prose is plain text: {p}"
+        );
+        assert!(!p.contains("<b>"));
         assert!(
             JS.contains("function openSheet")
                 && JS.contains("popstate")
@@ -7363,6 +7425,50 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t18_plain_text_decodes_entities_and_keeps_plain_comparisons() {
+        assert_eq!(
+            plain_text(
+                "Explains:&nbsp;Let <p>writers</p> untangle &amp; explain &#8217;it&#8217;."
+            ),
+            "Explains: Let writers untangle & explain ’it’."
+        );
+        assert_eq!(strip_tags("x < 5 and y > 2"), "x < 5 and y > 2");
+        assert_eq!(strip_tags("<b>bold</b> text"), "bold text");
+        let p = paragraphs("First&nbsp;para\n\n<p>Second &#8230; para</p>");
+        assert!(!p.contains("&nbsp;") && !p.contains("&lt;p&gt;"));
+        assert!(p.contains("First para") && p.contains("Second … para"));
+        // Cleanup touches only dirty rows and keeps FTS searchable.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','Title','<p>sum</p>','Body&nbsp;with <p>tags</p>','S','world')",
+            [],
+        )
+        .unwrap();
+        let id: i64 = conn
+            .query_row(
+                "SELECT id FROM stories WHERE url='https://ex.com/a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,'Title','<p>sum</p>','Body&nbsp;with <p>tags</p>')",
+            [id],
+        )
+        .unwrap();
+        assert_eq!(cleanup_stored_text(&conn), 1);
+        assert_eq!(cleanup_stored_text(&conn), 0);
+        let (body, summary): (String, String) = conn
+            .query_row("SELECT body,summary FROM stories WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(body, "Body with tags");
+        assert_eq!(summary, "sum");
+        assert!(search_fts(&conn, "tags", 10).contains(&id));
+    }
     #[test]
     fn t05_http_line_limits_and_head_flag() {
         use std::io::{BufReader, Cursor};

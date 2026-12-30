@@ -817,3 +817,6 @@ Open a SQLite connection per request instead of holding one global mutex; WAL + 
 
 ## Task T05 fixed 2026-12-30
 HTTP intake now bounds line/header/body sizes, sets read/write timeouts, caps connections at 64 (503 when full), returns 400 for malformed requests and suppresses HEAD bodies. 99 tests, clippy clean, E2E in /tmp/opencode/e2e-t05.
+
+## Task T18 fixed 2026-12-30
+Body/summary text is cleaned at display and by schema v2 one-time migration (reindexes FTS, keeps pre-migration backup). strip_tags no longer eats plain `<` comparisons. 100 tests, clippy clean, E2E /tmp/opencode/e2e-t18 showed 0 dirty rows.
