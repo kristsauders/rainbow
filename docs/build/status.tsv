@@ -6,8 +6,8 @@ W03	W01,W02	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean;
 W04	W03	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w04_backup_verify_fails_closed test covers verify_db rejecting corrupt/empty DBs; cmd_backup writes to temp file and only publishes after verify; rusqlite Backup for concurrent snapshots
 W05	W03	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w05_worker_claims_ingest_and_commits_as_owner + w05_stale_lease_reclaimed_after_crash_between_claim_and_commit tests cover claim/commit/reclaim/stale-reject; 60s leases; attempts tracked
 W06	W00	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w06_fixture_corpus_covers_required_cases test covers 12 fixtures/cross-language/wire-copy/stable-clock; fixtures/news/manifest.json lists 8 cases (same/different event, wire copy, thin text, correction, cross-language, uncertainty) with CC0-1.0 license
-I01	W02,W06	queued	-	-
-I02	W06	queued	-	-
+I01	W02,W06	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; i01_fetch_policy_blocks_private test covers localhost/127.0.0.1/10.x/192.168.x/169.254.x/ftp blocked; fetch_url and fetch_conditional both use check_url and enforce curl --max-redirs 3/--max-time 20/--max-filesize 1048576
+I02	W06	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; i02_parser_bounds_and_malformed test covers empty title/malformed input/oversized input (20000 chars capped at 8000); parse_feed uses strip_tags to remove executable markup; extracts lang/source/title/published
 I03	I01,I02,W05	queued	-	-
 I04	I03	queued	-	-
 I05	I04	queued	-	-
