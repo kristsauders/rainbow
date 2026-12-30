@@ -237,6 +237,7 @@ CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS article_texts(story_id INTEGER PRIMARY KEY, body TEXT DEFAULT '', url TEXT DEFAULT '', fetched INTEGER DEFAULT 0, error TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS research_runs(story_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'queued', answer TEXT DEFAULT '', citations TEXT DEFAULT '[]', updated INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS maintenance(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
 
@@ -4363,7 +4364,8 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
                 i64::try_from(refresh_secs).unwrap_or(600),
                 false,
             );
-            println!("scheduler: tick done, jobs={ran}, head_refreshed={changed}");
+            let upkeep = maintenance_tick(&conn, now());
+            println!("scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}");
         }
     });
 }
@@ -5180,12 +5182,13 @@ fn preferences_html(conn: &Connection) -> String {
         );
     }
     format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><h2>Set a topic weight</h2><form class=\"inline-form\" onsubmit=\"return addPreference(event)\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>. Learned nudges from feedback can be reset without losing explicit weights: <button class=\"ghost\" onclick=\"resetLearning()\">Reset learned state</button></p></div><ul class=\"sources-list\">{rows}</ul>",
+        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><h2>Set a topic weight</h2><form class=\"inline-form\" onsubmit=\"return addPreference(event)\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>. Learned nudges from feedback can be reset without losing explicit weights: <button class=\"ghost\" onclick=\"resetLearning()\">Reset learned state</button></p></div><ul class=\"sources-list\">{rows}</ul>{worth}",
         rows = if rows.is_empty() {
             "<li class=\"empty\">No explicit preferences yet.</li>".to_string()
         } else {
             rows.join("")
-        }
+        },
+        worth = worth_it_html(conn, now())
     )
 }
 
@@ -6514,6 +6517,216 @@ fn cmd_maintain(args: &[String]) {
         "pruned {} stories older than {days} days (saved kept)",
         prune_old(&conn, days)
     );
+}
+
+fn maintenance_value(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM maintenance WHERE key=?1", [key], |r| {
+        r.get::<_, String>(0)
+    })
+    .ok()
+}
+fn set_maintenance_value(conn: &Connection, key: &str, value: &str) {
+    let _ = conn.execute(
+        "INSERT INTO maintenance(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![key, value],
+    );
+}
+
+/// T16: the private weekly report stays in the data folder (never the repo).
+fn render_private_report(conn: &Connection, now_ts: i64) -> String {
+    use std::fmt::Write as _;
+    let stories: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .unwrap_or(0);
+    let sources: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))
+        .unwrap_or(0);
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "# Rainbow private report\n\nGenerated at epoch {now_ts}. Stays in the data folder."
+    );
+    let _ = writeln!(
+        out,
+        "\n## Inventory\n\n- stories: {stories}\n- sources: {sources}"
+    );
+    let _ = writeln!(out, "\n## Source health");
+    if let Ok(mut st) =
+        conn.prepare("SELECT name,last_status,last_checked FROM sources ORDER BY name")
+        && let Ok(rows) = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1).unwrap_or_default(),
+                r.get::<_, i64>(2).unwrap_or(0),
+            ))
+        })
+    {
+        for (name, status, checked) in rows.flatten() {
+            let flag = if status == "ok" || status == "not-modified" {
+                ""
+            } else {
+                "  <-- check"
+            };
+            let _ = writeln!(
+                out,
+                "- {name}: {} ({} ago){flag}",
+                if status.is_empty() { "never" } else { &status },
+                relative_time(checked, now_ts)
+            );
+        }
+    }
+    let mut topics: Vec<(String, i64)> = Vec::new();
+    if let Ok(mut st) =
+        conn.prepare("SELECT topic,COUNT(*) FROM stories GROUP BY topic ORDER BY COUNT(*) ASC")
+        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+    {
+        topics.extend(rows.flatten());
+    }
+    let _ = writeln!(out, "\n## Coverage by topic (thin topics first)");
+    for (t, n) in &topics {
+        let _ = writeln!(out, "- {t}: {n}");
+    }
+    let _ = writeln!(out, "\n## Experiments");
+    if let Ok(mut st) = conn
+        .prepare("SELECT id,topic,delta,state,started FROM experiments ORDER BY id DESC LIMIT 10")
+        && let Ok(rows) = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })
+    {
+        let mut any = false;
+        for (id, topic, delta, state, started) in rows.flatten() {
+            any = true;
+            let _ = writeln!(
+                out,
+                "- #{id} {topic} delta={delta} state={state} started {} ago",
+                relative_time(started, now_ts)
+            );
+        }
+        if !any {
+            let _ = writeln!(out, "- none yet");
+        }
+    }
+    let candidates = scout_sweep(conn);
+    let _ = writeln!(out, "\n## Scout candidates ({})", candidates.len());
+    for (id, name, topic, stage, new_topic, stories) in candidates.iter().take(20) {
+        let _ = writeln!(
+            out,
+            "- #{id} {name} [{topic}] stage={stage} coverage={} stories={stories}",
+            if *new_topic { "new" } else { "existing" }
+        );
+    }
+    if let Some(alarm) = narrowing_alarm(conn) {
+        let _ = writeln!(out, "\n## Narrowing alarm\n\n- {alarm}");
+    }
+    if let Some(id) = weekly_worth_it(conn, now_ts) {
+        let title: String = conn
+            .query_row("SELECT title FROM stories WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "\n## Was this worth your time?\n\n- story #{id}: {title}"
+        );
+    }
+    out
+}
+
+fn write_private_report(conn: &Connection, now_ts: i64, dir: &Path) -> std::path::PathBuf {
+    let _ = std::fs::create_dir_all(dir);
+    let path = dir.join("private-report.md");
+    let _ = std::fs::write(&path, render_private_report(conn, now_ts));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    path
+}
+
+/// Bounded self-improvement housekeeping: finalize due experiments, maybe
+/// propose one small experiment from recent explicit signals, run a Scout
+/// sweep and write the private report at most once a day.
+fn maintenance_tick(conn: &Connection, now_ts: i64) -> String {
+    let mut actions = Vec::new();
+    let live: Vec<i64> = conn
+        .prepare("SELECT id FROM experiments WHERE state='live' ORDER BY id")
+        .ok()
+        .map_or_default(|mut st| {
+            st.query_map([], |r| r.get::<_, i64>(0))
+                .map_or_default(|it| it.filter_map(Result::ok).collect())
+        });
+    for id in live {
+        match finalize_experiment(conn, id, now_ts) {
+            Ok(msg) => actions.push(msg),
+            Err(e) => actions.push(format!("experiment {id}: {e}")),
+        }
+    }
+    let any_live: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM experiments WHERE state='live'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if any_live == 0 {
+        // Only propose when at least one topic has >= 3 recent explicit signals.
+        let mut topics: HashSet<String> = HashSet::new();
+        if let Ok(mut st) = conn.prepare("SELECT DISTINCT stories.topic FROM feedback JOIN stories ON stories.id=feedback.story_id WHERE feedback.created>=?1")
+            && let Ok(rows) = st.query_map([now_ts - 14 * 86_400], |r| r.get::<_, String>(0))
+        {
+            topics.extend(rows.flatten());
+        }
+        for topic in topics {
+            if let Some((pos, neg)) = recent_signals(conn, &topic, now_ts)
+                && pos + neg >= 3
+            {
+                let delta = match pos.cmp(&neg) {
+                    std::cmp::Ordering::Greater => 1,
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                };
+                if delta != 0
+                    && frozen_day_check(conn, &topic, delta)
+                    && let Ok(id) = start_experiment(conn, &topic, delta, now_ts)
+                {
+                    actions.push(format!("experiment {id} started: {topic} delta={delta}"));
+                    break;
+                }
+            }
+        }
+    }
+    let _ = scout_sweep(conn);
+    let last_report: i64 = maintenance_value(conn, "last_report")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if now_ts - last_report >= 86_400 {
+        write_private_report(conn, now_ts, &data_dir());
+        set_maintenance_value(conn, "last_report", &now_ts.to_string());
+        actions.push("private report written".into());
+    }
+    if actions.is_empty() {
+        "no changes".into()
+    } else {
+        actions.join("; ")
+    }
+}
+
+fn worth_it_html(conn: &Connection, now_ts: i64) -> String {
+    let Some(id) = weekly_worth_it(conn, now_ts) else {
+        return String::new();
+    };
+    let Some(s) = get_story(conn, id) else {
+        return String::new();
+    };
+    format!(
+        "<section class=\"panel\"><h2>Was this worth your time?</h2><p class=\"note\">One older story, picked at random. Answering is optional.</p><p><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a></p><div class=\"feedback-row\"><button class=\"btn\" onclick=\"feedback({id},'worth-it',this)\">Worth it</button><button class=\"btn\" onclick=\"feedback({id},'not-worth-it',this)\">Not worth it</button></div></section>",
+        title = esc(&s.title)
+    )
 }
 
 /// L01: once a week, one older story asks "was this worth your
@@ -8489,6 +8702,44 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t16_maintenance_finalizes_experiments_and_writes_private_report() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published) VALUES('https://ex.com/a','A','s','b','S','world',?1)",
+            [now() - 700_000],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sources(name,url,topic) VALUES('S','https://ex.com/feed','world')",
+            [],
+        )
+        .unwrap();
+        let old = now() - 15 * 86_400;
+        let exp = start_experiment(&conn, "world", 1, old).unwrap();
+        let dir = std::env::temp_dir().join(format!("rb-t16-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        // No fixture day / signals means the experiment is undone, never kept.
+        let actions = maintenance_tick(&conn, now());
+        assert!(actions.contains("undone"), "{actions}");
+        let state: String = conn
+            .query_row("SELECT state FROM experiments WHERE id=?1", [exp], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(state, "undone");
+        let path = write_private_report(&conn, now(), &dir);
+        let report = std::fs::read_to_string(&path).unwrap();
+        assert!(report.contains("Rainbow private report"));
+        assert!(report.contains("Source health") && report.contains("Scout candidates"));
+        assert!(report.contains("world"));
+        // Weekly worth-it surfaces on Preferences.
+        let html = worth_it_html(&conn, now());
+        assert!(html.contains("Was this worth your time?") && html.contains("worth-it"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn t15_research_job_worker_persists_result_and_avoids_duplicates() {
         let conn = Connection::open_in_memory().unwrap();

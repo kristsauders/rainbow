@@ -162,7 +162,7 @@ feed refresh), not instantly.
   exercised by tests and `worker` is never run by `serve`. Move research to
   the job queue with a worker loop, persist results on the story, and expose
   Ask/Go deeper in the sheet.
-- [ ] **T16 Self-improvement loops are manual CLI commands.**
+- [x] **T16 Self-improvement loops are manual CLI commands.** FIXED 2026-12-30: scheduler tick now runs `maintenance_tick`: finalizes due (>=14 day) experiments via `finalize_experiment`, may start one bounded experiment when a topic has >=3 recent explicit signals and passes the frozen-day check, runs Scout sweep, and writes a 0600 `private-report.md` in the data folder at most once a day; Preferences shows the weekly "Was this worth your time?" item with Worth it / Not worth it buttons. Test `t16_maintenance_finalizes_experiments_and_writes_private_report`. E2E `/tmp/opencode/e2e-t16`: scheduler logged `upkeep=private report written`, file mode 600 with inventory/source health/coverage/scout sections.
   Scout discovery/sweep, experiment evaluation, learning reset/undo and the
   weekly private report are not scheduled or called from `serve`; no code
   path creates experiments or runs the nightly tuner or writes the private

@@ -853,3 +853,6 @@ Init template includes local provider example; validate reports per-task strateg
 
 ## Task T15 fixed 2026-12-30
 Research is a queued job with a background worker, persisted in research_runs; Ask and Go deeper are available in the full-screen sheet and poll for results. 109 tests, clippy clean, E2E /tmp/opencode/e2e-t15.
+
+## Task T16 fixed 2026-12-30
+Scheduler runs maintenance: experiment finalize/propose, Scout sweep, daily 0600 private-report.md in data folder; weekly worth-it prompt on Preferences. 110 tests, clippy clean, E2E /tmp/opencode/e2e-t16.
