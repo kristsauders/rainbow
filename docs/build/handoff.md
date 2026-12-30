@@ -524,3 +524,11 @@ kinds requeue via `fail_job` up to 3 attempts
 then `failed`. Live: ping done(1),
 boom failed(3). Packet left queued: long-running
 daemon evidence only.
+
+## L01 control ranking (2026-12-29)
+`load_stories_control` (significance only) vs
+`load_stories_learned`; `rainbow ranking compare`
+prints top 10 of each and whether they match.
+Live: prefer world 3 changes learned top 10,
+control unchanged. All L01 seams now present;
+packet left queued until full acceptance audit.

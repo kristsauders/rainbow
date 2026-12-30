@@ -724,6 +724,36 @@ fn load_stories_learned(conn: &Connection) -> Vec<Story> {
     feed_order_with(load_stories_sorted(conn), |t| topic_delta(conn, t))
 }
 
+/// Control ranking: significance only, no learned or explicit
+/// deltas. `rainbow ranking compare` diffs this against the
+/// learned ranking so preference effects stay inspectable.
+fn load_stories_control(conn: &Connection) -> Vec<Story> {
+    feed_order(load_stories_sorted(conn))
+}
+
+fn cmd_ranking(args: &[String]) {
+    if args.first().is_none_or(|a| a != "compare") {
+        err_exit("usage: rainbow ranking compare");
+    }
+    let conn = open_db();
+    let control: Vec<i64> = load_stories_control(&conn)
+        .iter()
+        .take(10)
+        .map(|s| s.id)
+        .collect();
+    let learned: Vec<i64> = load_stories_learned(&conn)
+        .iter()
+        .take(10)
+        .map(|s| s.id)
+        .collect();
+    println!("control (top 10): {control:?}");
+    println!("learned (top 10): {learned:?}");
+    println!(
+        "same top 10: {}",
+        control.iter().zip(&learned).all(|(a, b)| a == b)
+    );
+}
+
 #[allow(clippy::too_many_lines)]
 fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
     let mut out = vec![];
@@ -3900,6 +3930,7 @@ fn main() {
         Some("learning") => cmd_learning(&args[1..]),
         Some("enqueue") => cmd_enqueue(&args[1..]),
         Some("worker") => cmd_worker(&args[1..]),
+        Some("ranking") => cmd_ranking(&args[1..]),
         _ => {
             println!(
                 "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | validate | backup [path] | restore <path>"
@@ -4439,6 +4470,35 @@ mod tests {
             1
         );
     }
+    #[test]
+    fn l01_control_ranking_ignores_preferences_learned_does_not() {
+        let mk = |id: i64, topic: &str, sig: i64| Story {
+            id,
+            url: format!("https://ex.com/{id}"),
+            title: format!("T{id}"),
+            summary: String::new(),
+            body: String::new(),
+            source: "W".into(),
+            topic: topic.into(),
+            lang: "en".into(),
+            published: id,
+            significance: sig,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        let stories = vec![mk(1, "world", 10), mk(2, "ai", 10), mk(3, "world", 90)];
+        let control = feed_order(stories.clone());
+        assert_eq!(control[0].id, 3, "control: major event leads");
+        assert_eq!(
+            control[1].id, 2,
+            "control: recency breaks ties, no preference"
+        );
+        let learned = feed_order_with(stories, |t| if t == "world" { 5 } else { 0 });
+        assert_eq!(learned[0].id, 3, "learned: major event still leads");
+        assert_eq!(learned[1].id, 1, "learned: preference lifts world above ai");
+    }
+
     #[test]
     fn i05_significance_and_feed_order_baseline() {
         assert!(
