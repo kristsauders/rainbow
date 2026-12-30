@@ -901,3 +901,14 @@ open. All four remaining packets (E03, X01, X02, R03) blocked on
 owner decisions/hardware, not code. No build possible without
 guessing; stopping. New buildable work is in the third review:
 docs/review-2026-12-30-third-full-review.md, tasks T32-T44.
+
+## Owner directive (2026-12-30, standing) — do not stop improving
+Do not stop improving the system until the owner tells you to stop.
+Keep reviewing the whole project, creating new tasks for
+improvements, and building them in order, with the full closure
+gate at the end of every packet. Phase-gate blockers (E03, X01,
+X02, R03) do not end the work: build the next buildable task
+instead (third review, docs/review-2026-12-30-third-full-review.md,
+tasks T32-T44), then review again and create more tasks.
+Never push unless asked. Never restart llama-swap or
+factory-agents. Never touch ~/factory/private.
