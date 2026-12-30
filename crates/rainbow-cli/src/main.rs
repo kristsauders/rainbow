@@ -3315,7 +3315,9 @@ fn handle(stream: &mut TcpStream) {
         }
     }
     let path = target.split('?').next().unwrap_or("/").to_string();
-    // LAN safety: only GET/HEAD read; mutations POST only. Host check is informational for v1 (loopback/LAN default bind).
+    // LAN safety: only GET/HEAD read; mutations POST only. Host is
+    // enforced above (I07): loopback or private LAN only, POST Origin
+    // must match Host.
     // T04: one SQLite connection per request; WAL + busy_timeout lets
     // readers and short writes proceed while a model call is in flight.
     let conn = open_db();

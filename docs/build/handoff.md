@@ -92,7 +92,8 @@ Index layout now hides ledes/Why/Save buttons (compact two-column);
 JS restores focus to the `#story-<id>` element on load, so a story
 sheet can return to the same anchor. Test `u01_index_compact_and_anchor_focus_restore`
 (20 tests green). Packet left queued: desktop/mobile emulation,
-500-story and screenshot acceptance not yet run.
+500-story and screenshot acceptance not yet run. Superseded
+2026-12-30 by T37 (perf_check.sh, 500 stories) and T41 (screenshots).
 
 ## U02 seam (2026-12-29)
 Saved uses INSERT OR IGNORE (stable first saved_at); feedback kinds are
@@ -979,3 +980,23 @@ tabs were dead. Moved tab logic to crates/rainbow-ui/src/design.js
 check: /design 200, /assets/design.js 200, 0 onclick in served HTML.
 Test t41_design_study_uses_external_js_no_inline_handlers. Gates:
 fmt/clippy clean, 122 tests pass, validate_build ok.
+
+## T42 freshness path verified live 2026-12-30 (committed locally, not pushed)
+Release binary, temp home /tmp/opencode/e2e-t42, scheduler enabled
+(interval 2s, head_refresh 1s), seeded fixture feed. Page 1 delivered
+and sealed. Inserted "T42 FRESH MARKER STORY" directly; re-GET /feed
+was byte-identical to the first delivery (sealed, marker absent).
+After one scheduler tick (log: head_refreshed=true), /feed?refresh=1
+redirected to /feed which now contained the marker (bytes 7444).
+Note: the quiet "Newer stories" link only renders when page 1 is full
+(20 ids); with 12 seed stories the scheduler re-seal is the path
+exercised. That condition is intentional, not a defect.
+
+## T44 docs audit 2026-12-30 (committed locally, not pushed)
+Audited docs and code comments for stale claims. Fixes: handoff U01
+"500-story and screenshot acceptance not yet run" marked superseded
+by T37/T41; main.rs handle_request comment "Host check is
+informational" corrected (I07 Host/Origin checks are enforced, 403
+on mismatch). Review docs (docs/review-*) and dated seam notes are
+historical records and left verbatim by design. No other stale
+claims found in docs/*.md or code comments beyond those two.
