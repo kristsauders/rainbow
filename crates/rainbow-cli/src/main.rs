@@ -9515,7 +9515,10 @@ mod tests {
             )
             .unwrap();
         assert!(!err.is_empty(), "blocked fetch must record an error");
-        assert_eq!(display_body(&conn, &get_story(&conn, 1).unwrap()), "publisher description");
+        assert_eq!(
+            display_body(&conn, &get_story(&conn, 1).unwrap()),
+            "publisher description"
+        );
     }
     #[test]
     fn t32_csp_has_no_unsafe_inline_and_assets_carry_behaviour() {
