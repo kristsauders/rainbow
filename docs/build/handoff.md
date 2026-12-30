@@ -1562,3 +1562,40 @@ quiet. 2 unit tests (helper matrix + enqueue path); gates green: fmt/clippy
 -D warnings clean, 150 unit + 23 e2e, validate_build ok. check_packet.sh is
 not applicable (this is an improvements.md item, not a work.md packet). Needs
 a release rebuild + restart to take effect in the live service.
+
+**Deployed 2026-12-30:** release rebuilt and `systemctl --user restart
+rainbow`; service active, /feed 200 in ~4 ms. The ten failed cluster jobs
+(created 18:41 UTC on budget exhaustion) are now held by the cooldown until
+the UTC day rolls over, so they will not re-enqueue and re-fail every tick.
+
+## Link-only posts: evaluated, decided not to wire 2026-12-30
+
+The open "link-only posts carry no readable content" item asked for an
+evaluation before wiring ingest-time fetch of the URL embedded in Lemmy link
+submissions. Evaluated against the live store and a probe with Rainbow's own
+fetch settings; conclusion: do NOT wire it.
+
+- Fresh count (100 Lemmy.world stories): only 22 are pure links (boilerplate +
+  URL, no prose), and all 22 are in the `community` topic; 31 are text+link,
+  21 text-only, 27 are image/meme posts with no URL at all (nothing to fetch).
+  The earlier "75 link submissions, 14 with no text" count was off.
+- Probe with Rainbow's UA (`Rainbow/0.1`) + 1 MB cap + hop-limited redirects:
+  ~40% of a representative sample returned article text. AP, NYT and Techspot
+  403 the non-browser UA; Wikipedia is over the 1 MB cap (curl exit 63); a
+  Lemmy-to-Lemmy link returns Lemmy boilerplate; the Guardian returned a 3 KB
+  stub; the successes included The Onion (satire) and a personal blog.
+- Overlap: 5 of the 22 point at hosts that are already sources (duplicate or
+  blocked); BBC is effectively covered via feeds.bbci.co.uk. The reliable news
+  domains are already in the feed through their own RSS.
+- Decision: keep the current honest zero-fetch behaviour (readability fix
+  43085ed renders a link-only post as clean prose + "Open original" to the
+  Lemmy post). Wiring an extracted-link fetch would add a wide SSRF surface
+  and more per-ingest fetches for a marginal, unreliable gain. Matches "prefer
+  removing" and "never weaken the fetch guard".
+
+Evaluation: docs/eval-link-fetch-2026-12-30.md. Decision entry in
+docs/decisions.md. Item moved to improvements.md ## Done. No code change, so
+no redeploy needed; workspace gates re-run green (docs-only commit).
+
+Next: continue improvements.md ## Open (Hechinger JS-fragment extraction in
+rainbow-extract, thin topics, T34 seam) or a fresh whole-system review.

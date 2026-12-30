@@ -482,3 +482,25 @@ answer. The first four change what he will experience or something he decided.
   in the feed).
 - **Status:** accepted (owner's 2026-12-30 local-agents decision plus the
   recorded evaluation; revert path: set agent.cluster.strategy=extractive).
+
+## 2026-12-30: Do NOT fetch link-only posts' extracted links at ingest
+- **Decision:** Do not wire ingest-time fetching of the URL embedded in
+  link-only community posts (Lemmy link submissions). Keep the current
+  behaviour: the readability fix renders such a post as clean empty prose plus
+  an "Open original" button to the Lemmy post, and the owner clicks through.
+- **Why:** The evaluation (docs/eval-link-fetch-2026-12-30.md) shows only 22
+  of 100 Lemmy posts are pure links and all sit in the lowest-value `community`
+  topic; a probe with Rainbow's own UA/guards returned article text for only
+  ~40% of sampled links (AP, NYT and Techspot 403 the non-browser UA, Wikipedia
+  is over the 1 MB cap, a Lemmy-to-Lemmy link returns Lemmy boilerplate, and
+  the successes include satire and a personal blog). The reliable news domains
+  are already sources whose RSS already delivers the articles, so the fetch
+  would mostly duplicate or fail while widening the SSRF surface. Matches
+  "prefer removing" and "never weaken the fetch guard".
+- **Alternatives considered:** Wire it for all extracted links (rejected: the
+  evidence above). Wire a narrow owner-approved allow-list (deferred: a taste
+  call and maintenance burden; no domain is justified by current evidence since
+  the working ones are already sources). Browser-grade UA + licensing for the
+  blocked sites (out of scope; would change fetch identity and needs licensing).
+- **Status:** accepted (reversible implementation decision within the build
+  profile; reopen only with new evidence or an owner-directed allow-list).

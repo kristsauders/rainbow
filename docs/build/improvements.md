@@ -9,6 +9,19 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Link-only posts: evaluated ingest-time fetch of their embedded
+  links; decided NOT to wire it. A fresh count of the live store (100
+  Lemmy.world stories) shows only 22 are pure links (boilerplate + URL, no
+  prose) and all 22 sit in the `community` topic; 27 more are image/meme posts
+  with no URL at all. A probe with Rainbow's own UA and guards returned
+  article text for only ~40% of a representative sample (AP, NYT and Techspot
+  403 the non-browser UA, Wikipedia is over the 1 MB cap, a Lemmy-to-Lemmy
+  link returns Lemmy boilerplate, and the successes include satire and a
+  personal blog), and 5 of the 22 point at hosts that are already sources
+  (duplicate or blocked). The readability fix (43085ed) already renders a
+  link-only post as clean prose plus an "Open original" button, which is the
+  honest zero-fetch behaviour. Evaluation: docs/eval-link-fetch-2026-12-30.md;
+  decision entry in docs/decisions.md. No code change; gates re-run green.
 - 2026-12-30 Job queue: stop re-enqueueing failed payloads (cooldown). The
   scheduler's enqueue paths (head/saved summaries, comparisons, cluster
   judgments) skipped a payload only when it already had a queued/leased job,
@@ -230,15 +243,6 @@ decision entry.
   stripping at display is risky (false positives on legitimate text), and
   re-fetching 753 may fail the same way, so this stays a small backlog item.
   Found 2026-12-30; root cause in rainbow-extract still open.
-- Link-only posts carry no readable content: 75 Lemmy stories are link
-  submissions whose body is just "submitted by x to y N points | M comments
-  <url>" (14 have no text at all). The readability fix (43085ed) stops those
-  rendering a raw link block, but the real news lives at the linked URL, which
-  the system never fetches (fetch.articles targets the story URL, i.e. the
-  Lemmy post). Candidate: extract the boilerplate link at ingest and fetch that
-  article (SSRF guard + 1 MB cap unchanged) so link posts carry real text.
-  Needs care: the extracted host can be anything, and this changes what gets
-  fetched, so evaluate before wiring. Recorded 2026-12-30.
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
   LLM-assisted event clustering is WIRED (S05, 2026-12-30): conservative seam
