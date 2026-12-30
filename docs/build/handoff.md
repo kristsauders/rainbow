@@ -42,3 +42,14 @@ Automation `rainbow-keep-going` (aut_2c51aae2c001jOaFrgG6e2GTyi) fires every
 packet, implement, verify, restart the server if needed, commit, and update
 this file. W04 fail-closed backup/restore committed as 9d909fe. Next: I01
 (fetch policy tests) / I03 (304 handling, per-source health), then I04.
+
+## I01/I03 seams (2026-12-29)
+I01: `i01_fetch_policy_blocks_private` test. I03: `sources` gained
+etag/last_modified/last_checked/last_status (added on existing DBs by
+`add_source_health_columns` regardless of schema version);
+`fetch_conditional` sends validators and handles 304 as NotModified;
+`cmd_ingest` records per-source health and one failing source does not block
+the others (verified live: several ok, errors recorded in the same run).
+Validators are not yet captured from response headers, so 304 is exercised
+by code path only. Packets left queued pending full acceptance.
+Automation interval reduced 45 -> 15 minutes (2026-12-29).
