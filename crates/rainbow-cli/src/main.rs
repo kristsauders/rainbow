@@ -2787,11 +2787,14 @@ fn readable_body(body: &str) -> String {
     {
         b = b[i + 9..].trim_start().to_string();
         // The boilerplate carries the article link; the story page already
-        // offers "Open original", so the bare URL drops too.
-        if b.starts_with("http")
-            && let Some(j) = b.find(char::is_whitespace)
-        {
-            b = b[j..].trim_start().to_string();
+        // offers "Open original", so the bare URL drops too, whether it
+        // leads real text or is the entire remainder (link-only posts like
+        // Lemmy submissions would otherwise render as a raw link block).
+        if b.starts_with("http") {
+            b = match b.find(char::is_whitespace) {
+                Some(j) => b[j..].trim_start().to_string(),
+                None => String::new(),
+            };
         }
     }
     // Trailing provenance sentences: "Source: X", "From X via …",
@@ -8749,6 +8752,16 @@ mod tests {
         let out2 = readable_body(&long);
         assert!(out2.contains("\n\n"), "blob becomes paragraphs: {out2}");
         assert!(out2.split("\n\n").count() >= 3, "{out2}");
+        // Link-only submission (Lemmy-style): boilerplate plus a trailing
+        // URL and nothing else cleans to empty, so the read view never
+        // renders a bare link block; "Open original" covers the link.
+        let link_only =
+            "submitted by technocrit to linux 8 points | 1 comments https://news.example/story/123";
+        assert_eq!(
+            readable_body(link_only),
+            "",
+            "link-only body cleans to empty"
+        );
         // Bare URLs become links; & stays escaped inside href.
         let l = linkify_urls(&esc("see https://ex.com/a?b=1&c=2 now"));
         assert!(
