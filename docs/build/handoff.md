@@ -2407,3 +2407,34 @@ Review findings (2026-12-30, no code change needed):
   so the render path ignores it (summary_for checks the revision). This
   is expected for a corrected story outside page-1/saved gist targeting;
   harmless orphan data, bounded, no cleanup needed.
+
+## Session close (2026-12-30 ~17:05)
+
+Shipped this turn (all committed, gates green, 207 tests):
+- Article backlog drain excludes the synthetic Fixture Wire source (the
+  first live run had queued its fake fixture.rainbow.local URLs).
+- Committed e2e for the article drain (http_article_job_fetch_is_guarded_
+  and_records_failure): loopback URL, real CLI enqueue, `worker run`,
+  asserts the SSRF guard refused the fetch and the job committed.
+- Integration verification: head-page gist coverage 20/20; drain
+  extraction clean (zero junk markers, clean prose on spot-checks).
+
+Current state:
+- Live service active, 57/57 sources, ~1700 stories. The drain is still
+  running (fetch.articles.backlog_per_tick=5 per 10-min tick) and will
+  finish the ~110-story thin-visible backlog over a few hours, then idle.
+  No intervention needed; check article_texts success/failure counts later
+  if curious (early rate ~78% success; failures are honest bot blocks).
+- Guardian "no clean article text" failures are bot-detection stubs (the
+  link-fetch eval already recorded theguardian.com returning a 3 KB stub to
+  our UA), same honest category as the 403s; the substantive feed bodies
+  keep those stories readable. Do not bypass (would weaken the fetch guard).
+- Anomaly "spikes" with baseline=0 are the 7 newly-ramped sources (all
+  ingested for the first time today); benign, detector left as-is.
+
+Remaining open items all need the owner or hardware (see improvements.md
+## Open): EarthSky digest split (product decision), UI polish (needs owner
+screenshots/taste), E03 TTS install (owner decision), R03 phone (no
+hardware). T34 seam is a paused large refactor. Nothing safe and
+non-owner-dependent is left queued; the drain completion is the only
+pending automatic event.
