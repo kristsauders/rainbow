@@ -4721,6 +4721,32 @@ mod tests {
         assert_eq!(status, "done");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn w05_stale_lease_reclaimed_after_crash_between_claim_and_commit() {
+        let dir = std::env::temp_dir().join(format!("rb-w05c-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let id = enqueue_job(&conn, "ingest", "");
+        assert_eq!(claim_job(&conn, "w1", 100), Some(id));
+        // Worker dies after claiming, before committing: lease expires
+        // at 160, so a later worker may reclaim and the dead owner
+        // can no longer commit.
+        assert_eq!(claim_job(&conn, "w2", 161), Some(id));
+        assert!(
+            !commit_job(&conn, id, "w1", 170),
+            "dead owner must not commit"
+        );
+        assert!(commit_job(&conn, id, "w2", 170));
+        let attempts: i64 = conn
+            .query_row("SELECT attempts FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(attempts, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn i07_untrusted_story_text_is_escaped() {
         let dirty = "<script>alert(1)</script> & \"quoted\"";
