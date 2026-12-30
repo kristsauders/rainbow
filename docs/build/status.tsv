@@ -8,7 +8,7 @@ W05	W03	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w05
 W06	W00	done	-	cargo test --workspace (69 tests) + clippy -D warnings clean; w06_fixture_corpus_covers_required_cases test covers 12 fixtures/cross-language/wire-copy/stable-clock; fixtures/news/manifest.json lists 8 cases (same/different event, wire copy, thin text, correction, cross-language, uncertainty) with CC0-1.0 license
 I01	W02,W06	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; i01_fetch_policy_blocks_private test covers localhost/127.0.0.1/10.x/192.168.x/169.254.x/ftp blocked; fetch_url and fetch_conditional both use check_url and enforce curl --max-redirs 3/--max-time 20/--max-filesize 1048576
 I02	W06	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; i02_parser_bounds_and_malformed test covers empty title/malformed input/oversized input (20000 chars capped at 8000); parse_feed uses strip_tags to remove executable markup; extracts lang/source/title/published
-I03	I01,I02,W05	queued	-	-
+I03	I01,I02,W05	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; opml_roundtrip test covers parse_opml with 11 sources; fetch_conditional handles 304 as NotModified; cmd_ingest records per-source health and continues on errors (one blocked source doesn't block others); sources table has etag/last_modified/last_checked/last_status columns
 I04	I03	queued	-	-
 I05	I04	queued	-	-
 I06	I05	queued	-	-
