@@ -35,3 +35,10 @@ Typed `FetchError`, `SystemClock`, `StoryId`/`SourceId`/`SubjectRef` with tests
 (9->10 tests pass, clippy clean). `rainbow validate` checks config.toml against
 known keys, explains unknown keys, redacts secret-looking values; init twice
 verified safe live; live server rebuilt and re-ingested 165 real stories.
+
+## Keep-going automation (2026-12-29)
+Automation `rainbow-keep-going` (aut_2c51aae2c001jOaFrgG6e2GTyi) fires every
+45 minutes into this session and instructs the agent to pick the next eligible
+packet, implement, verify, restart the server if needed, commit, and update
+this file. W04 fail-closed backup/restore committed as 9d909fe. Next: I01
+(fetch policy tests) / I03 (304 handling, per-source health), then I04.
