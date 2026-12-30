@@ -17,13 +17,30 @@ fn is_boilerplate(sentence: &str) -> bool {
         || low.contains("this rss feed")
 }
 
+/// A sentence that cites a DOI is provenance, not content: the "10.1095"
+/// prefix of "doi:10.1095/bmj" or "<https://doi.org/10.1038/...>" has a
+/// clean number shape and would otherwise become a figure with a junk
+/// unit. Only explicit DOI markers suppress a sentence (a bare word
+/// "doi"/"dois" with trailing punctuation tolerated, or a "doi:"/"doi.org"
+/// run inside a word), so surnames ("Doig") and ordinary prose keep their
+/// figures. Measured 2026-12-30: zero DOI-ish text in the live store, so
+/// this is a preemptive quality guard for science sources whose fetched
+/// pages carry citations.
+fn is_doi_citation(sentence: &str) -> bool {
+    sentence.split_whitespace().any(|w| {
+        let w = w.to_lowercase();
+        let bare = w.trim_end_matches([',', '.', ';', ':', '!', '?', ')', '(', '"', '\'']);
+        bare == "doi" || bare == "dois" || w.contains("doi:") || w.contains("doi.org")
+    })
+}
+
 /// A figure value must have a number shape: optional `$` prefix and `%`
 /// suffix, digits with at most one interior `.` (never leading or
 /// trailing). This drops DOI fragments (".1095"), joined decimals
 /// ("1.553.09") and scraped currency noise ("$222$") without touching
-/// "$1.2"/"40"/"0.4%"/"2026" shapes. A clean "10.1095" DOI prefix would
-/// still pass shape; excluding those needs sentence context, left to the
-/// same review that owns the remaining figure-quality decisions.
+/// "$1.2"/"40"/"0.4%"/"2026" shapes. A clean "10.1095" DOI prefix also
+/// passes shape; the sentence-context guard above is what excludes
+/// labeled DOI citations.
 fn is_figure_shaped(v: &str) -> bool {
     let v = v.trim_start_matches('$').trim_end_matches('%');
     if v.is_empty() || v.starts_with('.') || v.ends_with('.') {
@@ -49,7 +66,7 @@ fn is_figure_shaped(v: &str) -> bool {
 pub fn extract_figures(text: &str) -> Vec<Figure> {
     let mut out = Vec::new();
     for sentence in text.split(". ") {
-        if is_boilerplate(sentence) {
+        if is_boilerplate(sentence) || is_doi_citation(sentence) {
             continue;
         }
         let words: Vec<&str> = sentence.split_whitespace().collect();
@@ -166,5 +183,30 @@ mod tests {
                 && got.contains(&"2026"),
             "legitimate shapes kept: {got:?}"
         );
+    }
+
+    #[test]
+    fn doi_citation_sentences_never_yield_figures() {
+        // Preemptive guard (2026-12-30): a clean "10.1095" DOI prefix
+        // passes the number shape, so labeled DOI citations are skipped
+        // by sentence context. Zero DOI-ish text in the live store at
+        // measurement time; science sources whose fetched pages carry
+        // citations are the exposure.
+        let cited = "The study's DOI is 10.1095/bmj and the sample was 40. See https://doi.org/10.1038/s41586-020 for details, 5 sites tested. The DOI, 10.1126/science, was registered in 2020.";
+        assert!(
+            extract_figures(cited).is_empty(),
+            "DOI sentences yield nothing"
+        );
+        // Surnames and ordinary prose keep their figures.
+        let named = "Doig said the total reached 40.";
+        let figs = extract_figures(named);
+        assert_eq!(figs.len(), 1);
+        assert_eq!(figs[0].value, "40");
+        // A bare measurement that happens to look DOI-ish without a
+        // marker is still a figure (context, not shape, decides).
+        let plain = "The reading was 10.1095 on the second pass.";
+        let figs2 = extract_figures(plain);
+        assert_eq!(figs2.len(), 1);
+        assert_eq!(figs2[0].value, "10.1095");
     }
 }

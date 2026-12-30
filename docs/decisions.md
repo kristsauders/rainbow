@@ -613,3 +613,28 @@ answer. The first four change what he will experience or something he decided.
 - **Status:** accepted (reversible implementation decision within the
   build profile on the recorded evaluation; revert path: remove the six
   patterns from `is_boilerplate_paragraph`).
+
+## 2026-12-30 — Figures: labeled DOI citations skipped by sentence context
+- **Decision:** `extract_figures` (rainbow-enrich) skips any sentence
+  containing an explicit DOI marker (the bare words "doi"/"dois", a
+  "doi:" prefix, or "doi.org" inside a word). No other behavior change.
+- **Why:** A clean "10.1095" DOI prefix passes the value-shape check, so
+  labeled citations ("doi:10.1095/bmj", "https://doi.org/10.1038/...")
+  would render as junk figures with citation fragments as units. The
+  improvements.md Open entry scoped this as a standalone review +
+  regression-test task. Measured 2026-12-30: zero DOI-ish text in the
+  live store (bodies and article texts), so this is a preemptive quality
+  guard for science sources whose fetched pages carry citations. Only
+  explicit markers suppress a sentence, so surnames ("Doig") and bare
+  DOI-looking measurements keep their figures.
+- **How:** `is_doi_citation` in rainbow-enrich, checked alongside
+  `is_boilerplate` in `extract_figures`. Regression test
+  `doi_citation_sentences_never_yield_figures` covers labeled citations,
+  surname control, and the bare-measurement control. The model figures
+  path is unaffected (its own verbatim grounding guard).
+- **Alternatives considered:** Value-shape rules for "10.NNNN" (rejected:
+  "10.5 percent" is a real figure); waiting for live evidence (the Open
+  entry authorized wiring once reviewed and tested; exposure is zero
+  today but science full-text fetches will carry citations).
+- **Status:** accepted (reversible implementation decision; revert path:
+  drop the `is_doi_citation` check).

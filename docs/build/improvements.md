@@ -9,6 +9,18 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: figure extraction skips labeled DOI citations.
+  The last figures-quality remainder (improvements.md ## Open): a clean
+  "10.1095" DOI prefix passes the value-shape check, so labeled citations
+  ("doi:10.1095/bmj", "https://doi.org/10.1038/...") would render as junk
+  figures with citation fragments as units. `is_doi_citation` in
+  rainbow-enrich skips any sentence with an explicit DOI marker (bare
+  "doi"/"dois", "doi:" prefix, "doi.org" in a word); surnames ("Doig")
+  and bare DOI-looking measurements keep their figures. Measured the same
+  day: zero DOI-ish text in the live store, so this is a preemptive guard
+  for science full-text sources. Regression test covers all three shapes;
+  decision entry in docs/decisions.md. Gates: fmt/clippy clean, 199 tests,
+  validate_build ok, check_packet pass.
 - 2026-12-30 Processing: article extraction drops publisher-furniture
   paragraphs. Model-vs-cleaner evaluation (docs/eval-boilerplate-2026-12-30.md,
   scripts/eval_boilerplate_model.py) measured the already-loaded model
@@ -548,16 +560,6 @@ decision entry.
   need heading-aware splitting with URL/dedupe implications (one feed
   item -> many stories) — a product decision for the owner, not a safe
   default. Leave as-is unless the owner reports it reads badly.
-- Figures quality, remainder (measured 2026-12-30): the value-shape check
-  and provenance filter are done (## Done). The markup-leak half was
-  fixed 2026-12-30: the body cleaner now drops whole HTML attribute
-  fragments (src/srcset/alt/class/data-* runs, truncated runs, `" />`
-  residue) before figure and timeline extraction, so story 754's "119670"
-  figure (from a wp-image class) and "srcset=…" units no longer render.
-  What remains needs sentence context, not value shape: clean-looking DOI
-  prefixes ("10.1095" passes shape; none live today), so it needs its own
-  review and regression tests before wiring. Do not batch with display
-  cleanup.
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
   LLM-assisted event clustering is WIRED (S05, 2026-12-30): conservative seam

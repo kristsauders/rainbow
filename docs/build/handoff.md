@@ -2195,3 +2195,18 @@ pre-cooldown cluster/comparison backlog (budget_claims today: summary
 10/10, cluster 10/10, comparison 8/10) that ages out tomorrow; morning
 SIGKILL + two systemd restarts predate this session, no OOM traces,
 service stable since the 15:45 deploy.
+
+## Figures: labeled DOI citations skipped (2026-12-30, committed)
+
+Last figures-quality remainder from improvements.md ## Open. A clean
+"10.1095" DOI prefix passes the value-shape check, so labeled citations
+would render as junk figures with citation fragments as units. Wired
+`is_doi_citation` in rainbow-enrich: any sentence with an explicit DOI
+marker (bare "doi"/"dois" with trailing punctuation tolerated, or a
+"doi:"/"doi.org" run inside a word) yields no figure. Surnames ("Doig")
+and bare DOI-looking measurements keep theirs (tested). Measured the
+same day: zero DOI-ish text in the live store, so this is a preemptive
+guard for science full-text sources. Regression test
+doi_citation_sentences_never_yield_figures; decision entry in
+docs/decisions.md. Gates green (199 tests). The Open item is fully
+resolved and removed from the list.
