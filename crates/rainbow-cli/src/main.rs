@@ -4982,9 +4982,13 @@ fn cmd_health() {
         "SELECT COUNT(*) FROM stories WHERE published > {}",
         now - 7 * 86_400
     ));
-    let enabled_sources = count("SELECT COUNT(*) FROM sources WHERE enabled=1");
+    // Fixture sources are synthetic and never fetched, so they are left out
+    // of the healthy-source counts to keep the ratio meaningful.
+    let enabled_sources = count(
+        "SELECT COUNT(*) FROM sources WHERE enabled=1 AND url NOT LIKE '%fixture.rainbow.local%'",
+    );
     let healthy_sources = count(
-        "SELECT COUNT(*) FROM sources WHERE enabled=1 AND last_status IN ('ok','not-modified')",
+        "SELECT COUNT(*) FROM sources WHERE enabled=1 AND url NOT LIKE '%fixture.rainbow.local%' AND last_status IN ('ok','not-modified')",
     );
     let jobs_queued = count("SELECT COUNT(*) FROM jobs WHERE status='queued'");
     let jobs_leased = count("SELECT COUNT(*) FROM jobs WHERE status='leased'");
