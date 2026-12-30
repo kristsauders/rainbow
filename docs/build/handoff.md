@@ -2316,3 +2316,21 @@ went into STARTER_OPML (43 -> 45) per today's thin-topic precedent;
 owner-requested feeds remain excluded. Rejected and recorded in
 improvements.md Open: chalkbeat /rss/ (404), the74 (dead host).
 Gates green (202 tests).
+
+## Extractive gist furniture guard (2026-12-30, committed)
+
+Whole-system review of gist quality: 16 extractive + 9 model gists live.
+Model gists clean; one extractive gist (story 1578, EdSource year-in-
+review) opened with "Willis Student performance No year in education
+...": a period inside "Daniel J. Willis" split the sentence and the
+next segment started with the author surname plus a section heading.
+Fix: opens_with_name_pile flags segments opening with 2+ consecutive
+capitalised words; extractive_gist demotes them, keeping the scored
+order when all candidates are flagged (the guard can never empty a
+gist). Soft misfires documented: genuine two-capital openers lose to a
+runner-up validated sentence. Test covers demotion, fallback, citation
+validation. Deployed; story 1578's gist deleted for regeneration
+through the normal job path (verify the new gist leads with a clean
+sentence). Note for the record: "Every Monday ..." style openers are
+demoted too (found while testing); acceptable because the runner-up is
+also real prose. Gates green (203 tests).

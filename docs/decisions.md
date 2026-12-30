@@ -638,3 +638,35 @@ answer. The first four change what he will experience or something he decided.
   today but science full-text fetches will carry citations).
 - **Status:** accepted (reversible implementation decision; revert path:
   drop the `is_doi_citation` check).
+
+## 2026-12-30 — Extractive gists: demote furniture-shaped segment openings
+- **Decision:** `extractive_gist` demotes candidate segments that open
+  with two or more consecutive capitalised words (a name-plus-heading
+  pile) in favour of clean sentences; when every candidate is flagged
+  the scored order stands unchanged.
+- **Why:** Live story 1578's extractive gist opened with "Willis Student
+  performance No year in education ...": a period inside "Daniel J.
+  Willis" split the sentence and the next segment started with the
+  author surname plus a section heading glued to prose. 1 of 16 live
+  extractive gists had this shape; the model path (9 gists) was clean.
+  The guard is a processing filter, not a ranking/threshold/prompt
+  change.
+- **How:** `opens_with_name_pile` + a partition in `extractive_gist`.
+  Failure modes are soft by design: a genuine two-capital opener ("Every
+  Monday ...", "United States officials ...") is demoted too and a
+  runner-up validated sentence takes its place; acronym openers ("NASA
+  announces ...") and single-capital openers ("There, that's better ...")
+  are untouched; the all-flagged fallback means the guard alone can
+  never empty a gist. Regression test
+  `s02_extractive_gist_demotes_furniture_piles` covers demotion, the
+  fallback, and citation validation. Live repair: story 1578's gist
+  deleted and regenerated through the normal job path.
+- **Alternatives considered:** abbreviation-aware sentence splitting
+  (rejected: "J. Willis" vs. real sentence ends stay ambiguous without
+  parsing, and heading furniture sits mid-segment anyway); body-level
+  furniture stripping (rejected: changes stored bodies and FTS, too
+  broad for one bad gist); deferring on evidence (rejected: the fix is
+  bounded, soft-failing, and testable, unlike the deferred caption
+  guard which would remove content).
+- **Status:** accepted (reversible; revert path: drop the partition,
+  iterate `scored` directly).

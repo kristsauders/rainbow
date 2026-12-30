@@ -9,6 +9,17 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: extractive gists no longer open with glued
+  feed furniture. Story 1578's gist started "Willis Student performance
+  No year in education ..." (a period inside "Daniel J. Willis" split
+  the sentence; the next segment began with the author surname plus a
+  section heading). `opens_with_name_pile` demotes segments opening with
+  two or more consecutive capitalised words; clean sentences lead, and
+  the all-flagged fallback keeps the guard from ever emptying a gist.
+  Regression test covers demotion, fallback, citation validation;
+  story 1578 regenerated through the job path. Decision entry in
+  docs/decisions.md. Gates: fmt/clippy clean, 203 tests, validate_build
+  ok, check_packet pass.
 - 2026-12-30 Sources: starter pack 43 -> 45 and live roster 55 -> 57
   real sources. Universe Today (astronomy: 200/29.7KB/20 fresh items,
   temp-home re-fetch stored 20, sig>0 5) and Healthcare Dive (health:
