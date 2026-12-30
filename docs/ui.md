@@ -266,6 +266,28 @@ ask, `/` search, `?` help. Touch targets are at least 44 px. Text scales to 200%
 without breaking. Alt text comes from the publisher; if a model describes an image,
 it says so.
 
+Contrast, measured 2026-12-30 by `scripts/contrast_check.py` (WCAG 2.2
+relative-luminance formula, parsing the live `:root` / `[data-theme=dark]`
+palettes in `crates/rainbow-ui/src/ui.css`). Re-run after any palette
+change; the script exits 1 on any failure.
+
+| Pair | Light | Dark | Minimum |
+|---|---|---|---|
+| Body text (`--fg` on `--bg`) | 16.14:1 | 15.06:1 | 7:1 |
+| Body text on card | 17.44:1 | 13.96:1 | 7:1 |
+| Muted text (`--mut`) | 7.27:1 | 8.45:1 | 7:1 |
+| Muted text on card | 7.85:1 | 7.83:1 | 7:1 |
+| Button text (`--accent-text` on `--accent`) | 7.43:1 | 8.20:1 | 4.5:1 |
+| Accent text on `--bg` | 6.77:1 | 8.84:1 | 4.5:1 |
+| Accent text on `--card` | 7.31:1 | 8.19:1 | 4.5:1 |
+| Focus ring (`--focus`) | 4.50:1 | 10.15:1 | 3:1 |
+| Focus ring on card | 4.87:1 | 9.40:1 | 3:1 |
+| Border line (decoration only) | 1.23:1 | 1.39:1 | 1:1 |
+
+All pass. The two weakest pairs are light-theme muted text (7.27:1) and
+light focus ring (4.50:1); both clear their minimums, but a palette
+change should be re-checked before shipping.
+
 ## 14. The design study ships in the app
 
 **Reading** is the default: generous space, one story at a time, occasional

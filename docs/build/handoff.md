@@ -960,3 +960,10 @@ fixtures) in a temp home and times 5 runs per endpoint over real HTTP.
 budgets (first paint, frames, memory, JS bytes) still unmeasured;
 recorded here as open, not asserted. Gates: fmt/clippy clean, tests
 pass, validate_build ok.
+
+## T38 contrast table recorded 2026-12-30 (committed locally, not pushed)
+scripts/contrast_check.py parses the live ui.css palettes and computes
+WCAG ratios for 10 pairs x 2 themes. All 20 pass: weakest are light
+muted text 7.27:1 (need 7) and light focus ring 4.50:1 (need 3).
+Table recorded in docs/ui.md §13. Gates: fmt/clippy clean, tests pass,
+validate_build ok.
