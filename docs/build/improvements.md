@@ -152,19 +152,18 @@ decision entry.
   (same_event is title-token matching only), LLM boilerplate extraction at
   ingest, title/summary cleaning passes. Ranking/threshold changes still need
   an evaluation result plus a decision entry; prefer the already-loaded model.
-- Thin topics: community (1 source) and math (1 source) still need more
-  verified feeds that stay under the 1 MB fetch guard and fit the news model.
-  Culture was filled 2026-12-30 (Boing Boing, Longreads, Aeon, Colossal, all
-  verified through the real ingest path; starter pack now 34). Acceptance:
-  each candidate probed with curl AND re-fetched through the real ingest path
-  in a temp home; only then added to the starter pack. Reddit .rss (404) and
-  Atlas Obscura (403) are rejected; do not retry without a new reason.
+- Thin topics: math (arXiv math.HO) and community (Slashdot, Kottke) still
+  carry few sources; the starter pack is 37 as of 2026-12-30. More verified
+  feeds still welcome where they stay under the 1 MB fetch guard and fit the
+  news model. Acceptance: each candidate probed with curl AND re-fetched
+  through the real ingest path in a temp home; only then added. Rejected so
+  far: Reddit .rss (404), Atlas Obscura (403), MathOverflow/AMS/MetaFilter
+  (403), Hacker News (RSS descriptions are just "Comments"), full arXiv math
+  listing (1.6 MB, over the guard). Do not retry these without a new reason.
 - T34 seam: the remaining main.rs bulk (HTTP handler, job queue, maintenance,
   rendering) needs a store/context seam before it can move into
   rainbow-server/rainbow-engine cleanly. Paused at a safe committed state
   (8 domain crates extracted, main.rs ~9.0k lines). See handoff.
-- Synthesis packets S01-S04 (docs/synthesis.md): retention, story gists,
-  how-coverage-differs, live rollout. Build in order, full gates per packet.
 - More e2e: ask, research job lifecycle and anchor resume were added
   2026-12-30 (15 e2e tests). Settings has no POST API (theme/layout live in
   the client), so there is nothing left to cover there; revisit if a settings

@@ -80,6 +80,15 @@ with these additions from the T10–T32 work:
 Mobile header wraps navigation onto a second row at 390 px; content
 stays single-column and unbroken. No design changes were needed.
 
+## Re-checked after the 2026-12-30 fix
+
+Screenshots in `docs/shots/design-fix/`: the study page with each tab
+open (`study-a/b/c.png`, deep-linked via `#a`/`#b`/`#c`), the shipped
+Index in light and dark and Reading in dark
+(`index-light.png`, `index-dark.png`, `reading-dark.png`). Index reads
+as a cool wire surface with sans headlines; Reading keeps the warm paper
+and serif. All four palettes pass the contrast script.
+
 ## Contrast measured (WCAG 2.x, sRGB)
 
 | Pair | Ratio | Use |
