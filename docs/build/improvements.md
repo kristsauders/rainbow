@@ -20,8 +20,10 @@ decision entry.
 
 ## Open
 
-- Thin topics: community (1 source), education (2), math (1) need more
-  verified feeds that stay under the 1 MB fetch guard and fit the news model.
+- Thin topics: community (1 source) and math (1) still need more verified
+  feeds that stay under the 1 MB fetch guard and fit the news model.
+  Education was filled 2026-12-30 (added The Hechinger Report and BBC
+  Education, both verified through the real ingest path; starter pack now 30).
   Acceptance: each candidate probed with curl AND re-fetched through the real
   ingest path in a temp home; only then added to the starter pack.
 - T34 seam: the remaining main.rs bulk (HTTP handler, job queue, maintenance,

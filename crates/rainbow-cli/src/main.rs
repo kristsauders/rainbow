@@ -3706,6 +3706,8 @@ const STARTER_OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <outline text="CBS News" title="CBS News" type="rss" xmlUrl="https://www.cbsnews.com/latest/rss/main" topic="us"/>
 <outline text="Chalkbeat" title="Chalkbeat" type="rss" xmlUrl="https://www.chalkbeat.org/arc/outboundfeeds/rss/?outputType=xml" topic="education"/>
 <outline text="Inside Higher Ed" title="Inside Higher Ed" type="rss" xmlUrl="https://www.insidehighered.com/rss.xml" topic="education"/>
+<outline text="The Hechinger Report" title="The Hechinger Report" type="rss" xmlUrl="https://hechingerreport.org/feed/" topic="education"/>
+<outline text="BBC Education" title="BBC Education" type="rss" xmlUrl="https://feeds.bbci.co.uk/news/education/rss.xml" topic="education"/>
 <outline text="Terence Tao" title="Terence Tao" type="rss" xmlUrl="https://terrytao.wordpress.com/feed/" topic="math"/>
 <outline text="NASA" title="NASA" type="rss" xmlUrl="https://www.nasa.gov/feed/" topic="astronomy"/>
 <outline text="Sky &amp; Telescope" title="Sky &amp; Telescope" type="rss" xmlUrl="https://skyandtelescope.org/astronomy-news/feed/" topic="astronomy"/>
@@ -8147,7 +8149,7 @@ mod tests {
                 .iter()
                 .any(|(n, u, _)| n == "BBC World News" && u.contains("bbci"))
         );
-        assert_eq!(sources.len(), 28);
+        assert_eq!(sources.len(), 30);
         assert!(
             sources
                 .iter()
