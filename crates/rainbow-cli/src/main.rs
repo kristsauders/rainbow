@@ -1407,7 +1407,8 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
     } else {
         split_blocks(body, "<entry", "</entry>")
     };
-    for b in &blocks {
+    // Bounded breadth: at most 100 items per feed fetch.
+    for b in blocks.iter().take(100) {
         let title = tag_inner(b, "title").filter(|t| !t.trim().is_empty());
         let Some(title) = title else { continue };
         let url = tag_inner(b, "link")
@@ -5735,6 +5736,35 @@ mod tests {
         let trends = detect_trends(&cross);
         assert_eq!(trends.len(), 1);
         assert_eq!(trends[0], ("ai-tech".to_string(), 7, 2));
+    }
+    #[test]
+    fn l03_community_rss_adapter_parses_hn_and_lobsters_fixtures_bounded() {
+        // Hacker News RSS: <item> with link + description.
+        let hn = r#"<?xml version="1.0"?><rss><channel>
+        <item><title>Show HN: a tiny rss reader</title><link>https://news.ycombinator.com/item?id=1</link><description>A tiny reader.</description><pubDate>Wed, 30 Dec 2026 01:00:00 GMT</pubDate></item>
+        </channel></rss>"#;
+        let stories = parse_feed(hn, "Hacker News", "ai-tech");
+        assert_eq!(stories.len(), 1);
+        assert_eq!(stories[0].source, "Hacker News");
+        assert_eq!(stories[0].url, "https://news.ycombinator.com/item?id=1");
+        // Lobsters RSS: <entry> Atom with href link.
+        let lob = r#"<?xml version="1.0"?><feed>
+        <entry><title>Volcanology feed reader</title><link href="https://lobste.rs/s/volc"/></entry>
+        </feed>"#;
+        let stories = parse_feed(lob, "Lobsters", "ai-tech");
+        assert_eq!(stories.len(), 1);
+        assert_eq!(stories[0].url, "https://lobste.rs/s/volc");
+        // Breadth bound: 120 items -> at most 100 parsed.
+        let mut many = String::from("<rss><channel>");
+        for i in 0..120 {
+            use std::fmt::Write as _;
+            let _ = write!(
+                many,
+                "<item><title>T{i}</title><link>https://ex.com/{i}</link></item>"
+            );
+        }
+        many.push_str("</channel></rss>");
+        assert_eq!(parse_feed(&many, "Hacker News", "ai-tech").len(), 100);
     }
     #[test]
     fn l02_scout_transitions_are_ordered_and_budgeted() {
