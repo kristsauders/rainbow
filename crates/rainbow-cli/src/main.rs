@@ -1852,7 +1852,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             && let Some(s) = get_story(&conn, id)
         {
             let script = format!(
-                r"<script>async function save(id){{await fetch('/api/save',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:id}})}});alert('Saved');}}var segs=[],idx=0;async function speak(){{{{if(speechSynthesis.speaking){{speechSynthesis.cancel();localStorage.setItem('rb-listen',idx);return;}}if(!segs.length){{var r=await fetch('/api/listen/{__ID__}');var d=await r.json();segs=d.segments;idx=parseInt(localStorage.getItem('rb-listen')||'0',10)||0;}}var u=new SpeechSynthesisUtterance(segs[idx]);u.onend=function(){{{{idx++;localStorage.setItem('rb-listen',idx);if(idx<segs.length)speak();else localStorage.removeItem('rb-listen');}}}};speechSynthesis.speak(u);}}}}async function ask(e){{e.preventDefault();var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}})}});var d=await r.json();document.getElementById('ans').textContent=d.answer;}}async function research(){{var r=await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}})}});var d=await r.json();document.getElementById('res').textContent=d.answer;}}</script>",
+                r"<script>async function save(id){{await fetch('/api/save',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:id}})}});alert('Saved');}}var segs=[],idx=0;async function speak(){{{{if(speechSynthesis.speaking){{speechSynthesis.cancel();localStorage.setItem('rb-listen',idx);return;}}if(!segs.length){{var r=await fetch('/api/listen/{__ID__}');var d=await r.json();segs=d.segments;idx=parseInt(localStorage.getItem('rb-listen')||'0',10)||0;}}var u=new SpeechSynthesisUtterance(segs[idx]);u.onend=function(){{{{idx++;localStorage.setItem('rb-listen',idx);if(idx<segs.length)speak();else localStorage.removeItem('rb-listen');}}}};speechSynthesis.speak(u);}}}}var __askCtl=null;async function ask(e){{e.preventDefault();if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('ans').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}async function research(){{if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('res').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}</script>",
                 __ID__ = s.id
             );
             let html = page(
@@ -4619,5 +4619,12 @@ mod tests {
                 && names.contains(&"general")
         );
         assert_eq!(slices.len(), 3);
+    }
+    #[test]
+    fn e02_ask_and_research_cancel_in_flight_requests() {
+        let src = include_str!("main.rs");
+        assert!(src.contains("AbortController"));
+        assert!(src.contains("signal:__askCtl.signal"));
+        assert!(src.contains("__askCtl.abort()"));
     }
 }

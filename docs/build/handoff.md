@@ -422,3 +422,15 @@ general default). Test
 `m02_slice_summaries_split_multilingual_and_uncertainty`.
 Packet left queued: pinned
 judge calibration.
+
+## E02 cancellation (2026-12-29)
+Story-page Ask/Research
+now use a shared
+AbortController: a new
+request aborts the
+in-flight one and stale
+answers are not rendered.
+Test
+`e02_ask_and_research_cancel_in_flight_requests`.
+Packet left queued:
+model-backed Go-deeper.
