@@ -2812,31 +2812,28 @@ fn prune_old(conn: &Connection, days: i64) -> i64 {
 /// L04: sanitized JSON export: sources, saved ids and explicit
 /// preferences only. No bodies, feedback or learned state leaves.
 fn sanitized_export(conn: &Connection) -> String {
-    let sources: Vec<Value> = conn
-        .prepare("SELECT name,url,topic,enabled FROM sources ORDER BY name")
-        .ok()
-        .and_then(|mut st| {
-            st.query_map([], |r| {
-                Ok(json!({"name": r.get::<_, String>(0)?, "url": r.get::<_, String>(1)?, "topic": r.get::<_, String>(2)?, "enabled": r.get::<_, i64>(3)? != 0}))
-            })
-            .ok()
-        })
-        .map_or_default(|it| it.filter_map(Result::ok).collect());
-    let saved: Vec<i64> = conn
-        .prepare("SELECT story_id FROM saved ORDER BY saved_at")
-        .ok()
-        .and_then(|mut st| st.query_map([], |r| r.get(0)).ok())
-        .map_or_default(|it| it.filter_map(Result::ok).collect());
-    let prefs: Vec<Value> = conn
-        .prepare("SELECT topic,weight FROM preferences ORDER BY topic")
-        .ok()
-        .and_then(|mut st| {
-            st.query_map([], |r| {
-                Ok(json!({"topic": r.get::<_, String>(0)?, "weight": r.get::<_, i64>(1)?}))
-            })
-            .ok()
-        })
-        .map_or_default(|it| it.filter_map(Result::ok).collect());
+    let mut sources = Vec::new();
+    if let Ok(mut st) = conn.prepare("SELECT name,url,topic,enabled FROM sources ORDER BY name") {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok(json!({"name": r.get::<_, String>(0)?, "url": r.get::<_, String>(1)?, "topic": r.get::<_, String>(2)?, "enabled": r.get::<_, i64>(3)? != 0}))
+        }) {
+            sources.extend(rows.flatten());
+        }
+    }
+    let mut saved = Vec::new();
+    if let Ok(mut st) = conn.prepare("SELECT story_id FROM saved ORDER BY saved_at") {
+        if let Ok(rows) = st.query_map([], |r| r.get::<_, i64>(0)) {
+            saved.extend(rows.flatten());
+        }
+    }
+    let mut prefs = Vec::new();
+    if let Ok(mut st) = conn.prepare("SELECT topic,weight FROM preferences ORDER BY topic") {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok(json!({"topic": r.get::<_, String>(0)?, "weight": r.get::<_, i64>(1)?}))
+        }) {
+            prefs.extend(rows.flatten());
+        }
+    }
     json!({"sources": sources, "saved": saved, "preferences": prefs}).to_string()
 }
 
