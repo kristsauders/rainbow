@@ -9495,6 +9495,29 @@ mod tests {
         assert_eq!(err, "blocked");
     }
     #[test]
+    fn t40_article_fetch_blocked_falls_back_to_description() {
+        // Blocked URL (private host): check_url refuses before any network,
+        // the failure is recorded, and display_body keeps the description.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://127.0.0.1/secret','A','s','publisher description','S','world')",
+            [],
+        )
+        .unwrap();
+        assert!(!maybe_fetch_article(&conn, 1, "https://127.0.0.1/secret"));
+        assert!(!has_full_article(&conn, 1));
+        let err: String = conn
+            .query_row(
+                "SELECT error FROM article_texts WHERE story_id=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!err.is_empty(), "blocked fetch must record an error");
+        assert_eq!(display_body(&conn, &get_story(&conn, 1).unwrap()), "publisher description");
+    }
+    #[test]
     fn t32_csp_has_no_unsafe_inline_and_assets_carry_behaviour() {
         assert!(!SECURITY_HEADERS.contains("unsafe-inline"));
         assert!(SECURITY_HEADERS.contains("script-src 'self'"));
