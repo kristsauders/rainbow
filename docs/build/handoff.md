@@ -2518,3 +2518,15 @@ success / 9 bot-stub / 6 403 (~79%, honest failures); perf budgets hold
 Failed cluster jobs are historical (pre-deploy, attempts capped, pruned
 after 7 days) - not a live issue. Anomalies are the known first-time-
 backfill false positives (baseline=0 for today's newly-ramped sources).
+
+Significance eval decision support (2026-12-30, read-only measurement):
+sized what broadening the marker list would actually surface, so the
+owner's pending decision is informed. Measured against the 234 hidden
+substantive stories (sig 0, body >= 500): a narrow tasteful domain list
+(~40 markers) surfaces 72 (31%); a broad list (~60 markers incl.
+standalone AI/school/film/actor) surfaces 122 (52%). Caveats recorded:
+the 52% list is generic (coverage-vs-purity trade-off) and even it leaves
+~48% hidden (niche celebrity/sports/business no keyword captures). Added
+as a "What broadening the markers would surface" section in
+docs/eval-significance-2026-12-30.md and folded into the corrected
+recommendation. No code wired.

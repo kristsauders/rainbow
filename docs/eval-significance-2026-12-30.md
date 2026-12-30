@@ -100,6 +100,43 @@ means either showing curated counts/latest (matching the topic pages) or
 showing everything on the topic pages, which is exactly the significance
 decision above. Resolved one way or the other by that decision.
 
+## What broadening the markers would surface (measured)
+
+Decision support for option 2, measured read-only against the current
+store (234 hidden substantive stories: sig 0, body >= 500 chars). This is
+a word-boundary approximation on title+body, not a wiring; it sizes the
+prize before the owner commits.
+
+- A **narrow, tasteful** domain list (security/exploit, space/NASA,
+  climate, health/disease, AI/tech, gov/court, economy - ~40 specific
+  markers) would surface **72 of 234 (31%)**.
+- A **broad** list (adding standalone "AI", "school/university/teacher",
+  "film/movie/album/actor", "cosmic/universe/black hole", "settlement/
+  indictment", "economic", ~60 markers) would surface **122 of 234
+  (52%)**. Per category (overlap possible): ai/tech 43, education 37,
+  space/astronomy 22, culture/entertainment 21, gov/court/legal 13,
+  health/disease 13, security/exploit 9, climate 9, economy 5.
+
+Two honest caveats the numbers hide:
+
+1. **The list that reaches 52% is generic.** "school", "ai", "film",
+   "actor", "economic" fire on a great deal of non-news. That is exactly
+   the taste-exercise risk in option 2: to cover more, the main feed starts
+   carrying niche items that compete with major events. Coverage and feed
+   purity trade off against each other; you cannot have both from a
+   keyword list alone.
+2. **Even the broad list leaves ~48% hidden.** The residual is genuinely
+   diverse niche content: Gucci's boss on customers, Travis Kelce/Taylor
+   Swift gifts, NFL injury reports ("Saints place Tyler Shough on IR"),
+   a specific Harlem walking tour, health-insurance policy. No keyword
+   model captures "substantive but not a major event" across that range.
+   Surfacing it would need a different mechanism (body-length or
+   source-quality heuristics, or a model-scored significance), which is a
+   bigger change than a marker list.
+
+So marker expansion is a real but partial fix with a purity trade-off, not
+a complete solution. That shapes the choice below.
+
 ## Options (none wired; this needs an owner decision)
 
 1. **Keep as-is.** The feed is a major-events tracker; everything else is
@@ -150,12 +187,16 @@ So the options that actually do something:
 
 - **Option 2 (broaden the marker list)** is the only change that increases
   the number of visible stories, on both the main feed and the topic
-  pages. It would surface the hidden substantive content (the NSO exploit
-  analysis, the drummers study, the NASA climate program) by giving
-  security, space, health and science markers real weight. This is the
-  thorough fix if the owner wants the feed to carry more than major world
-  events. Risk stands: the list becomes a taste exercise, and niche items
-  start competing with major events.
+  pages. Measured above: a narrow tasteful list surfaces ~31% of the hidden
+  substantive stories, a broad list ~52%. It would surface real content
+  (the NSO exploit analysis, the drummers study, the NASA climate program)
+  by giving security, space, health and science markers real weight. But
+  the measurement also shows the ceiling: the list wide enough to reach 52%
+  is generic (school/AI/film/actor) and starts crowding the main feed with
+  niche items, and even then ~48% of hidden substantive stories stay hidden
+  because they are niche celebrity/sports/business content no keyword
+  captures. So it is a partial fix with a coverage-vs-purity trade-off, not
+  a complete solution.
 - **A "no drop on topic pages" variant** (not option 3 as written) makes a
   topic page show everything that topic published, filler included. That
   fills the pages out completely but also shows the thin stubs (HN
