@@ -541,3 +541,12 @@ or silence (>=5 prior, none in 24h);
 flags several just-ingested sources, as
 expected. Packet left queued: discovery
 sweep and correction propagation remain.
+
+## E05 enrichment fallback (2026-12-29)
+`enrich_figures` merges summary figures
+with body figures, deduped by verbatim
+sentence. `figures_source` claims the
+model.figures daily budget only with a
+local provider; otherwise the honest
+extractive fallback. Packet left
+queued: live model enrichment execution.

@@ -1422,10 +1422,47 @@ fn timeline_html(text: &str) -> String {
     )
 }
 
-fn figures_html(text: &str) -> String {
+/// E05 enrichment fallback: figures from the body, enriched with
+/// figures from the summary, deduped by source sentence. Every
+/// figure stays a verbatim quote from stored text; enrichment
+/// never invents a number or a counterclaim.
+fn enrich_figures(body: &str, summary: &str) -> Vec<Figure> {
+    let mut out = extract_figures(body);
+    for f in extract_figures(summary) {
+        if !out.iter().any(|g| g.sentence == f.sentence) {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// Which source produced the figures shown. Model enrichment is
+/// only claimed when a local provider is configured and the daily
+/// budget allows; otherwise the honest answer is the extractive
+/// fallback (the same figures enrichment produces today).
+#[allow(dead_code)] // seam: model enrichment execution lands with live providers
+fn figures_source(entries: &[(String, String)], conn: &Connection, now: i64) -> &'static str {
+    if effective_strategy(entries, "figures") != "model" || !provider_available(entries, "figures")
+    {
+        return "extractive";
+    }
+    let limit = entries
+        .iter()
+        .find(|(k, _)| k == "model.figures.daily_limit")
+        .and_then(|(_, v)| v.parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(10);
+    if claim_budget(conn, "figures", limit, now).is_some() {
+        "model"
+    } else {
+        "extractive (budget exhausted)"
+    }
+}
+
+fn figures_from(figures: &[Figure]) -> String {
     use std::fmt::Write as _;
     let mut html = String::new();
-    for f in extract_figures(text) {
+    for f in figures {
         let _ = write!(
             html,
             "<p class=\"figure\"><strong>{}</strong> {} <span class=\"sr\">Figure from source: {}</span></p>",
@@ -1985,7 +2022,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     assets = assets_html(&conn, s.id),
                     timeline = timeline_html(&s.body),
                     why = why(&s),
-                    figures = figures_html(&s.body),
+                    figures = figures_from(&enrich_figures(&s.body, &s.summary)),
                     id = s.id,
                     script = script
                 ),
@@ -4401,6 +4438,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn e05_enrichment_merges_summary_and_falls_back_without_provider() {
+        let body = "Sales rose $1.2 million last year.";
+        let summary = "Sales rose $1.2 million last year. Exports hit 40 percent of output.";
+        let figures = enrich_figures(body, summary);
+        assert_eq!(figures.len(), 2, "summary figure added, duplicate deduped");
+        assert!(
+            figures
+                .iter()
+                .all(|f| body.contains(&f.sentence) || summary.contains(&f.sentence))
+        );
+        let dir = std::env::temp_dir().join(format!("rb-e05enr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let entries = parse_config("agent.figures.strategy = \"model\"\n").0;
+        assert_eq!(figures_source(&entries, &conn, 100), "extractive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn e05_figures_are_typed_and_sourced() {
         let figs =
             extract_figures("Savings of $1.2 million were reported. The bus ran 40 minutes late.");
@@ -4425,7 +4483,7 @@ mod tests {
         for fig in extract_figures(text) {
             assert!(text.contains(&fig.sentence), "figure must quote the source");
         }
-        let html = figures_html(text);
+        let html = figures_from(&extract_figures(text));
         assert!(!html.contains("critics") && !html.contains("on the other hand"));
         // Any dated entry is likewise a verbatim source sentence.
         for entry in extract_timeline(text) {
