@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 README polish (owner 2026-12-30): the README is now a
+  self-contained product page: value proposition up front, four screenshots
+  (feed + story, light and dark, from the synthetic fixture corpus — no
+  real article content), what-you-get bullets, the pipeline diagram, a
+  grounded-by-design section, quick start, honest status, and the doc links
+  demoted to a short "Going deeper" list. Brief references reduced to one
+  line at the end. Demo assets live in `docs/img/` (project's own, captured
+  from the fixture server with headless Chrome). Gates: workspace suite green
+  (134 unit + 17 e2e), validate_build ok; screenshots verified by reading
+  them back (both themes, panels render).
 - 2026-12-30 UI: model-generated gist/comparison text renders its `**bold**`
   instead of showing literal asterisks (found while verifying the S04
   comparison sample on the live page). New `esc_md` in rainbow-core escapes
@@ -83,15 +93,6 @@ decision entry.
 
 ## Open
 
-- README polish (owner 2026-12-30): make the README read like one of the best
-  on GitHub, polished like a product page rather than a dev project. Owner
-  direction: it is its own contained, clean document — do not lean on the
-  original brief and do not reduce it to a list of links to other docs.
-  Concise explanations, a demo (screenshot or short capture of the feed and a
-  story), maybe a diagram or two, clear value proposition up front, still
-  honest about what it is. Acceptance: a stranger understands what Rainbow is
-  and how it works within a minute of reading; the page renders well on
-  GitHub; demo assets are the project's own (no copyrighted article content).
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
   Candidates to spec and evaluate before wiring: LLM-assisted event clustering

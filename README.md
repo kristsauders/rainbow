@@ -1,31 +1,51 @@
 # Rainbow
 
-A personal, self-hosted news experience. You choose the sources. Ranking is
-guided by benefit to you, not clicks or revenue. Runs locally, moves
-easily, and is built to be iterated on by agents and humans alike.
+A self-hosted news feed that rewards your time instead of charging you for
+your attention. You choose the sources. Rainbow fetches them, works out what
+is new and what matters, and serves one fast, endless feed: as easy as social
+media, and actually good for you. No ads, no trackers, no engagement tricks.
 
-It gathers from places you choose and good ones it finds, works out what is new and what matters, and
-presents it as one endless feed: as easy as social media, and actually good for
-you. It keeps finding better sources and learning what you value.
+It runs as a single Rust binary on your own machine and serves over your LAN.
+A local language model is optional: when one is configured it writes the gist
+and the coverage comparison; when one is not, plain code does the same job.
+Either way the read path never waits on a model.
 
-**Start here**
+![Rainbow feed](docs/img/feed-light.png)
 
-1. [`ORIGINAL-BRIEF.md`](ORIGINAL-BRIEF.md): the north star, verbatim
-2. [`docs/philosophy.md`](docs/philosophy.md): what it owes its reader and the people in the news
-3. [`docs/design.md`](docs/design.md): the product, scope and roadmap
-4. [`docs/ui.md`](docs/ui.md): how it looks and behaves
-5. [`docs/learning.md`](docs/learning.md): how it finds sources and improves itself
-6. [`docs/architecture.md`](docs/architecture.md): how it is built
-7. [`docs/decisions.md`](docs/decisions.md): what is decided and what is proposed
+![A Rainbow story page](docs/img/story-light.png)
 
-Agents: read [`AGENTS.md`](AGENTS.md).
+<details>
+<summary>Dark mode</summary>
+
+![Rainbow feed, dark](docs/img/feed-dark.png)
+
+![A Rainbow story page, dark](docs/img/story-dark.png)
+
+</details>
+
+## What you get
+
+- **One feed, your sources.** Install 34 verified feeds or add your own RSS,
+  Atom or JSON Feed. Nothing decides what you see or when.
+- **Major events first, then what matters to you.** Significance is
+  transparent code (documented-impact keywords, 0-100), then your learned
+  taste, then freshness. Feed pages are sealed, so the feed never reshuffles
+  under you mid-read.
+- **Story pages that respect your time.** A gist of the facts, a note on how
+  coverage differs when more than one outlet covered the event, the other
+  sources counted honestly (wire copies don't count as independent), figures
+  quoted verbatim, and a full-screen reader. Retention prunes old stories
+  automatically, so storage stays bounded.
+- **Answers that stay grounded.** Ask and "go deeper" cite stored passages
+  and abstain rather than invent; fetched content is treated as data, never
+  as instructions.
+- **It learns your taste, transparently.** Feedback adjusts topic weights;
+  every learned change is logged and undoable. Goals, ethics, security and
+  code stay out of its reach.
+- **Yours to keep.** One SQLite file plus a config folder. OPML source packs,
+  pairing, backup and restore. Portable by construction.
 
 ## How it works
-
-You choose the sources. Rainbow fetches them, works out what is new and what
-matters, and serves one fast, endless feed. The feed itself needs no AI — it is
-built from transparent, inspectable steps. A local model is optional and only
-ever answers on demand.
 
 ```text
 Your sources (RSS / Atom / JSON)
@@ -55,34 +75,21 @@ Optional, on-demand, local model (loopback/LAN only, never remote by default):
    extractive fallback when no model is configured
 ```
 
-## What it stands for
+## Grounded by design
 
-The brief in [ORIGINAL-BRIEF.md](ORIGINAL-BRIEF.md) is the north star, stored
-verbatim. The principles it prioritizes:
-
-- **Your sources, your feed.** No platform decides what you see, or when.
-- **Value for your time, never time spent.** No dwell, click or revenue
-  optimization and no engagement tricks; learning serves benefit to you.
-- **Major events first, then value to you.** Significance is transparent code.
-- **Grounded or silent.** Answers cite stored evidence and abstain rather than
-  invent; figures are verbatim quotes. Fetched content is data, never
-  instructions.
-- **Local and private.** Runs on your machine and LAN, no trackers, and the fetch
-  guards (size caps, SSRF blocking) are never weakened to pass a test.
-- **Fast and calm.** Blazing-fast and minimalist, no navigation burden; an
-  endless feed that is never padded.
-- **Self-improving within fixed bounds.** It finds sources and learns your
-  taste, but goals, ethics, security and code stay out of its reach, and every
-  change is logged with undo.
-- **Portable by construction.** Providers and config, nothing hardcoded.
-
-## Status
-
-Working local release. One Rust binary plus a SQLite data folder: conditional RSS/Atom/JSON feed
-ingest every 10 minutes by default, sealed feed pages that a plain reload refreshes, Reading and
-Index layouts with light/dark/system themes, full-screen story reader, full-text extraction (opt-in),
-search, saved, feedback-driven preferences, Ask, research jobs, OPML source packs, pairing, backup
-and restore. The full review task list lives in `docs/review-2026-12-30-full.md`.
+- **Grounded or silent.** Generated text (gist, coverage comparison) is
+  checked against the stored source text: numbers and quotes must appear
+  verbatim or they are dropped, citations link to the passages, and thin or
+  missing evidence means the panel says so and stops. No manufactured
+  balance, no invented claims.
+- **The fetch guards are never weakened.** Size caps, SSRF blocking, no
+  logged-in sessions, no bypassing refusals. They stay that way even to pass
+  a test.
+- **Local and private.** It runs on your machine and LAN. Model calls stay on
+  loopback; a daily budget bounds model use, and exhaustion falls back to
+  extractive code.
+- **Fast and calm.** Minimalist, instant-feel pages; an endless feed that is
+  never padded.
 
 ## Quick start
 
@@ -95,5 +102,31 @@ export RAINBOW_HOME="$HOME/.local/share/rainbow"   # or any folder
 ./target/release/rainbow serve 0.0.0.0:8181         # open http://127.0.0.1:8181
 ```
 
-The server's in-process scheduler then ingests and refreshes the head page every 10 minutes.
-`rainbow validate` reports which tasks use a local model provider and which stay extractive.
+The server's in-process scheduler then ingests and refreshes the head page
+every 10 minutes. `rainbow validate` reports which tasks use a local model
+provider and which stay extractive.
+
+## Status
+
+Working local release. One Rust binary plus a SQLite data folder: conditional
+feed ingest, sealed feed pages, Reading and Index layouts with light/dark
+themes, full-screen story reader with gist and coverage comparison, opt-in
+full-text extraction, search, saved, feedback-driven preferences, Ask and
+research jobs, OPML source packs, pairing, backup and restore, automatic
+retention. Screenshots above come from the built-in fixture corpus, which is
+synthetic; no real article content is shipped.
+
+## Going deeper
+
+- [`docs/philosophy.md`](docs/philosophy.md): what it owes its reader and the
+  people in the news
+- [`docs/design.md`](docs/design.md): the product, scope and roadmap
+- [`docs/ui.md`](docs/ui.md): how it looks and behaves
+- [`docs/learning.md`](docs/learning.md): how it finds sources and improves
+  itself
+- [`docs/architecture.md`](docs/architecture.md): how it is built
+- [`docs/decisions.md`](docs/decisions.md): what is decided and what is
+  proposed
+- [`ORIGINAL-BRIEF.md`](ORIGINAL-BRIEF.md): the north star, stored verbatim
+
+Agents: read [`AGENTS.md`](AGENTS.md).

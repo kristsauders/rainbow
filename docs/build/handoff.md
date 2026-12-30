@@ -1264,10 +1264,19 @@ S04 next (live rollout with the model), then the README polish task.
   ok, check_packet S04 pass. Deployed: service active on the new binary, feed
   200. Storage bounded: retention story_days=30, cascade covers comparisons.
 
-README polish next (owner guidance in improvements.md ## Open): self-contained
-product page, concise, demo/screenshot, diagrams okay, no brief-heavy doc-link
-lists. After that: review the whole system for more work (sources, processing,
-e2e, UI) per the standing direction.
+## README polish closed 2026-12-30
+
+README rewritten as a self-contained product page per the owner's guidance:
+value proposition up front, screenshots (feed + story, light and dark, from
+the synthetic fixture corpus captured with headless Chrome, stored in
+`docs/img/`), what-you-get bullets, pipeline diagram, grounded-by-design,
+quick start, honest status; brief references reduced to one line; doc links
+demoted to a short "Going deeper" list. Task moved to improvements.md ## Done
+with evidence. Gates re-run green (134 unit + 17 e2e, validate_build ok);
+screenshots verified by reading them back in both themes.
+
+Next: review the whole system for more work per the standing direction
+(sources, processing, e2e coverage, UI, performance).
 
 ## esc_md rendering fix closed 2026-12-30
 
