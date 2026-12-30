@@ -1489,19 +1489,19 @@ struct Provider {
 fn providers_from_config(entries: &[(String, String)]) -> Vec<Provider> {
     let mut out = Vec::new();
     for (k, v) in entries {
-        if let Some(rest) = k.strip_prefix("model.") {
-            if let Some((task, field)) = rest.rsplit_once('.') {
-                if field == "endpoint" {
-                    out.push(Provider {
-                        task: task.to_string(),
-                        endpoint: v.clone(),
-                        policy: "loaded-only".into(),
-                    });
-                } else if field == "policy" {
-                    if let Some(pr) = out.iter_mut().find(|pr| pr.task == task) {
-                        pr.policy = v.clone();
-                    }
-                }
+        if let Some(rest) = k.strip_prefix("model.")
+            && let Some((task, field)) = rest.rsplit_once('.')
+        {
+            if field == "endpoint" {
+                out.push(Provider {
+                    task: task.to_string(),
+                    endpoint: v.clone(),
+                    policy: "loaded-only".into(),
+                });
+            } else if field == "policy"
+                && let Some(pr) = out.iter_mut().find(|pr| pr.task == task)
+            {
+                pr.policy.clone_from(v);
             }
         }
     }
