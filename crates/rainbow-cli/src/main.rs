@@ -6,7 +6,7 @@
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -2471,6 +2471,117 @@ fn figures_from(figures: &[Figure]) -> String {
     html
 }
 
+/// T08: conservative event matching. Titles must share at least three
+/// meaningful words and a 0.6 Jaccard overlap, from different sources.
+/// Ambiguous pairs stay separate rather than merging guesses together.
+fn title_tokens(title: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "a", "an", "of", "in", "on", "to", "for", "and", "with", "at", "by", "from", "is",
+        "are", "was", "were", "be", "been", "after", "before", "over", "under", "says", "say",
+        "new", "live", "updates", "update", "as", "its", "it", "that", "this", "will", "has",
+        "have", "had", "not", "but", "or", "into", "out", "about", "more", "than", "amid", "what",
+        "why", "how", "who", "when", "where", "could", "would", "should",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for word in title.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        if word.len() >= 2 && !STOP.contains(&word) && !out.iter().any(|w| w == word) {
+            out.push(word.to_string());
+        }
+    }
+    out
+}
+
+fn same_event(a: &Story, b: &Story) -> bool {
+    if a.id == b.id || a.url == b.url {
+        return false;
+    }
+    if a.source.trim().to_lowercase() == b.source.trim().to_lowercase() {
+        return false;
+    }
+    let ta = title_tokens(&a.title);
+    let tb = title_tokens(&b.title);
+    if ta.len() < 3 || tb.len() < 3 {
+        return false;
+    }
+    let set_a: HashSet<&String> = ta.iter().collect();
+    let set_b: HashSet<&String> = tb.iter().collect();
+    let shared = set_a.intersection(&set_b).count();
+    let union = set_a.union(&set_b).count();
+    shared >= 3 && union > 0 && shared * 10 >= union * 6
+}
+
+/// All other stored versions of the same event, capped for the story view.
+fn related_versions(conn: &Connection, s: &Story) -> Vec<Story> {
+    load_stories_sorted(conn)
+        .into_iter()
+        .filter(|o| same_event(s, o))
+        .take(10)
+        .collect()
+}
+
+/// Keep the first (highest-ranked) version of each event for the feed.
+fn dedupe_versions(stories: Vec<Story>) -> Vec<Story> {
+    let mut out: Vec<Story> = Vec::new();
+    for s in stories {
+        if !out.iter().any(|kept| same_event(kept, &s)) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn render_feed_cards(stories: &[Story], now_ts: i64) -> String {
+    render_cards(&dedupe_versions(stories.to_vec()), now_ts)
+}
+
+fn why_clustered(conn: &Connection, s: &Story) -> String {
+    let base = why(s);
+    let rel = related_versions(conn, s);
+    if rel.is_empty() {
+        return format!("{base} No other stored version of this event yet.");
+    }
+    let mut sources: HashSet<String> = HashSet::new();
+    if s.independent == 1 {
+        sources.insert(s.source.trim().to_lowercase());
+    }
+    for o in &rel {
+        if o.independent == 1 {
+            sources.insert(o.source.trim().to_lowercase());
+        }
+    }
+    if sources.len() <= 1 {
+        format!(
+            "{base} Other stored versions exist ({}), but independence is uncertain or single-source, counted once.",
+            rel.len()
+        )
+    } else {
+        format!("{base} Reported by {} independent sources.", sources.len())
+    }
+}
+
+fn related_html(conn: &Connection, s: &Story) -> String {
+    use std::fmt::Write as _;
+    let rel = related_versions(conn, s);
+    if rel.is_empty() {
+        return String::new();
+    }
+    let mut items = String::new();
+    for o in &rel {
+        let _ = write!(
+            items,
+            "<li><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a><span class=\"src\">{source} · revision {rev}{corr}</span></li>",
+            id = o.id,
+            title = esc(&o.title),
+            source = esc(&o.source),
+            rev = o.revision,
+            corr = if o.corrected { " · corrected" } else { "" }
+        );
+    }
+    format!(
+        "<section class=\"panel\"><h2>Other sources</h2><ul class=\"others\">{items}</ul></section>"
+    )
+}
+
 fn why(s: &Story) -> String {
     format!(
         "Ranked by significance {}/100 (documented impact, not your taste). From {} ({}) with {}. Revision {}.{}",
@@ -3090,7 +3201,7 @@ fn handle(stream: &mut TcpStream) {
             // Sealed page: serve pinned ids in pinned order, no ranking.
             if let Some(ids) = sealed_ids(&conn, pg) {
                 let stories = load_stories_by_ids(&conn, &ids);
-                let cards = render_cards(&stories, now());
+                let cards = render_feed_cards(&stories, now());
                 let state = exhaustion_state(stories.len(), ids.len());
                 let (empty, exhausted) = match state {
                     "empty" => (
@@ -3121,7 +3232,7 @@ fn handle(stream: &mut TcpStream) {
                 return;
             }
             // First delivery: rank once, then seal and serve the pinned slice.
-            let stories = load_stories_learned(&conn);
+            let stories = dedupe_versions(load_stories_learned(&conn));
             let ordered: Vec<i64> = stories.iter().map(|s| s.id).collect();
             let ids = prepare_page(&conn, &ordered, pg);
             let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
@@ -3129,7 +3240,7 @@ fn handle(stream: &mut TcpStream) {
                 .iter()
                 .filter_map(|id| by_id.get(id).map(|s| (*s).clone()))
                 .collect();
-            let cards = render_cards(&page_stories, now());
+            let cards = render_feed_cards(&page_stories, now());
             let state = exhaustion_state(stories.len(), ids.len());
             let (empty, exhausted) = match state {
                 "empty" => (
@@ -3265,7 +3376,11 @@ fn handle(stream: &mut TcpStream) {
                     "published_ago": relative_time(s.published, now()),
                     "paragraphs": paras,
                     "url": s.url,
-                    "why": why(&s),
+                    "why": why_clustered(&conn, &s),
+                    "others": related_versions(&conn, &s).iter().map(|o| json!({
+                        "id": o.id, "title": o.title, "source": o.source,
+                        "revision": o.revision, "corrected": o.corrected, "url": o.url
+                    })).collect::<Vec<_>>(),
                     "figures": figures_from(&figures_for_story(&conn, &s)),
                     "timeline": timeline_html(&s.body)
                 })
@@ -3308,10 +3423,12 @@ fn handle(stream: &mut TcpStream) {
             } else {
                 ""
             };
+            let related = related_html(&conn, &s);
+            let why_text = why_clustered(&conn, &s);
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></section></article>{script}",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></section></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -3325,8 +3442,9 @@ fn handle(stream: &mut TcpStream) {
                     notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
                     timeline = timeline_html(&s.body),
-                    why = why(&s),
+                    why = why_text,
                     figures = figures_from(&figures_for_story(&conn, &s)),
+                    related = related,
                     id = s.id,
                     script = script
                 ),
@@ -7745,6 +7863,74 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t08_clusters_same_event_keeps_different_events_apart_and_counts_independent() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let add = |url: &str, title: &str, source: &str, independent: i64| -> i64 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',100,10,?4)",
+                params![url, title, source, independent],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let moon = add(
+            "https://a.example/moon",
+            "Moon landing anniversary prompts new look at lunar samples",
+            "Wire A",
+            1,
+        );
+        let copy = add(
+            "https://b.example/moon",
+            "Moon landing anniversary prompts new look at lunar samples",
+            "Copy B",
+            0,
+        );
+        let bus = add(
+            "https://a.example/bus",
+            "City unveils quieter bus fleet after neighbourhood trial",
+            "Wire A",
+            1,
+        );
+        let river = add(
+            "https://a.example/river",
+            "River festival draws record crowds",
+            "Wire A",
+            1,
+        );
+        let other = add(
+            "https://c.example/moon",
+            "Lunar landing anniversary brings fresh look at moon samples",
+            "Paper C",
+            1,
+        );
+        let sm = get_story(&conn, moon).unwrap();
+        let related: Vec<i64> = related_versions(&conn, &sm).iter().map(|s| s.id).collect();
+        assert!(related.contains(&copy) && related.contains(&other));
+        assert!(!related.contains(&bus) && !related.contains(&river));
+        assert!(!same_event(
+            &get_story(&conn, bus).unwrap(),
+            &get_story(&conn, river).unwrap()
+        ));
+        let why_text = why_clustered(&conn, &sm);
+        assert!(
+            why_text.contains("Reported by 2 independent sources"),
+            "{why_text}"
+        );
+        let kept: Vec<i64> = dedupe_versions(load_stories_sorted(&conn))
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert!(kept.contains(&bus) && kept.contains(&river));
+        let moon_versions = [moon, copy, other]
+            .iter()
+            .filter(|id| kept.contains(id))
+            .count();
+        assert_eq!(moon_versions, 1, "one feed card per event");
+        let html = related_html(&conn, &sm);
+        assert!(html.contains("Copy B") && html.contains("revision 1"));
+    }
     #[test]
     fn t07_extract_article_ignores_nav_scripts_and_stores_full_text() {
         let html = r"<html><head><script>alert(1)</script><style>.x{}</style></head><body><nav>Home Subscribe</nav><article><p>First real paragraph of the article with enough words to count as prose.</p><p>Second paragraph explains the main point with details and a number 42 for readers.</p></article><footer>All rights reserved</footer></body></html>";

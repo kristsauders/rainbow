@@ -832,3 +832,6 @@ LAN mutations are unauthenticated. Fixing this needs a product decision: require
 
 ## Task T07 fixed 2026-12-30
 Opt-in bounded article fetch with conservative extraction, article_texts store (with failure records), full-text display and description-only notice. 103 tests, clippy clean, E2E /tmp/opencode/e2e-t07 extracted two real BBC articles.
+
+## Task T08 fixed 2026-12-30
+Conservative title clustering: one feed card per event, Other sources linked list in story page/sheet, why reports independent-source count or counted-once uncertainty. 104 tests, clippy clean, E2E /tmp/opencode/e2e-t08.

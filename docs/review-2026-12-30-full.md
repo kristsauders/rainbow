@@ -109,7 +109,7 @@ feed refresh), not instantly.
   story page. Implement guarded article fetch using the fetch policy and
   sanitizer, store clean paragraphs, fall back to the description on
   failure, and show the notice when only a description exists.
-- [ ] **T08 No multi-source comparison or grouping.**
+- [x] **T08 No multi-source comparison or grouping.** FIXED 2026-12-30: conservative `same_event` (different source, >=3 shared meaningful title words, 0.6 Jaccard) clusters versions; feed dedupes to one card per event; story page and `/api/story` list `Other sources` with revision state; `why_clustered` reports independent-source count or counted-once uncertainty. Test `t08_clusters_same_event_keeps_different_events_apart_and_counts_independent`. E2E `/tmp/opencode/e2e-t08`: feed has 1 Moon card, `/story/1` lists Fixture Copy as other source, API `others` length 1 and why says counted once; bus and river events stay separate.
   There is no `subject_redirects` table, no clustering and no linked list
   of other sources' versions; `independent` only detects byte-identical
   bodies. One card always means one URL/source. Add conservative event
