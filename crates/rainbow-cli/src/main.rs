@@ -947,7 +947,9 @@ fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body.as_bytes());
 }
-fn parse_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
+fn parse_request(
+    stream: &mut TcpStream,
+) -> Option<(String, String, String, HashMap<String, String>)> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let mut line = String::new();
     if reader.read_line(&mut line).ok()? == 0 {
@@ -977,7 +979,7 @@ fn parse_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
             body = String::from_utf8_lossy(&buf).into_owned();
         }
     }
-    Some((method, target, body))
+    Some((method, target, body, headers))
 }
 fn url_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -1001,6 +1003,19 @@ fn url_decode(s: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+fn is_local_host(host: &str) -> bool {
+    host == "localhost"
+        || host == "::1"
+        || host.starts_with("127.")
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+        || host.starts_with("172.")
+            && host
+                .strip_prefix("172.")
+                .and_then(|r| r.split('.').next()?.parse::<u8>().ok())
+                .is_some_and(|o| (16..=31).contains(&o))
+}
+
 fn query_params(target: &str) -> HashMap<String, String> {
     let mut m = HashMap::new();
     if let Some(q) = target.split_once('?').map(|p| p.1) {
@@ -1017,9 +1032,35 @@ fn query_params(target: &str) -> HashMap<String, String> {
 
 #[allow(clippy::too_many_lines)]
 fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
-    let Some((method, target, body)) = parse_request(stream) else {
+    let Some((method, target, body, headers)) = parse_request(stream) else {
         return;
     };
+    // I07: Host must be loopback or a private LAN address; POST Origin,
+    // when present, must name the same host (blocks cross-site mutation).
+    let host = headers.get("host").map_or_else(String::new, |h| {
+        h.split(':').next().unwrap_or("").to_string()
+    });
+    if !is_local_host(&host) {
+        respond(stream, 403, "text/plain", "forbidden host");
+        return;
+    }
+    if method == "POST"
+        && let Some(origin) = headers.get("origin")
+    {
+        let ohost = origin
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("");
+        if ohost != host {
+            respond(stream, 403, "text/plain", "forbidden origin");
+            return;
+        }
+    }
     let path = target.split('?').next().unwrap_or("/").to_string();
     // LAN safety: only GET/HEAD read; mutations POST only. Host check is informational for v1 (loopback/LAN default bind).
     let Ok(conn) = state.lock() else { return };
@@ -1762,6 +1803,21 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn i07_local_host_policy() {
+        assert!(
+            is_local_host("localhost")
+                && is_local_host("127.0.0.1")
+                && is_local_host("192.168.202.132")
+                && is_local_host("10.1.2.3")
+                && is_local_host("172.16.0.1")
+        );
+        assert!(
+            !is_local_host("evil.example.com")
+                && !is_local_host("8.8.8.8")
+                && !is_local_host("172.32.0.1")
+        );
     }
     #[test]
     fn i06_sealed_page_is_immutable_and_anchor_resolves() {

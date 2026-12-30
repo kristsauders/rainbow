@@ -79,3 +79,10 @@ distinct exhaustion state for past-the-end pages. Test
 `i06_sealed_page_is_immutable_and_anchor_resolves` (18 tests green).
 Packet left queued: concurrency/non-news-subject traversal acceptance not
 yet proven.
+
+## I07 seam (2026-12-29)
+Host header must be loopback/private LAN (403 otherwise); POST Origin,
+when present, must match Host. Verified live: LAN 200, evil Host 403,
+bad-Origin POST 403. Test `i07_local_host_policy` (19 tests green).
+Packet left queued: safe-text rendering / protected-asset checks not yet
+fully audited.
