@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-30T14:12:03.027138+00:00",
+  "generated": "2026-12-30T21:20:26.831788+00:00",
   "gates": {
     "fmt": {
       "ok": true,
@@ -9,7 +9,7 @@
     "clippy": {
       "ok": true,
       "exit": 0,
-      "last_line": "Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s"
+      "last_line": "Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s"
     },
     "test": {
       "ok": true,
@@ -19,7 +19,7 @@
     "build-registry": {
       "ok": true,
       "exit": 0,
-      "last_line": "build registry ok: 40 packets"
+      "last_line": "build registry ok: 45 packets"
     },
     "clean-smoke": {
       "ok": true,
@@ -34,12 +34,12 @@
   },
   "all_gates_ok": true,
   "budgets_s": {
-    "fmt": 0.1,
+    "fmt": 0.2,
     "clippy": 0.1,
-    "test": 5.1,
+    "test": 9.8,
     "build-registry": 0.0,
-    "clean-smoke": 1.2,
-    "release-package": 0.3
+    "clean-smoke": 18.7,
+    "release-package": 0.4
   },
   "validate_exit": 0,
   "gaps": [

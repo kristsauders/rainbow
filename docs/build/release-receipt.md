@@ -1,6 +1,6 @@
 # Release receipt
 
-Generated: 2026-12-30T14:12:03.027138+00:00
+Generated: 2026-12-30T21:20:26.831788+00:00
 
 | Gate | Result | Exit |
 |---|---|---|
@@ -15,12 +15,12 @@ Generated: 2026-12-30T14:12:03.027138+00:00
 
 | Gate | Seconds |
 |---|---|
-| fmt | 0.1 |
+| fmt | 0.2 |
 | clippy | 0.1 |
-| test | 5.1 |
+| test | 9.8 |
 | build-registry | 0.0 |
-| clean-smoke | 1.2 |
-| release-package | 0.3 |
+| clean-smoke | 18.7 |
+| release-package | 0.4 |
 
 ## Gaps (separately marked, not blockers for the local release)
 - live llama-swap providers not exercised in this receipt (M03/M04 used the recorded deterministic responder; local release uses extractive fallback)
