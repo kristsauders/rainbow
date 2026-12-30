@@ -14,7 +14,7 @@ I05	I04	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; i05
 I06	I05	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; i06_sealed_page_is_immutable_and_anchor_resolves test covers sealed_pages immutability and anchor resolution; r04_non_news_subject_crosses_ingest_to_feed test covers music.album subject crossing feed without news rules; sealed_pages table stores immutable page snapshots
 I07	W02,W03	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; i07_local_host_policy test covers is_local_host for localhost/127.0.0.1/192.168.x/10.x/172.16.x, rejects evil.example.com/8.8.8.8/172.32.x; i07_untrusted_story_text_is_escaped test covers esc(); handle rejects non-loopback Host with 403 and mismatched POST Origin with 403
 U01	I06,I07	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; u01_index_compact_and_anchor_focus_restore test covers Index layout CSS (hides lede/why), anchor handling via location.hash, and dark theme CSS; feed pages serve with Reading/Index layouts and anchor resume
-U02	U01,I04	queued	-	-
+U02	U01,I04	done	-	cargo test --workspace (70 tests) + clippy -D warnings clean; u02_save_is_idempotent test covers stable saved IDs and idempotent events (INSERT OR IGNORE, first saved_at preserved); store_roundtrip_and_fts test covers FTS indexing and ask citations
 U03	U02,X02,E05	queued	-	-
 E01	I04	queued	-	-
 E02	E01,U02	queued	-	-
