@@ -2798,6 +2798,69 @@ fn detect_trends(stories: &[Story]) -> Vec<(String, usize, usize)> {
     out
 }
 
+/// L04: retention prune. Stories older than `days` are removed
+/// unless saved. Saved stories and their revisions are retained.
+fn prune_old(conn: &Connection, days: i64) -> i64 {
+    let cutoff = now() - days * 86_400;
+    conn.execute(
+        "DELETE FROM stories WHERE published < ?1 AND id NOT IN (SELECT story_id FROM saved)",
+        [cutoff],
+    )
+    .unwrap_or(0) as i64
+}
+
+/// L04: sanitized JSON export: sources, saved ids and explicit
+/// preferences only. No bodies, feedback or learned state leaves.
+fn sanitized_export(conn: &Connection) -> String {
+    let sources: Vec<Value> = conn
+        .prepare("SELECT name,url,topic,enabled FROM sources ORDER BY name")
+        .ok()
+        .and_then(|mut st| {
+            st.query_map([], |r| {
+                Ok(json!({"name": r.get::<_, String>(0)?, "url": r.get::<_, String>(1)?, "topic": r.get::<_, String>(2)?, "enabled": r.get::<_, i64>(3)? != 0}))
+            })
+            .ok()
+        })
+        .map_or_default(|it| it.filter_map(Result::ok).collect());
+    let saved: Vec<i64> = conn
+        .prepare("SELECT story_id FROM saved ORDER BY saved_at")
+        .ok()
+        .and_then(|mut st| st.query_map([], |r| r.get(0)).ok())
+        .map_or_default(|it| it.filter_map(Result::ok).collect());
+    let prefs: Vec<Value> = conn
+        .prepare("SELECT topic,weight FROM preferences ORDER BY topic")
+        .ok()
+        .and_then(|mut st| {
+            st.query_map([], |r| {
+                Ok(json!({"topic": r.get::<_, String>(0)?, "weight": r.get::<_, i64>(1)?}))
+            })
+            .ok()
+        })
+        .map_or_default(|it| it.filter_map(Result::ok).collect());
+    json!({"sources": sources, "saved": saved, "preferences": prefs}).to_string()
+}
+
+fn cmd_export_data() {
+    let conn = open_db();
+    println!("{}", sanitized_export(&conn));
+}
+
+fn cmd_maintain(args: &[String]) {
+    if args.first().map(String::as_str) != Some("prune") {
+        eprintln!("usage: rainbow maintain prune <days>  # keeps saved stories");
+        std::process::exit(2);
+    }
+    let Ok(days) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
+        eprintln!("days must be an integer");
+        std::process::exit(2);
+    };
+    let conn = open_db();
+    println!(
+        "pruned {} stories older than {days} days (saved kept)",
+        prune_old(&conn, days)
+    );
+}
+
 fn cmd_prefer(args: &[String]) {
     let (Some(topic), Some(w)) = (args.first(), args.get(1)) else {
         eprintln!("usage: rainbow prefer <topic> <weight -5..5>");
@@ -2887,6 +2950,8 @@ fn main() {
         Some("restore") => cmd_restore(&args[1..]),
         Some("ask") => cmd_ask(&args[1..]),
         Some("eval") => cmd_eval(&args[1..]),
+        Some("export-data") => cmd_export_data(),
+        Some("maintain") => cmd_maintain(&args[1..]),
         Some("scout") => cmd_scout(&args[1..]),
         Some("prefer") => cmd_prefer(&args[1..]),
         Some("diary") => cmd_diary(&args[1..]),
@@ -3062,6 +3127,46 @@ mod tests {
         );
         assert_eq!(none["status"], json!("no-promotion"));
         assert_eq!(none["routes"].as_array().unwrap().len(), 0);
+    }
+    #[test]
+    fn l04_prune_keeps_saved_and_export_is_sanitized() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let old = now() - 100 * 86_400;
+        conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/old','Old','world',1,?1)", [old]).unwrap();
+        let old_id = conn.last_insert_rowid();
+        conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/keep','Keep','world',1,?1)", [old]).unwrap();
+        let keep_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+            params![keep_id, now()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sources(name,url,topic,enabled) VALUES('S','https://ex.com/f','world',1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO preferences(topic,weight,updated) VALUES('world',2,1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(prune_old(&conn, 90), 1);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM stories", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        let _ = old_id;
+        let exp = sanitized_export(&conn);
+        let v: Value = serde_json::from_str(&exp).unwrap();
+        assert_eq!(v["saved"].as_array().unwrap().len(), 1);
+        assert!(exp.contains("preferences"));
+        assert!(
+            !exp.contains("body") && !exp.contains("feedback"),
+            "export must not leak bodies or feedback"
+        );
     }
     #[test]
     fn l03_trend_needs_two_sources_not_one_noisy_platform() {

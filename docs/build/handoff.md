@@ -216,3 +216,14 @@ platform cannot create a trend. GET /api/trends.
 Test `l03_trend_needs_two_sources_not_one_noisy_platform`.
 Packet left queued: discovery sweep, correction
 propagation, anomaly baseline per source.
+
+## L04 seam (2026-12-29)
+`maintain prune <days>` deletes old
+stories but never saved ones.
+`export-data` emits sanitized JSON:
+sources, saved ids, explicit preferences
+only (no bodies, feedback, learned state).
+Test `l04_prune_keeps_saved_and_export_is_sanitized`.
+Packet left queued: simulated month,
+scheduled backup/drill, low-disk guard,
+cited-passage retention audit.
