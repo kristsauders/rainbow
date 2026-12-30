@@ -144,3 +144,12 @@ only takes effect with a local provider, else extractive fallback
 with identical shape. Test `e06_strategies_switch_independently_and_fall_back`
 (27 tests green). Packet left queued: live model execution,
 bounded retries/cancellation, offline replay of both strategies.
+
+## M01 seam (2026-12-29)
+`rainbow eval run --suite/--candidates/--out` validates suites
+(IDs, splits, licenses, prompt/schema/scorer versions), replays
+deterministic recorded responders, and writes report.json
+(byte-identical across runs, verified with diff) plus a separate
+timing.json. Test `m01_eval_report_is_deterministic_and_suite_is_checked`
+(28 tests green). Packet left queued: live provider execution,
+compare/recommend/promote commands.

@@ -2037,6 +2037,150 @@ fn cmd_ask(args: &[String]) {
     println!("{}", serde_json::to_string_pretty(&ans).unwrap_or_default());
 }
 
+/// M01: recorded eval runner. Suites pin case IDs, split, role,
+/// license and prompt/schema/scorer versions. Recorded responders
+/// are deterministic (no network), and timing goes to a separate
+/// file so report.json diffs are byte-stable between runs.
+fn validate_suite(suite: &Value) -> Result<(), String> {
+    let cases = suite
+        .get("cases")
+        .and_then(Value::as_array)
+        .ok_or("suite: missing cases array")?;
+    if cases.is_empty() {
+        return Err("suite: no cases".into());
+    }
+    for key in ["prompt_version", "schema_version", "scorer_version"] {
+        if suite.get(key).and_then(Value::as_str).is_none() {
+            return Err(format!("suite: missing {key}"));
+        }
+    }
+    let mut ids = std::collections::HashSet::new();
+    for c in cases {
+        let id = c
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("case: missing id")?;
+        if !ids.insert(id) {
+            return Err(format!("suite: duplicate case id {id}"));
+        }
+        match c.get("split").and_then(Value::as_str) {
+            Some("dev") | Some("heldout") => {}
+            _ => return Err(format!("case {id}: split must be dev or heldout")),
+        }
+        if c.get("license")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            return Err(format!("case {id}: missing license"));
+        }
+        if c.get("role").and_then(Value::as_str).is_none() {
+            return Err(format!("case {id}: missing role"));
+        }
+    }
+    Ok(())
+}
+
+fn recorded_response(case_id: &str) -> String {
+    // Deterministic stand-in for a recorded candidate output.
+    format!(
+        "recorded:{case_id}:{}",
+        case_id.bytes().fold(0u32, |a, b| a * 31 + u32::from(b))
+    )
+}
+
+fn build_report(suite: &Value, candidates: &Value) -> Value {
+    let mut cases: Vec<&Value> = suite
+        .get("cases")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    cases.sort_by_key(|c| c.get("id").and_then(Value::as_str).unwrap_or(""));
+    let results: Vec<Value> = cases
+        .iter()
+        .flat_map(|c| {
+            let id = c.get("id").and_then(Value::as_str).unwrap_or("");
+            candidates
+                .get("candidates")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(move |cand| {
+                    json!({
+                        "case": id,
+                        "role": c.get("role").and_then(Value::as_str).unwrap_or(""),
+                        "split": c.get("split").and_then(Value::as_str).unwrap_or(""),
+                        "candidate": cand.get("model").and_then(Value::as_str).unwrap_or(""),
+                        "provider": cand.get("provider").and_then(Value::as_str).unwrap_or(""),
+                        "output": recorded_response(id),
+                    })
+                })
+        })
+        .collect();
+    json!({
+        "suite": suite.get("name").and_then(Value::as_str).unwrap_or(""),
+        "prompt_version": suite.get("prompt_version").and_then(Value::as_str).unwrap_or(""),
+        "schema_version": suite.get("schema_version").and_then(Value::as_str).unwrap_or(""),
+        "scorer_version": suite.get("scorer_version").and_then(Value::as_str).unwrap_or(""),
+        "results": results,
+    })
+}
+
+fn cmd_eval(args: &[String]) {
+    if args.first().map(String::as_str) != Some("run") {
+        eprintln!("usage: rainbow eval run --suite PATH --candidates PATH --out DIR");
+        std::process::exit(2);
+    }
+    let mut suite_path = String::new();
+    let mut cand_path = String::new();
+    let mut out_dir = String::new();
+    let mut it = args.iter().skip(1);
+    while let Some(flag) = it.next() {
+        let Some(v) = it.next() else {
+            eprintln!("missing value for {flag}");
+            std::process::exit(2);
+        };
+        match flag.as_str() {
+            "--suite" => suite_path = v.clone(),
+            "--candidates" => cand_path = v.clone(),
+            "--out" => out_dir = v.clone(),
+            _ => {
+                eprintln!("unknown flag {flag}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let suite: Value = serde_json::from_str(
+        &std::fs::read_to_string(&suite_path).unwrap_or_else(|e| err_exit(&format!("suite: {e}"))),
+    )
+    .unwrap_or_else(|e| err_exit(&format!("suite parse: {e}")));
+    let candidates: Value = serde_json::from_str(
+        &std::fs::read_to_string(&cand_path)
+            .unwrap_or_else(|e| err_exit(&format!("candidates: {e}"))),
+    )
+    .unwrap_or_else(|e| err_exit(&format!("candidates parse: {e}")));
+    if let Err(e) = validate_suite(&suite) {
+        eprintln!("eval refused: {e}");
+        std::process::exit(2);
+    }
+    let start = std::time::Instant::now();
+    let report = build_report(&suite, &candidates);
+    let elapsed_ms = start.elapsed().as_millis();
+    std::fs::create_dir_all(&out_dir).unwrap_or_else(|e| err_exit(&format!("out dir: {e}")));
+    std::fs::write(
+        Path::new(&out_dir).join("report.json"),
+        serde_json::to_string_pretty(&report).unwrap_or_default(),
+    )
+    .unwrap_or_else(|e| err_exit(&format!("write report: {e}")));
+    // Timing stays out of report.json so replay diffs are deterministic.
+    std::fs::write(
+        Path::new(&out_dir).join("timing.json"),
+        json!({"elapsed_ms": elapsed_ms}).to_string(),
+    )
+    .unwrap_or_else(|e| err_exit(&format!("write timing: {e}")));
+    println!("eval report written to {out_dir}/report.json");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -2056,6 +2200,7 @@ fn main() {
         Some("backup") => cmd_backup(&args[1..]),
         Some("restore") => cmd_restore(&args[1..]),
         Some("ask") => cmd_ask(&args[1..]),
+        Some("eval") => cmd_eval(&args[1..]),
         _ => {
             println!(
                 "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | validate | backup [path] | restore <path>"
@@ -2129,6 +2274,29 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn m01_eval_report_is_deterministic_and_suite_is_checked() {
+        let suite = json!({
+            "name": "ask-v1", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1",
+            "cases": [
+                {"id": "b", "split": "heldout", "role": "ask", "license": "synthetic"},
+                {"id": "a", "split": "dev", "role": "ask", "license": "synthetic"}
+            ]
+        });
+        let cands = json!({"candidates": [{"provider": "local", "model": "incumbent"}]});
+        assert!(validate_suite(&suite).is_ok());
+        let r1 = build_report(&suite, &cands).to_string();
+        assert_eq!(r1, build_report(&suite, &cands).to_string());
+        assert!(r1.find("\"a\"").unwrap() < r1.find("\"b\"").unwrap());
+        let mut bad = suite.clone();
+        bad["cases"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "a", "split": "dev", "role": "ask", "license": "x"}));
+        assert!(validate_suite(&bad).is_err());
+        bad["prompt_version"] = json!(null);
+        assert!(validate_suite(&bad).is_err());
     }
     #[test]
     fn e06_strategies_switch_independently_and_fall_back() {
