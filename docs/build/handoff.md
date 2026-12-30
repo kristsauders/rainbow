@@ -2391,3 +2391,19 @@ Integration verification (2026-12-30, after the drain + fixture fix):
 - Backup timer enabled (next 03:15); low-disk write floor is 10 MiB and
   75 GB is free, so the 92%-used system disk does not threaten Rainbow
   (system-level observation for the owner, not a code issue).
+
+Review findings (2026-12-30, no code change needed):
+- Source-anomaly "spikes" with baseline/day=0.0 are newly-ramped
+  sources, not a bug. The 7 single-day sources (Lemmy.world 157, Al
+  Jazeera 44, arXiv cs.AI 40, France24 33, ABC7 NY 31, Slashdot 16,
+  Billboard 14) were all ingested for the first time today; the store's
+  volume ramped today (749 published today vs 316 yesterday) as these
+  feeds came online. The anomaly output already prints baseline/day=0.0
+  so a reader can see they are new. Left the detector as-is (it is
+  informational and working as designed; changing spike semantics without
+  owner input risks masking real spikes).
+- 1 stale gist (story 1041 "The Best Books of 2026"): the story was
+  corrected (revision 1 -> 2) but its gist is still pinned to revision 1,
+  so the render path ignores it (summary_for checks the revision). This
+  is expected for a corrected story outside page-1/saved gist targeting;
+  harmless orphan data, bounded, no cleanup needed.
