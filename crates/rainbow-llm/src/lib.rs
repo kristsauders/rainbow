@@ -1,1 +1,195 @@
-//! rainbow-llm — skeleton. Implementation lands per the roadmap in docs/design.md.
+#![allow(clippy::missing_errors_doc)]
+#![allow(clippy::must_use_candidate)]
+//! Config-driven local provider adapters and strategy resolution (E04/E06).
+
+use serde_json::{Value, json};
+use std::process::Command;
+
+/// E04: provider adapters are config-driven; no default remote endpoint.
+/// Prompts are versioned and built in; a model result is only used when
+/// a loopback/local provider is configured, otherwise extractive fallback.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Provider {
+    pub task: String,
+    pub endpoint: String,
+    pub policy: String,
+    pub model: String,
+}
+pub fn provider_for(entries: &[(String, String)], task: &str) -> Option<Provider> {
+    providers_from_config(entries)
+        .into_iter()
+        .find(|pr| pr.task == task && is_local_endpoint(&pr.endpoint))
+}
+pub fn providers_from_config(entries: &[(String, String)]) -> Vec<Provider> {
+    let mut out = Vec::new();
+    for (k, v) in entries {
+        if let Some(rest) = k.strip_prefix("model.")
+            && let Some((task, field)) = rest.rsplit_once('.')
+        {
+            match field {
+                "endpoint" => out.push(Provider {
+                    task: task.to_string(),
+                    endpoint: v.clone(),
+                    policy: "loaded-only".into(),
+                    model: String::new(),
+                }),
+                "policy" => {
+                    if let Some(pr) = out.iter_mut().find(|pr| pr.task == task) {
+                        pr.policy.clone_from(v);
+                    }
+                }
+                "model" => {
+                    if let Some(pr) = out.iter_mut().find(|pr| pr.task == task) {
+                        pr.model.clone_from(v);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// E04/E06: local OpenAI-compatible chat completion via curl (no extra
+/// crates). Loopback/LAN endpoints only (checked by callers via
+/// `provider_for`). `model` is resolved from config or by asking the
+/// endpoint's `/models` for its first loaded model. Returns the reply
+/// text, or None on any transport/parse failure so callers fall back.
+pub fn chat_completion(endpoint: &str, model: &str, system: &str, user: &str) -> Option<String> {
+    let base = endpoint.trim_end_matches('/');
+    let url = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    };
+    let model = if model.is_empty() {
+        let out = Command::new("curl")
+            .args(["-sS", "--max-time", "10", &format!("{base}/models")])
+            .output()
+            .ok()?;
+        let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+        v.get("data")?
+            .as_array()?
+            .first()?
+            .get("id")?
+            .as_str()?
+            .to_string()
+    } else {
+        model.to_string()
+    };
+    let payload = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}
+        ],
+        "temperature": 0.2,
+        // Generous: reasoning models spend tokens thinking before the
+        // visible answer; 512 returned empty content live on 2026-12-30.
+        "max_tokens": 2048
+    });
+    let out = Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "120",
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            &payload.to_string(),
+            &url,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let text = v
+        .get("choices")?
+        .as_array()?
+        .first()?
+        .get("message")?
+        .get("content")?
+        .as_str()?;
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text.trim().to_string())
+    }
+}
+pub fn is_local_endpoint(ep: &str) -> bool {
+    ep.starts_with("http://localhost")
+        || ep.starts_with("http://127.")
+        || ep.starts_with("http://[::1]")
+        || ep.starts_with("http://192.168.")
+        || ep.starts_with("http://10.")
+}
+pub fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
+    match task {
+        "ask" => Some((
+            "ask@1",
+            "Answer only from the supplied evidence. Cite story id and revision. If evidence is insufficient, abstain.",
+        )),
+        "research" => Some((
+            "research@1",
+            "Gather evidence first, then write. Every claim needs a validated passage. Stop within step and token limits.",
+        )),
+        "figures" => Some((
+            "figures@1",
+            "List sentences from the supplied text that contain a number and a unit, one per line, copied verbatim. Add nothing that is not in the text.",
+        )),
+        _ => None,
+    }
+}
+/// E06: Ask and Research strategies are switched independently of the
+/// model endpoint. `model` only takes effect with a local provider;
+/// otherwise the extractive strategy runs, with the same read-only
+/// contract and response shape.
+pub fn strategy_for(entries: &[(String, String)], task: &str) -> &'static str {
+    match entries
+        .iter()
+        .find(|(k, _)| k == &format!("agent.{task}.strategy"))
+        .map(|(_, v)| v.as_str())
+    {
+        Some("model") => "model",
+        _ => "extractive",
+    }
+}
+/// E06: bounded retries for model-backed calls. At most 2 retries
+/// (3 attempts total); cancellation is checked before each attempt
+/// via the `cancelled` predicate. Extractive fallback never retries.
+/// Seam until live model execution lands; exercised by tests.
+#[allow(dead_code)]
+pub fn call_with_retries<T, E>(
+    cancelled: impl Fn() -> Option<E>,
+    mut call: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    for attempt in 0..3 {
+        if let Some(e) = cancelled() {
+            return Err(e);
+        }
+        match call() {
+            Ok(v) => return Ok(v),
+            Err(e) if attempt >= 2 => return Err(e),
+            Err(_) => {}
+        }
+    }
+    unreachable!()
+}
+
+pub fn effective_strategy(entries: &[(String, String)], task: &str) -> &'static str {
+    if strategy_for(entries, task) == "model" && provider_available(entries, task) {
+        "model"
+    } else {
+        "extractive"
+    }
+}
+
+pub fn provider_available(entries: &[(String, String)], task: &str) -> bool {
+    providers_from_config(entries)
+        .iter()
+        .any(|pr| pr.task == task && is_local_endpoint(&pr.endpoint))
+}
