@@ -9,6 +9,26 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Reading surface: HTML attribute residue stripped from display.
+  A few content streams leak `data-<name>="..."` runs as plain text between
+  sentences (MIT Tech Review `data-chronoton-*`, image `data-large-file`),
+  which rendered as junk in ~10 stories' prose and, worse, as bogus figure
+  values. `strip_attr_residue` now cleans the body in `readable_body`
+  (prose + deck), `figures_for_story` (extractive + model grounding) and
+  `timeline_html`. The pattern (a `data-` run at a word boundary with a
+  quoted value) never occurs in legitimate prose, so it is safe; unquoted
+  values are left alone. `display_body` untouched (grounding/thin checks rely
+  on its exact text). Verified live: stories 85/208/751/753 render 0 junk
+  fragments and keep their legitimate figures (80%, 2%, 2050, 0.4%, 2 deg C).
+  One Hechinger story whose extraction produced raw JavaScript remains (see
+  Open). 2 unit tests; gates green (148 unit + 23 e2e).
+- 2026-12-30 UI: topics page redesigned. /topics was a bare one-line-per-topic
+  list; it is now a responsive grid of tiles, each with the topic name (link
+  to its feed), a live-count pill, and the newest headline as a preview linking
+  to that story. `topic_tiles` pulls count + latest id/title per topic; the
+  grid collapses to one column on narrow screens. Verified live (world 254,
+  ai-tech 210, ...) and by the existing e2e. `topic_counts` removed (was
+  test-only). 1 new unit test; gates green.
 - 2026-12-30 Maintenance: health telemetry (owner request: clean, useful
   telemetry/logs so the system's state can be checked regularly and problems
   spotted). One deterministic detection pass (`health_checks`, split into
@@ -186,18 +206,17 @@ decision entry.
 
 ## Open
 
-- Article extraction leaves HTML attribute junk in ~1% of stored bodies
-  (found 2026-12-30 reviewing story 208): MIT Tech Review leaks
-  `data-chronoton-post-id="..." data-chronoton-expand-collapse="1" ...`
-  (stories 85, 208); WordPress leaks `data-large-file="https://..."` image
-  attrs (Hechinger, ~8 stories); one Hechinger story (753) leaked raw
-  JavaScript (`data-chart]"); for (const button of buttons)...`) where
-  extraction failed. Root cause is in rainbow-extract (attributes/JS not
-  fully stripped); the stored rows need display-time handling too. Candidate:
-  strip `data-<name>="..."` attribute runs and obvious JS fragments in
-  readable_body (or re-extract the affected rows). Needs care: the pattern is
-  overwhelmingly HTML but a blind strip could clip rare legitimate prose, so
-  test against the real rows first. Low frequency, not urgent.
+- One Hechinger story (753) where extraction produced raw JavaScript
+  (`...querySelectorAll("button[data-chart]"); for (const button of
+  buttons) { button.addEventListener(...)`) instead of prose. The
+  `data-<name>="..."` attribute residue that affected ~10 other stories is
+  now stripped at display (see Done, 2026-12-30), but this JS fragment is a
+  different pattern and is not caught. Candidate: teach rainbow-extract to
+  drop script-like runs, or treat a body that is mostly JS as a failed
+  extraction (show the description note / Open original). JS-fragment
+  stripping at display is risky (false positives on legitimate text), and
+  re-fetching 753 may fail the same way, so this stays a small backlog item.
+  Found 2026-12-30; root cause in rainbow-extract still open.
 - Jobs table is never pruned and failed jobs re-enqueue forever: no code
   deletes done/failed jobs, and every enqueue path (summary, comparison,
   research, cluster) only excludes queued/leased, so a permanently-failed

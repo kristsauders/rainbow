@@ -1477,3 +1477,49 @@ Next: deploy everything (release rebuild + restart), confirm /story link-only
 prose is clean and the tick logs health, then continue from improvements.md
 ## Open (LLM boilerplate extraction, attribute-junk cleanup, title cleaning,
 T34 seam).
+
+## Reading surface + topics UI + owner UI feedback 2026-12-30
+
+Deployed and verified live this session (service active, feed 200 throughout):
+- Link-only readability (43085ed): story 492 (pure Lemmy link submission) now
+  renders an empty prose + "Open original" button, no raw link block.
+- Jobs prune (fabad18) and health telemetry (37da311, e2edb93, f12e203): live
+  `rainbow health` reads stories=1060 (24h=510), sources_healthy=38/38
+  (fixtures excluded), disk 76 GB free; only warnings are the summary + cluster
+  daily budgets exhausted (expected after today's 10 cluster + 9 summary jobs).
+- S05 live evidence: the ~13:16 tick fetched all four pending sources OK and
+  ran 10 cluster jobs -> 10 cached judgments (7 same / 3 different). Hand-check:
+  the "same" merges form two coherent event clusters (New Year prisoner swap
+  across CBS/France24/NBC/PBS; Cuba strikes across CBS/France24/Politico/
+  Guardian); the "different" verdicts kept a Kyiv kindergarten strike and an
+  unrelated BBC article out. No bad merges; loose floor stays.
+- Attribute residue (777e8ae, 354f6f2): `strip_attr_residue` cleans
+  `data-<name>="..."` runs in readable_body (prose+deck), figures_for_story and
+  timeline_html. Stories 85/208/751/753 now render 0 junk fragments and keep
+  legitimate figures. display_body deliberately untouched (grounding/thin
+  checks need its exact text). One Hechinger story (753) whose extraction
+  produced raw JavaScript still leaks (different pattern, risky to strip);
+  recorded in improvements.md ## Open.
+- Topics redesign (777e8ae): /topics is now a tile grid (name link + count pill
+  + newest-headline preview), one column on narrow screens. Live: world 254,
+  ai-tech 210, ...
+
+Owner UI feedback this session (answered, not all actioned):
+- "Night desk" (design-study option C) uses the IDENTICAL palette the shipped
+  dark theme already adopted (#14120f bg, #ece6dc text, #e0a85e accent). The
+  only Night desk extra is its metadata rail (sidebar). So the warm dark
+  elements the owner likes ARE the shipped Dark mode.
+- Sidebar "definitely a no on mobile": the rail exists only in the /design
+  study mockup, never in the shipped app; the shipped app is single-column on
+  mobile (Index collapses 2col->1col at 700px, Reading is 1col). Nothing to
+  remove; if a night-desk mode is ever added, skip the rail (esp. on mobile).
+- "Back to feed + close seem the same": in the reader sheet the top bar has the
+  Rainbow logo (jumps to feed top) and Close (returns to your spot; Esc and
+  outside-tap also close). They both leave the story but differ (home vs
+  resume). Offered to simplify (drop the sheet's logo link) if the owner wants;
+  not changed yet.
+
+Pending: tick-level health logging not yet observed live (frequent deploys kept
+resetting the 600s timer). A background waiter is watching for the ~13:43 tick
+(expect `tick done ... jobs_pruned=N` plus the two budget warnings). Do NOT
+restart again before it fires. Then continue improvements.md ## Open.
