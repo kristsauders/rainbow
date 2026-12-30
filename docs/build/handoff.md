@@ -434,3 +434,15 @@ Test
 `e02_ask_and_research_cancel_in_flight_requests`.
 Packet left queued:
 model-backed Go-deeper.
+
+## X02 video import verified (2026-12-29)
+`media import 1
+https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4`
+re-encoded to local
+960x540 mp4, served
+`/media/1` 200 video/mp4,
+story page renders
+`<video controls
+preload="metadata">`.
+Packet left queued:
+asset-auth acceptance.
