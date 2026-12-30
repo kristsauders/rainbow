@@ -2463,3 +2463,11 @@ restore), which the unit tests did not cover (they cover the scratch-to-
 scratch drill). It backs up the seeded corpus, wipes the live stories,
 restores, and asserts every story comes back. Deterministic (CLI, no
 timing). e2e 24 -> 25, workspace tests 207 -> 208.
+
+Retention e2e (2026-12-30): committed cli_maintain_prune_removes_old_
+keeps_saved, the end-to-end guard for `rainbow maintain prune` (the real
+command the scheduler and operators use; the unit tests cover the cascade
+function). Three cases in a temp home: a saved old story (survives), an
+unsaved old story (pruned), and a fresh story (survives). Deterministic
+(CLI, explicit backdating, no timing). e2e 25 -> 26, workspace tests
+208 -> 209. Clippy caught a u64->i64 cast; fixed with i64::try_from.

@@ -1154,3 +1154,79 @@ fn cli_backup_restore_roundtrip_keeps_stories() {
     assert_eq!(restored, seeded, "restore brings every story back");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn cli_maintain_prune_removes_old_keeps_saved() {
+    // End-to-end guard for the retention CLI: `rainbow maintain prune`
+    // must drop unsaved stories older than the window, keep saved ones,
+    // and leave recent stories alone. The unit tests cover the cascade
+    // function; this drives the real command the scheduler and operators
+    // use. Three cases: a saved old story (keep), an unsaved old story
+    // (drop), and a fresh story (keep).
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-prune-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    let db = home.join("rainbow.sqlite3");
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .expect("clock within i64 range");
+    let old = now - 40 * 86_400;
+    let (saved_id, dropped_id, recent_id) = {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let ids: Vec<i64> = conn
+            .prepare("SELECT id FROM stories ORDER BY id LIMIT 2")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(ids.len() >= 2, "fixture corpus has stories");
+        conn.execute(
+            "UPDATE stories SET published=?1 WHERE id=?2",
+            rusqlite::params![old, ids[0]],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE stories SET published=?1 WHERE id=?2",
+            rusqlite::params![old, ids[1]],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+            rusqlite::params![ids[0], now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance) VALUES('https://fresh.example/now','Fresh story','Fresh Wire','a recent story that must survive the prune','world',?1,10)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        let recent_id: i64 = conn
+            .query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        (ids[0], ids[1], recent_id)
+    };
+    let _ = run(&home, &["maintain", "prune", "30"]);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let exists = |id: i64| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM stories WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(exists(saved_id), 1, "the saved old story survived");
+    assert_eq!(exists(dropped_id), 0, "the unsaved old story was pruned");
+    assert_eq!(exists(recent_id), 1, "the recent story survived");
+    let _ = std::fs::remove_dir_all(&home);
+}

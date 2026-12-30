@@ -9,6 +9,12 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: committed e2e for the retention CLI
+  (cli_maintain_prune_removes_old_keeps_saved). Drives the real
+  `rainbow maintain prune` through three cases: a saved old story
+  (survives), an unsaved old story (pruned), a fresh story (survives).
+  The unit tests covered the cascade function; this guards the command
+  wiring. e2e 25 -> 26, workspace 208 -> 209.
 - 2026-12-30 Testing: committed e2e for the backup/restore round-trip
   (cli_backup_restore_roundtrip_keeps_stories). Covers the real
   `rainbow backup` / `rainbow restore` CLI the scheduled script and
