@@ -18,6 +18,12 @@ case "${1:-}" in
     # and a real local server is refused before any request is made.
     cargo test --workspace i01_ -- --nocapture
     ;;
+  I03)
+    # Conditional-fetch decision and OPML escape roundtrip are unit tests;
+    # the 304 gate itself was verified by double-ingesting the starter
+    # pack in a temp home (see status.tsv evidence).
+    cargo test --workspace i03_ -- --nocapture
+    ;;
   *)
     echo "check_packet: no packet-specific live check for '${1:-none}' yet; full suite passed"
     ;;

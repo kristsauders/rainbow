@@ -604,6 +604,12 @@ fn fetch_conditional(
         extra.push(("If-Modified-Since".into(), last_modified.to_string()));
     }
     let (status, headers, body) = fetch_hop_by_hop(url, &extra)?;
+    decide_conditional(status, &headers, &body)
+}
+
+/// Pure decision for a conditional-fetch response, kept separate so the
+/// 304 / error / empty-body rules are unit-testable without network.
+fn decide_conditional(status: i32, headers: &str, body: &[u8]) -> Result<FetchOutcome, FetchError> {
     if status == 304 {
         return Ok(FetchOutcome::NotModified);
     }
@@ -614,9 +620,9 @@ fn fetch_conditional(
         return Err(FetchError::Empty);
     }
     Ok(FetchOutcome::Fresh(
-        String::from_utf8_lossy(&body).into_owned(),
-        header_value(&headers, "etag").unwrap_or("").to_string(),
-        header_value(&headers, "last-modified")
+        String::from_utf8_lossy(body).into_owned(),
+        header_value(headers, "etag").unwrap_or("").to_string(),
+        header_value(headers, "last-modified")
             .unwrap_or("")
             .to_string(),
     ))
@@ -3369,7 +3375,15 @@ fn opml_attr(tag: &str, key: &str) -> Option<String> {
     let needle = format!("{key}=\"");
     let start = tag.find(&needle)? + needle.len();
     let end = tag[start..].find('"')? + start;
-    Some(tag[start..end].to_string())
+    // Export escapes attribute values with esc(); undo it so an
+    // export -> import roundtrip preserves names and URLs exactly.
+    Some(
+        tag[start..end]
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
 }
 fn parse_opml(xml: &str) -> Vec<(String, String, String)> {
     let mut out = vec![];
@@ -3387,6 +3401,23 @@ fn parse_opml(xml: &str) -> Vec<(String, String, String)> {
     }
     out
 }
+/// Describe what a pack covers so the owner can see variety at a glance:
+/// one line per topic with its source count.
+fn describe_pack(xml: &str) {
+    let mut topics: Vec<(String, usize)> = Vec::new();
+    for (_, _, topic) in parse_opml(xml) {
+        if let Some(slot) = topics.iter_mut().find(|(t, _)| *t == topic) {
+            slot.1 += 1;
+        } else {
+            topics.push((topic, 1));
+        }
+    }
+    topics.sort();
+    for (topic, n) in topics {
+        println!("  {topic}: {n} source(s)");
+    }
+}
+
 fn install_opml(conn: &Connection, xml: &str) -> usize {
     let mut n = 0;
     for (name, url, topic) in parse_opml(xml) {
@@ -3416,10 +3447,9 @@ fn cmd_sources(args: &[String]) {
                 .get(1)
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .unwrap_or_else(|| STARTER_OPML.to_string());
-            println!(
-                "Installed {} new source(s) from starter pack.",
-                install_opml(&conn, &xml)
-            );
+            let n = install_opml(&conn, &xml);
+            println!("Installed {n} new source(s) from starter pack.");
+            describe_pack(&xml);
         }
         Some("list") => {
             if let Ok(mut st) =
@@ -3469,6 +3499,7 @@ fn cmd_sources(args: &[String]) {
                 "Imported {} new source(s) from {path}.",
                 install_opml(&conn, &xml)
             );
+            describe_pack(&xml);
         }
         _ => err_exit("usage: rainbow sources install|list|export|import <file>"),
     }
@@ -6093,6 +6124,42 @@ mod tests {
                 .iter()
                 .any(|(n, u, _)| n == "Lobsters" && u.contains("lobste.rs"))
         );
+    }
+    #[test]
+    fn i03_conditional_decision() {
+        assert!(matches!(
+            decide_conditional(304, "", b""),
+            Ok(FetchOutcome::NotModified)
+        ));
+        match decide_conditional(
+            200,
+            "ETag: \"v1\"\r\nLast-Modified: Mon, 28 Dec 2026 14:00:00 GMT",
+            b"<rss/>",
+        ) {
+            Ok(FetchOutcome::Fresh(body, etag, lm)) => {
+                assert_eq!(body, "<rss/>");
+                assert_eq!(etag, "\"v1\"");
+                assert!(lm.starts_with("Mon, 28 Dec"));
+            }
+            _ => panic!("expected Fresh"),
+        }
+        assert!(matches!(
+            decide_conditional(500, "", b"x"),
+            Err(FetchError::Http(500))
+        ));
+        assert!(matches!(
+            decide_conditional(200, "", b""),
+            Err(FetchError::Empty)
+        ));
+    }
+    #[test]
+    fn i03_opml_export_import_roundtrip_preserves_escapes() {
+        let xml = "<opml><body><outline text=\"A &amp; B &lt;x&gt;\" title=\"A &amp; B\" type=\"rss\" xmlUrl=\"https://ex.com/feed?a=1&amp;b=2\" topic=\"world\"/></body></opml>";
+        let parsed = parse_opml(xml);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "A & B <x>");
+        assert_eq!(parsed[0].1, "https://ex.com/feed?a=1&b=2");
+        assert_eq!(parsed[0].2, "world");
     }
     #[test]
     fn escaping() {

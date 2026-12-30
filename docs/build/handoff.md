@@ -734,3 +734,8 @@ Phase 2 I03 304 gate, but 304 behaviour itself is still untested there.
 migrate() now always applies SCHEMA (idempotent IF NOT EXISTS); live DB
 backed up then migrated: pairings/jobs/preferences/diary/candidates added,
 173 stories intact. Next: I03 (304 handling, source health), then I04/I05.
+
+## I03 closed 2026-12-30
+decide_conditional extracted + tested; OPML import unescapes; install
+prints topic coverage. Double-ingest E2E: 5 of 11 sources answer 304
+on second run. Next: I04 (revisions), then I05 (significance).
