@@ -1310,8 +1310,30 @@ fn cmd_reindex(args: &[String]) {
 /// E05: typed timeline entries from dated sentences in stored text.
 /// The full sentence is kept as the text equivalent / source.
 fn extract_timeline(text: &str) -> Vec<String> {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    const MONTHS: [&str; 24] = [
+        "Jan",
+        "January",
+        "Feb",
+        "February",
+        "Mar",
+        "March",
+        "Apr",
+        "April",
+        "May",
+        "Jun",
+        "June",
+        "Jul",
+        "July",
+        "Aug",
+        "August",
+        "Sep",
+        "September",
+        "Oct",
+        "October",
+        "Nov",
+        "November",
+        "Dec",
+        "December",
     ];
     let mut out: Vec<String> = Vec::new();
     for sentence in text.split(". ") {
