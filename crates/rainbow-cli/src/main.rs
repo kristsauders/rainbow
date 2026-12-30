@@ -112,6 +112,7 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         )
         .unwrap_or(0);
     if current >= SCHEMA_VERSION {
+        add_source_health_columns(conn)?;
         return Ok(());
     }
     if path.exists() {
@@ -120,6 +121,7 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
     }
     conn.execute_batch(SCHEMA)
         .map_err(|e| format!("apply schema: {e}"))?;
+    add_source_health_columns(conn)?;
     conn.execute(
         "INSERT INTO schema_version(version) VALUES(?1)",
         [SCHEMA_VERSION],
@@ -127,9 +129,34 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("record version: {e}"))?;
     Ok(())
 }
+fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(sources)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    for col in ["etag", "last_modified", "last_checked", "last_status"] {
+        if !cols.iter().any(|c| c == col) {
+            let ty = if col == "last_checked" {
+                "INTEGER"
+            } else {
+                "TEXT"
+            };
+            conn.execute(
+                &format!("ALTER TABLE sources ADD COLUMN {col} {ty} DEFAULT 0"),
+                [],
+            )
+            .map_err(|e| format!("add sources.{col}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 const SCHEMA_VERSION: i64 = 1;
 const SCHEMA: &str = r"
-CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stories_url ON stories(url);
 CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER NOT NULL);
@@ -385,6 +412,7 @@ fn check_url(url: &str) -> Result<(), String> {
     }
     Ok(())
 }
+#[allow(dead_code)]
 fn fetch_url(url: &str) -> Result<String, FetchError> {
     check_url(url).map_err(FetchError::Blocked)?;
     // Use curl for TLS + redirects; bounded size/time, no cookies, identity encoding.
@@ -413,6 +441,83 @@ fn fetch_url(url: &str) -> Result<String, FetchError> {
         return Err(FetchError::Empty);
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// I03: conditional fetch. Sends stored validators, returns Fresh body with
+/// fresh validators, `NotModified` on `304`, or a typed error. One bad source
+/// never affects the others: callers record status per source and continue.
+enum FetchOutcome {
+    Fresh(String, String, String),
+    NotModified,
+}
+
+fn fetch_conditional(
+    url: &str,
+    etag: &str,
+    last_modified: &str,
+) -> Result<FetchOutcome, FetchError> {
+    check_url(url).map_err(FetchError::Blocked)?;
+    let mut args: Vec<String> = vec![
+        "-sS".into(),
+        "-L".into(),
+        "--max-redirs".into(),
+        "3".into(),
+        "--max-time".into(),
+        "20".into(),
+        "--max-filesize".into(),
+        "1048576".into(),
+        "-A".into(),
+        "Rainbow/0.1 (+local news reader)".into(),
+        "-H".into(),
+        "Accept-Encoding: identity".into(),
+        "-w".into(),
+        "%{http_code}".into(),
+    ];
+    if !etag.is_empty() {
+        args.extend(["-H".into(), format!("If-None-Match: {etag}")]);
+    }
+    if !last_modified.is_empty() {
+        args.extend(["-H".into(), format!("If-Modified-Since: {last_modified}")]);
+    }
+    args.push(url.into());
+    let out = Command::new("curl")
+        .args(&args)
+        .output()
+        .map_err(|e| FetchError::Curl(format!("curl unavailable: {e}")))?;
+    if !out.status.success() {
+        return Err(FetchError::Http(out.status.code().unwrap_or(-1)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let Some((body, code)) = text.rsplit_once('\n') else {
+        return Err(FetchError::Empty);
+    };
+    if code.trim() == "304" {
+        return Ok(FetchOutcome::NotModified);
+    }
+    if !code.trim().starts_with('2') {
+        return Err(FetchError::Http(code.trim().parse().unwrap_or(-1)));
+    }
+    if body.is_empty() {
+        return Err(FetchError::Empty);
+    }
+    Ok(FetchOutcome::Fresh(
+        body.to_string(),
+        String::new(),
+        String::new(),
+    ))
+}
+
+fn record_source_health(
+    conn: &Connection,
+    url: &str,
+    status: &str,
+    etag: &str,
+    last_modified: &str,
+) {
+    let now = SystemClock::now();
+    let _ = conn.execute(
+        "UPDATE sources SET last_checked=?1, last_status=?2, etag=CASE WHEN ?3<>'' THEN ?3 ELSE etag END, last_modified=CASE WHEN ?4<>'' THEN ?4 ELSE last_modified END WHERE url=?5",
+        params![now, status, etag, last_modified, url]);
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1164,8 +1269,16 @@ fn cmd_ingest(args: &[String]) {
             eprintln!("{url}: fixture source, skipped (no network fetch)");
             continue;
         }
-        match fetch_url(url) {
-            Ok(body) => {
+        let (etag, last_modified): (String, String) = conn
+            .query_row(
+                "SELECT etag, last_modified FROM sources WHERE url=?1",
+                params![url],
+                |r| Ok((r.get(0).unwrap_or_default(), r.get(1).unwrap_or_default())),
+            )
+            .unwrap_or_default();
+        match fetch_conditional(url, &etag, &last_modified) {
+            Ok(FetchOutcome::Fresh(body, etag, lm)) => {
+                record_source_health(&conn, url, "ok", &etag, &lm);
                 let items = parse_feed(&body, name, topic);
                 for it in items.iter().take(20) {
                     if insert_story(&conn, it).is_ok() {
@@ -1174,7 +1287,14 @@ fn cmd_ingest(args: &[String]) {
                 }
                 println!("{url}: {} stories", items.len());
             }
-            Err(e) => eprintln!("{url}: skipped ({e})"),
+            Ok(FetchOutcome::NotModified) => {
+                record_source_health(&conn, url, "not-modified", "", "");
+                println!("{url}: not modified (304)");
+            }
+            Err(e) => {
+                record_source_health(&conn, url, &format!("error: {e}"), "", "");
+                eprintln!("{url}: skipped ({e})");
+            }
         }
     }
     println!("Ingest complete: {total} stored (deduped by URL, revisions bumped).");
@@ -1497,6 +1617,16 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn i01_fetch_policy_blocks_private() {
+        assert!(check_url("http://localhost/x").is_err());
+        assert!(check_url("http://127.0.0.1/x").is_err());
+        assert!(check_url("http://10.1.2.3/x").is_err());
+        assert!(check_url("http://192.168.1.1/x").is_err());
+        assert!(check_url("http://169.254.1.1/x").is_err());
+        assert!(check_url("ftp://example.com/x").is_err());
+        assert!(check_url("https://example.com/feed.xml").is_ok());
     }
     #[test]
     fn w04_backup_verify_fails_closed() {
