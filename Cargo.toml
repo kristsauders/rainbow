@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rainbow-core",
+    "crates/rainbow-config",
+    "crates/rainbow-fetch",
+    "crates/rainbow-extract",
+    "crates/rainbow-store",
+    "crates/rainbow-llm",
+    "crates/rainbow-enrich",
+    "crates/rainbow-intel",
+    "crates/rainbow-agent",
+    "crates/rainbow-tts",
+    "crates/rainbow-server",
+    "crates/rainbow-cli",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.75"
+license = "Apache-2.0"
+version = "0.1.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "deny"
+pedantic = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

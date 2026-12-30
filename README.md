@@ -1,4 +1,4 @@
-# Pulse
+# Rainbow
 
 A personal, self-hosted news experience. You choose the sources. Ranking is
 guided by benefit to you, not clicks or revenue. Runs locally, moves
@@ -17,9 +17,9 @@ tasks, then build milestone by milestone (feed end-to-end early).
 ## Quick start (once built)
 
 ```sh
-cargo install --path crates/pulse-cli   # or: cargo run -p pulse-cli --
-pulse init                               # scaffolds config + data dir
-pulse serve                              # then open http://127.0.0.1:8787
+cargo install --path crates/rainbow-cli   # or: cargo run -p rainbow-cli --
+rainbow init                               # scaffolds config + data dir
+rainbow serve                              # then open http://127.0.0.1:8787
 ```
 
 Until then: `cargo test` exercises the (growing) workspace.

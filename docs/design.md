@@ -1,7 +1,7 @@
-# Pulse — Design Spec (v0.1 draft, for iteration)
+# Rainbow — Design Spec (v0.1 draft, for iteration)
 
-> Working name **Pulse** (renameable; the repo path is the name until the
-> user picks one). Status: draft, not yet frozen. Iterate here first; detailed
+> **Rainbow** — named for the spectrum of perspectives it presents.
+> Status: draft, not yet frozen. Iterate here first; detailed
 > tasks come only after this settles. North star: `../ORIGINAL-BRIEF.md`.
 > Companion: `docs/decisions.md`, `docs/architecture.md` (to be split out when
 > this doc grows), `docs/ui.md`, `docs/config.md`.
@@ -51,8 +51,8 @@ terms, automated posting anywhere.
    defaults are just defaults.
 5. **Providers everywhere.** LLM, embeddings, TTS, search/index, storage,
    fetcher: trait + at least one real implementation + a mock/fake for tests.
-6. **Self-setup and self-maintenance.** `pulse init` scaffolds config;
-   `pulse doctor` diagnoses; migrations are versioned; backups/restore;
+6. **Self-setup and self-maintenance.** `rainbow init` scaffolds config;
+   `rainbow doctor` diagnoses; migrations are versioned; backups/restore;
    health endpoint; watchdog that restarts ingestion without losing state.
 7. **Explainability over magic.** Every story carries provenance: source,
    fetched-at, extraction confidence, cluster members, summary model +
@@ -98,19 +98,19 @@ Crates (workspace under `crates/`):
 
 | Crate | Responsibility | Depends on |
 |---|---|---|
-| `pulse-core` | Domain types: `Source`, `RawItem`, `Item`, `Story`, `Cluster`, `Event`, ids, time, errors. No I/O. | — |
-| `pulse-config` | Config schema, loading, validation, provider registry wiring, secrets via env/file only. | core |
-| `pulse-fetch` | HTTP client, robots.txt respect, rate limiting, conditional GET (ETag/If-Modified-Since), retries, media download. | core, config |
-| `pulse-extract` | Feed parsing (RSS/Atom/JSON Feed), readability-style article extraction, metadata, language detect. | core |
-| `pulse-store` | SQLite (WAL) schema + migrations, FTS5, blob store, query layer for feed/story/search. Vector index trait impl. | core |
-| `pulse-llm` | LLM provider trait (chat, structured output, embeddings), OpenAI-compatible + Ollama + llama.cpp server + local-CLI adapters, prompt templates with versioning. | core, config |
-| `pulse-enrich` | Summarization, entity extraction, classification/topic tagging, embedding, quality scoring. Uses `pulse-llm`. | core, store, llm |
-| `pulse-intel` | Dedup/clustering (exact + fuzzy + embedding), novelty, trend/anomaly detection, perspective grouping, ranking. | core, store |
-| `pulse-agent` | Orchestrator: tools over store (search, get story, cluster members), multi-step Q&A, citations, streaming. | core, store, llm |
-| `pulse-tts` | TTS provider trait (local Piper/whisper-style later; OpenAI-compatible; Piper binary adapter). | core, config |
-| `pulse-server` | HTTP API + static UI serving, SSE/streaming, auth (local token), health/metrics. | all above |
-| `pulse-cli` | `pulse init|serve|ingest|doctor|backup|restore|source|prompt|config …` | all above |
-| `pulse-ui` | Frontend (see §8). Built into `pulse-server` assets. | — |
+| `rainbow-core` | Domain types: `Source`, `RawItem`, `Item`, `Story`, `Cluster`, `Event`, ids, time, errors. No I/O. | — |
+| `rainbow-config` | Config schema, loading, validation, provider registry wiring, secrets via env/file only. | core |
+| `rainbow-fetch` | HTTP client, robots.txt respect, rate limiting, conditional GET (ETag/If-Modified-Since), retries, media download. | core, config |
+| `rainbow-extract` | Feed parsing (RSS/Atom/JSON Feed), readability-style article extraction, metadata, language detect. | core |
+| `rainbow-store` | SQLite (WAL) schema + migrations, FTS5, blob store, query layer for feed/story/search. Vector index trait impl. | core |
+| `rainbow-llm` | LLM provider trait (chat, structured output, embeddings), OpenAI-compatible + Ollama + llama.cpp server + local-CLI adapters, prompt templates with versioning. | core, config |
+| `rainbow-enrich` | Summarization, entity extraction, classification/topic tagging, embedding, quality scoring. Uses `rainbow-llm`. | core, store, llm |
+| `rainbow-intel` | Dedup/clustering (exact + fuzzy + embedding), novelty, trend/anomaly detection, perspective grouping, ranking. | core, store |
+| `rainbow-agent` | Orchestrator: tools over store (search, get story, cluster members), multi-step Q&A, citations, streaming. | core, store, llm |
+| `rainbow-tts` | TTS provider trait (local Piper/whisper-style later; OpenAI-compatible; Piper binary adapter). | core, config |
+| `rainbow-server` | HTTP API + static UI serving, SSE/streaming, auth (local token), health/metrics. | all above |
+| `rainbow-cli` | `rainbow init|serve|ingest|doctor|backup|restore|source|prompt|config …` | all above |
+| `rainbow-ui` | Frontend (see §8). Built into `rainbow-server` assets. | — |
 
 Rules: dependencies flow downward only; no crate reaches around another;
 background jobs go through a durable job table in SQLite (survives restart,
@@ -121,21 +121,25 @@ at-least-once, idempotent handlers) — no in-memory-only queues for v1.
 - **Source registry** (config): each source = `{ id, kind, url, topic hints,
   poll interval, enabled, trust tier, robots policy, extractor hint }`.
   Kinds v1: `rss`, `atom`, `jsonfeed`, `webpage` (poll + diff), `reddit`
-  (public JSON/API, read-only), `mastodon` (public timelines), `api` (generic
-  JSON with a JSONata-free mapping spec — keep mapping declarative, no code).
+  (public data only, read-only), `mastodon` (public timelines), `api`
+  (generic JSON with a JSONata-free mapping spec — keep mapping
+  declarative, no code), `browser` (local-browser harvesting on the user's
+  behalf for places with no usable API; scheduled, logged, rate-limited,
+  never bypassing paywalls/CAPTCHAs/access controls — see decisions
+  2026-12-29).
   New kinds = new `Fetcher` impl behind one trait; UI/config gain a kind by
   registration, not by special-casing.
 - **Politeness by default**: per-host concurrency ≤ 2, delay jitter, honor
-  `Retry-After`, conditional requests, UA identifies as Pulse + contact URL.
+  `Retry-After`, conditional requests, UA identifies as Rainbow + contact URL.
   A global kill switch and per-source pause. Never bypass paywalls/DRM;
   extraction stops at the paywall and marks `paywalled`.
-- **Discovery**: "add a site" = enter URL; Pulse probes feed autodiscovery
+- **Discovery**: "add a site" = enter URL; Rainbow probes feed autodiscovery
   (`<link rel=alternate>`), sitemap, and falls back to webpage polling.
 - **Raw capture**: every fetch stores status, bytes, headers, fetched-at in
   `raw_payloads` (bounded retention, configurable). Reprocessing from raw
   must never require refetching.
 - **Failure handling**: exponential backoff with cap, dead-letter after N
-  attempts, source health surfaced in UI (`pulse doctor` + `/health`).
+  attempts, source health surfaced in UI (`rainbow doctor` + `/health`).
   One bad source never blocks others (job isolation).
 
 ## 5. Processing: normalize → dedup → cluster → enrich
@@ -163,7 +167,7 @@ at-least-once, idempotent handlers) — no in-memory-only queues for v1.
    - Embeddings for semantic search, clustering, and "more like this".
    - All enrichment is *idempotent and resumable*: stored with
      `prompt_version` + `model_id`; changing a prompt re-enriches only
-     affected items via `pulse re-enrich --prompt X`.
+     affected items via `rainbow re-enrich --prompt X`.
 5. **Media**: hero images fetched once, resized/thumbnail via a local image
    pipeline, stored in blob store with content hash; hotlinking only as
    fallback when download fails. Video: link + poster; local proxy only if
@@ -202,7 +206,7 @@ at-least-once, idempotent handlers) — no in-memory-only queues for v1.
   ≤ ~100k items (fast enough, zero deps), with `usearch`/`sqlite-vec`
   provider slots for scale. Blob store = filesystem under `data_dir/blobs/`,
   content-addressed, GC'd by retention policy.
-- **Migrations**: numbered SQL files, applied transactionally, `pulse
+- **Migrations**: numbered SQL files, applied transactionally, `rainbow
   migrate` / auto on serve; never hand-edit the DB in supported flows.
 - **Engagement events** (local only): `view`, `dwell`, `expand`, `save`,
   `skip`, `read_tts`, `ask`, `hide`, `source_block` — timestamped, with
@@ -246,7 +250,7 @@ engage deeply without losing place, get out instantly.
   only for the first viewport if truly empty; optimistic actions; no
   layout shift (reserved media aspect boxes). Feed renders from a
   precomputed, paginated query — never from LLM calls on the read path.
-- **Onboarding**: `pulse init` → add sources (presets for common feeds,
+- **Onboarding**: `rainbow init` → add sources (presets for common feeds,
   all editable) → first ingest → feed. UI walks through it; nothing
   requires reading docs to start.
 
@@ -260,7 +264,7 @@ engage deeply without losing place, get out instantly.
 | Ingest throughput | ≥ 200 items/min sustained (single machine) for v1 sources |
 | LLM latency | Never blocks feed read path; enrichment jobs are async and budgeted (items/min, tokens/day caps in config) |
 | Binary | Single static-ish binary; `cargo build --release` + bundled UI assets; no runtime deps beyond config + data dir |
-| Startup | `pulse serve` ready < 2 s on warm data |
+| Startup | `rainbow serve` ready < 2 s on warm data |
 | Reliability | Ingestion survives restart mid-job (durable jobs); corruption detected by integrity check in `doctor` |
 | Security | Bind 127.0.0.1 / LAN by default; optional token auth; SSRF guards on fetcher (no private-IP fetching unless allowlisted); no secrets in git; strict CSP, no external fonts/scripts |
 | Accessibility | Keyboard-first, ARIA landmarks, focus management on sheet open/close, contrast ≥ WCAG AA, reduced motion |
@@ -268,24 +272,30 @@ engage deeply without losing place, get out instantly.
 
 ## 10. LLM, agents, TTS: providers, prompts, harness
 
-- **Provider trait** (`pulse-llm`): `chat(messages, options) -> stream`,
+- **Provider trait** (`rainbow-llm`): `chat(messages, options) -> stream`,
   `structured(prompt, schema)`, `embed(texts)`. Adapters v1:
   OpenAI-compatible (covers llama-swap, vLLM, LM Studio), Ollama,
   llama.cpp server. Config selects per-task: `summarize`, `classify`,
   `embed`, `agent`, each with model + endpoint + budget. A mock provider
-  for tests (deterministic, no network).
+  for tests (deterministic, no network). **Routing is per task, not
+  global** (decided 2026-12-29): deep/agent work goes to the smartest
+  fast local model (Glimmer/NInfer), large-context work to the
+  larger-context model (Qwen4), trivial high-volume work to tiny models
+  run in parallel — the routing table lives in config and is benchmarked
+  in a dedicated task. Local-first: llama-swap defaults, OpenRouter a
+  config-only fallback, never a dependency.
 - **Prompts as versioned assets** in `prompts/` (e.g.
   `summarize.v3.md`, front matter: version, model hints, output schema).
   Every LLM output records prompt version + model + input hash, enabling
   reproducible re-enrichment and prompt iteration without code changes.
-- **Harness/orchestrator** (`pulse-agent`): tool loop with a fixed tool
+- **Harness/orchestrator** (`rainbow-agent`): tool loop with a fixed tool
   set over the store (`search_items`, `get_story`, `cluster_members`,
   `entity_history`, `trend_window`), evidence-gathering before answering,
   citation enforcement (answer must reference item ids; uncited claims
   flagged), streaming tokens + tool events to the UI, iteration/token caps,
   cancellation. Runs in-process; no external agent framework dependency.
-  The harness is usable from CLI (`pulse ask`) as well as UI.
-- **TTS** (`pulse-tts`): provider trait; v1 adapters: Piper (local binary),
+  The harness is usable from CLI (`rainbow ask`) as well as UI.
+- **TTS** (`rainbow-tts`): provider trait; v1 adapters: Piper (local binary),
   OpenAI-compatible audio endpoint. Voice/rate in config. Cached audio per
   (text hash, voice).
 - **Fallbacks**: if the configured LLM is down, ingestion + feed keep
@@ -293,15 +303,15 @@ engage deeply without losing place, get out instantly.
 
 ## 11. Config & portability
 
-- One config file (TOML, `pulse.toml`) + env overrides (`PULSE_*`).
+- One config file (TOML, `rainbow.toml`) + env overrides (`RAINBOW_*`).
   Sections: `server`, `storage`, `ingest`, `enrichment`, `intel`,
   `ranking`, `llm` (per-task), `tts`, `ui`, `privacy`. Schema validated on
-  load with helpful errors; `pulse config validate`. Defaults are sane for
+  load with helpful errors; `rainbow config validate`. Defaults are sane for
   this machine (llama-swap endpoint) but *nothing* in code assumes it.
 - Secrets only via env vars or a gitignored `secrets.toml` / 0600 file.
   `git status` must never show data or secrets; `.gitignore` from day one.
-- Layout: repo → `pulse` binary + `config/` (example) + `data/` (runtime,
-  gitignored). `pulse init --data-dir …` creates everything; moving =
+- Layout: repo → `rainbow` binary + `config/` (example) + `data/` (runtime,
+  gitignored). `rainbow init --data-dir …` creates everything; moving =
   copy binary + config + data dir. Docker: single image, volume for data.
 
 ## 12. Testing & validation (every layer, from the start)
@@ -316,7 +326,7 @@ engage deeply without losing place, get out instantly.
   breakdown) for: first paint, open/close story preserving scroll, ask,
   save/hide, keyboard nav. Perf smoke: feed p95 budget assertion in CI.
 - `cargo test`, `cargo clippy --all-targets -D warnings`, `cargo fmt
-  --check`, plus `pulse doctor` as a self-test. CI workflow from first
+  --check`, plus `rainbow doctor` as a self-test. CI workflow from first
   commit. Mutation of fixtures must fail loudly, not silently pass.
 - **Acceptance for v1**: the checklist in §13, exercised by hand + tests.
 
@@ -339,17 +349,23 @@ SVGs.
 
 ## 14. Open questions (decide during design iteration)
 
-1. Frontend stack: hand-rolled Rust-rendered HTML/HTMX vs. Svelte/Vite SPA
-   vs. Rust WASM. Performance + design control vs. build complexity.
-   (Leaning: SPA with virtualization, served as static assets; decide in
-   `docs/ui.md` with a spike measured against §9 budgets.)
+1. ~~Frontend stack~~ — DECIDED 2026-12-29: open decision, its own
+   dedicated task with measured spikes against §9 budgets (see
+   `docs/decisions.md`). Candidates: HTML/HTMX, Svelte/Vite SPA, Rust/WASM.
 2. Vector index: start with in-SQLite brute force; when to switch?
 3. Clustering: incremental-only vs. periodic global recluster cadence.
-4. Reddit: official API (needs credentials) vs. public `.json` (fragile)?
-5. Default LLM presets for this machine (llama-swap models) vs. generic.
+4. ~~Reddit~~ — DECIDED 2026-12-29: public data only for v1; official API
+   is an expandable, credentialed source kind later.
+5. ~~Default LLM presets~~ — DECIDED 2026-12-29: local llama-swap defaults,
+   OpenRouter as config-only option, per-task model routing (Glimmer for
+   deep/agent work, Qwen4 for large-context work, tiny models for
+   high-volume trivial work) to be benchmarked in a dedicated task.
 6. Auth: token only, or also LAN allowlist? Default bind loopback.
-7. Name: keep "Pulse" or pick another?
+7. ~~Name~~ — DECIDED 2026-12-29: Rainbow.
 8. How much media processing locally (thumbnails) vs. serving source images?
+9. Browser-assisted harvesting: which browser/driver and how is it
+   supervised, scheduled, and audited? (Kind decided 2026-12-29; mechanics
+   open.)
 
 ## 15. Roadmap (after design freeze; detail in task breakdown)
 

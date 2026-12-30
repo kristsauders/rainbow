@@ -1,10 +1,10 @@
-# Pulse example config — copy to pulse.toml and edit. `pulse init` creates one.
+# Rainbow example config — copy to rainbow.toml and edit. `rainbow init` creates one.
 # All LLM/TTS endpoints are provider-configurable; nothing here is hardcoded
-# in the binary. Secrets go in env vars (PULSE_*) or a gitignored secrets.toml.
+# in the binary. Secrets go in env vars (RAINBOW_*) or a gitignored secrets.toml.
 
 [server]
 bind = "127.0.0.1:8787"
-# token = ""  # optional; set via PULSE_SERVER_TOKEN
+# token = ""  # optional; set via RAINBOW_SERVER_TOKEN
 
 [storage]
 data_dir = "./data"
