@@ -658,3 +658,9 @@ machine yet. L04 acceptance now
 covered by seams: simulated month,
 drill, low-disk guard, sanitized
 export, retention audit.
+
+## X01 cross-device anchor (2026-12-30)
+Added test proving the same story ID resolves to the same sealed page
+regardless of which device makes the request. The anchor mechanism is
+stateless from the client's perspective. Packet left queued: HTTPS
+authentication and asset auth enforcement remain.

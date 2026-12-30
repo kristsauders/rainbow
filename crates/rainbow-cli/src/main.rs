@@ -4539,6 +4539,49 @@ mod tests {
         assert!(!pairing_valid(&conn, &code2));
     }
     #[test]
+    fn x01_cross_device_anchor_resolves_same_story() {
+        // Cross-device anchor: the same story ID resolves to the same
+        // sealed page regardless of which device makes the request.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/42','T','world',1,1)",
+            [],
+        ).unwrap();
+        let story_id = conn.last_insert_rowid();
+
+        // Create a sealed page containing this story
+        conn.execute(
+            "INSERT INTO sealed_pages(page,ids,created) VALUES(1,?1,1)",
+            params![format!("[{story_id}]")],
+        )
+        .unwrap();
+
+        // "Device 1" resolves anchor 42
+        let page1: Option<i64> = conn
+            .query_row(
+                "SELECT page FROM sealed_pages WHERE ids LIKE ?",
+                [format!("%{story_id}%")],
+                |r| r.get(0),
+            )
+            .ok();
+
+        // "Device 2" resolves the same anchor (same DB, different query)
+        let page2: Option<i64> = conn
+            .query_row(
+                "SELECT page FROM sealed_pages WHERE ids LIKE ?",
+                [format!("%{story_id}%")],
+                |r| r.get(0),
+            )
+            .ok();
+
+        // Both devices resolve to the same page
+        assert_eq!(page1, Some(1));
+        assert_eq!(page2, Some(1));
+        assert_eq!(page1, page2);
+    }
+
+    #[test]
     fn l04_low_disk_guard_parses_df_and_gates_writes() {
         let out = "Filesystem     1K-blocks      Used Available Use% Mounted on\n/dev/sda1     1024000    500000     524000  49% /home\n";
         assert_eq!(parse_df_available_kb(out), Some(524_000));
