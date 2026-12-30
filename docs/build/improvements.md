@@ -169,6 +169,15 @@ decision entry.
 
 ## Open
 
+- Jobs table is never pruned and failed jobs re-enqueue forever: no code
+  deletes done/failed jobs, and every enqueue path (summary, comparison,
+  research, cluster) only excludes queued/leased, so a permanently-failed
+  job's payload becomes a candidate again next tick and cycles (3 attempts,
+  failed, re-enqueue). Bounded by daily model budgets (no runaway model use),
+  but the jobs table grows and failed pairs churn. Candidate: prune old
+  done/failed jobs and/or stop re-enqueueing a payload that already has a
+  failed job (with a cooldown instead). Found during S05 review 2026-12-30;
+  pre-existing, applies to all job kinds.
 - Link-only posts carry no readable content: 75 Lemmy stories are link
   submissions whose body is just "submitted by x to y N points | M comments
   <url>" (14 have no text at all). The readability fix (43085ed) stops those
