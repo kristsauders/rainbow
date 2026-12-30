@@ -488,3 +488,11 @@ never retries. Test
 `e06_bounded_retries_stop_and_cancel`.
 Packet left queued: live model
 execution and offline replay.
+
+## E05 false-balance guard (2026-12-29)
+Test `e05_figures_never_invent_a_counterclaim`:
+every extracted figure and timeline sentence
+must be a verbatim substring of the source,
+and rendered figures contain no synthetic
+counterclaim. Packet left queued: model
+enrichment fallback wiring.

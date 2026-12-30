@@ -4171,6 +4171,25 @@ mod tests {
             Vec::<Figure>::new()
         );
     }
+
+    #[test]
+    fn e05_figures_never_invent_a_counterclaim() {
+        // False-balance guard: a one-sided consensus fixture yields
+        // only sentences literally present in the source, so the
+        // extractive path cannot manufacture an equal-weight
+        // opposing claim.
+        let text = "Climate scientists say the ice sheet lost 250 billion tonnes this year. \
+                    Temperatures rose 1.2 degrees since 1990.";
+        for fig in extract_figures(text) {
+            assert!(text.contains(&fig.sentence), "figure must quote the source");
+        }
+        let html = figures_html(text);
+        assert!(!html.contains("critics") && !html.contains("on the other hand"));
+        // Any dated entry is likewise a verbatim source sentence.
+        for entry in extract_timeline(text) {
+            assert!(text.contains(&entry), "timeline must quote the source");
+        }
+    }
     #[test]
     fn e04_providers_local_only_and_versioned_prompts() {
         let entries = vec![
