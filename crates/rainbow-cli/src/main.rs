@@ -2850,44 +2850,139 @@ const DESIGN_STUDY: &str = include_str!("../../../docs/design-study.html");
 /// drop feed boilerplate (submitted-by lead-ins and trailing source or
 /// provenance sentences) and, for single-line blobs, group sentences
 /// into readable paragraphs. Deterministic; no model.
-/// Drop HTML attribute residue that some content streams leak as plain text.
-/// A few publishers emit runs like `data-chronoton-post-id="1153980"`
-/// (MIT Tech Review) or an image attribute such as `data-large-file`
-/// inside the text between sentences. The shape matched here, a
-/// `data-<name>="<value>"` run at a word boundary, does not occur in
-/// legitimate prose, so dropping it is safe; everything else is kept
-/// untouched. Unquoted values are left alone (conservative).
+/// Drop HTML attribute residue that some content streams leak as plain
+/// text. A few publishers emit runs like `data-chronoton-post-id="1153980"`
+/// (MIT Tech Review); others leak whole `<img>` tag dumps between
+/// sentences (`data-large-file="..." src="..." alt="" class="..."
+/// srcset="..."`, Hechinger Report). The cleaner drops HTML attribute
+/// fragments at word boundaries: an optional opening quote, one or more
+/// `name="value"` runs (known media attributes or any `data-*`), and an
+/// optional `/>`. A `name="` with no closing quote is a truncated run
+/// (the fetch cap can cut mid-value), so the fragment extends to the end
+/// of the string. The shapes do not occur in legitimate prose, so
+/// everything else is kept untouched; unquoted values are left alone
+/// (conservative).
 fn strip_attr_residue(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
+    let mut stripped = false;
     while i < bytes.len() {
         let at_boundary = i == 0 || bytes[i - 1].is_ascii_whitespace();
-        if at_boundary && s[i..].starts_with("data-") {
-            // Parse `data-<name>="<value>"`: name is [a-z0-9-]+, then `="`.
-            let mut j = i + 5;
-            while j < bytes.len()
-                && (bytes[j].is_ascii_lowercase() || bytes[j].is_ascii_digit() || bytes[j] == b'-')
-            {
-                j += 1;
+        if at_boundary && let Some(end) = attr_fragment_end(s, bytes, i) {
+            i = end;
+            stripped = true;
+            // One separating space between the surrounding text.
+            if i < bytes.len() && !out.is_empty() && !out.ends_with([' ', '\n', '\t']) {
+                out.push(' ');
             }
-            let quoted =
-                j > i + 5 && j + 1 < bytes.len() && bytes[j] == b'=' && bytes[j + 1] == b'"';
-            if quoted && let Some(close) = s[j + 2..].find('"') {
-                // Skip past the closing quote and one following space so
-                // the surrounding text does not end up double-spaced.
-                i = j + 2 + close + 1;
-                if i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                    i += 1;
-                }
-                continue;
-            }
+            continue;
         }
         let ch = s[i..].chars().next().unwrap_or('\0');
         out.push(ch);
         i += ch.len_utf8();
     }
-    out
+    if stripped {
+        out.trim_end().to_string()
+    } else {
+        out
+    }
+}
+
+/// Known media/image attribute names whose `name="value"` runs are
+/// residue. The `="` check after each name prevents prefix collisions
+/// ("src" must not eat "srcset").
+const ATTR_RESIDUE_NAMES: [&str; 19] = [
+    "srcset",
+    "src",
+    "alt",
+    "class",
+    "width",
+    "height",
+    "loading",
+    "decoding",
+    "sizes",
+    "style",
+    "fetchpriority",
+    "referrerpolicy",
+    "ismap",
+    "longdesc",
+    "border",
+    "hspace",
+    "vspace",
+    "poster",
+    "preload",
+];
+
+/// Attribute name at `j`, if it is a known media attribute or `data-*`;
+/// returns the offset just past the name.
+fn attr_name_end(s: &str, bytes: &[u8], j: usize) -> Option<usize> {
+    if s[j..].starts_with("data-") {
+        let mut k = j + 5;
+        while k < bytes.len()
+            && (bytes[k].is_ascii_lowercase() || bytes[k].is_ascii_digit() || bytes[k] == b'-')
+        {
+            k += 1;
+        }
+        if k > j + 5 {
+            return Some(k);
+        }
+    }
+    for a in ATTR_RESIDUE_NAMES {
+        if s[j..].starts_with(a) {
+            return Some(j + a.len());
+        }
+    }
+    None
+}
+
+/// End offset of an HTML attribute fragment starting at `start` (a word
+/// boundary), or None when the text there is not a fragment. A fragment
+/// is an optional opening quote, one or more `name="value"` runs, and an
+/// optional `/>`; a quote-only `" />` counts, but a bare prose quote
+/// does not. Returns None for a lone quote with no runs and no `/>`.
+fn attr_fragment_end(s: &str, bytes: &[u8], start: usize) -> Option<usize> {
+    let mut j = start;
+    let mut quote = false;
+    if j < bytes.len() && bytes[j] == b'"' {
+        j += 1;
+        quote = true;
+    }
+    let mut runs = 0;
+    loop {
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        let Some(ne) = attr_name_end(s, bytes, j) else {
+            break;
+        };
+        if !(ne + 1 < bytes.len() && bytes[ne] == b'=' && bytes[ne + 1] == b'"') {
+            break;
+        }
+        runs += 1;
+        if let Some(close) = s[ne + 2..].find('"') {
+            j = ne + 2 + close + 1;
+        } else {
+            // Truncated run: the fragment extends to the end of the string.
+            j = bytes.len();
+            break;
+        }
+    }
+    if runs == 0 && !quote {
+        return None;
+    }
+    // An optional trailing `/>` closes the fragment; without it a
+    // quote-only match is just a prose quote.
+    let mut k = j;
+    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+        k += 1;
+    }
+    if s[k..].starts_with("/>") {
+        k += 2;
+    } else if runs == 0 {
+        return None;
+    }
+    Some(k)
 }
 
 /// Trailing feed-placeholder runs: link labels some feeds leave as the
@@ -9809,6 +9904,36 @@ mod tests {
         // unquoted values are left alone (conservative).
         let legit = "A data-driven approach to data coverage works.";
         assert_eq!(readable_body(legit, ""), legit, "prose with data- kept");
+    }
+    #[test]
+    fn readable_body_strips_img_tag_dump_residue() {
+        // Hechinger Report leaks whole <img> attribute dumps between
+        // caption text and the next paragraph (the fetch cap can even
+        // truncate one mid-value).
+        let dump = "A student uses AI in class. \" data-large-file=\"https://i0.wp.com/x/1.jpg?fit=780\" /> HINESBURG, Vt. — Schools react.";
+        assert_eq!(
+            readable_body(dump, ""),
+            "A student uses AI in class. HINESBURG, Vt. — Schools react."
+        );
+        // A multi-attribute dump (src/alt/class/srcset) drops whole, with
+        // one space where the fragment used to be.
+        let multi = "Leland looks at artwork. \" data-large-file=\"https://x/2.jpg\" src=\"https://x/2s.jpg\" alt=\"\" class=\"wp-image-119670\" srcset=\"https://x/2s.jpg 1024w\" Two years on, the deficit grew.";
+        let out = readable_body(multi, "");
+        assert_eq!(
+            out,
+            "Leland looks at artwork. Two years on, the deficit grew."
+        );
+        assert!(!out.contains("  "), "no double space left: {out}");
+        // A truncated run (no closing quote before the end) drops from the
+        // attribute name to the end.
+        let trunc = "Sally writes. \" srcset=\"https://x/3.jpg 1200w, https://x/4.jpg 800w";
+        assert_eq!(readable_body(trunc, ""), "Sally writes.");
+        // A quote-only `" />` fragment drops too.
+        let qo = "Caption text. \" /> Next sentence here.";
+        assert_eq!(readable_body(qo, ""), "Caption text. Next sentence here.");
+        // Prose quotes, a bare "srcset" mention and angle brackets stay.
+        let prose = "She said \"use AI wisely,\" the teacher noted. The srcset attribute is new. It was a <big> day.";
+        assert_eq!(readable_body(prose, ""), prose, "prose untouched");
     }
     #[test]
     fn readable_body_drops_trailing_placeholder_runs() {

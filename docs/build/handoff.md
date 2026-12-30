@@ -1904,3 +1904,35 @@ prose stories were confirmed legitimate link-only items.
 Next: continue improvements.md ## Open — figures remainder (context-based,
 own review), new verified sources for thin topics, or local-agent
 boilerplate extraction at ingest (needs an evaluation first).
+
+## HTML attribute-dump cleaner (2026-12-30, committed)
+
+Whole-system review after the boilerplate strip: the one failed
+comparison job (13) had been retried successfully; source health is
+34 ok + 16 not-modified + 1 synthetic fixture; the 21-job health warning
+is the 20 pre-fix cluster failures aging out plus that retried
+comparison. Nothing to act on.
+
+The fresh render scan's `srcset=` leaks turned out to be whole `<img>`
+tag dumps in 8 Hechinger Report bodies (the old cleaner only knew
+`data-<name>="…"` runs), two of them truncated mid-value by the 8000-char
+fetch cap. The dumps rendered as literal `srcset=&quot;https://…` junk
+and produced two garbage figures ("119670" from a wp-image class, a
+"srcset=…" unit — half of the figures-remainder Open entry, now closed).
+
+`strip_attr_residue` is now fragment-based: optional opening quote + one
+or more `name="value"` runs (19 known media attributes or any `data-*`)
++ optional `/>`, replaced by one separating space; an unterminated
+`name="` (truncation) drops to end of string; quote-only `" />` drops
+too. Prose quotes, bare "srcset" mentions and `<big>` stay. Whole-store
+simulation: exactly the 10 dump-carrying stories change, all clean.
+
+Evidence: 1 new unit test (dump, multi-attribute, truncated, quote-only,
+prose controls); gates green (163 unit + 23 e2e + 2 core = 190,
+fmt/clippy -D warnings clean, validate_build ok, check_packet pass).
+Deployed and live-verified (754/757/760/751/752/756/758/759 clean, prose
+intact, 754's "119670" figure gone, home 200).
+
+Next: continue improvements.md ## Open — figures remainder (DOI prefixes,
+context-based, own review), new verified sources for thin topics, or
+local-agent boilerplate extraction at ingest (needs an evaluation first).

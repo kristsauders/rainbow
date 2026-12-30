@@ -9,6 +9,28 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Display: HTML attribute dumps no longer leak into prose,
+  figures or timeline. The body cleaner only knew `data-<name>="…"` runs;
+  Hechinger Report leaks whole `<img>` tag dumps between caption text and
+  the next paragraph (`data-large-file="…" src="…" alt="" class="…"
+  srcset="…"`, 8 stories, two truncated mid-value by the 8000-char fetch
+  cap), which rendered as literal `srcset=&quot;https://…` junk and fed
+  two garbage figures ("119670" from a wp-image class, a "srcset=…"
+  unit). `strip_attr_residue` is now fragment-based: an optional opening
+  quote, one or more `name="value"` runs (19 known media attributes or
+  any `data-*`), an optional `/>`, replaced by one separating space; a
+  `name="` with no closing quote is truncated and drops to end of
+  string; quote-only `" />` drops too. Prose quotes, bare "srcset"
+  mentions and angle brackets are untouched (the `="` check after each
+  name prevents prefix collisions; srcset is ordered before src).
+  Whole-store simulation: exactly the 10 dump-carrying stories change
+  (8 Hechinger + 2 MIT TR data- runs already covered), all clean, no
+  residue, no over-strip; deployed and live-verified (754/757/760/751/
+  752/756/758/759 clean, prose intact, 754's "119670" figure gone, home
+  200). 1 new unit test (dump, multi-attribute, truncated, quote-only,
+  prose controls); gates green (163 unit + 23 e2e + 2 core = 190,
+  fmt/clippy -D warnings clean, validate_build ok, check_packet pass).
+  Display-only: stored bodies, grounding and thresholds untouched.
 - 2026-12-30 Display: trailing feed boilerplate drops from prose,
   figures and timeline. A fresh render-quality scan of the newest 120
   stories (plus a whole-store sweep) found three residue patterns that
@@ -384,13 +406,13 @@ decision entry.
 ## Open
 
 - Figures quality, remainder (measured 2026-12-30): the value-shape check
-  and provenance filter are done (## Done). What remains needs sentence
-  context, not value shape: numbers from leaked markup inside otherwise
-  well-shaped values (story 754 renders "119670" from a `srcset=` URL run,
-  unit "srcset=&quot;https:/…"), clean-looking DOI prefixes ("10.1095"
-  passes shape; none live today), and garbage units from leaked markup
-  (unit is "the next word" by E05 design). Each changes what renders and
-  touches the grounding-guarded figure pipeline, so they need their own
+  and provenance filter are done (## Done). The markup-leak half was
+  fixed 2026-12-30: the body cleaner now drops whole HTML attribute
+  fragments (src/srcset/alt/class/data-* runs, truncated runs, `" />`
+  residue) before figure and timeline extraction, so story 754's "119670"
+  figure (from a wp-image class) and "srcset=…" units no longer render.
+  What remains needs sentence context, not value shape: clean-looking DOI
+  prefixes ("10.1095" passes shape; none live today), so it needs its own
   review and regression tests before wiring. Do not batch with display
   cleanup.
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
