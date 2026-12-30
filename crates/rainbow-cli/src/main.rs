@@ -11475,6 +11475,52 @@ mod tests {
     }
 
     #[test]
+    fn t07_article_extraction_drops_publisher_furniture_paragraphs() {
+        // Second evidence pass, 2026-12-30: a scan of all 38 fetched
+        // articles found six furniture shapes that hit only boilerplate
+        // (20 paragraphs, 8 articles, zero prose hits).
+        let html = r"<article><p>Follow us on Twitter @BBCAfrica, external, on Facebook at BBC Africa, external or on Instagram at bbc_africa.</p><p>Go to BBCAfrica.com, external for more news from the African continent.</p><p>Real life story that 'moved' Coogan. Video, 00:02:32 Real life story that 'moved' Coogan</p><p>Warning: This story contains language some may find offensive</p><p>Additional reporting: Alberto Lahens</p><p>Latest Chicago News &amp; Headlines</p><p>Nigeria mourns 25 killed as a military plane crashes into a swamp, rescue workers said on Sunday.</p><p>Follow-up coverage of the search continues as families wait for news of the missing.</p></article>";
+        let text = extract_article(html).expect("article text");
+        assert!(
+            !text.contains("Follow us on Twitter"),
+            "social prompt drops: {text}"
+        );
+        assert!(
+            !text.contains("BBCAfrica.com"),
+            "site-nav line drops: {text}"
+        );
+        assert!(!text.contains("00:02:32"), "video caption drops: {text}");
+        assert!(
+            !text.contains("may find offensive"),
+            "content warning drops: {text}"
+        );
+        assert!(
+            !text.contains("Alberto Lahens"),
+            "credit line drops: {text}"
+        );
+        assert!(!text.contains("Headlines"), "local block drops: {text}");
+        assert!(
+            text.contains("Nigeria mourns 25 killed"),
+            "the real lead stays: {text}"
+        );
+        assert!(
+            text.contains("Follow-up coverage"),
+            "prose that merely starts with 'Follow' stays: {text}"
+        );
+        // Controls: the furniture tokens inside genuine prose never
+        // trip the checks.
+        assert!(!is_boilerplate_paragraph(
+            "The channel posted a video, 0 of which fans have already watched."
+        ));
+        assert!(!is_boilerplate_paragraph(
+            "She said the latest news & headlines about the case came from state media."
+        ));
+        assert!(!is_boilerplate_paragraph(
+            "Warning: this story is not the one about offensive language; it is about floods."
+        ));
+    }
+
+    #[test]
     fn t07_extract_article_ignores_nav_scripts_and_stores_full_text() {
         let html = r"<html><head><script>alert(1)</script><style>.x{}</style></head><body><nav>Home Subscribe</nav><article><p>First real paragraph of the article with enough words to count as prose.</p><p>Second paragraph explains the main point with details and a number 42 for readers.</p></article><footer>All rights reserved</footer></body></html>";
         let text = extract_article(html).expect("article text");

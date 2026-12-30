@@ -581,3 +581,35 @@ answer. The first four change what he will experience or something he decided.
 - **Status:** accepted (reversible implementation decision within the
   build profile on the recorded evaluation; revert path: map through
   `load_stories` again).
+
+## 2026-12-30 — Boilerplate: deterministic furniture patterns wired; model pass deferred on false-positive evidence
+- **Decision:** Extend `is_boilerplate_paragraph` (rainbow-extract) with
+  six evidence-based publisher-furniture patterns: social-follow prompts
+  ("follow us on" + platform), video-player captions ("video, " + digit
+  + colon timecode), site-nav lines (", external for more news"),
+  content warnings ("warning: this story contains"), production credits
+  ("additional reporting:"), and localised link blocks ("latest ...
+  news & headlines"). Do NOT wire a model pass for caption/headline
+  paragraphs yet.
+- **Why:** Measured 2026-12-30 (docs/eval-boilerplate-2026-12-30.md):
+  the already-loaded local model flagged 378 paragraphs across 15
+  fetched articles; 48 of its flags were paragraphs the deterministic
+  cleaner kept. A scan of all 38 fetched articles showed the safe
+  furniture shapes hit only boilerplate (20 paragraphs, 8 articles,
+  zero prose hits), so they are wired deterministically (run 2: agree
+  325 -> 341, new-flag 48 -> 34). The remaining 34 flags are caption/
+  headline shapes with no safe deterministic rule, and the model also
+  over-flagged 3 prose-like paragraphs (false-pos), so a model-only
+  pass would drop real content without guards.
+- **How:** Patterns live in `is_boilerplate_paragraph`, wired into
+  `extract_paragraphs` (shared by `extract_article` and feed parsing).
+  Unit test `t07_article_extraction_drops_publisher_furniture_paragraphs`
+  covers all six shapes with prose controls. `scripts/eval_boilerplate_model.py`
+  mirrors the cleaner and re-measures model-vs-cleaner agreement.
+- **Alternatives considered:** Wiring a model pass now (rejected: 3
+  false-positives on prose-like lines, no guard designed); a
+  punctuation/length heuristic for captions (rejected: real leads like
+  174/176 para 0 are short and unpunctuated, so it would delete prose).
+- **Status:** accepted (reversible implementation decision within the
+  build profile on the recorded evaluation; revert path: remove the six
+  patterns from `is_boilerplate_paragraph`).

@@ -371,21 +371,27 @@ fn strip_non_text_blocks(html: &str) -> String {
 }
 
 /// Non-prose paragraph patterns: newsletter signup lines, photo-credit
-/// captions, and bylines the page renders twice back-to-back (a link's
-/// unhyphenated and hyphenated variants). Every pattern is evidenced
-/// from the live store (2026-12-30): a doubled AP byline (story 505),
-/// five identical "update by email" signup lines (`EarthSky` 741-745), a
-/// "(file photo)" caption (523). Prose paragraphs stay — the doubled
-/// phrase needs >= 3 words per side, so ordinary repetition in prose
-/// (and single agency mentions in leads) never trip it.
+/// captions, bylines the page renders twice back-to-back (a link's
+/// unhyphenated and hyphenated variants), and publisher furniture
+/// (social-follow prompts, video-player captions, site-nav lines,
+/// content warnings, production credits, localised link blocks). Every
+/// pattern is evidenced from the live store (2026-12-30): a doubled AP
+/// byline (story 505), "update by email" signup lines (`EarthSky`
+/// 741-745), a "(file photo)" caption (523), and a scan of all 38
+/// fetched articles confirming the furniture shapes below hit only
+/// boilerplate (20 paragraphs, 8 articles, zero prose hits). Prose
+/// paragraphs stay — the doubled phrase needs >= 3 words per side, so
+/// ordinary repetition in prose (and single agency mentions in leads)
+/// never trip it.
 pub fn is_boilerplate_paragraph(text: &str) -> bool {
-    const BOILERPLATE: [&str; 6] = [
+    const BOILERPLATE: [&str; 7] = [
         "subscribe",
         "sign up for",
         "cookie policy",
         "newsletter",
         "all rights reserved",
         "update by email",
+        ", external for more news",
     ];
     let lower = text.to_lowercase();
     if BOILERPLATE.iter().any(|b| lower.contains(b)) {
@@ -393,6 +399,35 @@ pub fn is_boilerplate_paragraph(text: &str) -> bool {
     }
     // Photo-credit captions.
     if lower.contains("(file photo)") {
+        return true;
+    }
+    // Social-follow prompts: "Follow us on Twitter ..., on Facebook
+    // at ..., or on Instagram at ...".
+    if lower.contains("follow us on")
+        && ["twitter", "facebook", "instagram"]
+            .iter()
+            .any(|p| lower.contains(p))
+    {
+        return true;
+    }
+    // Video-player captions: "Video, 00:02:32 ...". The digit + colon
+    // shape never occurs in prose ("a video, 0 of which ... watched"
+    // has no colon and stays).
+    if let Some(idx) = lower.find("video, ") {
+        let rest = &lower[idx + "video, ".len()..];
+        if rest.starts_with(|c: char| c.is_ascii_digit()) && rest.contains(':') {
+            return true;
+        }
+    }
+    // Publisher furniture with stable anchors: content warnings and
+    // production credits.
+    if lower.starts_with("warning: this story contains")
+        || lower.starts_with("additional reporting:")
+    {
+        return true;
+    }
+    // Localised link blocks: "Latest <city> News & Headlines".
+    if lower.starts_with("latest ") && lower.ends_with("news & headlines") {
         return true;
     }
     // The same phrase rendered back-to-back: first k words equal the

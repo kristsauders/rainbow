@@ -9,6 +9,27 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: article extraction drops publisher-furniture
+  paragraphs. Model-vs-cleaner evaluation (docs/eval-boilerplate-2026-12-30.md,
+  scripts/eval_boilerplate_model.py) measured the already-loaded model
+  against the deterministic cleaner on 378 paragraphs from 15 fetched
+  articles: 48 model flags the cleaner kept. A scan of all 38 fetched
+  articles confirmed six furniture shapes hit only boilerplate (20
+  paragraphs, 8 articles, zero prose hits): social-follow prompts,
+  "video, <timecode>" player captions, ", external for more news"
+  site-nav lines, content warnings, "additional reporting:" credits,
+  and "latest ... news & headlines" local blocks. All six wired into
+  `is_boilerplate_paragraph` with prose controls (unit test
+  t07_article_extraction_drops_publisher_furniture_paragraphs); eval
+  re-run moved 16 paragraphs from new-flag to agree (agree 325 -> 341,
+  new-flag 48 -> 34, false-pos 5 -> 3, the two former false-positives
+  being site-nav/social lines the cleaner now catches). The remaining
+  34 flags are caption/headline shapes with no safe deterministic rule;
+  the model also over-flagged 3 prose-like paragraphs, so a model pass
+  stays a guarded candidate (decision entry in docs/decisions.md).
+  Live remediation: article caches for 11/13/177/178/256/522/523/812
+  cleared and re-fetched through the new cleaner. Gates: fmt/clippy
+  clean, 198 tests, validate_build ok, check_packet pass.
 - 2026-12-30 Processing: article extraction drops credit boilerplate
   paragraphs. Full-text fetches leaked page chrome into stored article
   text and gists: a doubled AP byline (story 505's gist opened "Yana
@@ -542,8 +563,13 @@ decision entry.
   duplicates, including a near-miss ("2028 presidential candidates respond to
   Cuba strikes" vs "2028 Democrats seize on Cuba strikes") the token rule
   misses, and there are no hallucinated merges — quality is good; keep watching
-  as volume grows. LLM boilerplate extraction at ingest and
-  title/summary cleaning passes remain candidates. Prefer the already-loaded
+  as volume grows. LLM boilerplate extraction at ingest was evaluated
+  2026-12-30 (docs/eval-boilerplate-2026-12-30.md, decision entry in
+  docs/decisions.md): the safe publisher-furniture shapes are wired
+  deterministically (## Done); the model pass for caption/headline
+  paragraphs stays a candidate that needs a guard first, because the
+  eval measured 3 false-positives on prose-like lines. Title/summary
+  cleaning passes remain candidates. Prefer the already-loaded
   model; ranking/threshold changes still need an evaluation result plus a
   decision entry.
 - Thin topics: math still carries few sources; the feed roster is 54 real
