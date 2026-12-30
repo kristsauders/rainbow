@@ -1000,3 +1000,22 @@ informational" corrected (I07 Host/Origin checks are enforced, 403
 on mismatch). Review docs (docs/review-*) and dated seam notes are
 historical records and left verbatim by design. No other stale
 claims found in docs/*.md or code comments beyond those two.
+
+## T34 crate-split progress 2026-12-30 (committed locally, not pushed)
+Split monolithic main.rs into real architecture crates. Each step kept the
+full gate green (fmt, clippy -D warnings, cargo test, validate_build) and
+committed separately. Extracted so far: rainbow-core, rainbow-fetch,
+rainbow-extract (parse_feed/significance/article), rainbow-config (pure
+config helpers), rainbow-store (schema/migrations/insert_story),
+rainbow-llm (provider adapters + chat_completion + strategy),
+rainbow-enrich (extractive figures), rainbow-intel (M03 comparison + L03
+trends). main.rs: 10,821 -> 9,047 lines. 122 tests, none lost.
+Gotcha hit twice: a multi-line #[allow(...)] attribute above a moved fn
+was left dangling in main.rs (backward-walk only caught single-line #[);
+always re-run clippy on BOTH crates after a move and amend before moving on.
+Remaining T34 bulk is tightly coupled to main's DB/orchestration: handle
+(914-line HTTP entry), job queue (run_one_job->cmd_ingest/research_story),
+maintenance_tick (calls experiments/scout/report), and the HTML rendering
+layer. These need an architectural seam (a store/context object passed into
+rainbow-server/rainbow-engine) rather than piecemeal moves; tracked as a
+follow-up task, not started. T34 is paused at a safe committed state.
