@@ -2271,6 +2271,28 @@ fn strategy_for(entries: &[(String, String)], task: &str) -> &'static str {
         _ => "extractive",
     }
 }
+/// E06: bounded retries for model-backed calls. At most 2 retries
+/// (3 attempts total); cancellation is checked before each attempt
+/// via the `cancelled` predicate. Extractive fallback never retries.
+/// Seam until live model execution lands; exercised by tests.
+#[allow(dead_code)]
+fn call_with_retries<T, E>(
+    cancelled: impl Fn() -> Option<E>,
+    mut call: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    for attempt in 0..3 {
+        if let Some(e) = cancelled() {
+            return Err(e);
+        }
+        match call() {
+            Ok(v) => return Ok(v),
+            Err(e) if attempt >= 2 => return Err(e),
+            Err(_) => {}
+        }
+    }
+    unreachable!()
+}
+
 fn effective_strategy(entries: &[(String, String)], task: &str) -> &'static str {
     if strategy_for(entries, task) == "model" && provider_available(entries, task) {
         "model"
@@ -4886,5 +4908,38 @@ mod tests {
             narrowing_alarm(&conn).is_some(),
             "11 world + 1 ai-tech is narrowing"
         );
+    }
+    #[test]
+    fn e06_bounded_retries_stop_and_cancel() {
+        let mut attempts = 0;
+        let r: Result<i32, ()> = call_with_retries(
+            || None,
+            || {
+                attempts += 1;
+                if attempts < 3 { Err(()) } else { Ok(7) }
+            },
+        );
+        assert_eq!(r, Ok(7));
+        assert_eq!(attempts, 3);
+        let mut attempts = 0;
+        let r: Result<i32, ()> = call_with_retries(
+            || None,
+            || {
+                attempts += 1;
+                Err(())
+            },
+        );
+        assert!(r.is_err());
+        assert_eq!(attempts, 3, "never more than 3 attempts");
+        let mut attempts = 0;
+        let r: Result<i32, ()> = call_with_retries(
+            || Some(()),
+            || {
+                attempts += 1;
+                Ok(1)
+            },
+        );
+        assert!(r.is_err());
+        assert_eq!(attempts, 0, "cancelled before first attempt");
     }
 }

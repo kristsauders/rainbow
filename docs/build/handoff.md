@@ -479,3 +479,12 @@ raises a narrowing alarm when >=80%
 of the last 20 stories share a topic.
 Test `l01_weekly_worth_it_and_narrowing_alarm`.
 Packet left queued: control ranking.
+
+## E06 bounded retries (2026-12-29)
+`call_with_retries` caps model calls
+at 3 attempts, checks cancellation
+before each attempt, extractive path
+never retries. Test
+`e06_bounded_retries_stop_and_cancel`.
+Packet left queued: live model
+execution and offline replay.
