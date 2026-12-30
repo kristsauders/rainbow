@@ -1307,6 +1307,60 @@ fn cmd_reindex(args: &[String]) {
     }
 }
 
+/// E05: typed timeline entries from dated sentences in stored text.
+/// The full sentence is kept as the text equivalent / source.
+fn extract_timeline(text: &str) -> Vec<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for sentence in text.split(". ") {
+        let s = sentence.trim().trim_end_matches('.').to_string();
+        if s.is_empty() || out.contains(&s) {
+            continue;
+        }
+        let has_month = s.split_whitespace().any(|w| {
+            let bare: String = w.chars().filter(char::is_ascii_alphabetic).collect();
+            MONTHS.iter().any(|m| {
+                bare == *m
+                    || bare.starts_with(&format!("{m} "))
+                    || bare.starts_with(m)
+                        && bare[m.len()..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| !c.is_ascii_alphabetic())
+            })
+        });
+        let has_year = s.split_whitespace().any(|w| {
+            let digits: String = w.chars().filter(char::is_ascii_digit).collect();
+            digits.len() == 4 && digits.starts_with("19")
+                || digits.len() == 4 && digits.starts_with("20")
+        });
+        if has_month || has_year {
+            out.push(s);
+            if out.len() >= 5 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn timeline_html(text: &str) -> String {
+    let entries = extract_timeline(text);
+    if entries.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = entries
+        .iter()
+        .map(|e| format!("<li>{}</li>", esc(e)))
+        .collect();
+    format!(
+        "<h2>Timeline</h2><ul class=\"timeline\">{}</ul>",
+        items.join("")
+    )
+}
+
 fn figures_html(text: &str) -> String {
     use std::fmt::Write as _;
     let mut html = String::new();
@@ -1858,7 +1912,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p>{notice}<p>{body}</p>{assets}{figures}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
+                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p>{notice}<p>{body}</p>{assets}{figures}{timeline}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -1867,6 +1921,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     body = esc(&s.body),
                     notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
+                    timeline = timeline_html(&s.body),
                     why = why(&s),
                     figures = figures_html(&s.body),
                     id = s.id,
@@ -4626,5 +4681,16 @@ mod tests {
         assert!(src.contains("AbortController"));
         assert!(src.contains("signal:__askCtl.signal"));
         assert!(src.contains("__askCtl.abort()"));
+    }
+    #[test]
+    fn e05_timeline_extracts_dated_sentences_only() {
+        let body = "The mayor spoke yesterday. On Dec 2, 2026 the council voted. Markets rose 3 percent. In January the trial begins.";
+        let entries = extract_timeline(body);
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].contains("Dec 2, 2026"));
+        assert!(entries[1].contains("January"));
+        assert!(!entries.iter().any(|e| e.contains("yesterday")));
+        assert!(timeline_html(body).contains("class=\"timeline\""));
+        assert_eq!(timeline_html("No dates here at all."), "");
     }
 }

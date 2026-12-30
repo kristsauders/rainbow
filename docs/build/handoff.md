@@ -446,3 +446,15 @@ story page renders
 preload="metadata">`.
 Packet left queued:
 asset-auth acceptance.
+
+## E05 typed timeline (2026-12-29)
+Story pages render a
+Timeline list from dated
+sentences (month/year,
+word-boundary matched)
+with the full sentence as
+text equivalent. Test
+`e05_timeline_extracts_dated_sentences_only`.
+Packet left queued:
+model enrichment fallback
+and false-balance fixture.
