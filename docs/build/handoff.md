@@ -358,3 +358,13 @@ through esc(). Regression test
 `i07_untrusted_story_text_is_escaped`.
 Packet left queued: protected-asset
 auth check not yet exercised end to end.
+
+## L01 /what-changed (2026-12-29)
+GET /what-changed renders the diary
+(newest first, capped at 50, escaped,
+with undo instructions) plus a nav
+link. Test
+`l01_what_changed_page_lists_diary_and_escapes`.
+Packet left queued: weekly random
+worth-it prompt and control/drift
+alarms still pending.

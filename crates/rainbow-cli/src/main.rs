@@ -1472,7 +1472,7 @@ fn layout_script() -> &'static str {
 }
 fn page(title: &str, body: &str) -> String {
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title>{script}<style>{css}</style></head><body><header><a class="brand" href="/">Rainbow</a><nav><a href="/">Feed</a> <a href="/saved">Saved</a> <a href="/search">Search</a></nav><label>Layout <select id="layout"><option value="reading">Reading</option><option value="index">Index</option></select></label><label>Theme <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label></header><main>{body}</main><script>{js}</script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title>{script}<style>{css}</style></head><body><header><a class="brand" href="/">Rainbow</a><nav><a href="/">Feed</a> <a href="/saved">Saved</a> <a href="/what-changed">What changed</a> <a href="/search">Search</a></nav><label>Layout <select id="layout"><option value="reading">Reading</option><option value="index">Index</option></select></label><label>Theme <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label></header><main>{body}</main><script>{js}</script></body></html>"#,
         title = esc(title),
         script = layout_script(),
         css = CSS,
@@ -1910,6 +1910,15 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     "Saved",
                     &format!("<h1>Saved</h1>{cards}{js}", js = save_js()),
                 ),
+            );
+            return;
+        }
+        if path == "/what-changed" {
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("What changed", &diary_html(&conn)),
             );
             return;
         }
@@ -3466,6 +3475,38 @@ fn cmd_worker(args: &[String]) {
     }
 }
 
+fn diary_html(conn: &Connection) -> String {
+    let rows: Vec<String> = match conn
+        .prepare("SELECT id,version,kind,topic,text,undone FROM diary ORDER BY id DESC LIMIT 50")
+    {
+        Ok(mut st) => st
+            .query_map([], |r| {
+                Ok(format!(
+                    "<li><strong>#{} v{}</strong> {} {} {} {}",
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    esc(&r.get::<_, String>(2)?),
+                    esc(&r.get::<_, String>(3)?),
+                    esc(&r.get::<_, String>(4)?),
+                    if r.get::<_, i64>(5)? != 0 {
+                        "(undone)"
+                    } else {
+                        ""
+                    }
+                ))
+            })
+            .map_or_default(|it| it.filter_map(Result::ok).collect()),
+        Err(_) => Vec::new(),
+    };
+    if rows.is_empty() {
+        return "<h1>What changed</h1><p>No diary entries yet. Preferences and learned changes will appear here, with undo available from the command line.</p>".into();
+    }
+    format!(
+        "<h1>What changed</h1><p>Every preference and learned change, newest first. Undo: <code>rainbow diary undo &lt;id&gt;</code></p><ul>{}</ul>",
+        rows.join("")
+    )
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -4433,5 +4474,21 @@ mod tests {
             })
             .contains("&lt;b&gt;x&lt;/b&gt;")
         );
+    }
+    #[test]
+    fn l01_what_changed_page_lists_diary_and_escapes() {
+        let dir = std::env::temp_dir().join(format!("rb-wc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        set_preference(&conn, "ai", 3);
+        set_preference(&conn, "<b>math</b>", -1);
+        let html = diary_html(&conn);
+        assert!(html.contains("What changed"));
+        assert!(html.contains("Preference: ai weight 3"));
+        assert!(!html.contains("<b>math</b>"), "diary text must be escaped");
+        assert!(html.contains("&lt;b&gt;math&lt;/b&gt;"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
