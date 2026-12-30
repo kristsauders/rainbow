@@ -664,3 +664,11 @@ Added test proving the same story ID resolves to the same sealed page
 regardless of which device makes the request. The anchor mechanism is
 stateless from the client's perspective. Packet left queued: HTTPS
 authentication and asset auth enforcement remain.
+
+## X04 release packaging (2026-12-30)
+`scripts/release_package.sh` builds the release binary, stages it with
+README and smoke test into a tarball, then verifies the extracted binary
+runs from a clean directory. Smoke test already covers init x2, sources,
+doctor, serve, backup/restore to a second home. Packet left queued:
+standalone tarball is now produced, but full release profile evidence
+(R00) remains.
