@@ -844,6 +844,35 @@ fn keywords(q: &str) -> Vec<String> {
         .collect()
 }
 
+/// E03: split stored text into ordered, ear-friendly script segments.
+/// URLs and citation marks are removed; no voice impersonation.
+fn listen_segments(text: &str) -> Vec<String> {
+    let cleaned: String = text
+        .split_whitespace()
+        .filter(|w| !w.contains("://"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = Vec::new();
+    for part in cleaned.split('.') {
+        let seg = part
+            .split_whitespace()
+            .filter(|w| !w.starts_with('['))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let seg = seg
+            .trim()
+            .trim_end_matches(&['.', '!', '?'][..])
+            .to_string();
+        if !seg.is_empty() {
+            out.push(seg);
+        }
+    }
+    out
+}
+fn listen_cache_key(story_id: i64, revision: i64, voice: &str, rate: f64) -> String {
+    format!("{story_id}:{revision}:{voice}:{rate:.2}")
+}
+
 fn ask(conn: &Connection, q: &str) -> Value {
     let terms = keywords(q);
     let mut scored: Vec<(usize, Story)> = load_stories(conn)
@@ -1224,12 +1253,49 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
         }
+        if let Some(rest) = path.strip_prefix("/api/listen/")
+            && let Ok(id) = rest.parse::<i64>()
+            && let Some(s) = get_story(&conn, id)
+        {
+            let _ = conn.execute_batch("CREATE TABLE IF NOT EXISTS listen_cache(key TEXT PRIMARY KEY, segments TEXT NOT NULL);");
+            // Cache partitioned by story, revision, voice and rate.
+            let key = listen_cache_key(s.id, s.revision, "default", 1.0);
+            let cached: Option<String> = conn
+                .query_row(
+                    "SELECT segments FROM listen_cache WHERE key=?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .ok();
+            let segments = match cached {
+                Some(v) => v,
+                None => {
+                    let segs = listen_segments(&format!("{} {}", s.title, s.body));
+                    let v = serde_json::to_string(&segs).unwrap_or_else(|_| "[]".into());
+                    let _ = conn.execute(
+                        "INSERT OR REPLACE INTO listen_cache(key,segments) VALUES(?1,?2)",
+                        params![key, v],
+                    );
+                    v
+                }
+            };
+            respond(
+                stream,
+                200,
+                "application/json",
+                &format!(
+                    "{{\"story_id\":{},\"revision\":{},\"segments\":{}}}",
+                    s.id, s.revision, segments
+                ),
+            );
+            return;
+        }
         if let Some(rest) = path.strip_prefix("/story/")
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
         {
             let script = format!(
-                r"<script>async function save(id){{await fetch('/api/save',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:id}})}});alert('Saved');}}function speak(){{var u=new SpeechSynthesisUtterance(document.querySelector('article').innerText);speechSynthesis.speak(u);}}async function ask(e){{e.preventDefault();var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}})}});var d=await r.json();document.getElementById('ans').textContent=d.answer;}}async function research(){{var r=await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}})}});var d=await r.json();document.getElementById('res').textContent=d.answer;}}</script>",
+                r"<script>async function save(id){{await fetch('/api/save',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:id}})}});alert('Saved');}}var segs=[],idx=0;async function speak(){{{{if(speechSynthesis.speaking){{speechSynthesis.cancel();localStorage.setItem('rb-listen',idx);return;}}if(!segs.length){{var r=await fetch('/api/listen/{__ID__}');var d=await r.json();segs=d.segments;idx=parseInt(localStorage.getItem('rb-listen')||'0',10)||0;}}var u=new SpeechSynthesisUtterance(segs[idx]);u.onend=function(){{{{idx++;localStorage.setItem('rb-listen',idx);if(idx<segs.length)speak();else localStorage.removeItem('rb-listen');}}}};speechSynthesis.speak(u);}}}}async function ask(e){{e.preventDefault();var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}})}});var d=await r.json();document.getElementById('ans').textContent=d.answer;}}async function research(){{var r=await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}})}});var d=await r.json();document.getElementById('res').textContent=d.answer;}}</script>",
                 __ID__ = s.id
             );
             let html = page(
@@ -1879,6 +1945,19 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn e03_listen_segments_strip_urls_and_partition_cache() {
+        let segs = listen_segments("First sentence. See https://example.com now. Second [1] one.");
+        assert_eq!(segs, vec!["First sentence", "See now", "Second one"]);
+        assert_ne!(
+            listen_cache_key(1, 1, "default", 1.0),
+            listen_cache_key(1, 2, "default", 1.0)
+        );
+        assert_ne!(
+            listen_cache_key(1, 1, "default", 1.0),
+            listen_cache_key(1, 1, "other", 1.0)
+        );
     }
     #[test]
     fn e02_ask_abstains_on_weak_match() {

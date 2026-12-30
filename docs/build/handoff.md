@@ -112,3 +112,11 @@ Ask abstains on single weak term when question has >=2 terms; up to
 2 related validated citations appended. Test `e02_ask_abstains_on_weak_match`
 (23 tests green). Packet left queued: cancellation and model-backed
 Go-deeper not yet implemented.
+
+## E03 seam (2026-12-29)
+`/api/listen/<id>` returns ordered sentence segments (URLs/citations
+stripped), cached partitioned by story/revision/voice/rate. Story
+Listen button speaks segments sequentially, stops on tap, resumes
+from localStorage index. Test `e03_listen_segments_strip_urls_and_partition_cache`
+(24 tests green). Packet left queued: real offline audio (system
+TTS) smoke and feed-level listening not yet implemented.
