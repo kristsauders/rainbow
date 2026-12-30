@@ -10,6 +10,10 @@ use std::process::Command;
 pub enum FetchError {
     Blocked(String),
     Curl(String),
+    /// The curl process itself failed (DNS, TLS, size cap, ...): `c` is its
+    /// exit code, not an HTTP status.
+    CurlExit(i32),
+    /// The server answered with a non-success HTTP status.
     Http(i32),
     Empty,
 }
@@ -18,7 +22,8 @@ impl std::fmt::Display for FetchError {
         match self {
             FetchError::Blocked(m) => write!(f, "blocked: {m}"),
             FetchError::Curl(m) => write!(f, "curl: {m}"),
-            FetchError::Http(c) => write!(f, "curl exit {c}"),
+            FetchError::CurlExit(c) => write!(f, "curl exit {c}"),
+            FetchError::Http(c) => write!(f, "HTTP {c}"),
             FetchError::Empty => write!(f, "empty response"),
         }
     }
@@ -219,7 +224,7 @@ pub fn curl_once(
     let headers = std::fs::read_to_string(&header_path).unwrap_or_default();
     let _ = std::fs::remove_file(&header_path);
     if !out.status.success() {
-        return Err(FetchError::Http(out.status.code().unwrap_or(-1)));
+        return Err(FetchError::CurlExit(out.status.code().unwrap_or(-1)));
     }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let Some((body, code)) = text.rsplit_once('\n') else {

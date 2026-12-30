@@ -1634,3 +1634,25 @@ Evidence:
 
 Next: continue improvements.md ## Open (thin topics, T34 seam) or a fresh
 whole-system review.
+
+## FetchError display fixed 2026-12-30
+
+Health flagged Lemmy.world as `error: curl exit 503`, which is impossible:
+503 is an HTTP status, not a curl exit code. Root cause: `FetchError::Http`
+displayed as "curl exit {code}", conflating server statuses with curl process
+exits (Lemmy.world rate-limits with intermittent 503s; a direct probe showed
+200/503/200 on consecutive tries, so it self-heals via backoff).
+
+Fix: split the variant into `CurlExit(code)` (process failure: DNS, TLS, size
+cap) and `Http(status)` (server status, now reads "HTTP {code}"). Display-only;
+health checks compare last_status against ok/not-modified and never parse the
+message text, and nothing pattern-matched the old string. Unit test asserts
+both renderings.
+
+Deployed (release rebuilt, service restarted, feed 200 in ~4ms). The next
+scheduler tick retries Lemmy past its backoff, so the live last_status will
+read "ok" or "error: HTTP 503" from then on. Gates: fmt/clippy -D warnings
+clean, 151 unit + 23 e2e + 2 core pass, validate_build ok.
+
+Next: continue improvements.md ## Open (local-agent stages, thin topics, T34
+seam) or a fresh whole-system review.

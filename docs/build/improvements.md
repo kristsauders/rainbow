@@ -9,6 +9,18 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Telemetry: fetch failures now say what actually failed.
+  `FetchError::Http` displayed as "curl exit {code}", so a server answering
+  HTTP 503 was logged as the impossible "curl exit 503" (seen live on
+  Lemmy.world, which rate-limits with intermittent 503s), and genuine curl
+  process exits were indistinguishable from HTTP statuses. Split the variant:
+  `CurlExit(code)` for process failures (DNS, TLS, size cap), `Http(status)`
+  for server statuses, which now reads "HTTP {code}". Display-only change;
+  health checks compare last_status against ok/not-modified and never parse
+  the message, and no code pattern-matched the old string. Unit test asserts
+  both renderings. Gates: fmt/clippy clean, 151 unit + 23 e2e + 2 core,
+  validate_build ok. check_packet.sh not applicable (telemetry item, not a
+  work.md packet).
 - 2026-12-30 Processing: feed items with embedded inline `<script>`/`<style>`
   (chart widgets, trackers) no longer leak JavaScript into stored bodies.
   Root cause: `parse_feed` ran `strip_tags`, which removes tag brackets but

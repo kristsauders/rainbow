@@ -11132,6 +11132,11 @@ mod tests {
         assert!(SystemClock::now() > 0);
         assert!(fetch_url("http://localhost/feed.xml", 5).is_err());
         assert_eq!(format!("{}", FetchError::Empty), "empty response");
+        // HTTP statuses read as "HTTP <code>"; curl process exits read as
+        // "curl exit <code>". They were once conflated, so a server 503 was
+        // logged as the impossible "curl exit 503".
+        assert_eq!(format!("{}", FetchError::Http(503)), "HTTP 503");
+        assert_eq!(format!("{}", FetchError::CurlExit(6)), "curl exit 6");
     }
     #[test]
     fn opml_roundtrip() {
