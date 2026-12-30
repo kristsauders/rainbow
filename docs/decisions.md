@@ -740,3 +740,28 @@ answer. The first four change what he will experience or something he decided.
   retention keeps the partition small).
 - **Status:** accepted (implementer, reversible: revert the query and
   restore the slice; no data or config change).
+
+## 2026-12-30 — Backup/restore chunk pause cut from 10 s to 1 ms (performance)
+- **Decision:** `cmd_backup`, `cmd_restore` and `run_drill` copy via
+  rusqlite's online backup API in 100-page chunks, yielding 1 ms between
+  chunks (`BACKUP_CHUNK_PAGES` / `BACKUP_CHUNK_PAUSE`) instead of the
+  previous 10 s.
+- **Why:** The 10 s pause between 100-page chunks meant a 12 MB database
+  (2942 pages) took ~5 minutes of pure sleeping per copy, and the drill
+  does two copies. The DB has grown to 12 MB in one day and keeps growing
+  until retention bounds it, so this would only get worse. SQLite WAL lets
+  the source keep serving while a backup reads, so a 1 ms yield between
+  chunks is plenty of politeness; a backup now finishes in well under a
+  second.
+- **Evidence:** After the change, `rainbow drill` completes in 0.22 s and
+  keeps 1773 stories (backup verified, restore round-trip intact);
+  `rainbow backup` completes in 0.09 s with `PRAGMA integrity_check` ok.
+  Before, a live drill run was killed after 5+ minutes still copying.
+  Gates green (fmt/clippy -D warnings, 213 tests, validate_build,
+  check_packet). The first automatic backup (tonight 03:15) uses this
+  binary and is now assured to run quickly.
+- **Alternatives considered:** keeping 10 s (rejected: pointlessly slow and
+  worsening with store growth); a 0 pause (rejected: no yield to the source,
+  1 ms is a safe polite default); larger chunks (not needed, 100-page chunks
+  are fine once the pause is gone).
+- **Status:** accepted (implementer, reversible: restore the 10 s pause).

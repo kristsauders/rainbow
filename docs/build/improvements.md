@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Backup: cut the online-copy chunk pause from 10 s to 1 ms.
+  `cmd_backup`/`cmd_restore`/`run_drill` copied via rusqlite's backup API
+  in 100-page chunks but slept 10 s between chunks, so a 12 MB database
+  (2942 pages) took ~5 minutes of pure sleeping per copy and the drill
+  (two copies) was killed after 5+ minutes mid-run. WAL lets the source
+  keep serving during a copy, so a 1 ms yield is plenty. After: `drill`
+  0.22 s keeping 1773 stories, `backup` 0.09 s with integrity_check ok.
+  The first automatic backup (03:15 tonight) uses this binary. Decision
+  entry in docs/decisions.md. Gates green (213 tests).
 - 2026-12-30 Search: the semantic fallback scores the whole partition.
   `search_ranked` (used only when FTS returns nothing) took the first
   `cap*4` = 200 rows in index order, so once the embedding partition

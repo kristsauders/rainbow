@@ -6264,6 +6264,14 @@ fn verify_db(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Backup/restore copy in modest chunks and yield briefly between them so
+// the source keeps serving. The earlier 10 s pause between 100-page chunks
+// made a 12 MB backup (2942 pages) take ~5 minutes of pure sleeping; WAL
+// lets the source keep working during a copy, so a 1 ms yield is plenty and
+// a backup finishes in well under a second.
+const BACKUP_CHUNK_PAGES: i32 = 100;
+const BACKUP_CHUNK_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
+
 fn cmd_backup(args: &[String]) {
     let dest = args.first().cloned().unwrap_or_else(|| {
         data_dir()
@@ -6280,7 +6288,7 @@ fn cmd_backup(args: &[String]) {
     let result = rusqlite::backup::Backup::new(&conn, &mut dest_conn)
         .map_err(|e| e.to_string())
         .and_then(|b| {
-            b.run_to_completion(100, std::time::Duration::from_secs(10), None)
+            b.run_to_completion(BACKUP_CHUNK_PAGES, BACKUP_CHUNK_PAUSE, None)
                 .map_err(|e| e.to_string())
         });
     drop(dest_conn);
@@ -6313,7 +6321,7 @@ fn cmd_restore(args: &[String]) {
     rusqlite::backup::Backup::new(&src_conn, &mut dest)
         .map_err(|e| e.to_string())
         .and_then(|b| {
-            b.run_to_completion(100, std::time::Duration::from_secs(10), None)
+            b.run_to_completion(BACKUP_CHUNK_PAGES, BACKUP_CHUNK_PAUSE, None)
                 .map_err(|e| e.to_string())
         })
         .unwrap_or_else(|e| err_exit(&format!("restore: {e}")));
@@ -6330,7 +6338,7 @@ fn run_drill(conn: &Connection) -> Result<i64, String> {
     let mut dest_conn = Connection::open(&backup).map_err(|e| e.to_string())?;
     rusqlite::backup::Backup::new(conn, &mut dest_conn)
         .map_err(|e| e.to_string())?
-        .run_to_completion(100, std::time::Duration::from_secs(10), None)
+        .run_to_completion(BACKUP_CHUNK_PAGES, BACKUP_CHUNK_PAUSE, None)
         .map_err(|e| e.to_string())?;
     drop(dest_conn);
     verify_db(&backup.to_string_lossy())?;
@@ -6339,7 +6347,7 @@ fn run_drill(conn: &Connection) -> Result<i64, String> {
     let mut dest = Connection::open(&restored).map_err(|e| e.to_string())?;
     rusqlite::backup::Backup::new(&src, &mut dest)
         .map_err(|e| e.to_string())?
-        .run_to_completion(100, std::time::Duration::from_secs(10), None)
+        .run_to_completion(BACKUP_CHUNK_PAGES, BACKUP_CHUNK_PAUSE, None)
         .map_err(|e| e.to_string())?;
     drop(dest);
     verify_db(&restored.to_string_lossy())?;

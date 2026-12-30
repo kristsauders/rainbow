@@ -2602,3 +2602,18 @@ hashed vectors are not semantic (T43), and FTS is primary and in sync.
 Recorded in improvements.md ## Open with a "revisit only if" condition;
 not built (touching the hot ingest path for a negligible fallback-signal
 inconsistency is not worth it).
+
+Backup chunk-pause fix (2026-12-30): found while pre-verifying tonight's
+first automatic backup (03:15). The online-copy code (cmd_backup,
+cmd_restore, run_drill) slept 10 s between 100-page chunks, so the 12 MB
+live DB (2942 pages) took ~5 minutes of pure sleeping per copy; a manual
+drill was killed after 5+ minutes. Cut the pause to 1 ms (named constants
+BACKUP_CHUNK_PAGES/BACKUP_CHUNK_PAUSE, all four sites). After: drill 0.22 s
+keeping 1773 stories, backup 0.09 s, integrity_check ok. Decision entry
+added. This also means the nightly backup and any check_packet/release
+drill no longer crawl as the store grows. Verified the systemd units are
+correctly wired (service -> script, timer 03:15 Persistent). Also verified
+this session: no unresolved TODO/FIXME markers in the codebase; feed
+determinism holds (byte-identical repeat /feed on the 1754+ story store);
+health warnings all known/expected (historical failed jobs, daily model
+budget -> extractive).
