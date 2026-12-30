@@ -729,3 +729,8 @@ Hop-by-hop guarded fetch (see status.tsv evidence). Self-review also
 fixed the glued -w status parse; all 11 starter sources ingest in a
 temp home. Note: fetch_conditional now stores etags, which helps the
 Phase 2 I03 304 gate, but 304 behaviour itself is still untested there.
+
+## W03 closed 2026-12-30
+migrate() now always applies SCHEMA (idempotent IF NOT EXISTS); live DB
+backed up then migrated: pairings/jobs/preferences/diary/candidates added,
+173 stories intact. Next: I03 (304 handling, source health), then I04/I05.

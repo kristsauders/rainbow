@@ -114,33 +114,29 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
             |r| r.get(0),
         )
         .unwrap_or(0);
-    if current >= SCHEMA_VERSION {
+    // Always apply SCHEMA: every statement is IF NOT EXISTS, so this is
+    // idempotent and brings databases created by older versions up to
+    // the full table set (pairings, jobs, preferences, diary, candidates,
+    // ...) instead of leaving them missing until the next version bump.
+    // A backup is taken only when a version bump is actually pending.
+    if current < SCHEMA_VERSION {
+        if path.exists() {
+            let backup = path.with_extension("sqlite3.pre-migration");
+            std::fs::copy(path, &backup).map_err(|e| format!("backup before migration: {e}"))?;
+        }
+        conn.execute_batch(SCHEMA)
+            .map_err(|e| format!("apply schema: {e}"))?;
         add_source_health_columns(conn)?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
-CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
-CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);")
-            .map_err(|e| format!("assets table: {e}"))?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);")
-            .map_err(|e| format!("story_revisions table: {e}"))?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(task, day));")
-            .map_err(|e| format!("budget_claims table: {e}"))?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);")
-            .map_err(|e| format!("R01/R02 tables: {e}"))?;
-        return Ok(());
+        conn.execute(
+            "INSERT INTO schema_version(version) VALUES(?1)",
+            [SCHEMA_VERSION],
+        )
+        .map_err(|e| format!("record version: {e}"))?;
+    } else {
+        conn.execute_batch(SCHEMA)
+            .map_err(|e| format!("apply schema: {e}"))?;
+        add_source_health_columns(conn)?;
     }
-    if path.exists() {
-        let backup = path.with_extension("sqlite3.pre-migration");
-        std::fs::copy(path, &backup).map_err(|e| format!("backup before migration: {e}"))?;
-    }
-    conn.execute_batch(SCHEMA)
-        .map_err(|e| format!("apply schema: {e}"))?;
-    add_source_health_columns(conn)?;
-    conn.execute(
-        "INSERT INTO schema_version(version) VALUES(?1)",
-        [SCHEMA_VERSION],
-    )
-    .map_err(|e| format!("record version: {e}"))?;
     Ok(())
 }
 fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
@@ -6010,6 +6006,51 @@ mod tests {
             })
             .unwrap();
         assert_eq!(n, 0);
+    }
+    #[test]
+    fn w03_migrate_adds_missing_tables_to_v1_db() {
+        // Simulate a live DB created at SCHEMA_VERSION with only the
+        // early table set (no pairings/jobs/preferences/diary/candidates).
+        let path = std::path::Path::new("/tmp/opencode/w03-v1.sqlite3");
+        let _ = std::fs::remove_file(path);
+        {
+            let conn = Connection::open(path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES(1);
+                 CREATE TABLE stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL);
+                 INSERT INTO stories(url,title) VALUES('https://ex.com/1','Keep me');",
+            )
+            .unwrap();
+        }
+        let conn = Connection::open(path).unwrap();
+        migrate(path, &conn).unwrap();
+        for t in [
+            "pairings",
+            "jobs",
+            "preferences",
+            "diary",
+            "candidates",
+            "sources",
+        ] {
+            let n: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [t],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "missing table {t}");
+        }
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM stories WHERE url='https://ex.com/1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "Keep me");
+        migrate(path, &conn).unwrap(); // still idempotent
     }
     #[test]
     fn w02_config_validation_and_redaction() {
