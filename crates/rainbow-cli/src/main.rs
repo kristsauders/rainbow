@@ -113,7 +113,9 @@ fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         .unwrap_or(0);
     if current >= SCHEMA_VERSION {
         add_source_health_columns(conn)?;
-        conn.execute_batch("CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);")
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
+CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
+CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);")
             .map_err(|e| format!("assets table: {e}"))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);")
             .map_err(|e| format!("story_revisions table: {e}"))?;
@@ -171,6 +173,7 @@ CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTE
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER);
 CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS diary(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT DEFAULT '', prev TEXT DEFAULT '', new TEXT DEFAULT '', text TEXT NOT NULL, created INTEGER NOT NULL, undone INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
 CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
@@ -1143,6 +1146,114 @@ fn cmd_media(args: &[String]) {
     }
 }
 
+// ---- X03 embeddings: optional local provider, lexical fallback ----
+const EMBEDDING_MODEL: &str = "rainbow-hash-v1";
+const EMBEDDING_DIM: usize = 64;
+const SEARCH_CANDIDATE_CAP: usize = 50;
+/// Deterministic in-process CPU embedding: hashed keyword buckets.
+/// No network, no model files; replaced by a real provider behind the
+/// same partition/reindex contract when one is configured.
+fn embed_text(text: &str) -> Vec<f64> {
+    let mut v = vec![0.0f64; EMBEDDING_DIM];
+    for kw in keywords(text) {
+        let h = fnv(&kw);
+        let idx = usize::try_from(h % EMBEDDING_DIM as u64).unwrap_or(0);
+        v[idx] += if h & 1 == 0 { 1.0 } else { -1.0 };
+    }
+    let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm > 0.0 {
+        for x in &mut v {
+            *x /= norm;
+        }
+    }
+    v
+}
+fn cosine(a: &[f64], b: &[f64]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+fn vector_to_json(v: &[f64]) -> String {
+    format!(
+        "[{}]",
+        v.iter()
+            .map(|x| format!("{x:.4}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+fn json_to_vector(s: &str) -> Vec<f64> {
+    s.trim_matches(|c| c == '[' || c == ']')
+        .split(',')
+        .filter_map(|x| x.trim().parse::<f64>().ok())
+        .collect()
+}
+/// Ranked story ids from one model's partition only, bounded candidate
+/// scan, best matches first. Empty when the partition has no vectors, so
+/// callers fall back to lexical search.
+fn search_ranked(conn: &Connection, query: &str, model: &str, limit: usize) -> Vec<i64> {
+    let rows: Vec<(i64, String)> =
+        match conn.prepare("SELECT story_id, vector FROM embeddings WHERE model=?1") {
+            Ok(mut st) => st
+                .query_map([model], |r| {
+                    Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?))
+                })
+                .map_or_default(|it| it.filter_map(Result::ok).collect()),
+            Err(_) => Vec::new(),
+        };
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let qv = embed_text(query);
+    let mut scored: Vec<(f64, i64)> = rows
+        .iter()
+        .take(SEARCH_CANDIDATE_CAP * 4)
+        .map(|(id, vec)| (cosine(&qv, &json_to_vector(vec)), *id))
+        .filter(|(score, _)| *score > 0.0)
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.into_iter().take(limit).map(|(_, id)| id).collect()
+}
+/// Complete reindex before swap: every vector is computed first, then a
+/// single transaction replaces the model's partition. A failure mid-way
+/// leaves the previous partition untouched.
+fn reindex(conn: &Connection, model: &str) -> Result<usize, String> {
+    let stories = load_stories(conn);
+    let computed: Vec<(i64, i64, String)> = stories
+        .iter()
+        .map(|s| {
+            (
+                s.id,
+                s.revision,
+                vector_to_json(&embed_text(&format!(
+                    "{} {} {}",
+                    s.title, s.summary, s.body
+                ))),
+            )
+        })
+        .collect();
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM embeddings WHERE model=?1", [model])
+        .map_err(|e| e.to_string())?;
+    for (id, rev, vec) in &computed {
+        tx.execute(
+            "INSERT INTO embeddings(model,story_id,revision,vector,dim,created) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![model, id, rev, vec, i64::try_from(EMBEDDING_DIM).unwrap_or(64), now()],
+        ).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(computed.len())
+}
+fn cmd_reindex(args: &[String]) {
+    let model = args.first().map_or(EMBEDDING_MODEL, String::as_str);
+    let conn = open_db();
+    match reindex(&conn, model) {
+        Ok(n) => println!("Reindexed {n} stories with {model}"),
+        Err(e) => err_exit(&format!("reindex failed: {e}")),
+    }
+}
+
 fn figures_html(text: &str) -> String {
     use std::fmt::Write as _;
     let mut html = String::new();
@@ -1691,14 +1802,25 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             let results: Vec<Story> = if q.trim().is_empty() {
                 vec![]
             } else {
-                let terms = keywords(&q);
-                load_stories(&conn)
-                    .into_iter()
-                    .filter(|s| {
-                        let hay = format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
-                        terms.iter().any(|t| hay.contains(t))
-                    })
-                    .collect()
+                let ranked = search_ranked(&conn, &q, EMBEDDING_MODEL, 20);
+                if ranked.is_empty() {
+                    let terms = keywords(&q);
+                    load_stories(&conn)
+                        .into_iter()
+                        .filter(|s| {
+                            let hay =
+                                format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
+                            terms.iter().any(|t| hay.contains(t))
+                        })
+                        .collect()
+                } else {
+                    let mut by_id: HashMap<i64, Story> =
+                        load_stories(&conn).into_iter().map(|s| (s.id, s)).collect();
+                    ranked
+                        .into_iter()
+                        .filter_map(|id| by_id.remove(&id))
+                        .collect()
+                }
             };
             let cards: String = results.iter().map(card).collect();
             let html = page(
@@ -3260,6 +3382,7 @@ fn main() {
         Some("export-data") => cmd_export_data(),
         Some("maintain") => cmd_maintain(&args[1..]),
         Some("scout") => cmd_scout(&args[1..]),
+        Some("reindex") => cmd_reindex(&args[1..]),
         Some("prefer") => cmd_prefer(&args[1..]),
         Some("diary") => cmd_diary(&args[1..]),
         Some("learning") => cmd_learning(&args[1..]),
@@ -4072,6 +4195,35 @@ mod tests {
         assert!(html.contains("Example Press"));
         assert!(!html.contains("autoplay"));
         assert!(register_local_asset(&conn, 7, "video", "7-video.mp4", 10, 10, "", "").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn x03_embeddings_partition_reindex_and_fallback() {
+        let v1 = embed_text("quantum computing breakthrough");
+        let v2 = embed_text("quantum computing breakthrough");
+        let v3 = embed_text("unrelated fishing weather report");
+        assert!((cosine(&v1, &v2) - 1.0).abs() < 1e-9);
+        assert!(cosine(&v1, &v3) < cosine(&v1, &v2));
+        assert_eq!(json_to_vector(&vector_to_json(&v1)).len(), EMBEDDING_DIM);
+        let dir = std::env::temp_dir().join(format!("rb-x03-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        assert!(
+            search_ranked(&conn, "quantum", EMBEDDING_MODEL, 10).is_empty(),
+            "no partition yet => lexical fallback"
+        );
+        conn.execute("INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://example.com/q','Quantum computing breakthrough','quantum','quantum computing breakthrough body','Example','science')", []).unwrap();
+        conn.execute("INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://example.com/f','Fishing report','weather','fishing weather report body','Example','world')", []).unwrap();
+        assert_eq!(reindex(&conn, EMBEDDING_MODEL).unwrap(), 2);
+        assert_eq!(
+            search_ranked(&conn, "quantum computing", EMBEDDING_MODEL, 10),
+            vec![1]
+        );
+        assert!(
+            search_ranked(&conn, "quantum", "other-model", 10).is_empty(),
+            "other model partition untouched"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

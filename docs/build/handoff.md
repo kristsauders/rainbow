@@ -257,3 +257,18 @@ credit, `<video controls preload=metadata>`
 Packet left queued: licensed-fixture
 playback on a device, remote enclosure
 import during ingest.
+
+## X03 seam (2026-12-29)
+`embeddings` table partitioned by model.
+Deterministic in-process hashed-keyword
+embedding (64-dim) behind the same
+contract a local provider would use.
+`rainbow reindex [model]` computes all
+vectors then swaps the partition in one
+transaction, so a failure keeps the old
+partition. `/search` uses ranked cosine
+search when a partition exists and falls
+back to lexical matching otherwise.
+Test `x03_embeddings_partition_reindex_and_fallback`.
+Packet left queued: real local embedding
+provider, 500-story latency evidence.
