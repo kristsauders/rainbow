@@ -9749,9 +9749,17 @@ mod tests {
         assert!(check_url(&resolve_location("https://ex.com/a", "/x")).is_ok());
         assert!(check_url("http://127.0.0.1/x").is_err());
     }
+    fn tmp_db(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "rainbow-{name}-{}-{}.sqlite3",
+            std::process::id(),
+            now()
+        ))
+    }
     #[test]
     fn w04_backup_verify_fails_closed() {
-        let good = "/tmp/opencode/w04-good.sqlite3";
+        let good = tmp_db("w04-good");
+        let good = good.to_str().unwrap();
         let _ = std::fs::remove_file(good);
         {
             let conn = Connection::open(good).unwrap();
@@ -9763,10 +9771,11 @@ mod tests {
             .unwrap();
         }
         assert!(verify_db(good).is_ok());
-        let bad = "/tmp/opencode/w04-bad.sqlite3";
-        std::fs::write(bad, b"this is not a sqlite database").unwrap();
-        assert!(verify_db(bad).is_err());
-        let empty = "/tmp/opencode/w04-empty.sqlite3";
+        let bad = tmp_db("w04-bad");
+        std::fs::write(&bad, b"this is not a sqlite database").unwrap();
+        assert!(verify_db(bad.to_str().unwrap()).is_err());
+        let empty = tmp_db("w04-empty");
+        let empty = empty.to_str().unwrap();
         let _ = std::fs::remove_file(empty);
         {
             let _ = Connection::open(empty).unwrap();
@@ -9808,10 +9817,10 @@ mod tests {
     #[test]
     fn w03_migrations_idempotent() {
         let conn = Connection::open_in_memory().unwrap();
-        let path = std::path::Path::new("/tmp/opencode/w03-test.sqlite3");
-        let _ = std::fs::remove_file(path);
-        assert!(migrate(path, &conn).is_ok());
-        assert!(migrate(path, &conn).is_ok()); // second open is a no-op
+        let path = tmp_db("w03-test");
+        let _ = std::fs::remove_file(&path);
+        assert!(migrate(&path, &conn).is_ok());
+        assert!(migrate(&path, &conn).is_ok()); // second open is a no-op
         let v: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_version", [], |r| {
                 r.get::<usize, i64>(0)
@@ -9829,10 +9838,10 @@ mod tests {
     fn w03_migrate_adds_missing_tables_to_v1_db() {
         // Simulate a live DB created at SCHEMA_VERSION with only the
         // early table set (no pairings/jobs/preferences/diary/candidates).
-        let path = std::path::Path::new("/tmp/opencode/w03-v1.sqlite3");
-        let _ = std::fs::remove_file(path);
+        let path = tmp_db("w03-v1");
+        let _ = std::fs::remove_file(&path);
         {
-            let conn = Connection::open(path).unwrap();
+            let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
                 "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
                  INSERT INTO schema_version VALUES(1);
@@ -9841,8 +9850,8 @@ mod tests {
             )
             .unwrap();
         }
-        let conn = Connection::open(path).unwrap();
-        migrate(path, &conn).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        migrate(&path, &conn).unwrap();
         for t in [
             "pairings",
             "jobs",
@@ -9868,7 +9877,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(title, "Keep me");
-        migrate(path, &conn).unwrap(); // still idempotent
+        migrate(&path, &conn).unwrap(); // still idempotent
     }
     #[test]
     fn w02_config_validation_and_redaction() {
