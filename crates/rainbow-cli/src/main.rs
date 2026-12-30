@@ -2256,6 +2256,24 @@ fn listen_cache_key(story_id: i64, revision: i64, voice: &str, rate: f64) -> Str
     format!("{story_id}:{revision}:{voice}:{rate:.2}")
 }
 
+/// E02: pick the sentence that actually bears the question's terms
+/// (most hits, earliest on ties); None when no sentence matches.
+fn best_sentence(body: &str, terms: &[String]) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for part in body.split('.') {
+        let seg = part.trim();
+        if seg.is_empty() || !seg.chars().next().is_some_and(char::is_alphabetic) {
+            continue;
+        }
+        let lo = seg.to_lowercase();
+        let hits = terms.iter().filter(|t| lo.contains(t.as_str())).count();
+        if hits > 0 && best.as_ref().is_none_or(|(h, _)| hits > *h) {
+            best = Some((hits, seg.to_string()));
+        }
+    }
+    best.map(|(_, seg)| seg)
+}
+
 fn ask(conn: &Connection, q: &str) -> Value {
     let terms = keywords(q);
     let mut scored: Vec<(usize, Story)> = load_stories(conn)
@@ -2273,12 +2291,9 @@ fn ask(conn: &Connection, q: &str) -> Value {
         return json!({"answer": "I could not find that in the stories currently stored. Try a word from a headline, or refresh the feed first.", "citations": []});
     }
     let best = &scored[0].1;
-    let sentence = best
-        .body
-        .split('.')
-        .next()
-        .unwrap_or(&best.body)
-        .to_string();
+    let Some(sentence) = best_sentence(&best.body, &terms) else {
+        return json!({"answer": "I found a likely story, but no passage in it directly addresses your question, so I am abstaining rather than guessing.", "citations": []});
+    };
     // E01: only present a passage that validates at its exact offsets.
     let ev = find_evidence(&best.body, &sentence)
         .map(|(start, end)| EvidencePassage {
@@ -2294,16 +2309,20 @@ fn ask(conn: &Connection, q: &str) -> Value {
             let mut citations = vec![
                 json!({"story_id": e.story_id, "revision": e.revision, "start": e.start, "end": e.end, "title": best.title, "url": best.url, "excerpt": e.excerpt, "checked": true}),
             ];
-            for (_, s) in scored.iter().skip(1).take(2) {
-                if let Some(first) = s.body.split('.').next().filter(|x| !x.trim().is_empty())
-                    && let Some((st, en)) = find_evidence(&s.body, first)
+            let min_score = if terms.len() >= 2 { 2 } else { 1 };
+            for (score, s) in scored.iter().skip(1).take(4) {
+                if *score < min_score {
+                    continue;
+                }
+                if let Some(first) = best_sentence(&s.body, &terms)
+                    && let Some((st, en)) = find_evidence(&s.body, &first)
                 {
                     let ev2 = EvidencePassage {
                         story_id: s.id,
                         revision: s.revision,
                         start: st,
                         end: en,
-                        excerpt: first.to_string(),
+                        excerpt: first.clone(),
                     };
                     if validate_evidence(&s.body, &ev2) {
                         citations.push(json!({"story_id": s.id, "revision": s.revision, "start": st, "end": en, "title": s.title, "url": s.url, "excerpt": first, "checked": true, "related": true}));
@@ -3088,7 +3107,34 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 let s_for_model = s.clone();
                 let mut ans = match s {
                     Some(st) => {
-                        json!({"answer": format!("Evidence for revision {}: {}", st.revision, st.body), "citations": [{"story_id": st.id, "title": st.title, "url": st.url}]})
+                        let bounded: String = st.body.chars().take(3000).collect();
+                        let truncated = st.body.chars().count() > 3000;
+                        let mut cit = json!({"story_id": st.id, "revision": st.revision, "title": st.title, "url": st.url});
+                        if let Some(first) = st
+                            .body
+                            .split('.')
+                            .next()
+                            .map(str::trim)
+                            .filter(|x| !x.is_empty())
+                            && let Some((start, end)) = find_evidence(&st.body, first)
+                        {
+                            let ev = EvidencePassage {
+                                story_id: st.id,
+                                revision: st.revision,
+                                start,
+                                end,
+                                excerpt: first.to_string(),
+                            };
+                            if validate_evidence(&st.body, &ev)
+                                && let Some(obj) = cit.as_object_mut()
+                            {
+                                obj.insert("start".into(), json!(start));
+                                obj.insert("end".into(), json!(end));
+                                obj.insert("excerpt".into(), json!(first));
+                                obj.insert("checked".into(), json!(true));
+                            }
+                        }
+                        json!({"answer": format!("Evidence for revision {}:{}{}", st.revision, if truncated { " (excerpt bounded to first 3000 characters)" } else { "" }, bounded), "citations": [cit]})
                     }
                     None => json!({"answer": "Story not found.", "citations": []}),
                 };
@@ -5945,10 +5991,16 @@ mod tests {
     fn e02_ask_abstains_on_weak_match() {
         let conn = Connection::open(":memory:").unwrap();
         conn.execute_batch(SCHEMA).unwrap();
-        // Seed one story via insert path used elsewhere is heavy; instead
-        // verify the abstain threshold predicate directly.
-        let terms = ["river".to_string(), "flood".to_string()];
-        assert!(terms.len() >= 2 && 1 < 2);
+        let body =
+            "The river rose two metres overnight. Flood waters reached the town centre by dawn.";
+        // Term-bearing sentence wins over the first sentence.
+        assert_eq!(
+            best_sentence(body, &["flood".to_string(), "town".to_string()]).as_deref(),
+            Some("Flood waters reached the town centre by dawn")
+        );
+        // No term-bearing sentence -> None, so ask() abstains.
+        assert!(best_sentence(body, &["zebra".to_string()]).is_none());
+        assert!(best_sentence(body, &["river".to_string()]).is_some());
     }
     #[test]
     fn e01_evidence_offsets_and_validation() {
