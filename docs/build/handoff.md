@@ -764,3 +764,9 @@ call sees by-id story count, so empty/past-end there is unreachable
 (empty slices are never sealed); distinct states are exercised on the
 first-delivery path and unit tests. Next: U02 (FTS, saved IDs, feedback,
 snippets), then X01 (TLS decision).
+
+## U02 closed 2026-12-30
+FTS-first search with escaped snippets; /saved and bad-JSON
+status codes fixed; feedback writes diary entries. E2E verified.
+Next: X01 (decide local self-signed TLS option or defer
+with recorded reason), then Phase 4 U01/U03/E02.

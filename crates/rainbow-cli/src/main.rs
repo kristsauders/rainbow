@@ -1901,6 +1901,64 @@ fn json_to_vector(s: &str) -> Vec<f64> {
 /// Ranked story ids from one model's partition only, bounded candidate
 /// scan, best matches first. Empty when the partition has no vectors, so
 /// callers fall back to lexical search.
+/// U02: FTS over current revisions (external-content index kept
+/// current by `insert_story`). Terms are quoted so punctuation and
+/// injection attempts cannot alter the query.
+#[allow(clippy::cast_possible_wrap)]
+fn search_fts(conn: &Connection, query: &str, limit: usize) -> Vec<i64> {
+    let terms = keywords(query);
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let match_expr = terms
+        .iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let Ok(mut st) =
+        conn.prepare("SELECT rowid FROM stories_fts WHERE stories_fts MATCH ?1 LIMIT ?2")
+    else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map(params![match_expr, limit as i64], |r| {
+        r.get::<usize, i64>(0)
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
+/// U02: escaped snippet around the first term match. Markup is
+/// added only around already-escaped text, so story content can
+/// never inject HTML.
+fn safe_snippet(text: &str, terms: &[String], radius: usize) -> String {
+    let lower = text.to_lowercase();
+    let Some(term) = terms.iter().find(|t| lower.contains(t.as_str())) else {
+        return esc(&text.chars().take(160).collect::<String>());
+    };
+    let pos = lower.find(term.as_str()).unwrap_or(0);
+    let mut start = 0usize;
+    for (i, _) in text.char_indices() {
+        if i < pos.saturating_sub(radius) {
+            start = i;
+        }
+    }
+    let mut end = text.len();
+    for (i, _) in text.char_indices() {
+        if i >= pos + term.len() + radius {
+            end = i;
+            break;
+        }
+    }
+    let window = &text[start..end];
+    let Some(mp) = window.to_lowercase().find(term.as_str()) else {
+        return esc(window);
+    };
+    let (pre, mid_rest) = window.split_at(mp);
+    let (mid, post) = mid_rest.split_at(term.len());
+    format!("{}<mark>{}</mark>{}", esc(pre), esc(mid), esc(post))
+}
+
 fn search_ranked(conn: &Connection, query: &str, model: &str, limit: usize) -> Vec<i64> {
     let rows: Vec<(i64, String)> =
         match conn.prepare("SELECT story_id, vector FROM embeddings WHERE model=?1") {
@@ -2725,7 +2783,10 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             let results: Vec<Story> = if q.trim().is_empty() {
                 vec![]
             } else {
-                let ranked = search_ranked(&conn, &q, EMBEDDING_MODEL, 20);
+                let ranked = match search_fts(&conn, &q, 20) {
+                    fts if !fts.is_empty() => fts,
+                    _ => search_ranked(&conn, &q, EMBEDDING_MODEL, 20),
+                };
                 if ranked.is_empty() {
                     let terms = keywords(&q);
                     load_stories(&conn)
@@ -2745,7 +2806,14 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                         .collect()
                 }
             };
-            let cards: String = results.iter().map(card).collect();
+            let terms = keywords(&q);
+            let mut cards = String::new();
+            for s in &results {
+                cards.push_str(&card(s));
+                cards.push_str("<p class=\"snippet\">");
+                cards.push_str(&safe_snippet(&s.body, &terms, 60));
+                cards.push_str("</p>");
+            }
             let html = page(
                 "Search",
                 &format!(
@@ -2774,7 +2842,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 .collect();
             respond(
                 stream,
-                10,
+                200,
                 "text/html; charset=utf-8",
                 &page(
                     "Saved",
@@ -2813,7 +2881,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
         let Ok(v) = serde_json::from_str::<Value>(&body) else {
             respond(
                 stream,
-                20,
+                400,
                 "application/json",
                 "{\"error\":\"invalid json\"}",
             );
@@ -2858,6 +2926,11 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     let _ = conn.execute(
                         "INSERT INTO feedback(story_id,kind,created) VALUES(?1,?2,?3)",
                         params![sid, kind, now()],
+                    );
+                    // Feedback is a diary event, visible on /what-changed.
+                    let _ = conn.execute(
+                        "INSERT INTO diary(version,kind,topic,prev,new,text,created) VALUES((SELECT COALESCE(MAX(version),0)+1 FROM diary),'feedback','','','',?1,?2)",
+                        params![format!("Feedback: story {sid} marked {kind}"), now()],
                     );
                 }
                 respond(stream, 200, "application/json", "{\"ok\":true}");
@@ -6684,6 +6757,54 @@ mod tests {
         assert_eq!(by_ids.iter().map(|s| s.id).collect::<Vec<_>>(), sealed);
         let stories = load_stories(&conn);
         assert!(stories.iter().any(|s| s.topic == "music"));
+    }
+
+    #[test]
+    fn u02_fts_search_snippet_escape_and_saved_idempotency() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let story = Story {
+            id: 0,
+            url: "https://example.com/1".into(),
+            title: "President visit".into(),
+            summary: "summary".into(),
+            body: "<script>alert(1)</script> president arrived".into(),
+            source: "Ex".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        insert_story(&conn, &story).unwrap();
+        assert_eq!(search_fts(&conn, "president", 10), vec![1]);
+        let snip = safe_snippet(
+            "<script>alert(1)</script> president arrived",
+            &keywords("president"),
+            10,
+        );
+        assert!(
+            !snip.contains("<script>"),
+            "snippet must be escaped: {snip}"
+        );
+        assert!(snip.contains("<mark>president</mark>"));
+        // Saved ids are primary-keyed: re-saving is a no-op.
+        conn.execute(
+            "INSERT OR IGNORE INTO saved(story_id,saved_at) VALUES(1,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO saved(story_id,saved_at) VALUES(1,2)",
+            [],
+        )
+        .unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM saved", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

@@ -33,6 +33,9 @@ case "${1:-}" in
   I06)
     cargo test --workspace i06_ -- --nocapture
     ;;
+  U02)
+    cargo test --workspace u02_ -- --nocapture
+    ;;
   *)
     echo "check_packet: no packet-specific live check for '${1:-none}' yet; full suite passed"
     ;;
