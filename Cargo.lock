@@ -187,6 +187,7 @@ dependencies = [
  "rainbow-enrich",
  "rainbow-extract",
  "rainbow-fetch",
+ "rainbow-intel",
  "rainbow-llm",
  "rainbow-store",
  "rainbow-ui",
@@ -228,6 +229,10 @@ version = "0.1.0"
 [[package]]
 name = "rainbow-intel"
 version = "0.1.0"
+dependencies = [
+ "rainbow-core",
+ "serde_json",
+]
 
 [[package]]
 name = "rainbow-llm"

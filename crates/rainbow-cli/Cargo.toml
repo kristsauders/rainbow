@@ -17,6 +17,7 @@ rainbow-config = { path = "../rainbow-config" }
 rainbow-store = { path = "../rainbow-store" }
 rainbow-llm = { path = "../rainbow-llm" }
 rainbow-enrich = { path = "../rainbow-enrich" }
+rainbow-intel = { path = "../rainbow-intel" }
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 serde_json = "1"
 rainbow-ui = { path = "../rainbow-ui" }
