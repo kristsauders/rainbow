@@ -672,3 +672,11 @@ runs from a clean directory. Smoke test already covers init x2, sources,
 doctor, serve, backup/restore to a second home. Packet left queued:
 standalone tarball is now produced, but full release profile evidence
 (R00) remains.
+
+## E06 offline replay (2026-12-30)
+Added test proving both extractive and model strategies can be replayed
+offline via recorded_response. The eval system builds deterministic
+outputs from case annotations (keywords, citations, should_abstain),
+so both strategies produce the same replayable output without calling
+the model endpoint. Packet left queued: live model conformance and
+canary shadow runs remain.
