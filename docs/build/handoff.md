@@ -883,3 +883,13 @@ licensed fixture clip + ffmpeg, R03 needs a physical phone. CI is green
 Post-closure follow-ups still owed when unblocked or separately chosen:
 T28 CSP hardening (remove unsafe-inline), T29 remainder (split main.rs,
 HTTP integration tests), and the UI design study with multiple options.
+
+## Third whole-project review 2026-12-30
+Fresh review written to docs/review-2026-12-30-third-full-review.md.
+Verified: cargo test --workspace 115 pass. Findings as tasks
+T32-T44 (CSP unsafe-inline still present, 13 stub crates with all
+code in 10,821-line main.rs, no HTTP integration tests, stale
+subject_redirects in architecture.md, unmeasured perf budgets,
+no complete contrast table, no live eval or live article-fetch
+evidence, design study predates T10-T31). E03/X01/X02/R03 remain
+blocked on owner decisions/hardware, unchanged.
