@@ -2687,12 +2687,7 @@ fn scout_transition(conn: &Connection, id: i64, to: &str) -> Result<String, Stri
     };
     let allowed = matches!(
         (from.as_str(), to),
-        ("found", "watched")
-            | ("watched", "trial")
-            | ("watched", "resting")
-            | ("trial", "kept")
-            | ("trial", "resting")
-            | ("resting", "watched")
+        ("found" | "resting", "watched") | ("watched", "trial" | "resting") | ("trial", "kept" | "resting")
     );
     if !allowed {
         return Err(format!("transition {from} -> {to} not allowed"));
@@ -2727,7 +2722,7 @@ fn cmd_scout(args: &[String]) {
                 Err(e) => err_exit(&format!("scout add: {e}")),
             }
         }
-        Some("promote") | Some("rest") => {
+        Some("promote" | "rest") => {
             let (Some(id_s), Some(to)) = (args.get(1), args.get(2)) else {
                 eprintln!("usage: rainbow scout promote|rest <id> <watched|trial|kept|resting>");
                 std::process::exit(2);
@@ -3032,7 +3027,6 @@ mod tests {
         assert_eq!(none["routes"].as_array().unwrap().len(), 0);
     }
     #[test]
-    #[test]
     fn l02_scout_transitions_are_ordered_and_budgeted() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
@@ -3059,16 +3053,19 @@ mod tests {
         );
         assert_eq!(scout_transition(&conn, 1, "kept").unwrap(), "trial -> kept");
         assert!(scout_transition(&conn, 99, "watched").is_err());
-        // Trial budget: fill 10 trials, next promote refused.
-        for i in 0..10 {
+        // Trial budget: promote 10 to trial, next promote refused.
+        for i in 0..11 {
             conn.execute(
                 "INSERT INTO candidates(name,url,stage,created,updated) VALUES(?1,?2,'watched',1,1)",
                 params![format!("c{i}"), format!("https://ex.com/c{i}")],
             )
             .unwrap();
         }
+        for id in 2..=11 {
+            assert!(scout_transition(&conn, id, "trial").is_ok(), "trial {id} within budget");
+        }
         assert!(
-            scout_transition(&conn, 2, "trial").is_err(),
+            scout_transition(&conn, 12, "trial").is_err(),
             "trial budget (10) enforced"
         );
     }
