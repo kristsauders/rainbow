@@ -63,9 +63,24 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 fn strip_tags(s: &str) -> String {
+    // Unwrap CDATA sections first so their text survives tag stripping.
+    let mut unwrapped = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("<![CDATA[") {
+        unwrapped.push_str(&rest[..i]);
+        let after = &rest[i + 9..];
+        if let Some(j) = after.find("]]>") {
+            unwrapped.push_str(&after[..j]);
+            rest = &after[j + 3..];
+        } else {
+            unwrapped.push_str(after);
+            rest = "";
+        }
+    }
+    unwrapped.push_str(rest);
     let mut out = String::new();
     let mut in_tag = false;
-    for c in s.chars() {
+    for c in unwrapped.chars() {
         match c {
             '<' => in_tag = true,
             '>' => in_tag = false,
@@ -132,6 +147,70 @@ struct Story {
     corrected: bool,
 }
 
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y_adj = if m <= 2 { y - 1 } else { y };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = y_adj - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+/// Parse "Mon 02 Dec 2026 10:30:00 GMT" / "2026-12-02T10:30:00Z" / "Dec 2, 2026".
+#[allow(clippy::many_single_char_names)]
+fn parse_date(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if let Some((date, rest)) = s.split_once('T')
+        && date.contains('-')
+        && rest
+            .chars()
+            .next()
+            .is_some_and(|c: char| c.is_ascii_digit())
+    {
+        let (y, md) = date.split_once('-')?;
+        let (m, d) = md.split_once('-')?;
+        let (y, m, d): (i64, i64, i64) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+        let (hh, mm, _ss) = match rest.split_once(':') {
+            Some((h, r)) => (
+                h.parse().unwrap_or(0),
+                r.split(':').next().unwrap_or("0").parse().unwrap_or(0),
+                (),
+            ),
+            None => (0, 0, ()),
+        };
+        return Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60);
+    }
+    let tokens: Vec<&str> = s.split_whitespace().collect();
+    let mi = tokens.iter().position(|x| MONTHS.contains(x))?;
+    let (mon, day, year, time) = if mi > 0 {
+        (
+            tokens[mi],
+            tokens[mi - 1].trim_end_matches(','),
+            tokens.get(mi + 1).copied().unwrap_or(""),
+            tokens.get(mi + 2).copied().unwrap_or(""),
+        )
+    } else {
+        (
+            tokens[0],
+            tokens[1].trim_end_matches(','),
+            tokens[2],
+            tokens.get(3).copied().unwrap_or(""),
+        )
+    };
+    let m = i64::try_from(MONTHS.iter().position(|x| *x == mon)? + 1).ok()?;
+    let (day, year): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
+    let (hh, mm) = time.split_once(':').map_or((0, 0), |(h, r)| {
+        (
+            h.parse().unwrap_or(0),
+            r.split(':').next().unwrap_or("0").parse().unwrap_or(0),
+        )
+    });
+    Some(days_from_civil(year, m, day) * 86_400 + hh * 3_600 + mm * 60)
+}
+
 fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
     let summary = if s.summary.is_empty() {
         s.body.chars().take(280).collect::<String>()
@@ -141,7 +220,18 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
     conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=stories.revision+1,corrected=excluded.corrected",
         params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, s.independent, s.revision, i64::from(s.corrected), now()])
         .map_err(|e| e.to_string())?;
-    conn.execute("INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,?2,?3,?4) ON CONFLICT(rowid) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body", params![s.url, s.title, summary, s.body]).ok();
+    // External-content FTS: index by the real story rowid, not the URL.
+    let rowid = if conn.changes() > 0 && s.id == 0 {
+        conn.last_insert_rowid()
+    } else {
+        conn.query_row("SELECT id FROM stories WHERE url=?1", params![s.url], |r| {
+            r.get::<usize, i64>(0)
+        })
+        .unwrap_or(0)
+    };
+    if rowid > 0 {
+        let _ = conn.execute("INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,?2,?3,?4) ON CONFLICT(rowid) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body", params![rowid, s.title, summary, s.body]);
+    }
     Ok(())
 }
 
@@ -294,7 +384,11 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                     source: source_name.to_string(),
                     topic: topic.to_string(),
                     lang,
-                    published: now(),
+                    published: it
+                        .get("date_published")
+                        .and_then(Value::as_str)
+                        .and_then(parse_date)
+                        .unwrap_or_else(now),
                     significance: 10,
                     independent: 1,
                     revision: 1,
@@ -320,11 +414,17 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                     .map(|r| r.split('"').next().unwrap_or("").to_string())
             })
             .unwrap_or_default();
-        let body_text = cdata(b, "content:encoded")
+        let raw_body = cdata(b, "content:encoded")
             .or_else(|| tag_inner(b, "content"))
             .or_else(|| tag_inner(b, "description"))
             .or_else(|| tag_inner(b, "summary"))
             .unwrap_or_default();
+        let body_text: String = strip_tags(&decode(&raw_body)).chars().take(8000).collect();
+        let published = tag_inner(b, "pubDate")
+            .or_else(|| tag_inner(b, "published"))
+            .or_else(|| tag_inner(b, "updated"))
+            .and_then(|d| parse_date(&d))
+            .unwrap_or_else(now);
         let summary = tag_inner(b, "description")
             .or_else(|| tag_inner(b, "summary"))
             .unwrap_or_default();
@@ -342,7 +442,7 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
             source: source_name.to_string(),
             topic: topic.to_string(),
             lang,
-            published: now(),
+            published,
             significance: 10,
             independent: 1,
             revision: 1,
@@ -365,49 +465,49 @@ fn seed(conn: &Connection) {
             "Moon landing anniversary prompts new look at lunar samples",
             "A fictional fixture story. Researchers describe a fresh analysis of archived lunar material, and what it could still teach about the early solar system.",
             "science",
-            90,
+            4,
         ),
         (
             "City unveils quieter bus fleet after neighbourhood trial",
             "A fictional fixture story. A city says overnight noise complaints fell during a six-week trial of electric buses on two residential routes.",
             "world",
-            70,
+            3,
         ),
         (
             "Mathematicians close in on a stubborn prime conjecture",
             "A fictional fixture story. A new proof sketch has been posted for review; specialists caution that checking it will take months.",
             "math",
-            65,
+            3,
         ),
         (
             "Astronomers spot a fast-moving object near the Sun",
             "A fictional fixture story. Observers report a bright object whose orbit does not match the usual asteroid pattern. More tracking is under way.",
             "astronomy",
-            60,
+            3,
         ),
         (
             "Schools trial longer reading periods instead of extra homework",
             "A fictional fixture story. Teachers in three districts report calmer afternoons and similar test results after shifting time from homework to guided reading.",
             "education",
-            55,
+            2,
         ),
         (
             "Correction: earlier bus story overstated savings",
             "Correction to the bus fixture: the initial savings figure included depot upgrades and is revised down. The noise result is unchanged.",
             "world",
-            40,
+            2,
         ),
         (
             "Local orchestra opens free community rehearsals",
             "A fictional fixture story. Musicians say the open sessions are aimed at people who have never played in an ensemble.",
             "culture",
-            30,
+            1,
         ),
         (
             "New telescope image shows a spiral galaxy in unusual detail",
             "A fictional fixture story. The released image resolves dust lanes that earlier surveys blurred together.",
             "astronomy",
-            50,
+            2,
         ),
     ];
     for (i, (t, b, topic, sig)) in fixtures.into_iter().enumerate() {
@@ -763,7 +863,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 .collect();
             respond(
                 stream,
-                200,
+                10,
                 "text/html; charset=utf-8",
                 &page(
                     "Saved",
@@ -779,7 +879,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
         let Ok(v) = serde_json::from_str::<Value>(&body) else {
             respond(
                 stream,
-                400,
+                20,
                 "application/json",
                 "{\"error\":\"invalid json\"}",
             );
@@ -913,10 +1013,14 @@ fn cmd_ingest(args: &[String]) {
     }
     let mut total = 0;
     for (url, name, topic) in &jobs {
+        if url.contains("fixture.rainbow.local") {
+            eprintln!("{url}: fixture source, skipped (no network fetch)");
+            continue;
+        }
         match fetch_url(url) {
             Ok(body) => {
                 let items = parse_feed(&body, name, topic);
-                for it in &items {
+                for it in items.iter().take(20) {
                     if insert_story(&conn, it).is_ok() {
                         total += 1;
                     }
@@ -944,6 +1048,130 @@ fn cmd_add_source(args: &[String]) {
     .unwrap_or_else(|e| err_exit(&format!("{e}")));
     println!("Added source {}", args[0]);
 }
+
+const STARTER_OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0"><head><title>Rainbow starter pack (verified 2026-12-29)</title></head><body>
+<outline text="BBC World News" title="BBC World News" type="rss" xmlUrl="https://feeds.bbci.co.uk/news/world/rss.xml" topic="world"/>
+<outline text="The Guardian World" title="The Guardian World" type="rss" xmlUrl="https://www.theguardian.com/world/rss" topic="world"/>
+<outline text="NPR News" title="NPR News" type="rss" xmlUrl="https://feeds.npr.org/1001/rss.xml" topic="world"/>
+<outline text="NYT World" title="NYT World" type="rss" xmlUrl="https://www.nytimes.com/services/xml/rss/nyt/World.xml" topic="world"/>
+<outline text="MIT Technology Review" title="MIT Technology Review" type="rss" xmlUrl="https://www.technologyreview.com/feed/" topic="ai-tech"/>
+<outline text="Wired" title="Wired" type="rss" xmlUrl="https://www.wired.com/feed/rss" topic="ai-tech"/>
+<outline text="Hacker News" title="Hacker News" type="rss" xmlUrl="https://news.ycombinator.com/rss" topic="ai-tech"/>
+<outline text="arXiv cs.AI" title="arXiv cs.AI" type="rss" xmlUrl="https://export.arxiv.org/api/query?search_query=cat:%22cs.AI%22&start=0&max_results=20&sortBy=submittedDate&sortOrder=descending" topic="ai-tech"/>
+<outline text="Quanta Magazine" title="Quanta Magazine" type="rss" xmlUrl="https://www.quantamagazine.org/feed/" topic="science"/>
+<outline text="ScienceDaily" title="ScienceDaily" type="rss" xmlUrl="https://www.sciencedaily.com/rss/top.xml" topic="science"/>
+</body></opml>"#;
+
+fn opml_attr(tag: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')? + start;
+    Some(tag[start..end].to_string())
+}
+fn parse_opml(xml: &str) -> Vec<(String, String, String)> {
+    let mut out = vec![];
+    for seg in xml.split("<outline").skip(1) {
+        let Some(end) = seg.find('>') else { continue };
+        let tag = &seg[..end];
+        let Some(url) = opml_attr(tag, "xmlUrl") else {
+            continue;
+        };
+        let name = opml_attr(tag, "text")
+            .or_else(|| opml_attr(tag, "title"))
+            .unwrap_or_else(|| url.clone());
+        let topic = opml_attr(tag, "topic").unwrap_or_else(|| "world".into());
+        out.push((name, url, topic));
+    }
+    out
+}
+fn install_opml(conn: &Connection, xml: &str) -> usize {
+    let mut n = 0;
+    for (name, url, topic) in parse_opml(xml) {
+        if conn
+            .execute(
+                "INSERT OR IGNORE INTO sources(name,url,topic) VALUES(?1,?2,?3)",
+                params![name, url, topic],
+            )
+            .unwrap_or(0)
+            > 0
+        {
+            n += 1;
+        }
+    }
+    n
+}
+#[allow(
+    clippy::collapsible_if,
+    clippy::format_push_string,
+    clippy::many_single_char_names
+)]
+fn cmd_sources(args: &[String]) {
+    let conn = open_db();
+    match args.first().map(String::as_str) {
+        Some("install") => {
+            let xml = args
+                .get(1)
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_else(|| STARTER_OPML.to_string());
+            println!(
+                "Installed {} new source(s) from starter pack.",
+                install_opml(&conn, &xml)
+            );
+        }
+        Some("list") => {
+            if let Ok(mut st) =
+                conn.prepare("SELECT name,url,topic,enabled FROM sources ORDER BY name")
+            {
+                if let Ok(rows) = st.query_map([], |r| {
+                    Ok((
+                        r.get::<usize, String>(0)?,
+                        r.get::<usize, String>(1)?,
+                        r.get::<usize, String>(2)?,
+                        r.get::<usize, i64>(3)?,
+                    ))
+                }) {
+                    for r in rows.flatten() {
+                        println!("{} | {} | {} | enabled={}", r.0, r.1, r.2, r.3);
+                    }
+                }
+            }
+        }
+        Some("export") => {
+            let mut out = String::from(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\"><head><title>Rainbow sources</title></head><body>\n",
+            );
+            if let Ok(mut st) = conn.prepare("SELECT name,url,topic FROM sources ORDER BY name") {
+                if let Ok(rows) = st.query_map([], |r| {
+                    Ok((
+                        r.get::<usize, String>(0)?,
+                        r.get::<usize, String>(1)?,
+                        r.get::<usize, String>(2)?,
+                    ))
+                }) {
+                    for r in rows.flatten() {
+                        out.push_str(&format!("<outline text=\"{}\" title=\"{}\" type=\"rss\" xmlUrl=\"{}\" topic=\"{}\"/>\n", esc(&r.0), esc(&r.0), esc(&r.1), esc(&r.2)));
+                    }
+                }
+            }
+            out.push_str("</body></opml>\n");
+            println!("{out}");
+        }
+        Some("import") => {
+            let Some(path) = args.get(1) else {
+                err_exit("usage: rainbow sources import <opml-file>")
+            };
+            let xml = std::fs::read_to_string(path)
+                .unwrap_or_else(|e| err_exit(&format!("read {path}: {e}")));
+            println!(
+                "Imported {} new source(s) from {path}.",
+                install_opml(&conn, &xml)
+            );
+        }
+        _ => err_exit("usage: rainbow sources install|list|export|import <file>"),
+    }
+}
+
 fn cmd_backup(args: &[String]) {
     let dest = args.first().cloned().unwrap_or_else(|| {
         data_dir()
@@ -997,12 +1225,13 @@ fn main() {
         Some("doctor") => cmd_doctor(),
         Some("ingest") => cmd_ingest(&args[1..]),
         Some("add-source") => cmd_add_source(&args[1..]),
+        Some("sources") => cmd_sources(&args[1..]),
         Some("backup") => cmd_backup(&args[1..]),
         Some("restore") => cmd_restore(&args[1..]),
         Some("ask") => cmd_ask(&args[1..]),
         _ => {
             println!(
-                "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | backup [path] | restore <path>"
+                "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | backup [path] | restore <path>"
             );
         }
     }
@@ -1039,6 +1268,37 @@ mod tests {
             "world",
         );
         assert_eq!(jf[0].body, "body text");
+    }
+    #[test]
+    fn cdata_and_dates() {
+        // Regression: BBC titles are CDATA; strip_tags used to eat them.
+        assert_eq!(strip_tags("<![CDATA[Hello World]]>"), "Hello World");
+        assert_eq!(
+            parse_date("Wed, 30 Dec 2026 01:21:28 GMT"),
+            parse_date("2026-12-30T01:21:28Z")
+        );
+        assert!(parse_date("not a date").is_none());
+        let rss = parse_feed(
+            "<rss><channel><item><title><![CDATA[BBC Story]]></title><link>https://ex.com/bbc</link><description><![CDATA[Desc here]]></description><pubDate>Wed, 30 Dec 2026 01:21:28 GMT</pubDate></item></channel></rss>",
+            "BBC",
+            "world",
+        );
+        assert_eq!(rss[0].title, "BBC Story");
+        assert_eq!(rss[0].body, "Desc here");
+        assert_eq!(
+            rss[0].published,
+            parse_date("2026-12-30T01:21:28Z").unwrap()
+        );
+    }
+    #[test]
+    fn opml_roundtrip() {
+        let sources = parse_opml(STARTER_OPML);
+        assert!(
+            sources
+                .iter()
+                .any(|(n, u, _)| n == "BBC World News" && u.contains("bbci"))
+        );
+        assert_eq!(sources.len(), 10);
     }
     #[test]
     fn escaping() {

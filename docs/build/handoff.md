@@ -1,6 +1,31 @@
 # Current handoff
 
+## Owner directive (2026-12-29) — do not stop after one task
+
+Keep working and building the whole plan autonomously. Do not stop after completing
+a single packet or a first working version. Take the next eligible packet from
+status.tsv, implement it, run a fresh critical review of your own work (re-read
+the spec, re-run checks, look for bugs you just introduced), then continue to the
+next packet. Only stop when the full queue is done or a genuine blocker (shared
+services, sudo, secrets, irreversible data loss) requires the owner. Record
+progress in status.tsv + this file + a commit per packet so work survives
+sessions. The owner noticed a stop after the first shell and asked for this note.
+
+# Current handoff
+
 - Working v1 running: `rainbow serve 0.0.0.0:8181` (RAINBOW_HOME=~/rainbow/data, seeded fixture corpus, 8 stories). Verified 200 on http://192.168.202.132:8181/ on 2026-12-29.
 - Implemented in crates/rainbow-cli (std-only HTTP + rusqlite + serde_json, curl subprocess for HTTPS): init/serve/ingest/doctor/backup/restore/ask, RSS/Atom/JSON Feed with SSRF guards, sealed feed pages, Reading/Index layouts, System/Light/Dark, story sheet, search, saved, Why, extractive Ask/Research.
 - Next: W01 and W06 (prerequisites satisfied). Gaps: offline speech is browser speechSynthesis only; model-backed Ask/Research not yet wired; real feeds need add-source.
 - Live feeds, benchmark routes and private artifacts are runtime inputs, not fixtures to commit. Runtime DB in data/ is gitignored.
+
+## Real-source pass (2026-12-29, not yet marked done in status.tsv)
+
+Starter pack of 10 verified feeds (BBC, Guardian, NPR, NYT, MIT TR, Wired,
+Hacker News, arXiv API, Quanta, ScienceDaily) via `rainbow sources
+install|list|export|import` + OPML fixture. Live server on
+http://192.168.202.132:8181/ serves 173 stories (165 real + 8 labelled
+fixtures), ingest dedupes by URL. Fixes: CDATA stripping, real pubDate
+parsing (RFC 1123 / ISO 8601), FTS indexed by story rowid, HTML bodies
+sanitized/capped, fixture source skipped, seed significance lowered so
+real stories lead. 8 unit tests pass. Packet statuses left queued where
+formal prerequisites (W05, I01) are unmet; re-evaluate after W01/W06.
