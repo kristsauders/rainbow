@@ -859,3 +859,6 @@ Scheduler runs maintenance: experiment finalize/propose, Scout sweep, daily 0600
 
 ## Tasks T19, T20, T22, T24, T25, T30 fixed 2026-12-30
 Friendly 404s and JSON POST 404; indexes plus lite feed loader; unique temp header paths; doctor reports schema/sources/scheduler/models/disk; README and serve banner updated; backup units installed and timer enabled. 112 tests, clippy clean.
+
+## Tasks T25/T26 fixed 2026-12-30
+Backup timer installed and enabled (next run 03:15, one manual run produced data/backups/rainbow-20261230-090954.sqlite3). Release rebuilt and re-cut (rainbow-release.tar.gz 1.7M); receipt all 6 gates ok.

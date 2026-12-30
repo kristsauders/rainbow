@@ -227,7 +227,7 @@ feed refresh), not instantly.
   `target/debug/rainbow` and has no backup retention. Install the units,
   point at the release binary, prune old backups, and verify one real timer
   run.
-- [ ] **T26 Release artifact and receipt are stale.**
+- [x] **T26 Release artifact and receipt are stale.** FIXED 2026-12-30: rebuilt release binary, re-cut `rainbow-release.tar.gz` (1.7M), reran `scripts/release_receipt.py`: all 6 gates ok (fmt, clippy, test, build-registry, clean-smoke, release-package).
   `target/release/rainbow` is from 08:02 and `rainbow-release.tar.gz` from
   08:03, before the UI overhaul (debug binary 08:26); the release receipt
   predates it and the R00 gate currently fails through `smoke_clean.sh`.
