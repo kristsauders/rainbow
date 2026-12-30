@@ -25,6 +25,13 @@ decision entry.
   inserted first); the two existing single-term tests keep passing.
   Gates green (167 unit + 23 e2e + 3 core + 2 = 195, fmt/clippy
   -D warnings clean, validate_build ok, check_packet pass).
+  Addendum (same day): live check after deploy found the handler's
+  id-to-story map still built from the feed-display pool (`load_stories`
+  drops significance-0 filler), so bm25-ranked truth was deleted before
+  rendering — live output matched the modelled "D" variant (7/14). Fixed
+  with `stories_for_ranked_ids` (full pool, `load_stories_sorted`),
+  measured E variant 14/14 (second decision entry). 1 new unit test;
+  gates green (168 unit + 23 e2e + 3 core + 2 = 196).
 - 2026-12-30 Ask: searches the full story pool, ranks on content
   keywords. `ask()` answered "what happened with the Google AI model
   theft" with an unrelated AI book review: it inherited the feed-display

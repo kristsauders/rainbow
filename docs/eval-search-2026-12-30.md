@@ -47,3 +47,27 @@ adds a second query and complexity without measurable gain. The
 embedding fallback (`search_ranked`) and the keyword fallback keep
 their behaviour. Recorded as a decision entry before wiring, per the
 standing rule.
+
+## Addendum: the handler's candidate pool also has to change (same day)
+
+After shipping B, a live check found "google ai code theft" still not
+returning the breach stories. Cause: the /search handler builds its
+id-to-story map from `load_stories` — the feed-display pool, which
+drops every significance-0 story once >= 5 substantive ones exist (the
+same `feed_order_with` filler drop that broke ask()). The Gemini breach
+stories score 0, so bm25 ranked them first and the map deleted them.
+Live output matched the modelled "D" variant exactly.
+
+The question set was extended to model the handler, not just the FTS
+query (variants D and E in `scripts/eval_search.py`):
+
+- D bm25 + live handler pool filter: top-1 7/14 (half the answers
+  still dropped).
+- E bm25 + full pool (`load_stories_sorted`): top-1 14/14, top-3 14/14,
+  top-5 14/14.
+
+Shipped E: the map is built from `load_stories_sorted`, so FTS hits are
+never dropped for being feed-display filler. Recorded as a second
+decision entry. The keyword fallback (any-term match over `load_stories`)
+keeps its behaviour: it only runs when FTS and embeddings are both
+empty, and changing it would need its own evaluation.

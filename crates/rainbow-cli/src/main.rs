@@ -1387,6 +1387,19 @@ fn search_fts(conn: &Connection, query: &str, limit: usize) -> Vec<i64> {
     rows.filter_map(Result::ok).collect()
 }
 
+/// /search maps ranked ids to stories through the FULL store
+/// (`load_stories_sorted`): ranked hits must never be dropped for being
+/// feed-display filler (significance 0), or the truth the ranking just
+/// found disappears (`docs/eval-search-2026-12-30.md` addendum). Order
+/// stays the ranking's order.
+fn stories_for_ranked_ids(conn: &Connection, ranked: &[i64]) -> Vec<Story> {
+    let mut by_id: HashMap<i64, Story> = load_stories_sorted(conn)
+        .into_iter()
+        .map(|s| (s.id, s))
+        .collect();
+    ranked.iter().filter_map(|id| by_id.remove(id)).collect()
+}
+
 /// U02: escaped snippet around the first term match. Markup is
 /// added only around already-escaped text, so story content can
 /// never inject HTML.
@@ -4243,12 +4256,7 @@ fn handle(stream: &mut TcpStream) {
                         })
                         .collect()
                 } else {
-                    let mut by_id: HashMap<i64, Story> =
-                        load_stories(&conn).into_iter().map(|s| (s.id, s)).collect();
-                    ranked
-                        .into_iter()
-                        .filter_map(|id| by_id.remove(&id))
-                        .collect()
+                    stories_for_ranked_ids(&conn, &ranked)
                 }
             };
             let terms = keywords(&q);
@@ -12536,6 +12544,72 @@ mod tests {
             "the all-terms story must rank first: {ids:?}"
         );
         assert!(ids.contains(&1), "the partial match stays in results");
+    }
+
+    #[test]
+    fn u02_search_maps_ranked_ids_through_the_full_pool() {
+        // docs/eval-search-2026-12-30.md addendum: the handler's
+        // id-to-story map used the feed-display pool, which drops
+        // significance-0 stories once >= 5 substantive ones exist, so
+        // the truth the ranking found was deleted before rendering.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for i in 0..6 {
+            insert_story(
+                &conn,
+                &Story {
+                    id: 0,
+                    url: format!("https://ex.com/f{i}"),
+                    title: format!("Substantive story {i}"),
+                    summary: String::new(),
+                    body: "A substantive story with real importance attached.".into(),
+                    source: "T".into(),
+                    topic: "world".into(),
+                    lang: "en".into(),
+                    published: 1,
+                    significance: 40,
+                    independent: 1,
+                    revision: 1,
+                    corrected: false,
+                },
+            )
+            .unwrap();
+        }
+        insert_story(
+            &conn,
+            &Story {
+                id: 0,
+                url: "https://ex.com/true".into(),
+                title: "Quiet breach disclosure".into(),
+                summary: String::new(),
+                body: "The company filed its data breach disclosure.".into(),
+                source: "T".into(),
+                topic: "tech".into(),
+                lang: "en".into(),
+                published: 1,
+                significance: 0,
+                independent: 1,
+                revision: 1,
+                corrected: false,
+            },
+        )
+        .unwrap();
+        let true_id: i64 = conn
+            .query_row("SELECT id FROM stories WHERE significance = 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        // 6 substantive stories exist, so the feed-display pool would
+        // drop the significance-0 true answer; the mapping must keep it.
+        let mapped = stories_for_ranked_ids(&conn, &[true_id, 1]);
+        let mapped_ids: Vec<i64> = mapped.iter().map(|s| s.id).collect();
+        assert_eq!(
+            mapped_ids.len(),
+            2,
+            "both ranked ids survive: {mapped_ids:?}"
+        );
+        assert_eq!(mapped[0].id, true_id, "ranking order is preserved");
+        assert!(mapped[0].url.ends_with("/true"));
     }
 
     #[test]

@@ -2068,3 +2068,32 @@ Next: tick verification + search deploy, then improvements.md ## Open —
 EarthSky full digest split (if still needed after refresh), figures DOI
 remainder (preemptive, no live DOI content), more verified sources,
 local-agent boilerplate evaluation, README polish (product-page task).
+
+## Search pool fix + tick verification (2026-12-30, committed)
+
+Live check after the bm25 deploy found /search still missing the truth:
+the handler built its id-to-story map from `load_stories` (feed-display
+pool, drops significance-0 filler), so bm25 ranked the Gemini breach
+stories first and the map deleted them (5 of the top 6 bm25 hits scored
+0). Same root cause as the ask() fix. Evaluated by extending
+scripts/eval_search.py with handler-level variants: D (bm25 + pool
+filter) 7/14 top-1, matching live output exactly; E (bm25 + full pool)
+14/14. Shipped E: `stories_for_ranked_ids` maps through
+`load_stories_sorted`; second decision entry recorded. 1 new unit test;
+gates green (196 total, fmt/clippy clean, validate_build ok, check_packet
+pass). Keyword fallback untouched (runs only when FTS+embeddings are
+both empty; would need its own evaluation).
+
+Tick verification (15:31:57 tick + forced EarthSky re-fetch):
+- STAT News 20 stories, BBC Sport 49, MedPage Today 20, EdSource 15 —
+  all ingested live (sources 52-55 working).
+- EarthSky 742/744: the tick's conditional GET returned 304 (feed
+  unchanged), so bodies stayed stale; cleared source 29's validators and
+  re-ingested to force a full fetch. Both stories now revision 2, clean
+  ("Read more" labels gone, prose intact), 2 revision snapshots kept,
+  zero label-carrying EarthSky bodies left.
+
+Next: improvements.md ## Open — EarthSky full digest split (742 now
+reads clean; review whether a split is still needed), figures DOI
+remainder (preemptive), more verified sources, local-agent boilerplate
+evaluation.

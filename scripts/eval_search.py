@@ -11,11 +11,19 @@ Variants compared (all LIMIT 20, mirroring the handler; terms use the
 production keywords() rule, stopwords included — bm25's idf weighting
 handles them):
 
-  A current     - OR match, no ORDER BY (production today).
-  B bm25        - OR match, ORDER BY bm25(stories_fts). The minimal
-                  candidate ship: one clause added, terms unchanged.
+  A current     - OR match, no ORDER BY (production before 2026-12-30).
+  B bm25        - OR match, ORDER BY bm25(stories_fts).
   C and-then-bm25 - AND match + bm25 when the AND set is non-empty,
                   otherwise OR + bm25.
+  D bm25+pool   - B plus the /search handler's current candidate map
+                  built from load_stories (the feed-display pool:
+                  significance-0 stories dropped when >= 5 substantive
+                  ones exist). This is what the live handler did after
+                  B shipped: bm25 ranks the truth first, then the pool
+                  filter deletes it.
+  E bm25+full   - B plus a candidate map from load_stories_sorted (every
+                  stored story). The ship candidate: FTS hits are never
+                  dropped for being filler.
 
 Metric: does an expected story (event clusters count) appear top-1 /
 top-3 / top-5? Question set and expected stories are the same pinned
@@ -69,27 +77,38 @@ def run(con, query, variant, limit=20):
                "LIMIT ?")
         rows = con.execute(sql, (expr(ts, "OR"), limit)).fetchall()
         return [r[0] for r in rows]
-    if variant == "B":
+    if variant in ("B", "C", "D", "E"):
+        if variant == "C":
+            rows = con.execute(
+                "SELECT rowid FROM stories_fts WHERE stories_fts MATCH ? "
+                "ORDER BY bm25(stories_fts) LIMIT ?",
+                (expr(ts, "AND"), limit),
+            ).fetchall()
+            ids = [r[0] for r in rows]
+            if ids:
+                return _pool(con, ids, variant)
         sql = ("SELECT rowid FROM stories_fts WHERE stories_fts MATCH ? "
                "ORDER BY bm25(stories_fts) LIMIT ?")
         rows = con.execute(sql, (expr(ts, "OR"), limit)).fetchall()
-        return [r[0] for r in rows]
-    if variant == "C":
-        rows = con.execute(
-            "SELECT rowid FROM stories_fts WHERE stories_fts MATCH ? "
-            "ORDER BY bm25(stories_fts) LIMIT ?",
-            (expr(ts, "AND"), limit),
-        ).fetchall()
-        ids = [r[0] for r in rows]
-        if ids:
-            return ids
-        rows = con.execute(
-            "SELECT rowid FROM stories_fts WHERE stories_fts MATCH ? "
-            "ORDER BY bm25(stories_fts) LIMIT ?",
-            (expr(ts, "OR"), limit),
-        ).fetchall()
-        return [r[0] for r in rows]
+        return _pool(con, [r[0] for r in rows], variant)
     raise ValueError(variant)
+
+
+def _pool(con, ids, variant):
+    """Apply the candidate-pool behaviour of the /search handler.
+
+    B/C: no pool filter (raw FTS ids). D: the live handler's map built
+    from load_stories — significance-0 stories dropped when >= 5
+    substantive ones exist (feed_order_with's filler drop). E: full
+    pool (load_stories_sorted), nothing dropped.
+    """
+    if variant in ("B", "C", "E"):
+        return ids
+    sig = dict(con.execute("SELECT id, significance FROM stories").fetchall())
+    substantive = sum(1 for s in sig.values() if s > 0)
+    if substantive >= 5:
+        return [i for i in ids if sig.get(i, 0) > 0]
+    return ids
 
 
 def main():
@@ -99,6 +118,8 @@ def main():
         ("A current (OR, scan order)", "A"),
         ("B bm25-ranked OR", "B"),
         ("C and-then-bm25", "C"),
+        ("D bm25 + live handler pool filter", "D"),
+        ("E bm25 + full pool", "E"),
     ):
         hits = {1: 0, 3: 0, 5: 0}
         misses = []

@@ -555,3 +555,29 @@ answer. The first four change what he will experience or something he decided.
 - **Status:** accepted (reversible implementation decision within the
   build profile on the recorded evaluation; revert path: drop the
   ORDER BY clause).
+
+## 2026-12-30: /search maps FTS hits through the full story pool
+- **Decision:** The /search handler builds its id-to-story map from
+  `load_stories_sorted` (every stored story), not `load_stories` (the
+  feed-display pool). FTS-ranked hits are never dropped for being
+  feed-display filler. The keyword fallback keeps its current behaviour.
+- **Why:** After the bm25 ordering shipped, live search still missed
+  the truth: the handler's map came from `load_stories`, whose
+  `feed_order_with` filler drop deletes every significance-0 story once
+  >= 5 substantive ones exist. The Gemini breach stories score 0, so
+  bm25 ranked them first and the map deleted them (live output matched
+  the modelled variant exactly). Measured on the pinned 14-question set
+  (docs/eval-search-2026-12-30.md addendum, scripts/eval_search.py):
+  bm25 + pool filter 7/14 top-1; bm25 + full pool 14/14 top-1/3/5.
+  Same root cause as the ask() decision earlier the same day.
+- **How:** The handler's `by_id` map is built from `load_stories_sorted`
+  via a small `stories_for_ranked_ids` helper (unit-tested: a
+  significance-0 true answer among substantive filler survives the
+  mapping). Result order stays the FTS bm25 order.
+- **Alternatives considered:** Keeping the pool filter and re-scoring
+  after the drop (the drop still removes the truth before re-scoring
+  can help); changing the keyword fallback too (runs only when FTS and
+  embeddings are both empty; would need its own evaluation).
+- **Status:** accepted (reversible implementation decision within the
+  build profile on the recorded evaluation; revert path: map through
+  `load_stories` again).
