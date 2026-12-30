@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -93,9 +93,41 @@ fn open_db() -> Connection {
     let conn =
         Connection::open(&p).unwrap_or_else(|e| err_exit(&format!("open db {}: {e}", p.display())));
     let _ = conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
-    let _ = conn.execute_batch(SCHEMA);
+    if migrate(&p, &conn).is_err() {
+        err_exit("migration failed; previous DB preserved as .pre-migration backup");
+    }
     conn
 }
+
+/// W03: versioned migrations. Backs up the existing file before applying a
+/// pending migration so a failure never leaves the only copy damaged.
+fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
+    let _ = conn
+        .execute_batch("CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);");
+    let current: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if current >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    if path.exists() {
+        let backup = path.with_extension("sqlite3.pre-migration");
+        std::fs::copy(path, &backup).map_err(|e| format!("backup before migration: {e}"))?;
+    }
+    conn.execute_batch(SCHEMA)
+        .map_err(|e| format!("apply schema: {e}"))?;
+    conn.execute(
+        "INSERT INTO schema_version(version) VALUES(?1)",
+        [SCHEMA_VERSION],
+    )
+    .map_err(|e| format!("record version: {e}"))?;
+    Ok(())
+}
+const SCHEMA_VERSION: i64 = 1;
 const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0);
@@ -1403,6 +1435,22 @@ mod tests {
             rss[0].published,
             parse_date("2026-12-30T01:21:28Z").unwrap()
         );
+    }
+    #[test]
+    fn w03_migrations_idempotent() {
+        let conn = Connection::open_in_memory().unwrap();
+        let path = std::path::Path::new("/tmp/opencode/w03-test.sqlite3");
+        let _ = std::fs::remove_file(path);
+        assert!(migrate(path, &conn).is_ok());
+        assert!(migrate(path, &conn).is_ok()); // second open is a no-op
+        let v: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
     }
     #[test]
     fn w02_config_validation_and_redaction() {
