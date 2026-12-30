@@ -925,6 +925,13 @@ fn save_js() -> &'static str {
     "<script>async function save(id){await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id})});alert('Saved');}</script>"
 }
 
+fn respond_redirect(stream: &mut TcpStream, location: &str) {
+    let header = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(header.as_bytes());
+}
+
 fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
     let reason = match status {
         200 => "OK",
@@ -1042,16 +1049,14 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                             .unwrap_or_default()
                             .contains(&anchor)
                         {
-                            respond(stream, 302, "text/plain", "");
-                            let _ = writeln!(stream, "Location: /feed?page={page_no}");
+                            respond_redirect(stream, &format!("/feed?page={page_no}"));
                             return;
                         }
                     }
                 }
                 let stories_now = load_stories(&conn);
                 if let Some(pos) = stories_now.iter().position(|s| s.id == anchor) {
-                    respond(stream, 302, "text/plain", "");
-                    let _ = writeln!(stream, "Location: /feed?page={}", pos / PAGE_SIZE + 1);
+                    respond_redirect(stream, &format!("/feed?page={}", pos / PAGE_SIZE + 1));
                     return;
                 }
             }
