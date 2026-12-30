@@ -73,7 +73,6 @@ time and flag it.
 | `item_groups` | copies of the same text; the origin, when known |
 | `subjects` | kind (`story`; later `work`), state, gravity, first seen, current revision |
 | `subject_members` | subject, item, when and why it joined |
-| `subject_redirects` | merged subject to survivor |
 | `subject_revisions` | headline, voice, summary, claims, form, media. **Immutable** |
 | `claims` | text, status, supporting and opposing passages |
 | `passages` | item revision, start, end, exact quote |

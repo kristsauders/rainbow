@@ -943,3 +943,11 @@ Gates: fmt clean, clippy -D warnings clean, 120 tests total
 (116 unit + 4 HTTP), validate_build ok.
 Next buildable: T34 crate split (guarded by these tests), then T36-T44
 per third review, or the UI redesign. Phase 5 packets still blocked.
+
+## T36 subject_redirects removed 2026-12-30 (docs only; committed locally, not pushed)
+Architecture table row deleted; decision recorded in docs/decisions.md
+(clustering computed on read from URL-keyed stories, no persistent
+subject rows, nothing to merge). Gates: fmt clean, tests pass,
+validate_build ok. Next buildable: T37 perf_check.sh, then T38, T40-T44
+(T39 needs owner go-ahead for live llama-swap run; T42 needs scheduler
+live verification).

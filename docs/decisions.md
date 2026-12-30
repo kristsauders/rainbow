@@ -328,6 +328,17 @@ answer. The first four change what he will experience or something he decided.
   milestone 0.
 - **Status:** accepted (owner).
 
+## 2026-12-30: No `subject_redirects` table (T36)
+
+- **Decision:** Remove `subject_redirects` from the architecture schema
+  table. Clustering is computed on read from URL-keyed `stories` rows
+  (title similarity, different source), not persisted as mutable
+  subject rows, so there is nothing to merge and nothing to redirect.
+- **How:** Row deleted from `docs/architecture.md`. If persistent
+  subject rows with merges are ever introduced, add the redirect
+  table then, with tests.
+- **Status:** accepted (implementer, T36).
+
 ## v0.5: Autonomous first release
 
 - The owner asked for a first working end-to-end version without waiting for
