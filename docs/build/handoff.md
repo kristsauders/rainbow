@@ -791,3 +791,11 @@ Receipt re-issued with measured budgets and a release-package gate; all 6 gates 
 
 ## E05 closed 2026-12-30
 Live model figures path proven against the already-loaded llama-swap model (one budget claim, verbatim figures + timeline). Remaining doing: E03 (TTS deferred), X01 (TLS decision), X02 (licensed fixture/ffmpeg). R03 blocked (no phone).
+
+## UI redesign and design study 2026-12-30 (owner request, post-closure)
+- Design study shipped at `/design` (`docs/design-study.html`, embedded): three options compared, A Broadsheet = Reading (shipped default), B Wire = Index (shipped), C Night desk (explored). Notes and contrast table in `docs/design-study.md`.
+- CSS/JS split out of main.rs into `crates/rainbow-cli/src/ui.css` and `ui.js` (embedded with include_str!).
+- Slim sticky one-bar header (no duplicate Rainbow heading); cards show headline, one meta line (source + relative time, corrected only when true), lede in Reading, quiet Save/Listen; no topic/revision/significance/Why repetition on cards.
+- Full-screen reader sheet (`#sheet` inset 0) and `/story/{id}` share typography: serif headline/prose, sans summary/meta/controls, 680px 66ch column, figures, timeline, source link, Why, Ask. `/api/story` returns summary, relative time, figures, timeline, why.
+- Scraped HTML summaries/bodies cleaned at ingest and display (`plain_text`), numeric/named entities decoded, tag boundaries become spaces; whitespace-only normalization on re-ingest updates body silently (no revision/correction bump).
+- Verified: 96 tests, clippy clean, screenshots in /tmp/opencode/ui2-shots (desktop/mobile feed, story, design study), /design and /feed 200.

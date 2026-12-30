@@ -212,21 +212,79 @@ fn strip_tags(s: &str) -> String {
     let mut in_tag = false;
     for c in unwrapped.chars() {
         match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
             _ if !in_tag => out.push(c),
             _ => {}
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+fn decode_numeric(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&'
+            && i + 2 < bytes.len()
+            && bytes[i + 1] == b'#'
+            && let Some(semi) = s[i + 2..].find(';')
+            && semi <= 9
+        {
+            let body = &s[i + 2..i + 2 + semi];
+            let cp = if let Some(hex) = body.strip_prefix(['x', 'X']) {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                body.parse::<u32>().ok()
+            };
+            if let Some(c) = cp.and_then(char::from_u32) {
+                out.push(c);
+                i += semi + 3;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or('\u{fffd}');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
 fn decode(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
+    let basic = s
+        .replace("&nbsp;", " ")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace("&hellip;", "…")
+        .replace("&lsquo;", "‘")
+        .replace("&rsquo;", "’")
+        .replace("&ldquo;", "“")
+        .replace("&rdquo;", "”")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    decode_numeric(&basic)
+}
+/// Publisher text to plain display text: decode entities, drop markup,
+/// collapse whitespace. Safe to render through `esc()` afterwards.
+fn plain_text(s: &str) -> String {
+    strip_tags(&decode(&decode(s)))
+}
+fn truncate_words(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max).collect();
+    let trimmed = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", trimmed.trim_end_matches([' ', ',', ';', ':']))
 }
 fn tag_inner(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}");
@@ -393,7 +451,11 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
         // I04: revise only when the body actually changes. An unchanged
         // re-ingest is a metadata refresh: no snapshot, no revision
         // bump, no FTS churn, no correction flag.
-        body_changed = old.5 != s.body;
+        // Pure whitespace/tag-boundary normalization (same words) updates
+        // the stored text silently: no snapshot, no revision bump, no
+        // correction flag, because the publisher changed nothing.
+        let no_ws = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        body_changed = no_ws(&old.5) != no_ws(&s.body);
         if body_changed {
             // Drop the stale FTS entry now, while stories still holds
             // the old body (see the FTS insert below).
@@ -1367,11 +1429,7 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                     strip_tags,
                 );
                 let content: String = content.chars().take(8000).collect();
-                let summary = it
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let summary = plain_text(it.get("summary").and_then(Value::as_str).unwrap_or(""));
                 let lang = it
                     .get("language")
                     .and_then(Value::as_str)
@@ -1429,9 +1487,11 @@ fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
             .or_else(|| tag_inner(b, "updated"))
             .and_then(|d| parse_date(&d))
             .unwrap_or_else(now);
-        let summary = tag_inner(b, "description")
-            .or_else(|| tag_inner(b, "summary"))
-            .unwrap_or_default();
+        let summary = plain_text(
+            &tag_inner(b, "description")
+                .or_else(|| tag_inner(b, "summary"))
+                .unwrap_or_default(),
+        );
         let lang = b
             .split("xml:lang=\"")
             .nth(1)
@@ -2398,7 +2458,7 @@ fn layout_script() -> &'static str {
 }
 fn page(title: &str, body: &str) -> String {
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title>{script}<style>{css}</style></head><body><header><a class="brand" href="/">Rainbow</a><nav><a href="/">Feed</a> <a href="/saved">Saved</a> <a href="/what-changed">What changed</a> <a href="/search">Search</a></nav><label>Layout <select id="layout"><option value="reading">Reading</option><option value="index">Index</option></select></label><label>Theme <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label></header><main>{body}</main><script>{js}</script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title>{script}<style>{css}</style></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/saved">Saved</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script>{js}</script></body></html>"#,
         title = esc(title),
         script = layout_script(),
         css = CSS,
@@ -2406,43 +2466,52 @@ fn page(title: &str, body: &str) -> String {
         js = JS
     )
 }
-const CSS: &str = r"
-:root{--bg:#faf7f2;--fg:#1d1a16;--mut:#6b6257;--card:#fff;--line:#e3dccd;--accent:#7a4a1f;--accent-text:#fff;--focus:#1d6fd1;--s1:.5rem;--s2:1rem;--s3:1.5rem;--s4:2.5rem}
-[data-theme=dark]{--bg:#171512;--fg:#ece6dc;--mut:#b8ad9c;--card:#221f1c;--line:#3a342e;--accent:#e0a85e;--accent-text:#1d1a16;--focus:#8ec3ff}
-*{box-sizing:border-box}html,body{overflow-x:hidden}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
-header{display:flex;gap:1rem;align-items:center;padding:.75rem 1rem;border-bottom:1px solid var(--line);flex-wrap:wrap}
-.brand{font-weight:700;text-decoration:none;color:inherit;font-size:1.25rem}nav a{color:inherit;margin-right:.75rem}
-main{max-width:760px;margin:0 auto;padding:1rem}
-[data-layout=index] main{max-width:1100px;display:grid;grid-template-columns:1fr 1fr;gap:1rem}
-[data-layout=index] main>h1,[data-layout=index] main>form{grid-column:1/-1}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;margin-bottom:1rem}
-[data-layout=index] .card{padding:.6rem}[data-layout=index] .lede,[data-layout=index] .why{display:none}[data-layout=index] .card h2{font-size:1.05rem;margin:.2rem 0}[data-layout=index] .card h2 a{color:inherit;text-decoration:none}[data-layout=index] .meta{font-size:.85rem}[data-layout=index] .card .btn,[data-layout=index] .card button{padding:.3rem .6rem;font-size:.9rem}
-.meta{color:var(--mut);font-size:.9rem}.why{color:var(--mut);font-size:.95rem}
-button,a.btn{cursor:pointer;background:var(--accent);color:var(--accent-text);border:0;border-radius:6px;padding:.45rem .8rem;min-height:44px;min-width:44px;text-decoration:none;display:inline-flex;align-items:center}
-input,select{font:inherit;padding:.4rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px}
-.card h2 a{color:inherit}[data-layout=reading] main{max-width:680px}[data-layout=reading] .card p.lede{font-size:1.15rem;line-height:1.7}[data-layout=reading] .card{padding:1.25rem;margin-bottom:1.5rem}
-:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
-#sheet{position:fixed;inset:auto 1rem 1rem 1rem;max-height:85vh;overflow:auto;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:var(--s3);z-index:20;box-shadow:0 8px 40px rgba(0,0,0,.35)}
-@media(min-width:700px){#sheet{left:50%;right:auto;transform:translateX(-50%);width:640px}}
-#sheet-help{position:fixed;inset:2rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:var(--s3);z-index:30}
-.card{cursor:pointer}
-.card.selected{outline:3px solid var(--focus)}
-@media(max-width:700px){[data-layout=index] main{grid-template-columns:1fr}}
-";
-const JS: &str = r#"
-document.getElementById('layout').value=document.documentElement.dataset.layout;
-document.getElementById('theme').value=localStorage.getItem('rainbow-theme')||'system';
-document.getElementById('layout').addEventListener('change',e=>{localStorage.setItem('rainbow-layout',e.target.value);document.documentElement.dataset.layout=e.target.value;var u=new URL(location.href);u.searchParams.set('layout',e.target.value);history.replaceState(null,'',u.toString());});
-document.getElementById('theme').addEventListener('change',e=>{localStorage.setItem('rainbow-theme',e.target.value);var t=e.target.value;document.documentElement.dataset.theme=(t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches))?'dark':'light';});
-if(location.hash){var el=document.getElementById(location.hash.slice(1));if(el){el.setAttribute('tabindex','-1');el.focus();}}
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if((localStorage.getItem('rainbow-theme')||'system')==='system')document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';});
-var __speakState={};async function speakStory(id){if(!('speechSynthesis' in window))return;var key='rb-listen-'+id;if(speechSynthesis.speaking){speechSynthesis.cancel();localStorage.setItem(key,__speakState[id]||0);return;}if(!__speakState[id]){var r=await fetch('/api/listen/'+id);var d=await r.json();__speakState[id]={segs:d.segments,idx:parseInt(localStorage.getItem(key)||'0',10)||0};}var st=__speakState[id];if(st.idx>=st.segs.length){localStorage.removeItem(key);delete __speakState[id];return;}var u=new SpeechSynthesisUtterance(st.segs[st.idx]);u.onend=function(){st.idx++;localStorage.setItem(key,st.idx);if(st.idx<st.segs.length)speakStory(id);else{localStorage.removeItem(key);delete __speakState[id];}};speechSynthesis.speak(u);}
-var __opener=null;async function openSheet(e,id,el){e.preventDefault();__opener=el||document.activeElement;var r;try{r=await fetch('/api/story/'+id);if(!r.ok)throw 0;}catch(e){location.href='/story/'+id;return false;}var d=await r.json();var sh=document.getElementById('sheet');if(!sh){sh=document.createElement('div');sh.id='sheet';document.body.appendChild(sh);}sh.setAttribute('role','dialog');sh.setAttribute('aria-modal','true');sh.setAttribute('aria-label',d.title);sh.innerHTML='<button onclick="closeSheet(true)">Close (Esc)</button><h1>'+d.title.replace(/</g,'&lt;')+'</h1><p class="meta">'+d.source+' · '+d.topic+' · revision '+d.revision+(d.corrected?' · corrected':'')+'</p>'+d.paragraphs.map(p=>'<p>'+p.replace(/</g,'&lt;').replace(/>/g,'&gt;')+'</p>').join('')+'<p><a class="btn" href="/story/'+d.id+'">Full story page</a> <a class="btn" href="'+d.url.replace(/"/g,'')+'" target="_blank" rel="noopener">Source</a></p>';history.pushState({sheet:id},'','/story/'+id);sh.querySelector('button').focus();return false;}
-function closeSheet(viaHistory){var sh=document.getElementById('sheet');if(!sh)return;sh.remove();if(viaHistory&&history.state&&history.state.sheet)history.back();else if(__opener&&document.contains(__opener))__opener.focus();}
-window.addEventListener('popstate',()=>{var sh=document.getElementById('sheet');if(sh){sh.remove();if(__opener&&document.contains(__opener))__opener.focus();}});
-document.addEventListener('keydown',e=>{var t=e.target;if(t&&(t.tagName==='INPUT'||t.tagName==='SELECT'||t.tagName==='TEXTAREA'))return;var cards=[...document.querySelectorAll('.card')];var cur=cards.findIndex(c=>c.contains(document.activeElement));if(e.key==='j'||e.key==='k'){e.preventDefault();var n=e.key==='j'?Math.min(cards.length-1,cur+1):Math.max(0,cur-1);cards.forEach(c=>c.classList.remove('selected'));if(cards[n]){cards[n].classList.add('selected');var a=cards[n].querySelector('h2 a');if(a)a.focus();}}else if(e.key==='Escape'){var sh=document.getElementById('sheet');if(sh){e.preventDefault();closeSheet(true);}}else if(e.key==='s'&&cur>=0){save(cards[cur].id.replace('story-',''));}else if(e.key==='l'&&cur>=0){speakStory(parseInt(cards[cur].id.replace('story-',''),10));}else if(e.key==='/'){e.preventDefault();location.href='/search';}else if(e.key==='?'){e.preventDefault();var h=document.getElementById('sheet-help');if(h)h.remove();else{var d=document.createElement('div');d.id='sheet-help';d.innerHTML='<h2>Keyboard</h2><p>j / k move between stories, Enter opens, Esc closes, s save, l listen, / search, ? this help.</p><button onclick="document.getElementById(\'sheet-help\').remove()">Close</button>';document.body.appendChild(d);d.querySelector('button').focus();}}});
 
-"#;
+/// Days since 1970-01-01 to (year, month, day); inverse of `days_from_civil`.
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Quiet human time for cards: relative when recent, a plain date when
+/// old. Never invents a date when the source did not give one.
+fn relative_time(published: i64, now_ts: i64) -> String {
+    if published <= 0 {
+        return String::new();
+    }
+    let diff = now_ts.saturating_sub(published);
+    if diff < 60 {
+        return "just now".into();
+    }
+    if diff < 3600 {
+        return format!("{}m ago", diff / 60);
+    }
+    if diff < 86_400 {
+        return format!("{}h ago", diff / 3600);
+    }
+    if diff < 7 * 86_400 {
+        return format!("{}d ago", diff / 86_400);
+    }
+    let (y, m, d) = civil_from_days(published.div_euclid(86_400));
+    let this_year = civil_from_days(now_ts.div_euclid(86_400)).0;
+    let mon = MONTHS[usize::try_from((m - 1).clamp(0, 11)).unwrap_or(0)];
+    if y == this_year {
+        format!("{mon} {d}")
+    } else {
+        format!("{mon} {d}, {y}")
+    }
+}
+const CSS: &str = include_str!("ui.css");
+const JS: &str = include_str!("ui.js");
+const DESIGN_STUDY: &str = include_str!("../../../docs/design-study.html");
 
 /// U01: render stored body as real paragraphs (blank-line split;
 /// "# " lines become headings), escaping everything first.
@@ -2460,21 +2529,51 @@ fn paragraphs(body: &str) -> String {
         .collect()
 }
 
-fn card(s: &Story) -> String {
+fn meta_line(s: &Story, now_ts: i64) -> String {
+    let mut parts = vec![esc(&s.source)];
+    if s.corrected {
+        parts.push("corrected".to_string());
+    }
+    let when = relative_time(s.published, now_ts);
+    if !when.is_empty() {
+        parts.push(when);
+    }
     format!(
-        "<article class=\"card\" id=\"story-{id}\"><h2><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a></h2><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p class=\"lede\">{summary}</p><p class=\"why\">{why}</p><a class=\"btn\" href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">Read</a> <button onclick=\"save({id})\">Save</button> <button onclick=\"speakStory({id})\">Listen</button></article>",
-        id = s.id,
-        title = esc(&s.title),
-        source = esc(&s.source),
-        topic = esc(&s.topic),
-        rev = s.revision,
-        corr = if s.corrected { " · corrected" } else { "" },
-        summary = esc(&s.summary),
-        why = why(s)
+        "<p class=\"meta\">{}</p>",
+        parts
+            .iter()
+            .map(|p| esc(p))
+            .collect::<Vec<_>>()
+            .join("<span class=\"dot\">·</span>")
     )
 }
-fn save_js() -> &'static str {
-    "<script>async function save(id){await fetch('/api/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id})});alert('Saved');}</script>"
+
+/// Compact card: headline, one quiet meta line (source and time only),
+/// summary in Reading, and quiet Save/Listen actions. Topic, revision,
+/// significance and the Why sentence stay in the story view where they
+/// answer a question instead of repeating on every row.
+fn card_with(s: &Story, now_ts: i64, lead: bool) -> String {
+    let summary = truncate_words(&plain_text(&s.summary), 240);
+    let lede = if summary.trim().is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"lede\">{}</p>", esc(&summary))
+    };
+    format!(
+        "<article class=\"card{lead_cls}\" id=\"story-{id}\"><h2><a href=\"/story/{id}\" onclick=\"return openSheet(event,{id},this)\">{title}</a></h2>{meta}{lede}<div class=\"acts\"><button class=\"ghost\" onclick=\"save({id},this)\">Save</button><button class=\"ghost\" onclick=\"speakStory({id})\">Listen</button></div></article>",
+        lead_cls = if lead { " lead" } else { "" },
+        id = s.id,
+        title = esc(&s.title),
+        meta = meta_line(s, now_ts),
+        lede = lede,
+    )
+}
+fn render_cards(stories: &[Story], now_ts: i64) -> String {
+    let mut out = String::new();
+    for (i, s) in stories.iter().enumerate() {
+        out.push_str(&card_with(s, now_ts, i == 0));
+    }
+    out
 }
 
 /// I07: every status the server can emit gets a real reason phrase.
@@ -2667,37 +2766,28 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             // Sealed page: serve pinned ids in pinned order, no ranking.
             if let Some(ids) = sealed_ids(&conn, pg) {
                 let stories = load_stories_by_ids(&conn, &ids);
-                let mut cards = String::new();
-                for s in &stories {
-                    cards.push_str(&card(s));
-                }
+                let cards = render_cards(&stories, now());
                 let state = exhaustion_state(stories.len(), ids.len());
                 let (empty, exhausted) = match state {
                     "empty" => (
-                        "<p>No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string(),
+                        "<p class=\"empty\">No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string(),
                         String::new(),
                     ),
                     "past-end" => (
                         String::new(),
-                        "<p>You've reached the end of the current feed. New stories appear on page 1.</p>".to_string(),
+                        "<p class=\"note\">You have reached the end of the current feed. New stories appear on page 1.</p>".to_string(),
                     ),
                     _ => (String::new(), String::new()),
                 };
                 let next = if ids.len() == PAGE_SIZE {
                     format!(
-                        "<p><a class=\"btn\" href=\"/feed?page={}\">Next page</a></p>",
+                        "<p class=\"pager\"><a class=\"btn\" href=\"/feed?page={}\">Next page</a></p>",
                         pg + 1
                     )
                 } else {
                     String::new()
                 };
-                let html = page(
-                    "Feed",
-                    &format!(
-                        "<h1>Rainbow</h1>{empty}{exhausted}{cards}{next}{js}",
-                        js = save_js()
-                    ),
-                );
+                let html = page("Feed", &format!("{empty}{exhausted}{cards}{next}"));
                 respond(stream, 200, "text/html; charset=utf-8", &html);
                 return;
             }
@@ -2706,39 +2796,32 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             let ordered: Vec<i64> = stories.iter().map(|s| s.id).collect();
             let ids = prepare_page(&conn, &ordered, pg);
             let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
-            let mut cards = String::new();
-            for id in &ids {
-                if let Some(s) = by_id.get(id) {
-                    cards.push_str(&card(s));
-                }
-            }
+            let page_stories: Vec<Story> = ids
+                .iter()
+                .filter_map(|id| by_id.get(id).map(|s| (*s).clone()))
+                .collect();
+            let cards = render_cards(&page_stories, now());
             let state = exhaustion_state(stories.len(), ids.len());
             let (empty, exhausted) = match state {
                 "empty" => (
-                    "<p>No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string(),
+                    "<p class=\"empty\">No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string(),
                     String::new(),
                 ),
                 "past-end" => (
                     String::new(),
-                    "<p>You've reached the end of the current feed. New stories appear on page 1.</p>".to_string(),
+                    "<p class=\"note\">You have reached the end of the current feed. New stories appear on page 1.</p>".to_string(),
                 ),
                 _ => (String::new(), String::new()),
             };
             let next = if ids.len() == PAGE_SIZE && pg * PAGE_SIZE < stories.len() {
                 format!(
-                    "<p><a class=\"btn\" href=\"/feed?page={}\">Next page</a></p>",
+                    "<p class=\"pager\"><a class=\"btn\" href=\"/feed?page={}\">Next page</a></p>",
                     pg + 1
                 )
             } else {
                 String::new()
             };
-            let html = page(
-                "Feed",
-                &format!(
-                    "<h1>Rainbow</h1>{empty}{exhausted}{cards}{next}{js}",
-                    js = save_js()
-                ),
-            );
+            let html = page("Feed", &format!("{empty}{exhausted}{cards}{next}"));
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
         }
@@ -2826,11 +2909,33 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
         {
+            let paras: Vec<&str> = s
+                .body
+                .split("\n\n")
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .collect();
             respond(
                 stream,
                 200,
                 "application/json",
-                &json!({"id": s.id, "title": s.title, "source": s.source, "topic": s.topic, "revision": s.revision, "corrected": s.corrected, "paragraphs": s.body.split("\n\n").map(str::trim).filter(|b| !b.is_empty()).collect::<Vec<_>>(), "url": s.url}).to_string(),
+                &json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "source": s.source,
+                    "topic": s.topic,
+                    "revision": s.revision,
+                    "corrected": s.corrected,
+                    "summary": plain_text(&s.summary),
+                    "published": s.published,
+                    "published_ago": relative_time(s.published, now()),
+                    "paragraphs": paras,
+                    "url": s.url,
+                    "why": why(&s),
+                    "figures": figures_from(&figures_for_story(&conn, &s)),
+                    "timeline": timeline_html(&s.body)
+                })
+                .to_string(),
             );
             return;
         }
@@ -2839,18 +2944,40 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             && let Some(s) = get_story(&conn, id)
         {
             let script = format!(
-                r"<script>async function save(id){{await fetch('/api/save',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:id}})}});alert('Saved');}}var segs=[],idx=0;async function speak(){{{{if(speechSynthesis.speaking){{speechSynthesis.cancel();localStorage.setItem('rb-listen',idx);return;}}if(!segs.length){{var r=await fetch('/api/listen/{__ID__}');var d=await r.json();segs=d.segments;idx=parseInt(localStorage.getItem('rb-listen')||'0',10)||0;}}var u=new SpeechSynthesisUtterance(segs[idx]);u.onend=function(){{{{idx++;localStorage.setItem('rb-listen',idx);if(idx<segs.length)speak();else localStorage.removeItem('rb-listen');}}}};speechSynthesis.speak(u);}}}}var __askCtl=null;async function ask(e){{e.preventDefault();if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('ans').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}async function research(){{if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('res').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}</script>",
+                r"<script>var segs=[],idx=0;async function speak(){{if(speechSynthesis.speaking){{speechSynthesis.cancel();localStorage.setItem('rb-listen',idx);return;}}if(!segs.length){{var r=await fetch('/api/listen/{__ID__}');var d=await r.json();segs=d.segments;idx=parseInt(localStorage.getItem('rb-listen')||'0',10)||0;}}var u=new SpeechSynthesisUtterance(segs[idx]);u.onend=function(){{idx++;localStorage.setItem('rb-listen',idx);if(idx<segs.length)speak();else localStorage.removeItem('rb-listen');}};speechSynthesis.speak(u);}}var __askCtl=null;async function ask(e){{e.preventDefault();if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('ans').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}async function research(){{if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('res').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}</script>",
                 __ID__ = s.id
             );
+            let summary = plain_text(&s.summary);
+            let deck = if summary.trim().is_empty()
+                || plain_text(&s.body).trim_start().starts_with(summary.trim())
+            {
+                String::new()
+            } else {
+                format!("<p class=\"deck\">{}</p>", esc(&summary))
+            };
+            let when = relative_time(s.published, now());
+            let when_html = if when.is_empty() {
+                String::new()
+            } else {
+                format!("<span>{}</span>", esc(&when))
+            };
+            let badge = if s.corrected {
+                "<span class=\"badge\">Corrected</span>"
+            } else {
+                ""
+            };
             let html = page(
                 &s.title,
                 &format!(
-                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p>{notice}{paras}{assets}{figures}{timeline}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></section></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
                     rev = s.revision,
-                    corr = if s.corrected { " · corrected" } else { "" },
+                    when_html = when_html,
+                    badge = badge,
+                    deck = deck,
+                    url = esc(&s.url),
                     paras = paragraphs(&s.body),
                     notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
@@ -2893,19 +3020,25 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 }
             };
             let terms = keywords(&q);
+            let now_ts = now();
             let mut cards = String::new();
             for s in &results {
-                cards.push_str(&card(s));
-                cards.push_str("<p class=\"snippet\">");
-                cards.push_str(&safe_snippet(&s.body, &terms, 60));
-                cards.push_str("</p>");
+                let snip = safe_snippet(&s.body, &terms, 60);
+                cards.push_str(&card_with(s, now_ts, false).replace(
+                    "</article>",
+                    &format!("<p class=\"snippet\">{snip}</p></article>"),
+                ));
             }
+            let summary_line = if q.trim().is_empty() {
+                "Search titles, summaries and full text.".to_string()
+            } else {
+                format!("{} result(s)", results.len())
+            };
             let html = page(
                 "Search",
                 &format!(
-                    "<h1>Search</h1><form method=\"get\"><input name=\"q\" value=\"{q}\" size=\"40\" placeholder=\"Search stored stories\"><button>Search</button></form>{cards}{js}",
+                    "<div class=\"page-head\"><h1 class=\"page-title\">Search</h1><p>{summary_line}</p></div><form class=\"search-form\" method=\"get\"><input name=\"q\" value=\"{q}\" placeholder=\"Search stored stories\" aria-label=\"Search\"><button>Search</button></form>{cards}",
                     q = esc(&q),
-                    js = save_js()
                 ),
             );
             respond(stream, 200, "text/html; charset=utf-8", &html);
@@ -2921,20 +3054,31 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                 };
             let stories = load_stories(&conn);
             let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
-            let cards: String = ids
+            let saved_stories: Vec<Story> = ids
                 .iter()
-                .filter_map(|id| by_id.get(id))
-                .map(|s| card(s))
+                .filter_map(|id| by_id.get(id).map(|s| (*s).clone()))
                 .collect();
+            let cards = if saved_stories.is_empty() {
+                "<p class=\"empty\">Nothing saved yet. Open a story and press Save, or press <kbd>s</kbd> on a card.</p>".to_string()
+            } else {
+                render_cards(&saved_stories, now())
+            };
             respond(
                 stream,
                 200,
                 "text/html; charset=utf-8",
                 &page(
                     "Saved",
-                    &format!("<h1>Saved</h1>{cards}{js}", js = save_js()),
+                    &format!(
+                        "<div class=\"page-head\"><h1 class=\"page-title\">Saved</h1><p>{} saved</p></div>{cards}",
+                        saved_stories.len()
+                    ),
                 ),
             );
+            return;
+        }
+        if path == "/design" {
+            respond(stream, 200, "text/html; charset=utf-8", DESIGN_STUDY);
             return;
         }
         if path == "/what-changed" {
@@ -5349,10 +5493,10 @@ fn diary_html(conn: &Connection) -> String {
         Err(_) => Vec::new(),
     };
     if rows.is_empty() {
-        return "<h1>What changed</h1><p>No diary entries yet. Preferences and learned changes will appear here, with undo available from the command line.</p>".into();
+        return "<div class=\"page-head\"><h1 class=\"page-title\">What changed</h1></div><p class=\"empty\">No diary entries yet. Preferences and learned changes will appear here, with undo available from the command line.</p>".into();
     }
     format!(
-        "<h1>What changed</h1><p>Every preference and learned change, newest first. Undo: <code>rainbow diary undo &lt;id&gt;</code></p><ul>{}</ul>",
+        "<div class=\"page-head\"><h1 class=\"page-title\">What changed</h1><p>Every preference and learned change, newest first.</p></div><p class=\"note\">Undo: <code>rainbow diary undo &lt;id&gt;</code></p><ul class=\"diary\">{}</ul>",
         rows.join("")
     )
 }
@@ -6424,9 +6568,87 @@ mod tests {
     }
     #[test]
     fn u01_index_compact_and_anchor_focus_restore() {
-        assert!(CSS.contains("[data-layout=index] .lede,[data-layout=index] .why{display:none}"));
+        assert!(CSS.contains("[data-layout=index] .lede{display:none}"));
+        assert!(
+            !card_with(
+                &Story {
+                    id: 1,
+                    url: "https://ex.com".into(),
+                    title: "T".into(),
+                    summary: "S".into(),
+                    body: String::new(),
+                    source: "Src".into(),
+                    topic: "t".into(),
+                    lang: "en".into(),
+                    published: 0,
+                    significance: 1,
+                    independent: 1,
+                    revision: 3,
+                    corrected: false,
+                },
+                0,
+                false
+            )
+            .contains("why"),
+            "cards must not repeat the Why sentence"
+        );
         assert!(JS.contains("location.hash"));
         assert!(CSS.contains("[data-layout=dark]") || CSS.contains("[data-theme=dark]"));
+    }
+    #[test]
+    fn ui_design_study_relative_time_compact_cards_and_fullscreen_reader() {
+        assert_eq!(relative_time(0, 1_000_000), "");
+        assert_eq!(relative_time(1000, 1030), "just now");
+        assert_eq!(relative_time(1000, 1000 + 5 * 60), "5m ago");
+        assert_eq!(relative_time(1000, 1000 + 3 * 3600), "3h ago");
+        assert_eq!(relative_time(1000, 1000 + 2 * 86_400), "2d ago");
+        assert_eq!(
+            civil_from_days(days_from_civil(2026, 12, 30)),
+            (2026, 12, 30)
+        );
+        let s = Story {
+            id: 1,
+            url: "https://ex.com".into(),
+            title: "Headline".into(),
+            summary: "Short summary.".into(),
+            body: "Body.".into(),
+            source: "Src".into(),
+            topic: "topicname".into(),
+            lang: "en".into(),
+            published: 1000,
+            significance: 77,
+            independent: 1,
+            revision: 4,
+            corrected: false,
+        };
+        let lead = card_with(&s, 1000 + 3 * 3600, true);
+        assert!(lead.contains("class=\"card lead\""));
+        assert!(lead.contains("Src") && lead.contains("3h ago"));
+        assert!(!lead.contains("revision") && !lead.contains("topicname"));
+        assert!(!lead.contains("Ranked by significance"));
+        assert!(!lead.contains(">Read<"));
+        assert!(lead.contains("openSheet") && lead.contains("save(1,this)"));
+        assert!(lead.contains("onclick=\"speakStory(1)\""));
+        let fixed = card_with(
+            &Story {
+                corrected: true,
+                ..s
+            },
+            1000,
+            false,
+        );
+        assert!(fixed.contains("corrected"));
+        // Design study ships in the app with multiple options.
+        assert!(
+            DESIGN_STUDY.contains("Broadsheet")
+                && DESIGN_STUDY.contains("Wire")
+                && DESIGN_STUDY.contains("Night desk")
+        );
+        // Full-screen reader and typography tokens.
+        assert!(CSS.contains("#sheet{position:fixed;inset:0"));
+        assert!(CSS.contains(".reader h1") && CSS.contains("var(--serif)"));
+        assert!(CSS.contains("header{position:sticky"));
+        assert!(JS.contains("function readerHtml") && JS.contains("closeSheet"));
     }
     #[test]
     fn i07_local_host_policy() {
@@ -7660,21 +7882,25 @@ mod tests {
         assert!(out.contains("&amp;") && out.contains("&quot;"));
         // Card and story-page renders both route text through esc().
         assert!(
-            card(&Story {
-                id: 1,
-                url: "https://ex.com".into(),
-                title: "<b>x</b>".into(),
-                summary: "<i>s</i>".into(),
-                body: String::new(),
-                source: "S".into(),
-                topic: "t".into(),
-                lang: "en".into(),
-                published: 0,
-                significance: 1,
-                independent: 1,
-                revision: 1,
-                corrected: false
-            })
+            card_with(
+                &Story {
+                    id: 1,
+                    url: "https://ex.com".into(),
+                    title: "<b>x</b>".into(),
+                    summary: "<i>s</i>".into(),
+                    body: String::new(),
+                    source: "S".into(),
+                    topic: "t".into(),
+                    lang: "en".into(),
+                    published: 0,
+                    significance: 1,
+                    independent: 1,
+                    revision: 1,
+                    corrected: false
+                },
+                0,
+                false
+            )
             .contains("&lt;b&gt;x&lt;/b&gt;")
         );
     }
@@ -7714,7 +7940,7 @@ mod tests {
             revision: 1,
             corrected: false,
         };
-        assert!(card(&s).contains("onclick=\"speakStory(7)\""));
+        assert!(card_with(&s, 0, false).contains("onclick=\"speakStory(7)\""));
     }
     #[test]
     fn e01_correction_notice_warns_and_lists_prior_revisions() {
