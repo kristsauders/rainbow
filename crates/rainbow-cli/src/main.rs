@@ -2273,6 +2273,7 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             "/api/research" => {
                 let id = v.get("story_id").and_then(Value::as_i64).unwrap_or(0);
                 let s = get_story(&conn, id);
+                let s_for_model = s.clone();
                 let mut ans = match s {
                     Some(st) => {
                         json!({"answer": format!("Evidence for revision {}: {}", st.revision, st.body), "citations": [{"story_id": st.id, "title": st.title, "url": st.url}]})
@@ -2280,9 +2281,45 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
                     None => json!({"answer": "Story not found.", "citations": []}),
                 };
                 let entries = config_entries();
-                let (strategy, fallback) = resolve_strategy(&entries, &conn, "research", now());
+                let (strategy, mut fallback) = resolve_strategy(&entries, &conn, "research", now());
+                if strategy == "model" {
+                    // Grounded only on the requested story's stored text;
+                    // any failure keeps the extractive evidence answer.
+                    if let (Some(pr), Some(st), Some((_, sys))) = (
+                        provider_for(&entries, "research"),
+                        s_for_model,
+                        prompt_for("research"),
+                    ) {
+                        match chat_completion(
+                            &pr.endpoint,
+                            &pr.model,
+                            sys,
+                            &format!(
+                                "Story {} (revision {}): {}\n\nText:\n{}",
+                                st.id, st.revision, st.title, st.body
+                            ),
+                        ) {
+                            Some(reply) => {
+                                if let Some(obj) = ans.as_object_mut() {
+                                    obj.insert("answer".into(), Value::String(reply));
+                                }
+                            }
+                            None => fallback = Some("model call failed"),
+                        }
+                    }
+                }
                 if let Some(obj) = ans.as_object_mut() {
-                    obj.insert("strategy".into(), Value::String(strategy.into()));
+                    obj.insert(
+                        "strategy".into(),
+                        Value::String(
+                            if fallback.is_some() && strategy == "model" {
+                                "extractive"
+                            } else {
+                                strategy
+                            }
+                            .into(),
+                        ),
+                    );
                     if let Some(reason) = fallback {
                         obj.insert("fallback".into(), Value::String(reason.into()));
                     }
@@ -2415,7 +2452,9 @@ fn chat_completion(endpoint: &str, model: &str, system: &str, user: &str) -> Opt
             {"role": "user", "content": user}
         ],
         "temperature": 0.2,
-        "max_tokens": 512
+        // Generous: reasoning models spend tokens thinking before the
+        // visible answer; 512 returned empty content live on 2026-12-30.
+        "max_tokens": 2048
     });
     let out = Command::new("curl")
         .args([

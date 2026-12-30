@@ -593,3 +593,20 @@ live in a temp home against
 citations preserved. Packet left
 queued: research model path and
 offline replay of both strategies.
+
+## E06 research model path (2026-12-30)
+/api/research now mirrors Ask: when
+agent.research.strategy=model and a
+local provider is configured, the
+story's own stored text is grounded
+via chat_completion; any failure
+keeps the extractive evidence answer
+with a fallback reason. Live check
+caught max_tokens=512 returning
+empty content (reasoning consumed
+the budget); raised to 2048 and
+re-verified live in a temp home
+against 127.0.0.1:9292: model
+answered in ~17s, citations kept.
+Packet left queued: offline replay
+of both strategies.
