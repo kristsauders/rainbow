@@ -1,0 +1,14 @@
+[Unit]
+Description=Rainbow local news feed (LAN/phone access on 0.0.0.0:8181)
+After=network.target
+
+[Service]
+Environment=RAINBOW_HOME=%h/rainbow/data
+ExecStart=%h/rainbow/target/release/rainbow serve 0.0.0.0:8181
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
