@@ -2146,3 +2146,31 @@ Next: improvements.md ## Open — figures DOI remainder (preemptive),
 more verified sources, local-agent boilerplate evaluation (this packet
 covers the deterministic half; a model pass remains a candidate),
 EarthSky digest split (owner decision), T34 seam (paused).
+
+## Publisher-furniture paragraphs dropped (2026-12-30, committed 0586ed2)
+
+Model-vs-cleaner evaluation (docs/eval-boilerplate-2026-12-30.md,
+scripts/eval_boilerplate_model.py): the already-loaded model flagged 48
+paragraphs across 15 fetched articles that the deterministic cleaner
+kept. Scan of all 38 fetched articles: six furniture shapes hit only
+boilerplate (20 paragraphs, 8 articles, zero prose hits). Wired into
+`is_boilerplate_paragraph`: social-follow prompts, video-player
+timecode captions, ", external for more news" site-nav lines, content
+warnings, "additional reporting:" credits, "latest ... news &
+headlines" local blocks. Eval re-run: agree 325->341, new-flag 48->34,
+false-pos 5->3 (two former false-positives were site-nav/social lines
+the cleaner now catches). Decision entry recorded: the model pass for
+caption/headline paragraphs stays a guarded candidate (3 false-positives
+on prose-like lines; real leads like 174/176 are short and unpunctuated,
+so punctuation/length heuristics are out).
+
+Live remediation done: 11/13/177/178/256/522/523 re-fetched clean
+(522's photo caption remains, class-2 limit). 812's CBS video page now
+yields only the nav block (correctly dropped), fetch honestly fails,
+story falls back to its clean feed body; the empty failure row in
+article_texts is harmless (`article_body` filters body<>'').
+
+Next: improvements.md ## Open — figures DOI remainder (preemptive),
+more verified sources, guarded model pass for captions/headlines (needs
+an eval + guard design first), EarthSky digest split (owner decision),
+T34 seam (paused).

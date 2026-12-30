@@ -28,7 +28,12 @@ decision entry.
   the model also over-flagged 3 prose-like paragraphs, so a model pass
   stays a guarded candidate (decision entry in docs/decisions.md).
   Live remediation: article caches for 11/13/177/178/256/522/523/812
-  cleared and re-fetched through the new cleaner. Gates: fmt/clippy
+  cleared and re-fetched through the new cleaner; seven came back with
+  the furniture gone (522's photo caption remains, the class-2 limit).
+  812's CBS video page yields only the nav block the cleaner now drops,
+  so its full-text fetch honestly fails and the story falls back to its
+  clean feed body (failure recorded in article_texts, display unaffected
+  because `article_body` filters empty rows). Gates: fmt/clippy
   clean, 198 tests, validate_build ok, check_packet pass.
 - 2026-12-30 Processing: article extraction drops credit boilerplate
   paragraphs. Full-text fetches leaked page chrome into stored article
