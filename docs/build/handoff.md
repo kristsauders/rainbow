@@ -153,3 +153,12 @@ deterministic recorded responders, and writes report.json
 timing.json. Test `m01_eval_report_is_deterministic_and_suite_is_checked`
 (28 tests green). Packet left queued: live provider execution,
 compare/recommend/promote commands.
+
+## M02 seam (2026-12-29)
+`score_case` scores abstention, meaning and citation
+independently (fabricated citation fails only citations).
+`build_report` now embeds per-case scores and per
+candidate/role/split `summaries`. Test
+`m02_role_scorers_score_dimensions_independently` (29 tests
+green). Packet left queued: per-slice results for
+multilingual/uncertainty cases and pinned-judge calibration.

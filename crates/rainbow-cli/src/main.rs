@@ -2080,12 +2080,80 @@ fn validate_suite(suite: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn recorded_response(case_id: &str) -> String {
-    // Deterministic stand-in for a recorded candidate output.
-    format!(
-        "recorded:{case_id}:{}",
-        case_id.bytes().fold(0u32, |a, b| a * 31 + u32::from(b))
-    )
+fn recorded_response(case: &Value) -> String {
+    // Deterministic stand-in for a recorded candidate output, built
+    // from the case annotations so scorers exercise real signals.
+    let id = case.get("id").and_then(Value::as_str).unwrap_or("");
+    let ann = case.get("annotations");
+    if ann
+        .and_then(|a| a.get("should_abstain"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return "abstain".into();
+    }
+    let mut out = String::from(id);
+    for kw in ann
+        .and_then(|a| a.get("keywords"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        out.push(' ');
+        out.push_str(kw.as_str().unwrap_or(""));
+    }
+    for cit in ann
+        .and_then(|a| a.get("citations"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        {
+            use std::fmt::Write as _;
+            let _ = write!(out, " [citation: {}]", cit.as_str().unwrap_or(""));
+        }
+    }
+    out
+}
+
+/// M02: score one recorded output independently on abstention,
+/// meaning preservation and citation validity. Dimensions do not
+/// mask each other, so a good answer with a bad citation still
+/// fails only the citation dimension.
+fn score_case(case: &Value, output: &str) -> Value {
+    let ann = case.get("annotations").cloned().unwrap_or(json!({}));
+    let should_abstain = ann
+        .get("should_abstain")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let abstention_ok = should_abstain == output.trim_start().starts_with("abstain");
+    let keywords: Vec<&str> = ann
+        .get("keywords")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_else(|| Vec::new());
+    let meaning_ok = keywords.iter().all(|k| output.contains(k));
+    let expected: Vec<&str> = ann
+        .get("citations")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_else(|| Vec::new());
+    let mut produced = Vec::new();
+    let mut rest = output;
+    while let Some(start) = rest.find("[citation: ") {
+        let tail = &rest[start + "[citation: ".len()..];
+        if let Some(end) = tail.find(']') {
+            produced.push(&tail[..end]);
+            rest = &tail[end + 1..];
+        } else {
+            break;
+        }
+    }
+    let citation_ok = expected
+        .iter()
+        .all(|e| output.contains(&format!("[citation: {e}]")))
+        && produced.iter().all(|p| expected.contains(p));
+    json!({"abstention_ok": abstention_ok, "meaning_ok": meaning_ok, "citation_ok": citation_ok})
 }
 
 fn build_report(suite: &Value, candidates: &Value) -> Value {
@@ -2106,16 +2174,48 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
         .cloned()
         .unwrap_or_default();
     let mut results = Vec::new();
+    let mut summaries: Vec<Value> = Vec::new();
     for c in &cases {
         let id = c.get("id").and_then(Value::as_str).unwrap_or("");
         for cand in &cands {
+            let output = recorded_response(c);
+            let score = score_case(c, &output);
+            let key = format!(
+                "{}|{}|{}",
+                cand.get("model").and_then(Value::as_str).unwrap_or(""),
+                c.get("role").and_then(Value::as_str).unwrap_or(""),
+                c.get("split").and_then(Value::as_str).unwrap_or("")
+            );
+            if let Some(s) = summaries
+                .iter_mut()
+                .find(|s| s.get("key").and_then(Value::as_str) == Some(key.as_str()))
+            {
+                s["total"] = json!(s["total"].as_u64().unwrap_or(0) + 1);
+                for dim in ["abstention_ok", "meaning_ok", "citation_ok"] {
+                    if score[dim].as_bool().unwrap_or(false) {
+                        s[dim] = json!(s[dim].as_u64().unwrap_or(0) + 1);
+                    }
+                }
+            } else {
+                summaries.push(json!({
+                    "key": key,
+                    "candidate": cand.get("model").and_then(Value::as_str).unwrap_or(""),
+                    "role": c.get("role").and_then(Value::as_str).unwrap_or(""),
+                    "split": c.get("split").and_then(Value::as_str).unwrap_or(""),
+                    "total": 1,
+                    "abstention_ok": u64::from(u8::from(score["abstention_ok"].as_bool().unwrap_or(false))),
+                    "meaning_ok": u64::from(u8::from(score["meaning_ok"].as_bool().unwrap_or(false))),
+                    "citation_ok": u64::from(u8::from(score["citation_ok"].as_bool().unwrap_or(false))),
+                }));
+            }
             results.push(json!({
                 "case": id,
                 "role": c.get("role").and_then(Value::as_str).unwrap_or(""),
                 "split": c.get("split").and_then(Value::as_str).unwrap_or(""),
                 "candidate": cand.get("model").and_then(Value::as_str).unwrap_or(""),
                 "provider": cand.get("provider").and_then(Value::as_str).unwrap_or(""),
-                "output": recorded_response(id),
+                "output": output,
+                "score": score,
             }));
         }
     }
@@ -2125,6 +2225,7 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
         "schema_version": suite.get("schema_version").and_then(Value::as_str).unwrap_or(""),
         "scorer_version": suite.get("scorer_version").and_then(Value::as_str).unwrap_or(""),
         "results": results,
+        "summaries": summaries,
     })
 }
 
@@ -2299,6 +2400,44 @@ mod tests {
         assert!(validate_suite(&bad).is_err());
         bad["prompt_version"] = json!(null);
         assert!(validate_suite(&bad).is_err());
+    }
+    #[test]
+    fn m02_role_scorers_score_dimensions_independently() {
+        let good = json!({"id": "g", "role": "ask", "annotations": {"should_abstain": false, "keywords": ["aurora"], "citations": ["s1"]}});
+        assert_eq!(
+            score_case(&good, "aurora [citation: s1]"),
+            json!({"abstention_ok": true, "meaning_ok": true, "citation_ok": true})
+        );
+        // Fabricated citation fails only the citation dimension.
+        assert_eq!(
+            score_case(&good, "aurora [citation: s99]"),
+            json!({"abstention_ok": true, "meaning_ok": true, "citation_ok": false})
+        );
+        // Altered meaning fails only meaning.
+        assert_eq!(
+            score_case(&good, "volcano [citation: s1]"),
+            json!({"abstention_ok": true, "meaning_ok": false, "citation_ok": true})
+        );
+        let abstain = json!({"id": "x", "role": "ask", "annotations": {"should_abstain": true, "keywords": [], "citations": []}});
+        assert_eq!(
+            score_case(&abstain, "abstain")["abstention_ok"],
+            json!(true)
+        );
+        assert_eq!(
+            score_case(&abstain, "guessing")["abstention_ok"],
+            json!(false)
+        );
+        // Aggregates split by role and split.
+        let suite = json!({"name": "s", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1", "cases": [
+            {"id": "a", "split": "dev", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": false, "keywords": ["sky"], "citations": ["s1"]}},
+            {"id": "b", "split": "heldout", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": true, "keywords": [], "citations": []}}
+        ]});
+        let report = build_report(
+            &suite,
+            &json!({"candidates": [{"provider": "local", "model": "incumbent"}]}),
+        );
+        assert_eq!(report["summaries"].as_array().unwrap().len(), 2);
+        assert_eq!(report["results"][0]["score"]["meaning_ok"], json!(true));
     }
     #[test]
     fn e06_strategies_switch_independently_and_fall_back() {
