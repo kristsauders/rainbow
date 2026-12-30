@@ -2259,8 +2259,9 @@ fn generate_cluster_verdict(conn: &Connection, a: &Story, b: &Story) -> Option<(
 /// Loose-floor candidate pairs for the model pass. Different sources, each
 /// title >= 3 meaningful tokens (as `same_event` and the eval require),
 /// shared >= 2, the rule did not merge, not already judged, no job pending.
-/// Ranked by overlap then recency; the scan is bounded to the newest
-/// `scan` stories so one tick cannot blow up.
+/// Ranked by overlap then recency; the scan is bounded to the top
+/// `scan` ranked stories of the last 30 days (the feed's first page is
+/// where duplicates hurt most), so one tick cannot blow up.
 fn cluster_candidates(conn: &Connection, cap: usize, scan: usize, now_ts: i64) -> Vec<(i64, i64)> {
     let since = now_ts - 30 * 86_400;
     let stories: Vec<Story> = load_stories_sorted(conn)
