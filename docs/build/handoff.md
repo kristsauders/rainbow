@@ -1048,3 +1048,22 @@ Continuous-improvement backlog lives in docs/build/improvements.md (done + open 
 Live sync 2026-12-30 (2): `rainbow sources install` added The Hechinger
 Report and BBC Education to the live DB (backup rainbow.sqlite3.bak-2026-
 12-30-edusync); live total 31. Education topic now 4 sources.
+
+## Live feed kept running as a systemd user service 2026-12-30
+The live server was found DOWN (nothing on 8181) and the 11 new sources had
+never been fetched. Restored it and made it persistent so it stays up except
+during deploys, per the owner's request (phone loads over the LAN):
+- Added deploy/rainbow.service (systemd user unit, mirrors the backup-unit
+  convention: RAINBOW_HOME=%h/rainbow/data, release binary). ExecStart
+  `serve 0.0.0.0:8181`, Restart=always, RestartSec=5, enabled so it starts at
+  boot (linger is already on). Installed to ~/.config/systemd/user/ and
+  started. Commit aa4fa33.
+- Verified: active (running), listening on 0.0.0.0:8181, /feed returns 200.
+  LAN address this boot: 192.168.202.132 (phone loads
+  http://192.168.202.132:8181).
+- The scheduler sleeps a full interval (10 min) before its first ingest, so an
+  initial `rainbow ingest` was run once by hand to pull the new sources in
+  immediately; after that the service's own scheduler keeps it fresh.
+Operational note for deploys: after `cargo build --release`, run
+`systemctl --user restart rainbow` to pick up the new binary. Do NOT leave a
+stray `setsid ... serve` from a previous session running alongside the service.

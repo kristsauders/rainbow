@@ -15,8 +15,12 @@ decision entry.
   (1.6 MB body trips the 1 MB fetch guard). Starter pack is 28 sources.
   Commits 24a1071, 8f8be49, f54587b.
 - 2026-12-30 E2E: 4 new real-socket HTTP tests (story view + 404, search
-  matches/zero, Host enforcement, feedback API). 8 e2e tests total. Commit
-  cbe7793.
+  matches/zero, Host enforcement, feedback API), then 3 more (topic-weight
+  round-trip, sources/add SSRF guard, saved+trends). 11 e2e tests total.
+  Commits cbe7793, 5e18bd0.
+- 2026-12-30 Reliability: the live feed was down; restored it and made it
+  persistent as a systemd user service (deploy/rainbow.service, Restart=always,
+  enabled at boot) so it stays up except during deploys. Commit aa4fa33.
 
 ## Open
 
@@ -30,8 +34,10 @@ decision entry.
   rendering) needs a store/context seam before it can move into
   rainbow-server/rainbow-engine cleanly. Paused at a safe committed state
   (8 domain crates extracted, main.rs ~9.0k lines). See handoff.
-- More e2e: settings POST, topic-weight adjust, anchor resume, and the
-  ask/research API paths are not yet covered by real-socket tests.
+- More e2e: topic-weight adjust, the sources/add SSRF guard, saved+trends
+  and feedback were added 2026-12-30 (11 e2e tests). Still uncovered:
+  settings POST, anchor resume after restart, and the ask/research API
+  paths (they fall back to extractive without a provider).
 - UI polish: header grouping and spacing are taste-sensitive; the card already
   dedupes metadata and the design study ships. Any change needs light/dark
   screenshots and owner taste feedback before it is called an improvement.
