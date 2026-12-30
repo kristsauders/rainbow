@@ -1,0 +1,10 @@
+/target/
+data/
+*.db
+*.db-shm
+*.db-wal
+secrets.toml
+*.bak-*
+/dist/
+node_modules/
+.DS_Store
