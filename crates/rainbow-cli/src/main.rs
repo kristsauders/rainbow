@@ -4609,6 +4609,12 @@ fn cmd_scout(args: &[String]) {
             };
             let topic = args.get(3).map_or("world", String::as_str);
             let provenance = args.get(4).map_or("", String::as_str);
+            // Found stage must pass the access rules: no private
+            // hosts, no non-http(s), no login-bearing URLs.
+            if let Err(e) = check_url(url) {
+                eprintln!("scout add refused: {e}");
+                std::process::exit(2);
+            }
             match conn.execute(
                 "INSERT OR IGNORE INTO candidates(name,url,topic,provenance,created,updated) VALUES(?1,?2,?3,?4,?5,?5)",
                 params![name, url, topic, provenance, now()],
@@ -5775,6 +5781,61 @@ mod tests {
             scout_transition(&conn, 12, "trial").is_err(),
             "trial budget (10) enforced"
         );
+    }
+    #[test]
+    fn l02_provenance_preserved_sweep_reports_coverage_and_watched_budget() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO sources(url,name,topic,enabled) VALUES('https://tech.example/feed','Tech','tech',1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO candidates(name,url,topic,provenance,stage,created,updated) VALUES('Volcano Blog','https://volcano.example/feed','volcanology','linked from trusted source','found',1,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO candidates(name,url,topic,provenance,stage,created,updated) VALUES('Tech Dup','https://tech2.example/feed','tech','directory','found',1,1)",
+            [],
+        )
+        .unwrap();
+        let prov: String = conn
+            .query_row("SELECT provenance FROM candidates WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(prov, "linked from trusted source");
+        let sweep = scout_sweep(&conn);
+        assert_eq!(sweep.len(), 2);
+        assert!(sweep[0].4, "volcanology is a new topic");
+        assert!(!sweep[1].4, "tech already covered");
+        // Watched budget: fill 200, next promotion refused.
+        for i in 0..200 {
+            conn.execute(
+                "INSERT INTO candidates(name,url,stage,created,updated) VALUES(?1,?2,'found',1,1)",
+                params![format!("w{i}"), format!("https://ex.com/w{i}")],
+            )
+            .unwrap();
+        }
+        for id in 3..=202 {
+            assert!(scout_transition(&conn, id, "watched").is_ok());
+        }
+        conn.execute(
+            "INSERT INTO candidates(name,url,stage,created,updated) VALUES('over','https://ex.com/over','found',1,1)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            scout_transition(&conn, 203, "watched").is_err(),
+            "watched budget (200) enforced"
+        );
+        // User-added sources are untouched by Scout transitions.
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
     }
     #[test]
     fn l01_explicit_dominates_sparse_learning_and_undo_restores() {
