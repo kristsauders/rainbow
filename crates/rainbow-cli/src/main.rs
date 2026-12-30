@@ -437,6 +437,26 @@ fn topic_delta_live(conn: &Connection, topic: &str) -> i64 {
     (topic_delta(conn, topic) + live_boost(conn, topic)).clamp(-5, 5)
 }
 
+/// Learned deltas per topic, computed once per call. The sort
+/// comparators used to call `topic_delta_live` per comparison (each a
+/// few DB queries), so a 1.6k-story store paid ~34k queries per topic
+/// page (~1.9s, measured 2026-12-30); one query per distinct topic
+/// instead. Ordering is unchanged: the same delta values feed the same
+/// comparator.
+fn topic_deltas(conn: &Connection) -> std::collections::HashMap<String, i64> {
+    let mut out = std::collections::HashMap::new();
+    if let Ok(mut st) = conn.prepare("SELECT DISTINCT topic FROM stories") {
+        let topics: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_or_default(|it| it.filter_map(Result::ok).collect());
+        for t in topics {
+            let delta = topic_delta_live(conn, &t);
+            out.insert(t, delta);
+        }
+    }
+    out
+}
+
 /// R02: the frozen yardstick (learning §6). Fixture stories rank
 /// under control and under the variation; the variation fails the
 /// fixture if any control top-10 story drops out of the top 10.
@@ -665,8 +685,9 @@ fn url_encode(s: &str) -> String {
 /// the feed, paginated by offset. A browse list like search, not a
 /// sealed feed: the pinning invariant belongs to the main feed only.
 fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts: i64) -> String {
+    let deltas = topic_deltas(conn);
     let ordered: Vec<Story> =
-        feed_order_with(load_stories_lite(conn), |t| topic_delta_live(conn, t))
+        feed_order_with(load_stories_lite(conn), |t| *deltas.get(t).unwrap_or(&0))
             .into_iter()
             .filter(|s| s.topic == topic)
             .collect();
@@ -772,7 +793,8 @@ fn load_stories_sorted(conn: &Connection) -> Vec<Story> {
     rows.map_or_default(|it| it.filter_map(Result::ok).collect())
 }
 fn load_stories_learned(conn: &Connection) -> Vec<Story> {
-    feed_order_with(load_stories_sorted(conn), |t| topic_delta_live(conn, t))
+    let deltas = topic_deltas(conn);
+    feed_order_with(load_stories_sorted(conn), |t| *deltas.get(t).unwrap_or(&0))
 }
 /// T20: feed composition and anchor lookup never need full bodies.
 fn load_stories_lite(conn: &Connection) -> Vec<Story> {
@@ -799,7 +821,8 @@ fn load_stories_lite(conn: &Connection) -> Vec<Story> {
     rows.map_or_default(|it| it.filter_map(Result::ok).collect())
 }
 fn load_stories_learned_lite(conn: &Connection) -> Vec<Story> {
-    feed_order_with(load_stories_lite(conn), |t| topic_delta_live(conn, t))
+    let deltas = topic_deltas(conn);
+    feed_order_with(load_stories_lite(conn), |t| *deltas.get(t).unwrap_or(&0))
 }
 
 #[allow(clippy::cast_possible_wrap)]
@@ -10578,6 +10601,41 @@ mod tests {
             1
         );
     }
+    #[test]
+    fn topic_deltas_match_live_and_order_learned_lists() {
+        // Perf fix 2026-12-30: the sort comparators used to call
+        // topic_delta_live per comparison (~34k queries for a 1.6k
+        // store, 1.9s topic pages); topic_deltas computes once per
+        // distinct topic. This pins the equivalence and that the
+        // learned order still honours explicit preferences.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,significance,published) VALUES
+             ('https://ex.com/a','A','s','b','W','math',10,100),
+             ('https://ex.com/b','B','s','b','W','world',10,100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO preferences(topic,weight,updated) VALUES('math',4,100)",
+            [],
+        )
+        .unwrap();
+        let deltas = topic_deltas(&conn);
+        for topic in ["math", "world"] {
+            assert_eq!(
+                deltas.get(topic),
+                Some(&topic_delta_live(&conn, topic)),
+                "delta map must match the live value for {topic}"
+            );
+        }
+        // The preferred topic's story sorts first in the learned list.
+        let ordered = load_stories_learned_lite(&conn);
+        assert_eq!(ordered[0].topic, "math");
+        assert_eq!(ordered[1].topic, "world");
+    }
+
     #[test]
     fn l01_control_ranking_ignores_preferences_learned_does_not() {
         let mk = |id: i64, topic: &str, sig: i64| Story {

@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Performance: topic pages 1.9s -> 13ms. The learned-order
+  sort comparators called `topic_delta_live` per comparison (a few DB
+  queries each), so a 1.6k-story store paid ~34k queries per
+  `/feed?topic=` page. `topic_deltas()` computes the delta per distinct
+  topic once; `load_stories_learned`, `load_stories_learned_lite`
+  (5+ callers incl. head-refresh paths) and `topic_feed_html` read the
+  map. Ordering unchanged; unit test pins delta-map equivalence and
+  that learned order honours explicit preferences. Measured after
+  deploy: topic pages 13-16ms (was ~1.9s). Gates: fmt/clippy clean,
+  202 tests, validate_build ok, check_packet pass.
 - 2026-12-30 Processing: feed titles decoded at ingest. Three stored
   titles carried raw HTML entities (MIT-TR's `&#8217;`) and rendered as
   literal "&#8217;" through esc(): the RSS path decoded body and

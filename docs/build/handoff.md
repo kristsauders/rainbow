@@ -2250,3 +2250,17 @@ full stories_fts rebuild (1597 rows = 1597 stories); verified MATCH
 integrity, story 79 renders a real apostrophe, and the known eval
 query ("google ai code theft") still ranks 640 top. URLs with &amp;:
 zero live exposure, no code change (recorded). Gates green (201).
+
+## Topic-page sort performance (2026-12-30, committed)
+
+Performance sweep found every /feed?topic= page at ~1.9s while the
+home was 2.6ms. Root cause: the learned-order sort comparators called
+topic_delta_live per comparison (each a few DB queries), so a 1.6k-
+story store paid ~34k queries per topic page. Fix: topic_deltas()
+computes the delta per distinct topic once (14 queries) and the
+comparators read the map; load_stories_learned, load_stories_learned_lite
+(5+ callers incl. head refresh paths) and topic_feed_html all use it.
+Ordering unchanged (same values, same comparator); unit test pins
+delta-map equivalence with topic_delta_live and that learned order
+still honours explicit preferences. Live after deploy: topic pages
+13-16ms (was 1.86-1.94s), home 2ms. Gates green (202 tests).
