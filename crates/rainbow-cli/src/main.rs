@@ -4774,17 +4774,18 @@ fn health_source_issues(conn: &Connection, now: i64, interval: u64) -> Vec<Healt
     let stale_secs: i64 = i64::try_from(interval.max(600) * 6)
         .unwrap_or(i64::MAX)
         .max(3600);
-    let Ok(mut st) = conn
-        .prepare("SELECT name, last_checked, last_status, fail_count FROM sources WHERE enabled=1")
-    else {
+    let Ok(mut st) = conn.prepare(
+        "SELECT name, url, last_checked, last_status, fail_count FROM sources WHERE enabled=1",
+    ) else {
         return issues;
     };
     let Ok(rows) = st.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
         ))
     }) else {
         return issues;
@@ -4793,7 +4794,12 @@ fn health_source_issues(conn: &Connection, now: i64, interval: u64) -> Vec<Healt
     let mut stale: Vec<String> = Vec::new();
     let mut never: Vec<String> = Vec::new();
     for row in rows.filter_map(Result::ok) {
-        let (name, last_checked, last_status, fail_count) = row;
+        let (name, url, last_checked, last_status, fail_count) = row;
+        // Fixture sources are synthetic and never meant to be fetched, so
+        // they are not "stale" or "never fetched" problems.
+        if url.contains("fixture.rainbow.local") {
+            continue;
+        }
         if fail_count >= 3 {
             failing.push(format!("{name} ({fail_count} fails)"));
         } else if last_checked == 0 {
@@ -8051,6 +8057,12 @@ mod tests {
             "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('good','https://a',1,?1,'ok',0)",
             params![now],
         ).unwrap();
+        // A never-fetched fixture source must NOT be flagged: it is synthetic
+        // and never meant to be fetched.
+        conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('Fixture Wire (synthetic)','https://fixture.rainbow.local/feed.xml',1,0,'',0)",
+            [],
+        ).unwrap();
         conn.execute(
             "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://e','t','world',1,?1)",
             params![now - 60],
@@ -8058,7 +8070,7 @@ mod tests {
         let issues = health_checks(&conn, now);
         assert!(
             issues.is_empty(),
-            "fresh healthy state has no issues: {:?}",
+            "fresh healthy state has no issues (fixture excluded): {:?}",
             issues
                 .iter()
                 .map(|i| (&i.area, &i.message))
