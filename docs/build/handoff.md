@@ -1036,3 +1036,9 @@ feed; only specific subcategories (e.g. math.NT) return data, and
 arXiv is a preprint list rather than news, so math keeps Terence Tao.
 Lesson: a feed that curl-200s can still fail Rainbow's size/SSRF guards;
 verify through the real fetch path, not curl alone.
+Live sync 2026-12-30: ran `rainbow sources install` against the live DB
+(RAINBOW_HOME=~/rainbow/data) after backing it up to
+rainbow.sqlite3.bak-2026-12-30-srcsync. It added exactly the 9 verified
+feeds (url is UNIQUE, INSERT OR IGNORE), live total now 29. The running
+server's 10-min scheduler will fetch them on its next tick; no manual
+ingest forced to avoid write contention.
