@@ -48,7 +48,9 @@ a reason in its commit message.
 A job has a `kind`, a unique `dedupe_key`, a priority, `run_after`, `attempts` and a
 **lease**. Workers renew the lease; an expired one is reclaimed after a crash.
 Handlers may run twice, so each writes its result and marks the job done in a single
-transaction.
+transaction conditional on its current lease generation. Renewals and completions
+with stale generations fail. External side effects are either idempotent or represented
+as a durable follow-up action with its own key.
 
 - Retries back off with jitter. After five failures a job is `dead` and visible in
   `doctor`. Permanent errors (404, 410, robots denial) do not retry.
@@ -189,18 +191,25 @@ are wanted.
 
 ## 5. Composing and serving
 
-The feed is a sequence of pages of about 20 entries. The engine composes them **ahead of him**, and
-keeps at least three ready. **Opening or scrolling only reads.** No ranking or model call ever happens
-on a page load.
+The feed is a sequence of pages of about 20 entries. A background worker keeps a ready
+head and aims to keep three pages ahead of consumption. Opening or scrolling does no
+ranking, network fetch or model work. The first delivery may persist a feed handle or
+seal a prepared page in a short transaction.
 
 - Before a visit, the first pages are recomposed when enough has changed, at most every ten minutes.
-- A page is *sealed* when served. A sealed page never changes, so going back is exact.
+- A page is *sealed* on first delivery, including prefetch. Seal and select its
+  prepared generation atomically, then return it. Retries return the identical entries.
+  Current correction/retraction notices are separate metadata tied to the pinned revision.
 - Unsealed pages can be recomposed after an explicit more, less or mute, or a major event.
 - Each composition knows everything already in this feed, so nothing repeats.
-- If the composer falls behind, a plain fallback order fills the next page and is logged.
+- If a page is missing, respond `preparing` with retry guidance and keep the current
+  content readable. Only exhausted eligible inventory returns `exhausted`. Workers,
+  not request handlers, can build fallback pages using the same quality floor.
 
-If he returns within the resume window (30 minutes by default) he continues in place. After that a new
-feed starts. A quiet "Newer stories" line appears at the top; nothing moves until he taps it.
+Resume the last accessible anchor until explicit refresh. If its saved feed expired, retain
+the story anchor when possible and say what changed. Cross-device resume restores the story and
+nearby reading position, not a pixel offset tied to another screen. A quiet "Newer stories"
+line offers refresh. A clean visit with no anchor starts at the current head.
 
 API, under `/api/v1`:
 
@@ -231,9 +240,10 @@ to how often a source really publishes, from 10 minutes to a day.
 A 401, 403 or login page means no: we stop and tell the owner. We never disguise the
 client, rotate addresses or use someone's archive to get around a refusal.
 
-**Kinds in v1.** `feed` (RSS, Atom, JSON Feed), `page`, `api` (declarative mapping),
-`hackernews`, `bluesky`, `mastodon`, `lemmy`, `wikimedia` and `browser`. Reddit is not one
-(see decisions).
+**Kinds.** First working release: `feed` (RSS, Atom, JSON Feed), guarded article
+fetching and one public community adapter (Hacker News is the default candidate).
+The source registry also leaves room for `page`, declarative `api`, Bluesky,
+Mastodon, Lemmy, Wikimedia and `browser` as follow-ups. Reddit is out for now.
 
 **Finding sources.** Scout (`learning.md` §2) uses this same fetcher, permission rules and
 guard, with its own small request budget.
@@ -260,14 +270,14 @@ malicious website can otherwise reach a local service through DNS rebinding. To 
 
 1. Set the LAN address and run `rainbow pair`.
 2. It shows a QR code with a code that works once and expires in five minutes.
-3. The device receives a session cookie: `HttpOnly`, `SameSite=Strict`, revocable by device.
+3. The device receives a session cookie: `Secure`, `HttpOnly`, `SameSite=Strict`, revocable by device.
 
 Changes also require a matching `Origin`. Scripts use a bearer token. Cookies are needed
 because browsers cannot attach a header to images, audio or page loads.
 
-Plain HTTP on a LAN can be read by others on that network, and browsers disable offline
-support there. The guide recommends HTTPS through a private overlay network or a reverse
-proxy, and `doctor` says plainly when traffic is unencrypted.
+LAN pairing and authenticated LAN use require HTTPS through a configured trusted local
+proxy or direct TLS. Loopback remains the default and the release check uses disposable
+local test infrastructure. Do not change host networking to run it.
 
 **Content.** Stored as text, never as HTML. Strict CSP with no inline or third-party script.
 Remote media is served from our copy, so publishers never see when he reads.
@@ -304,12 +314,19 @@ background work also runs one request at a time and backs off when latency rises
 own baseline. Polite sharing is an estimate, and the docs should not claim more.
 
 **Prompts** are versioned files built into the binary, and can be overridden in the data
-folder. Each has a schema and a fixture set. A new version ships only after it beats the old
-one on the evaluation.
+folder. Each has a schema and a fixture set. [Model evaluation](model-evaluation.md) defines
+repeatable comparison and promotion for each role. Replay validated units before enabling
+live output; a citation's existence does not prove its claim. Stream progress separately
+from checked text. With no suitable model, use extractive evidence and explicit abstention.
 
 **Research** plans questions, gathers up to a set number of pages, extracts passages, writes,
 checks and stops. It has limits on steps, tokens and time, and saves partial work. A search
 provider is optional and off until configured. Without one, it follows links from the evidence.
+
+**Agent strategies.** Choose the Ask and Research strategy independently in config.
+The engine supports extractive and model-backed implementations behind one request,
+evidence and result contract. The harness owns tool dispatch, cancellation and output
+checks; choosing a strategy or model endpoint never grants it additional capabilities.
 
 ## 9. Looking after itself
 

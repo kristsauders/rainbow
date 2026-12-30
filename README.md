@@ -22,7 +22,9 @@ Agents: read [`AGENTS.md`](AGENTS.md).
 
 ## Status
 
-Design v0.4. The crates are placeholders and nothing runs yet.
+Design v0.5. The crates are placeholders. The [agent build queue](docs/build/README.md)
+leads to a working local release with two switchable layouts, each with dark mode.
+See [model evaluation](docs/model-evaluation.md) for the repeatable routing process.
 
 ## Quick start (once built)
 

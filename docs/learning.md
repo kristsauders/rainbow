@@ -79,8 +79,10 @@ questions, and the setup screen says so.
 
 **Learns continuously:** his interests, as described in `design.md` §5.
 
-**Adjusts within fixed bounds:** the mix of pools, topic and form shares, how often sources are polled,
-grouping thresholds and which model handles which task.
+**After the first release**, bounded experiments may adjust the mix of pools, topic
+and form shares, and polling frequency. Grouping thresholds and model routes are
+separate release changes with their own evaluation. The first release learns interests
+and runs bounded Scout trials; it does not need to infer policy from clicks.
 
 Each night it tests small variations against stored history. A variation must win on frozen past days
 *and* on his recent explicit signals, without failing any fixture. Only one change is live at a time. It
@@ -89,7 +91,8 @@ runs for two weeks, then is kept or undone.
 One person produces little data, so most differences will be noise. When the result is unclear, nothing
 changes. Doing nothing is the default.
 
-**Prompts and models** follow the same path with a stricter gate: they must win on groundedness first.
+**Prompts and models** qualify separately through [model evaluation](model-evaluation.md).
+Tuner cannot publish new prompts or promote routes from engagement signals.
 
 ## 4. What it can never change on its own
 
@@ -118,11 +121,12 @@ is unsure about and would like to ask.
 
 Small, sensible steps can still lead somewhere bad. So:
 
-- **A fixed yardstick.** A set of frozen days, ranked by him, that learning never trains on
+- **A fixed yardstick.** Frozen synthetic and annotated news days learning never trains on.
+  Optional reader labels stay private and are never required for release.
 - **A control.** Each day an untuned version ranks in the background. If the tuned one stops beating it,
   he is told
-- **A narrowing alarm.** Tracks variety of topics, places, sources and viewpoints. If it falls for a
-  month, discovery increases and the diary says so
+- **A narrowing alarm.** Track variety of topics, places, sources and evidence. If it falls,
+  report the drift or restore the last safe state; don't raise discovery outside the fixed bounds.
 - **A time alarm.** If sessions grow longer while signs of value do not, that is treated as a fault
 - **Restore points.** All learned state can go back to any month
 

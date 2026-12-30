@@ -1,9 +1,8 @@
 # Interface design
 
 How Rainbow looks, moves and behaves. The reasons are in `philosophy.md`. The
-frontend stack is still open (`design.md` §9); everything here applies to
-whichever one wins. Exact values are starting points for the design study, and the
-rules are firm.
+initial stack is server-rendered HTML, local CSS and small browser-native scripts.
+Shared rules apply to both visual directions in §14.
 
 ## 1. The feeling
 
@@ -72,6 +71,13 @@ sits on a 4 px baseline.
 
 ## 4. Color and surface
 
+Appearance has independent **Layout** (Reading or Index) and **Theme** (System,
+Light or Dark) controls. System is the default and follows OS changes while open.
+Persist an explicit choice across reloads and apply it before first paint so dark
+users never see a flash of light content. Both dark layouts cover the whole app,
+including story sheets, settings, charts, focus rings and media controls. Check
+contrast in each combination.
+
 Starting tokens, in OKLCH:
 
 | Token | Light | Dark |
@@ -108,7 +114,8 @@ items. With healthy sources that should be rare.
 time: `Earlier than this morning`. It is a fact, like a date in a diary, and it does
 not tell him to stop.
 
-**Steady underfoot.** Nothing already loaded ever moves or changes. Pages ahead are
+**Steady underfoot.** Loaded cards stay put; a correction can add a notice without
+changing order. Pages ahead are
 prepared before he arrives, so he never sees a loading state. If he says more, less or
 mute, pages he has not reached adjust. Quieter signals wait until his next visit, so the
 feed never reacts to a lingering glance.
@@ -162,8 +169,9 @@ that keeps running if he leaves, and shows up on the story when it is ready.
 
 **Getting back** is sacred. The back button, Escape, a swipe down or a tap outside
 all close the sheet. The feed is exactly where it was, to the pixel, with focus on
-the same story. Every story has a URL. Reloading, or picking up another device,
-restores the same place. Swiping left or right moves to the next or previous story.
+the same story. Every story has a URL. Reloading the same layout restores position;
+another device restores the story anchor. Swiping left or right moves to the next
+or previous story.
 
 There are no swipe actions on feed stories. They are hard to discover, fire by
 accident and clash with the browser's own back gesture.
@@ -195,8 +203,10 @@ takes one tap and asks for no reason.
 
 ## 9. Speed
 
-Speed is part of how it looks. Budgets are p95 on the fixture day, measured on
-this desktop and on a mid-range phone over Wi-Fi.
+Speed is part of how it looks. Measure both modes against the same fixture and
+named desktop/mobile-emulation profiles for release. Record a real mid-range
+phone over Wi-Fi when available. Use p95 for latency and report the sample size,
+cache state and throttling settings. Measure readiness and frame ratios as rates.
 
 | Moment | Budget |
 |---|---|
@@ -256,14 +266,22 @@ ask, `/` search, `?` help. Touch targets are at least 44 px. Text scales to 200%
 without breaking. Alt text comes from the publisher; if a model describes an image,
 it says so.
 
-## 14. The taste gate
+## 14. The design study ships in the app
 
-Tests can prove the interface is fast and correct, but not that it is good.
+**Reading** is the default: generous space, one story at a time, occasional
+full-width photographs and quiet metadata. **Index** is a compact editorial
+layout: a running margin on wide screens, smaller inset pictures and tighter
+grouping. On phones it stays single-column. The contrast is about pace and
+hierarchy, with no rainbow motifs, color-coded viewpoints or gimmicks in either.
 
 - Design against the **fixture day**: one frozen, realistic day including grave
   news, a long name, a missing image, a dull day's worth of briefs and a correction.
-- Any visual change ships with before-and-after screenshots on phone and desktop,
-  in light and dark.
-- **Only the owner approves the look.** An agent may propose and may not self-approve.
-- First ask what can be removed.
-- Then try it for a week. Novelty wears off, and what remains is the design.
+- Put the switch in Appearance, outside the reading path. Store it independently
+  of light/dark mode. Preserve story, position and focus on switch; pixel equality
+  is required only within the same layout.
+- Use the same semantic components, actions, ranking and content. Change layout
+  and typography through presentation classes and tokens; no second app or fork.
+- Capture both on identical fixture data in light/dark and narrow/wide layouts.
+  Compare back navigation, scanning, reading comfort, 200% zoom and speed.
+- The agents ship both after checks. The reader can try them in daily use and
+  change the default later. No tracking of mode choice for engagement optimization.

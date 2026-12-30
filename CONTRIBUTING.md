@@ -27,8 +27,10 @@ point:
 7. **Small, focused commits.** One concern per commit, clear message.
 8. **Agent constitution.** Never silently change ranking weights, add a
    tracker or telemetry, fetch paywalled content, or weaken an SSRF or
-   prompt-injection guard. Any user-visible behavior change needs a
-   decision entry in  first.
+   prompt-injection guard. Record changes to ranking or other standing product
+   decisions in `docs/decisions.md` with their evidence.
+9. **Taste is a requirement.** Check both layouts in light and dark and record
+   screenshots (`docs/ui.md` §14). Ask what can be removed before asking what to add.
 
 ## Local development
 

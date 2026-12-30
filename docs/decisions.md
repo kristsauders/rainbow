@@ -1,5 +1,8 @@
 # Decisions (ADRs)
 
+Earlier entries are historical. The v0.5 execution decisions at the end supersede
+earlier approval gates and roadmap sequencing.
+
 Append-only. Each entry: date, decision, why, alternatives considered.
 Status: `proposed` until the user confirms, then `accepted`.
 
@@ -324,3 +327,18 @@ answer. The first four change what he will experience or something he decided.
 - **How:** Personal and learned data stay in the data folder. A secret scanner is part of
   milestone 0.
 - **Status:** accepted (owner).
+
+## v0.5: Autonomous first release
+
+- The owner asked for a first working end-to-end version without waiting for
+  approvals or decisions. Use the execution defaults in `build/README.md` and
+  track work in `build/status.tsv`. The owner can still change product direction.
+- The visual study ships as multiple selectable interface directions. The default
+  implementation is two layouts on the same UI, each with required dark mode.
+  This replaces the prior owner-selection prerequisite. The initial stack is a
+  reversible implementation default, not a mandate for future versions.
+- Use real local fallbacks and distinguish a working local release from optional
+  integration readiness. In particular, simulated model responses do not prove
+  a live route works.
+- Maintain reproducible role-specific model evaluation, with quality gates before
+  speed comparisons and rollback before unattended promotion.

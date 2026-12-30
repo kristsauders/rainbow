@@ -4,24 +4,25 @@ You may be a different model from the last one. Everything you need is in this r
 
 ## Start here
 
-1. `ORIGINAL-BRIEF.md`: the north star. Never edit it.
-2. `docs/philosophy.md`: values. They outrank features.
-3. `docs/design.md`: product, scope, roadmap.
-4. `docs/ui.md`, `docs/learning.md` or `docs/architecture.md`, whichever your task touches.
-5. `docs/decisions.md`: check status. `proposed` means the owner has not agreed yet.
+1. `docs/build/README.md`, `docs/build/status.tsv` and `docs/build/handoff.md`.
+2. Read one work packet in `docs/build/work.md`, then just the spec sections it names.
+3. For product tradeoffs, read `ORIGINAL-BRIEF.md` and `docs/philosophy.md`.
+   Never edit the brief. Use `docs/decisions.md` to distinguish owner choices from defaults.
 
 `docs/review-*.md` are history. Do not build from them.
 
 ## Where things stand
 
-Design v0.4. The owner has answered the main product questions; the rest are still `proposed`. The crates
-are empty placeholders. Next is a task breakdown, then foundations (milestone 0 in `docs/design.md` §8).
-The design study is agreed but **not yet**: wait for the owner to ask. No interface code before it. Update this section when that changes.
+Design v0.5. Implementation progress lives in `docs/build/status.tsv`.
+The design study ships as two switchable modes, both with dark mode. The first working
+local release has no owner approval gate. Agents use the documented defaults.
 
 ## Rules
 
-- **Do not mark a decision accepted.** Only the owner does. Write `proposed` and ask.
-- **Do not approve your own visual work.** Provide screenshots and let him decide.
+- **Do not claim owner approval.** Record reversible implementation decisions and
+  evidence and proceed within the build profile.
+- **Check both visual modes.** Provide screenshots and test evidence; personal taste
+  feedback can come after the first release.
 - **No rainbow imagery or color themes.** See `docs/ui.md` §2.
 - **Never weaken** the fetch guard, access rules, grounding checks or privacy limits to pass a test.
 - **Never optimize for time spent.** See `docs/learning.md` §1.

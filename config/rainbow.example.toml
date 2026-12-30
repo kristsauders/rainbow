@@ -7,7 +7,6 @@
 [server]
 bind = "127.0.0.1:8787"
 allowed_hosts = ["127.0.0.1:8787", "localhost:8787"]
-resume_window_minutes = 30
 
 [storage]
 data_dir = "./data"
@@ -32,7 +31,6 @@ enabled = ["world", "us", "ai-tech", "education", "math-science", "astronomy", "
 page_size = 20
 pages_ahead = 3
 recompose_minutes = 10
-essential_max_per_day = 10
 discovery_min_share = 0.10
 depth_min_share = 0.10
 topic_max_share = 0.35
@@ -56,6 +54,7 @@ experiments = false # turn on after a few months of history
 
 [ui]
 theme = "auto" # auto | light | dark
+layout = "reading" # reading | index
 
 [embedding]
 provider = "builtin" # runs in-process on the CPU; the model is chosen by benchmark
