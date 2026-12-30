@@ -811,3 +811,6 @@ smoke_clean now writes its user marker into `$RAINBOW_HOME/config.toml` (valid `
 
 ## Task T03 fixed 2026-12-30
 serve() now starts an in-process scheduler (config: scheduler.enabled, ingest.interval_secs, ingest.head_refresh_secs; default 600 s) doing conditional ingest, worker drain and head-page refresh. Page 1 re-seals only when newer stories exist and the window passed; /feed?refresh=1 forces it; pinned page 1 shows a "Newer stories" link; anchor fallback recomposes a conflicting page. 98 tests, clippy clean, E2E /tmp/opencode/e2e-t03 and /tmp/opencode/e2e-t03s.
+
+## Task T04 fixed 2026-12-30
+Open a SQLite connection per request instead of holding one global mutex; WAL + busy_timeout=5000. E2E /tmp/opencode/e2e-t04: /feed 200 in 4 ms while a 6 s fake model ask was in flight. 98 tests, clippy clean.

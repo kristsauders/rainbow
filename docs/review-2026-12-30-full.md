@@ -75,7 +75,7 @@ feed refresh), not instantly.
   via `?anchor=`, and show a quiet "Newer stories" line in the feed. Add a
   timer/scheduler test and a live E2E with a fixture feed that gains a new
   item.
-- [ ] **T04 Global DB mutex is held across model and network calls.**
+- [x] **T04 Global DB mutex is held across model and network calls.** FIXED 2026-12-30: removed the shared `Arc<Mutex<Connection>>`; `handle()` opens its own connection per request (WAL + `busy_timeout=5000`), so model/network calls no longer hold a global lock. E2E `/tmp/opencode/e2e-t04`: a 6 s fake model ask ran in parallel with `/feed`, which returned 200 in 4 ms; the ask then returned the model reply.
   `handle()` acquires `state.lock()` once for the whole request. `/api/ask`,
   `/api/research` and `/story/{id}` call `chat_completion` (curl up to 120 s
   timeout, plus `/models` lookup) while holding that mutex, freezing the

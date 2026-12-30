@@ -10,8 +10,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PAGE_SIZE: usize = 20;
@@ -2828,7 +2828,7 @@ fn query_params(target: &str) -> HashMap<String, String> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
+fn handle(stream: &mut TcpStream) {
     let Some((method, target, body, headers)) = parse_request(stream) else {
         return;
     };
@@ -2865,7 +2865,9 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
     }
     let path = target.split('?').next().unwrap_or("/").to_string();
     // LAN safety: only GET/HEAD read; mutations POST only. Host check is informational for v1 (loopback/LAN default bind).
-    let Ok(conn) = state.lock() else { return };
+    // T04: one SQLite connection per request; WAL + busy_timeout lets
+    // readers and short writes proceed while a model call is in flight.
+    let conn = open_db();
     if method == "GET" || method == "HEAD" {
         if path == "/healthz" {
             respond(stream, 200, "text/plain", "ok");
@@ -3609,7 +3611,7 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
 fn serve(bind: &str) {
     let conn = open_db();
     seed(&conn);
-    let state = Arc::new(Mutex::new(conn));
+    drop(conn);
     let listener =
         TcpListener::bind(bind).unwrap_or_else(|e| err_exit(&format!("bind {bind}: {e}")));
     println!(
@@ -3618,8 +3620,7 @@ fn serve(bind: &str) {
     let stop = Arc::new(AtomicBool::new(false));
     spawn_scheduler(Arc::clone(&stop));
     for mut s in listener.incoming().flatten() {
-        let st = Arc::clone(&state);
-        std::thread::spawn(move || handle(&mut s, &st));
+        std::thread::spawn(move || handle(&mut s));
     }
 }
 fn cmd_init() {
