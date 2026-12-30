@@ -140,6 +140,20 @@ fn first_story_id(feed: &str) -> i64 {
         .unwrap()
 }
 
+/// The headline text of the card linking to `id`, HTML-escaped exactly as
+/// the feed renders it, so it can be matched against the story view's <h1>.
+fn title_for(feed: &str, id: i64) -> String {
+    let marker = format!("href=\"/story/{id}\"");
+    let (_, rest) = feed
+        .split_once(&marker)
+        .unwrap_or_else(|| panic!("feed has a link for story {id}"));
+    let (_, after) = rest.split_once('>').expect("story link tag closes");
+    after
+        .split_once("</a>")
+        .map(|(t, _)| t.to_string())
+        .expect("story link has text")
+}
+
 #[test]
 fn http_route_table_statuses_and_csp() {
     let srv = start();
@@ -278,4 +292,90 @@ fn http_sealed_page_byte_identical_on_repeat() {
         !beyond.body.contains("/story/"),
         "beyond-end page must not invent stories"
     );
+}
+
+#[test]
+fn http_story_view_renders_and_missing_404s() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    let title = title_for(&feed, id);
+    let story = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(story.status, 200, "story view must render");
+    assert!(
+        story.body.contains(&title),
+        "story view must show the headline"
+    );
+    assert!(
+        story.body.contains("class=\"article\""),
+        "story view is an article"
+    );
+    assert!(
+        story.body.contains("Why this story?"),
+        "story view carries the Why panel"
+    );
+    assert!(
+        story.body.contains("data-action=\"feedback\""),
+        "story view offers feedback"
+    );
+    assert!(
+        story.body.contains("Open original"),
+        "story view links the original"
+    );
+    let missing = req(&srv.base, "GET", "/story/99999999", &[], None).unwrap();
+    assert_eq!(missing.status, 404, "unknown story id must 404");
+}
+
+#[test]
+fn http_search_returns_matches_and_zero_state() {
+    let srv = start();
+    let hit = req(&srv.base, "GET", "/search?q=lunar", &[], None).unwrap();
+    assert_eq!(hit.status, 200);
+    assert!(hit.body.contains("result(s)"), "search reports a count");
+    assert!(hit.body.contains("lunar"), "search echoes the matched term");
+    assert!(hit.body.contains("/story/"), "search results link stories");
+    let miss = req(&srv.base, "GET", "/search?q=xyzzynotfoundxyz", &[], None).unwrap();
+    assert_eq!(miss.status, 200);
+    assert!(
+        miss.body.contains("0 result(s)"),
+        "no-match search reports zero, body: {}",
+        &miss.body[..miss.body.len().min(200)]
+    );
+}
+
+#[test]
+fn http_host_header_enforced() {
+    let srv = start();
+    // A non-local Host is rejected before any routing (I07).
+    let bad = req(&srv.base, "GET", "/feed", &[("Host", "evil.example")], None).unwrap();
+    assert_eq!(bad.status, 403, "non-local Host must be forbidden");
+    // The loopback Host the harness sends by default is accepted.
+    let ok = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(ok.status, 200);
+}
+
+#[test]
+fn http_feedback_api_records_and_validates_kind() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/feedback",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"story_id":{id},"kind":"useful"}}"#)),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    assert!(ok.body.contains("\"ok\":true"), "feedback is accepted");
+    let bad = req(
+        &srv.base,
+        "POST",
+        "/api/feedback",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"story_id":{id},"kind":"bogus"}}"#)),
+    )
+    .unwrap();
+    assert_eq!(bad.status, 400, "unknown feedback kind must be rejected");
 }
