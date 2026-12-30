@@ -3410,6 +3410,62 @@ fn cmd_learning(args: &[String]) {
     println!("learned state reset (explicit preferences kept)");
 }
 
+fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
+    let id: Option<i64> = conn.query_row(
+    "SELECT id FROM jobs WHERE status='queued' OR (status='leased' AND lease_until<?1) ORDER BY id LIMIT 1",
+    [now], |r| r.get::<usize, i64>(0)).ok();
+    let id = id?;
+    let _ = conn.execute("UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 WHERE id=?3", (owner, now + 60, id));
+    Some(id)
+}
+fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
+    conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+}
+fn enqueue_job(conn: &Connection, kind: &str, payload: &str) -> i64 {
+    conn.execute(
+        "INSERT INTO jobs(kind,payload,created) VALUES(?1,?2,?3)",
+        params![kind, payload, now()],
+    )
+    .unwrap_or(0);
+    conn.last_insert_rowid()
+}
+
+fn cmd_enqueue(args: &[String]) {
+    let Some(kind) = args.first() else {
+        err_exit("usage: rainbow enqueue <kind> [payload]");
+    };
+    let conn = open_db();
+    let id = enqueue_job(&conn, kind, args.get(1).map_or("", String::as_str));
+    println!("queued job {id} ({kind})");
+}
+
+fn cmd_worker(args: &[String]) {
+    // `rainbow worker once [owner]`: claim one job, do its work,
+    // commit only as the owner. Failed work is retried by requeue.
+    let owner = args.get(1).cloned().unwrap_or_else(|| "worker".to_string());
+    let conn = open_db();
+    let Some(id) = claim_job(&conn, &owner, now()) else {
+        println!("no jobs");
+        return;
+    };
+    let kind: String = conn
+        .query_row("SELECT kind FROM jobs WHERE id=?1", params![id], |r| {
+            r.get(0)
+        })
+        .unwrap_or_default();
+    drop(conn);
+    if kind == "ingest" {
+        cmd_ingest(&[]);
+    }
+    let conn = open_db();
+    if commit_job(&conn, id, &owner, now()) {
+        println!("job {id} ({kind}) done");
+    } else {
+        eprintln!("job {id} commit rejected (lease lost or already done)");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -3439,6 +3495,8 @@ fn main() {
         Some("prefer") => cmd_prefer(&args[1..]),
         Some("diary") => cmd_diary(&args[1..]),
         Some("learning") => cmd_learning(&args[1..]),
+        Some("enqueue") => cmd_enqueue(&args[1..]),
+        Some("worker") => cmd_worker(&args[1..]),
         _ => {
             println!(
                 "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow doctor | validate | backup [path] | restore <path>"
@@ -3502,17 +3560,6 @@ mod tests {
     }
     /// W05: claim a queued job with a lease; stale leases reclaim; only the
     /// current lease owner may commit, atomically and idempotently.
-    fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
-        let id: Option<i64> = conn.query_row(
-        "SELECT id FROM jobs WHERE status='queued' OR (status='leased' AND lease_until<?1) ORDER BY id LIMIT 1",
-        [now], |r| r.get::<usize, i64>(0)).ok();
-        let id = id?;
-        let _ = conn.execute("UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 WHERE id=?3", (owner, now + 60, id));
-        Some(id)
-    }
-    fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
-        conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
-    }
     #[test]
     fn m01_eval_report_is_deterministic_and_suite_is_checked() {
         let suite = json!({
@@ -4337,6 +4384,27 @@ mod tests {
             .query_row("SELECT published FROM stories WHERE id=1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(first, 1_760_000_000, "stable fixture clock");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn w05_worker_claims_ingest_and_commits_as_owner() {
+        let dir = std::env::temp_dir().join(format!("rb-w05w-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let id = enqueue_job(&conn, "ingest", "");
+        assert_eq!(id, 1);
+        assert_eq!(claim_job(&conn, "w1", 100), Some(1));
+        assert!(
+            !commit_job(&conn, 1, "w2", 110),
+            "non-owner commit rejected"
+        );
+        assert!(commit_job(&conn, 1, "w1", 110));
+        let status: String = conn
+            .query_row("SELECT status FROM jobs WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "done");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

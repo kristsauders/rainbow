@@ -336,3 +336,16 @@ CC0-1.0. Test
 Packet left queued: reference scenarios
 for UI §14 acceptance not yet exercised
 end to end (dedupe/correction flows).
+
+## W05 worker (2026-12-29)
+`claim_job`/`commit_job` moved
+out of tests to top level; `rainbow
+enqueue <kind>` and `rainbow worker
+once [owner]` added (ingest jobs run
+cmd_ingest, owner-only commit). Verified
+live in temp home: enqueue ping -> job 1
+done -> no jobs. Test
+`w05_worker_claims_ingest_and_commits_as_owner`.
+Packet left queued: kill-between-
+claim-and-commit / retry loop evidence
+and a long-running worker not yet run.
