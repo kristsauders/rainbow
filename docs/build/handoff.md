@@ -397,3 +397,18 @@ localStorage key. Test
 Packet left queued: real
 offline audio / system TTS
 smoke not yet run.
+
+## E01 correction overlay (2026-12-29)
+Story pages now render a
+Correction banner when a
+story is corrected or past
+revision 1, listing
+preserved prior revisions
+from story_revisions
+(escaped, newest first).
+Test
+`e01_correction_notice_warns_and_lists_prior_revisions`.
+Packet left queued: Ask
+citations against old
+revisions not yet tied
+into the overlay.

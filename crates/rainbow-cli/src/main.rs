@@ -1467,6 +1467,30 @@ fn validate_evidence(body: &str, ev: &EvidencePassage) -> bool {
 }
 
 // ---- HTML ----
+fn correction_notice(conn: &Connection, s: &Story) -> String {
+    if !s.corrected && s.revision <= 1 {
+        return String::new();
+    }
+    let priors: Vec<String> = match conn.prepare("SELECT revision,title FROM story_revisions WHERE story_id=?1 ORDER BY revision DESC LIMIT 5") {
+        Ok(mut st) => st.query_map([s.id], |r| {
+            Ok(format!("<li>Revision {}: {}</li>", r.get::<_, i64>(0)?, esc(&r.get::<_, String>(1)?)))
+        }).map_or_default(|it| it.filter_map(Result::ok).collect()),
+        Err(_) => Vec::new(),
+    };
+    let prior = if priors.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<details><summary>Previous version(s) preserved</summary><ul>{}</ul></details>",
+            priors.join("")
+        )
+    };
+    format!(
+        "<p class=\"correction\"><strong>Correction:</strong> this story has been updated to revision {rev}. Earlier text may no longer be accurate; previous versions are preserved below and are not the current version.</p>{prior}",
+        rev = s.revision
+    )
+}
+
 fn layout_script() -> &'static str {
     "<script>(function(){var t=localStorage.getItem('rainbow-theme')||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||'reading';})();</script>"
 }
@@ -1834,13 +1858,14 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p><p>{body}</p>{assets}{figures}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
+                    "<a href=\"/\">Feed</a><article class=\"card\"><h1>{title}</h1><p class=\"meta\">{source} · {topic} · revision {rev}{corr}</p>{notice}<p>{body}</p>{assets}{figures}<p class=\"why\">{why}</p><p><button onclick=\"save({id})\">Save</button> <button onclick=\"speak()\">Listen (read aloud)</button></p><hr><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" size=\"50\" placeholder=\"What should I know?\" required> <button>Ask</button></form><div id=\"ans\"></div><h2>Go deeper</h2><p><button onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
                     rev = s.revision,
                     corr = if s.corrected { " · corrected" } else { "" },
                     body = esc(&s.body),
+                    notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
                     why = why(&s),
                     figures = figures_html(&s.body),
@@ -4513,5 +4538,40 @@ mod tests {
             corrected: false,
         };
         assert!(card(&s).contains("onclick=\"speakStory(7)\""));
+    }
+    #[test]
+    fn e01_correction_notice_warns_and_lists_prior_revisions() {
+        let dir = std::env::temp_dir().join(format!("rb-corr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mut s = Story {
+            id: 0,
+            url: "https://ex.com/a".into(),
+            title: "Old title".into(),
+            summary: "S".into(),
+            body: "B".into(),
+            source: "Src".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        insert_story(&conn, &s).unwrap();
+        s.title = "Corrected title".into();
+        s.corrected = true;
+        insert_story(&conn, &s).unwrap();
+        let cur = get_story(&conn, 1).unwrap();
+        assert_eq!(cur.revision, 2);
+        let html = correction_notice(&conn, &cur);
+        assert!(html.contains("Correction:"));
+        assert!(html.contains("revision 2"));
+        assert!(html.contains("Old title"));
+        assert!(!html.contains("<script>"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
