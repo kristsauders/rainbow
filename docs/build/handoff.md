@@ -2352,3 +2352,10 @@ untried stories, most significant first; one guarded attempt per story
 ticks: enqueue, guarded "private IP blocked" failure, commit, exclusion
 on the next tick). Gates green (206 tests). Live: default budget 5/tick
 will drain the 125-story backlog over ~a day, then idle.
+
+Live verification 16:52: the first post-deploy tick ran
+article_jobs=5, all 5 committed. Three fetched full articles (BBC World
+News 123-char feed -> 5025 chars, Al Jazeera 86 -> 338, ABC7 NY 136 ->
+1720); two hit "no clean article text found" and recorded failure rows
+that exclude them from future drains. article_texts 44 -> 47 with text.
+No re-enqueue. The drain works end to end in production.
