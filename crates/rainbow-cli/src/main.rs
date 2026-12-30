@@ -245,6 +245,11 @@ fn esc(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
+fn esc_js(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace('\n', " ")
+}
 fn strip_tags(s: &str) -> String {
     // Unwrap CDATA sections first so their text survives tag stripping.
     let mut unwrapped = String::with_capacity(s.len());
@@ -2775,7 +2780,7 @@ fn layout_script() -> &'static str {
 }
 fn page(title: &str, body: &str) -> String {
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title>{script}<style>{css}</style></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/saved">Saved</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script>{js}</script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title>{script}<style>{css}</style></head><body><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a><a href="/design">Design</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main>{body}</main><script>{js}</script></body></html>"#,
         title = esc(title),
         script = {
             let (theme, layout) = ui_defaults_from(&config_entries());
@@ -3550,6 +3555,89 @@ fn handle(stream: &mut TcpStream) {
             );
             return;
         }
+        if path == "/sources" {
+            let body = sources_html(&conn);
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Sources", &body),
+            );
+            return;
+        }
+        if path == "/sources/export" {
+            let xml = opml_export(&conn);
+            respond(stream, 200, "text/x-opml; charset=utf-8", &xml);
+            return;
+        }
+        if path == "/preferences" {
+            let body = preferences_html(&conn);
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Preferences", &body),
+            );
+            return;
+        }
+        if path == "/settings" {
+            let body = settings_html();
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Settings", &body),
+            );
+            return;
+        }
+        if path == "/api/sources" {
+            let list: Vec<Value> = match conn
+                .prepare("SELECT id,name,url,topic,enabled,last_status,last_checked FROM sources ORDER BY name")
+            {
+                Ok(mut st) => st
+                    .query_map([], |r| {
+                        Ok(json!({
+                            "id": r.get::<_, i64>(0)?,
+                            "name": r.get::<_, String>(1)?,
+                            "url": r.get::<_, String>(2)?,
+                            "topic": r.get::<_, String>(3)?,
+                            "enabled": r.get::<_, i64>(4)? != 0,
+                            "last_status": r.get::<_, String>(5).unwrap_or_default(),
+                            "last_checked": r.get::<_, i64>(6).unwrap_or(0)
+                        }))
+                    })
+                    .map_or_default(|it| it.filter_map(Result::ok).collect()),
+                Err(_) => Vec::new(),
+            };
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({"sources": list}).to_string(),
+            );
+            return;
+        }
+        if path == "/api/preferences" {
+            let list: Vec<Value> =
+                match conn.prepare("SELECT topic,weight FROM preferences ORDER BY topic") {
+                    Ok(mut st) => st
+                        .query_map([], |r| {
+                            Ok(json!({
+                                "topic": r.get::<_, String>(0)?,
+                                "weight": r.get::<_, i64>(1)?
+                            }))
+                        })
+                        .map_or_default(|it| it.filter_map(Result::ok).collect()),
+                    Err(_) => Vec::new(),
+                };
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({"preferences": list}).to_string(),
+            );
+            return;
+        }
         if path == "/api/saved" {
             let ids = saved_ids(&conn);
             respond(
@@ -3588,6 +3676,84 @@ fn handle(stream: &mut TcpStream) {
             return;
         };
         match path.as_str() {
+            "/api/sources/add" => {
+                let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+                let url = v.get("url").and_then(Value::as_str).unwrap_or("");
+                let topic = v.get("topic").and_then(Value::as_str).unwrap_or("world");
+                match add_source_row(&conn, name, url, topic) {
+                    Ok(added) => respond(
+                        stream,
+                        200,
+                        "application/json",
+                        &json!({"ok": true, "added": added}).to_string(),
+                    ),
+                    Err(e) => respond(
+                        stream,
+                        400,
+                        "application/json",
+                        &json!({"error": e}).to_string(),
+                    ),
+                }
+            }
+            "/api/sources/toggle" => {
+                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                let enabled = v.get("enabled").and_then(Value::as_bool);
+                if toggle_source(&conn, id, enabled) {
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"source not found\"}",
+                    );
+                }
+            }
+            "/api/sources/delete" => {
+                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                if delete_source(&conn, id) {
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"source not found\"}",
+                    );
+                }
+            }
+            "/api/sources/import" => {
+                let xml = v.get("opml").and_then(Value::as_str).unwrap_or("");
+                if xml.trim().is_empty() {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"opml required\"}",
+                    );
+                } else {
+                    let n = install_opml(&conn, xml);
+                    respond(
+                        stream,
+                        200,
+                        "application/json",
+                        &json!({"ok": true, "added": n}).to_string(),
+                    );
+                }
+            }
+            "/api/preference/remove" => {
+                if let Some(topic) = v.get("topic").and_then(Value::as_str) {
+                    remove_preference(&conn, topic.trim());
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"topic required\"}",
+                    );
+                }
+            }
             "/api/save" => {
                 let Some(id) = v.get("story_id").and_then(Value::as_i64) else {
                     respond(
@@ -4767,6 +4933,211 @@ fn install_opml(conn: &Connection, xml: &str) -> usize {
     clippy::format_push_string,
     clippy::many_single_char_names
 )]
+/// T09: one OPML export used by CLI and the Sources page.
+fn opml_export(conn: &Connection) -> String {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\"><head><title>Rainbow sources</title></head><body>\n",
+    );
+    if let Ok(mut st) = conn.prepare("SELECT name,url,topic FROM sources ORDER BY name")
+        && let Ok(rows) = st.query_map([], |r| {
+            Ok((
+                r.get::<usize, String>(0)?,
+                r.get::<usize, String>(1)?,
+                r.get::<usize, String>(2)?,
+            ))
+        })
+    {
+        for r in rows.flatten() {
+            out.push_str(&format!(
+                "<outline text=\"{}\" title=\"{}\" type=\"rss\" xmlUrl=\"{}\" topic=\"{}\"/>\n",
+                esc(&r.0),
+                esc(&r.0),
+                esc(&r.1),
+                esc(&r.2)
+            ));
+        }
+    }
+    out.push_str("</body></opml>\n");
+    out
+}
+
+fn add_source_row(conn: &Connection, name: &str, url: &str, topic: &str) -> Result<bool, String> {
+    let name = name.trim();
+    let url = url.trim();
+    let topic = topic.trim();
+    if name.is_empty() || url.is_empty() {
+        return Err("name and url are required".into());
+    }
+    check_url(url)?;
+    let topic = if topic.is_empty() { "world" } else { topic };
+    let n = conn
+        .execute(
+            "INSERT OR IGNORE INTO sources(name,url,topic) VALUES(?1,?2,?3)",
+            params![name, url, topic],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+fn toggle_source(conn: &Connection, id: i64, enabled: Option<bool>) -> bool {
+    let current: Option<i64> = conn
+        .query_row("SELECT enabled FROM sources WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .ok();
+    let Some(current) = current else {
+        return false;
+    };
+    let next = enabled.map_or_else(|| i64::from(current == 0), i64::from);
+    conn.execute(
+        "UPDATE sources SET enabled=?1 WHERE id=?2",
+        params![next, id],
+    )
+    .is_ok()
+}
+fn delete_source(conn: &Connection, id: i64) -> bool {
+    conn.execute("DELETE FROM sources WHERE id=?1", [id])
+        .is_ok_and(|n| n > 0)
+}
+fn remove_preference(conn: &Connection, topic: &str) {
+    let prev: String = conn
+        .query_row(
+            "SELECT weight FROM preferences WHERE topic=?1",
+            [topic],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+        .map_or_default(|w| w.to_string());
+    let _ = conn.execute("DELETE FROM preferences WHERE topic=?1", [topic]);
+    let version: i64 = conn
+        .query_row("SELECT COALESCE(MAX(version),0)+1 FROM diary", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(1);
+    let _ = conn.execute(
+        "INSERT INTO diary(version,kind,topic,prev,new,text,created) VALUES(?1,'preference',?2,?3,'',?4,?5)",
+        params![
+            version,
+            topic,
+            prev,
+            format!("Preference removed: {topic}"),
+            now()
+        ],
+    );
+}
+
+fn sources_html(conn: &Connection) -> String {
+    let now_ts = now();
+    let rows: Vec<String> = match conn.prepare(
+        "SELECT id,name,url,topic,enabled,last_status,last_checked FROM sources ORDER BY enabled DESC, name",
+    ) {
+        Ok(mut st) => st
+            .query_map([], |r| {
+                let id: i64 = r.get(0)?;
+                let name: String = r.get(1)?;
+                let url: String = r.get(2)?;
+                let topic: String = r.get(3)?;
+                let enabled: i64 = r.get(4)?;
+                let status: String = r.get::<usize, String>(5).unwrap_or_default();
+                let checked: i64 = r.get::<usize, i64>(6).unwrap_or(0);
+                let state = if enabled == 0 {
+                    "disabled".to_string()
+                } else if status == "ok" {
+                    "ok".to_string()
+                } else if status == "not-modified" {
+                    "not modified".to_string()
+                } else if status.is_empty() || status == "0" {
+                    "not checked yet".to_string()
+                } else {
+                    status.clone()
+                };
+                let when = if checked > 0 {
+                    relative_time(checked, now_ts)
+                } else {
+                    String::new()
+                };
+                Ok(format!(
+                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{name}</strong><span class=\"src-url\">{url}</span></div><div class=\"src-meta\"><span class=\"tag\">{topic}</span><span class=\"health{ok}\" title=\"Last check\">{state}{when_part}</span><button class=\"ghost\" onclick=\"toggleSource({id})\">{toggle}</button><button class=\"ghost danger\" onclick=\"deleteSource({id})\">Remove</button></div></li>",
+                    name = esc(&name),
+                    url = esc(&url),
+                    topic = esc(&topic),
+                    ok = if state == "ok" || state == "not modified" { " ok" } else { " warn" },
+                    state = esc(&state),
+                    when_part = if when.is_empty() { String::new() } else { format!(" · {when}") },
+                    id = id,
+                    toggle = if enabled == 0 { "Enable" } else { "Disable" },
+                ))
+            })
+            .map_or_default(|it| it.filter_map(Result::ok).collect()),
+        Err(_) => Vec::new(),
+    };
+    let count = rows.len();
+    format!(
+        "<div class=\"page-head\"><h1 class=\"page-title\">Sources</h1><p>{count} configured</p></div><div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><h2>Add a source</h2><form class=\"inline-form\" onsubmit=\"return addSource(event)\"><input id=\"src-name\" placeholder=\"Name\" aria-label=\"Source name\" required><input id=\"src-url\" placeholder=\"https://example.com/feed.xml\" aria-label=\"Feed URL\" required><input id=\"src-topic\" placeholder=\"Topic (world)\" aria-label=\"Topic\"><button>Add source</button></form><p class=\"note\">Feeds are checked before saving: only public http(s) URLs are accepted.</p></div><ul class=\"sources-list\">{rows}</ul><div class=\"pager\"><a class=\"btn\" href=\"/sources/export\">Export OPML</a><label class=\"btn\">Import OPML<input type=\"file\" id=\"opml-file\" accept=\".opml,.xml,text/xml\" hidden onchange=\"importOpml(this)\"></label></div>",
+        rows = if rows.is_empty() {
+            "<li class=\"empty\">No sources yet. Add one above or import an OPML file.</li>"
+                .to_string()
+        } else {
+            rows.join("")
+        }
+    )
+}
+
+fn preferences_html(conn: &Connection) -> String {
+    let rows: Vec<String> = match conn
+        .prepare("SELECT topic,weight FROM preferences ORDER BY topic")
+    {
+        Ok(mut st) => st
+            .query_map([], |r| {
+                let topic: String = r.get(0)?;
+                let weight: i64 = r.get(1)?;
+                Ok(format!(
+                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{topic}</strong><span class=\"src-url\">weight {weight} (range -5 to 5)</span></div><div class=\"src-meta\"><button class=\"ghost\" onclick=\"removePreference('{topic_js}')\">Remove</button></div></li>",
+                    topic = esc(&topic),
+                    topic_js = esc_js(&topic),
+                    weight = weight
+                ))
+            })
+            .map_or_default(|it| it.filter_map(Result::ok).collect()),
+        Err(_) => Vec::new(),
+    };
+    let mut options = String::new();
+    for w in -5..=5 {
+        let _ = std::fmt::Write::write_fmt(
+            &mut options,
+            format_args!(
+                "<option value=\"{w}\"{}>{w}</option>",
+                if w == 0 { " selected" } else { "" }
+            ),
+        );
+    }
+    format!(
+        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel\" style=\"border-top:0;margin-top:0;padding-top:0\"><h2>Set a topic weight</h2><form class=\"inline-form\" onsubmit=\"return addPreference(event)\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>.</p></div><ul class=\"sources-list\">{rows}</ul>",
+        rows = if rows.is_empty() {
+            "<li class=\"empty\">No explicit preferences yet.</li>".to_string()
+        } else {
+            rows.join("")
+        }
+    )
+}
+
+fn settings_html() -> String {
+    let entries = config_entries();
+    let (theme, layout) = ui_defaults_from(&entries);
+    let (sched_on, iv, rf) = scheduler_config(&entries);
+    let (enabled, max_articles) = article_fetch_config(&entries);
+    format!(
+        "<div class=\"page-head\"><h1 class=\"page-title\">Settings</h1><p>Everything is local and editable</p></div><ul class=\"sources-list\"><li class=\"src-row\"><div class=\"src-main\"><strong>Appearance</strong><span class=\"src-url\">Default theme {theme}, layout {layout}. Switch anytime in the top bar; changes are stored in this browser.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Sources</strong><span class=\"src-url\">Choose feeds, see health, add by URL, import or export OPML.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/sources\">Open sources</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Preferences</strong><span class=\"src-url\">Topic weights and the diary of changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/preferences\">Open preferences</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Scheduler</strong><span class=\"src-url\">Ingest every {iv} seconds ({mode}); head refresh window {rf} seconds.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Article fetch</strong><span class=\"src-url\">Opt-in full text: {articles}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Design study</strong><span class=\"src-url\">Compare the three interface directions.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/design\">Open design study</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>What changed</strong><span class=\"src-url\">Diary of preferences, feedback and learned changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/what-changed\">Open diary</a></div></li></ul>",
+        iv = iv,
+        rf = rf,
+        mode = if sched_on { "on" } else { "off" },
+        articles = if enabled {
+            format!("on, up to {max_articles} per ingest")
+        } else {
+            "off".to_string()
+        }
+    )
+}
+
 fn cmd_sources(args: &[String]) {
     let conn = open_db();
     match args.first().map(String::as_str) {
@@ -4782,40 +5153,22 @@ fn cmd_sources(args: &[String]) {
         Some("list") => {
             if let Ok(mut st) =
                 conn.prepare("SELECT name,url,topic,enabled FROM sources ORDER BY name")
-            {
-                if let Ok(rows) = st.query_map([], |r| {
+                && let Ok(rows) = st.query_map([], |r| {
                     Ok((
                         r.get::<usize, String>(0)?,
                         r.get::<usize, String>(1)?,
                         r.get::<usize, String>(2)?,
                         r.get::<usize, i64>(3)?,
                     ))
-                }) {
-                    for r in rows.flatten() {
-                        println!("{} | {} | {} | enabled={}", r.0, r.1, r.2, r.3);
-                    }
+                })
+            {
+                for r in rows.flatten() {
+                    println!("{} | {} | {} | enabled={}", r.0, r.1, r.2, r.3);
                 }
             }
         }
         Some("export") => {
-            let mut out = String::from(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\"><head><title>Rainbow sources</title></head><body>\n",
-            );
-            if let Ok(mut st) = conn.prepare("SELECT name,url,topic FROM sources ORDER BY name") {
-                if let Ok(rows) = st.query_map([], |r| {
-                    Ok((
-                        r.get::<usize, String>(0)?,
-                        r.get::<usize, String>(1)?,
-                        r.get::<usize, String>(2)?,
-                    ))
-                }) {
-                    for r in rows.flatten() {
-                        out.push_str(&format!("<outline text=\"{}\" title=\"{}\" type=\"rss\" xmlUrl=\"{}\" topic=\"{}\"/>\n", esc(&r.0), esc(&r.0), esc(&r.1), esc(&r.2)));
-                    }
-                }
-            }
-            out.push_str("</body></opml>\n");
-            println!("{out}");
+            println!("{}", opml_export(&conn));
         }
         Some("import") => {
             let Some(path) = args.get(1) else {
@@ -7863,6 +8216,51 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t09_sources_preferences_pages_and_helpers() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        assert!(
+            add_source_row(&conn, "Example", "https://example.com/feed.xml", "science").unwrap()
+        );
+        assert!(
+            !add_source_row(&conn, "Example", "https://example.com/feed.xml", "science").unwrap()
+        );
+        assert!(add_source_row(&conn, "Bad", "http://127.0.0.1/feed.xml", "world").is_err());
+        assert!(add_source_row(&conn, "", "https://example.com/x", "world").is_err());
+        let id: i64 = conn
+            .query_row("SELECT id FROM sources LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(toggle_source(&conn, id, Some(false)));
+        assert_eq!(
+            conn.query_row::<i64, _, _>("SELECT enabled FROM sources WHERE id=?1", [id], |r| r
+                .get(0))
+                .unwrap(),
+            0
+        );
+        assert!(toggle_source(&conn, id, None));
+        assert!(opml_export(&conn).contains("https://example.com/feed.xml"));
+        let html = sources_html(&conn);
+        assert!(html.contains("Example") && html.contains("not checked yet"));
+        assert!(settings_html().contains("Open sources"));
+        set_preference(&conn, "science", 3);
+        assert!(preferences_html(&conn).contains("weight 3"));
+        remove_preference(&conn, "science");
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM preferences", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        let diary: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM diary WHERE text LIKE 'Preference removed%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(diary, 1);
+        assert!(delete_source(&conn, id));
+        assert!(!delete_source(&conn, id));
+    }
     #[test]
     fn t08_clusters_same_event_keeps_different_events_apart_and_counts_independent() {
         let conn = Connection::open_in_memory().unwrap();

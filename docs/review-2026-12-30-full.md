@@ -115,7 +115,7 @@ feed refresh), not instantly.
   bodies. One card always means one URL/source. Add conservative event
   clustering on the W06 fixtures, show "reported by N sources" with the
   other versions in the story view, and report the real count in `why()`.
-- [ ] **T09 No Sources, Settings or Preferences pages.**
+- [x] **T09 No Sources, Settings or Preferences pages.** FIXED 2026-12-30: added `/sources` (list with health, add form with fetch-guard validation, enable/disable, remove, OPML export/import), `/settings` (appearance, scheduler, article fetch, links), `/preferences` (explicit topic weights, set/remove), and `/api/sources`, `/api/sources/{add,toggle,delete,import}`, `/api/preferences`, `/api/preference/remove`; nav includes Sources and Settings. Test `t09_sources_preferences_pages_and_helpers`. E2E `/tmp/opencode/e2e-t09`: pages 200, 11 sources listed, public add ok, private add 400, toggle/export/preferences set+remove ok.
   `/sources`, `/settings`, `/preferences`, `/api/sources`,
   `/api/preferences`, `/api/experiments`, `/api/diary`, `/api/jobs` and
   `/api/scout` all return 404. Source management and health are CLI-only

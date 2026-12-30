@@ -835,3 +835,6 @@ Opt-in bounded article fetch with conservative extraction, article_texts store (
 
 ## Task T08 fixed 2026-12-30
 Conservative title clustering: one feed card per event, Other sources linked list in story page/sheet, why reports independent-source count or counted-once uncertainty. 104 tests, clippy clean, E2E /tmp/opencode/e2e-t08.
+
+## Task T09 fixed 2026-12-30
+Sources, Settings and Preferences pages plus APIs are live: health list, add/toggle/delete/import/export, explicit topic weights with diary removal. 105 tests, clippy clean, E2E /tmp/opencode/e2e-t09.

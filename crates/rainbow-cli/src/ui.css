@@ -126,6 +126,7 @@ figure{margin:1.5rem 0}
 .article{max-width:680px;margin:0 auto;padding:clamp(1.25rem,4vw,2.5rem) clamp(1rem,4vw,1.75rem) 5rem}
 .article .kicker{margin-top:0}
 .others{list-style:none;padding:0;margin:0;max-width:66ch}.others li{padding:.6rem 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:.2rem}.others a{font:600 1rem/1.3 var(--serif);color:var(--fg);text-decoration:none}.others a:hover{text-decoration:underline;text-decoration-color:var(--accent)}.others .src{font-size:.78rem;color:var(--mut)}
+.sources-list{list-style:none;padding:0;margin:1.25rem 0;max-width:760px}.src-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem 1rem;padding:.75rem 0;border-bottom:1px solid var(--line)}.src-main{display:flex;flex-direction:column;gap:.15rem;min-width:0;flex:1 1 22rem}.src-main strong{font:600 1rem/1.3 var(--serif)}.src-url{font-size:.82rem;color:var(--mut);overflow-wrap:anywhere}.src-meta{display:flex;align-items:center;gap:.3rem;flex-wrap:wrap}.tag{font-size:.75rem;color:var(--mut);border:1px solid var(--line);border-radius:5px;padding:.05rem .35rem}.health{font-size:.78rem;color:var(--mut)}.health.ok{color:var(--accent)}.health.warn{color:#a4472b}.ghost.danger{color:#a4472b}.inline-form{display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0}.inline-form input{flex:1 1 12rem;min-width:0}
 .diary{list-style:none;padding:0;margin:1rem 0;max-width:66ch}
 .diary li{padding:.8rem 0;border-bottom:1px solid var(--line);font-size:.92rem;line-height:1.5}
 .diary strong{font-weight:600}
