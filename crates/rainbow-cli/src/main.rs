@@ -2105,8 +2105,8 @@ fn dedupe_versions(stories: Vec<Story>) -> Vec<Story> {
     out
 }
 
-fn render_feed_cards(stories: &[Story], now_ts: i64) -> String {
-    render_cards(&dedupe_versions(stories.to_vec()), now_ts)
+fn render_feed_cards(conn: &Connection, stories: &[Story], now_ts: i64) -> String {
+    render_cards(conn, &dedupe_versions(stories.to_vec()), now_ts)
 }
 
 fn why_clustered(conn: &Connection, s: &Story) -> String {
@@ -2578,13 +2578,19 @@ fn meta_line(s: &Story, now_ts: i64) -> String {
 /// Compact card: headline, one quiet meta line (source and time only),
 /// summary in Reading, and quiet Save/Listen actions. Topic, revision,
 /// significance and the Why sentence stay in the story view where they
-/// answer a question instead of repeating on every row.
-fn card_inner(s: &Story, now_ts: i64, lead: bool, saved: bool) -> String {
-    let summary = truncate_words(&plain_text(&s.summary), 240);
-    let lede = if summary.trim().is_empty() {
-        String::new()
+/// answer a question instead of repeating on every row. When a story has a
+/// stored gist for its current revision, that grounded line leads the card
+/// (truncated tighter); the publisher's summary is the fallback.
+fn card_inner(s: &Story, now_ts: i64, lead: bool, saved: bool, gist: Option<&str>) -> String {
+    let lede = if let Some(g) = gist.filter(|g| !g.trim().is_empty()) {
+        format!("<p class=\"lede\">{}</p>", esc(&truncate_words(g, 60)))
     } else {
-        format!("<p class=\"lede\">{}</p>", esc(&summary))
+        let summary = truncate_words(&plain_text(&s.summary), 240);
+        if summary.trim().is_empty() {
+            String::new()
+        } else {
+            format!("<p class=\"lede\">{}</p>", esc(&summary))
+        }
     };
     let save_btn = if saved {
         format!(
@@ -2607,8 +2613,38 @@ fn card_inner(s: &Story, now_ts: i64, lead: bool, saved: bool) -> String {
         save_btn = save_btn,
     )
 }
+#[cfg(test)]
 fn card_with(s: &Story, now_ts: i64, lead: bool) -> String {
-    card_inner(s, now_ts, lead, false)
+    card_inner(s, now_ts, lead, false, None)
+}
+fn card_with_gist(s: &Story, now_ts: i64, lead: bool, gist: Option<&str>) -> String {
+    card_inner(s, now_ts, lead, false, gist)
+}
+
+/// Stored gists for the given stories at their current revision, for the
+/// card ledes. One batched query; a corrected story (revision bump) simply
+/// has no entry and falls back to the publisher's summary.
+fn gists_for(conn: &Connection, ids: &[i64]) -> std::collections::HashMap<i64, String> {
+    let mut out = std::collections::HashMap::new();
+    if ids.is_empty() {
+        return out;
+    }
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let sql = format!(
+        "SELECT story_summaries.story_id, story_summaries.body FROM story_summaries JOIN stories ON stories.id = story_summaries.story_id AND stories.revision = story_summaries.revision WHERE story_summaries.story_id IN ({placeholders})"
+    );
+    if let Ok(mut st) = conn.prepare(&sql) {
+        let params: Vec<&dyn rusqlite::ToSql> =
+            ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        if let Ok(rows) = st.query_map(params.as_slice(), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for row in rows.flatten() {
+                out.insert(row.0, row.1);
+            }
+        }
+    }
+    out
 }
 fn saved_ids(conn: &Connection) -> Vec<i64> {
     conn.prepare("SELECT story_id FROM saved ORDER BY saved_at DESC")
@@ -2686,10 +2722,17 @@ fn pager_html(pg: usize, has_next: bool) -> String {
     }
 }
 
-fn render_cards(stories: &[Story], now_ts: i64) -> String {
+fn render_cards(conn: &Connection, stories: &[Story], now_ts: i64) -> String {
+    let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
+    let gists = gists_for(conn, &ids);
     let mut out = String::new();
     for (i, s) in stories.iter().enumerate() {
-        out.push_str(&card_with(s, now_ts, i == 0));
+        out.push_str(&card_with_gist(
+            s,
+            now_ts,
+            i == 0,
+            gists.get(&s.id).map(String::as_str),
+        ));
     }
     out
 }
@@ -3031,7 +3074,7 @@ fn handle(stream: &mut TcpStream) {
             // Sealed page: serve pinned ids in pinned order, no ranking.
             if let Some(ids) = sealed_ids(&conn, pg) {
                 let stories = load_stories_by_ids(&conn, &ids);
-                let cards = render_feed_cards(&stories, now());
+                let cards = render_feed_cards(&conn, &stories, now());
                 let state = exhaustion_state(stories.len(), ids.len());
                 let (empty, exhausted) = match state {
                     "empty" => (
@@ -3058,7 +3101,7 @@ fn handle(stream: &mut TcpStream) {
                 .iter()
                 .filter_map(|id| by_id.get(id).map(|s| (*s).clone()))
                 .collect();
-            let cards = render_feed_cards(&page_stories, now());
+            let cards = render_feed_cards(&conn, &page_stories, now());
             let state = exhaustion_state(stories.len(), ids.len());
             let (empty, exhausted) = match state {
                 "empty" => (
@@ -3322,13 +3365,18 @@ fn handle(stream: &mut TcpStream) {
             };
             let terms = keywords(&q);
             let now_ts = now();
+            let result_ids: Vec<i64> = results.iter().map(|s| s.id).collect();
+            let gists = gists_for(&conn, &result_ids);
             let mut cards = String::new();
             for s in &results {
                 let snip = safe_snippet(&s.body, &terms, 60);
-                cards.push_str(&card_with(s, now_ts, false).replace(
-                    "</article>",
-                    &format!("<p class=\"snippet\">{snip}</p></article>"),
-                ));
+                cards.push_str(
+                    &card_with_gist(s, now_ts, false, gists.get(&s.id).map(String::as_str))
+                        .replace(
+                            "</article>",
+                            &format!("<p class=\"snippet\">{snip}</p></article>"),
+                        ),
+                );
             }
             let summary_line = if q.trim().is_empty() {
                 "Search titles, summaries and full text.".to_string()
@@ -3357,9 +3405,19 @@ fn handle(stream: &mut TcpStream) {
                 "<p class=\"empty\">Nothing saved yet. Open a story and press Save, or press <kbd>s</kbd> on a card.</p>".to_string()
             } else {
                 let now_ts = now();
+                let saved_gists = gists_for(
+                    &conn,
+                    &saved_stories.iter().map(|s| s.id).collect::<Vec<i64>>(),
+                );
                 let mut out = String::new();
                 for (i, s) in saved_stories.iter().enumerate() {
-                    out.push_str(&card_inner(s, now_ts, i == 0, true));
+                    out.push_str(&card_inner(
+                        s,
+                        now_ts,
+                        i == 0,
+                        true,
+                        saved_gists.get(&s.id).map(String::as_str),
+                    ));
                 }
                 out
             };
@@ -9231,7 +9289,7 @@ mod tests {
         assert!(save_story(&conn, id), "save is idempotent");
         assert_eq!(saved_ids(&conn), vec![id]);
         assert!(
-            card_inner(&get_story(&conn, id).unwrap(), 0, false, true)
+            card_inner(&get_story(&conn, id).unwrap(), 0, false, true, None)
                 .contains("data-action=\"unsave\"")
         );
         unsave_story(&conn, id);
@@ -10454,6 +10512,38 @@ mod tests {
             corrected: false,
         };
         assert!(card_with(&s, 0, false).contains("data-action=\"listen\" data-id=\"7\""));
+    }
+
+    #[test]
+    fn card_lede_prefers_the_stored_gist_and_falls_back() {
+        let s = Story {
+            id: 8,
+            url: "https://ex.com".into(),
+            title: "T".into(),
+            summary: "The publisher's own summary line goes here.".into(),
+            body: String::new(),
+            source: "Src".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        // With a gist, the card leads with it, tighter than the publisher line.
+        let with = card_with_gist(&s, 0, false, Some("A grounded fact line for the card."));
+        assert!(
+            with.contains("A grounded fact line for the card."),
+            "{with}"
+        );
+        assert!(!with.contains("publisher's own summary"), "{with}");
+        // Without one, the publisher's summary leads as before.
+        let without = card_with_gist(&s, 0, false, None);
+        assert!(without.contains("publisher's own summary"), "{without}");
+        // An empty gist falls back rather than rendering an empty lede.
+        let empty = card_with_gist(&s, 0, false, Some("   "));
+        assert!(empty.contains("publisher's own summary"), "{empty}");
     }
     #[test]
     fn e01_correction_notice_warns_and_lists_prior_revisions() {
