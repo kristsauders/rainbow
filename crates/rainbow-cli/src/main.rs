@@ -2683,6 +2683,27 @@ fn clean_summary(s: &Story) -> String {
         .to_string()
 }
 
+/// The deck for a story: the cleaned summary, or empty when it just
+/// repeats the body's opening (feeds whose description *is* the lead), so
+/// the same sentence is never shown twice.
+fn deck_summary(s: &Story, full_body: &str) -> String {
+    let summary = clean_summary(s);
+    let body_open = readable_body(full_body)
+        .split("\n\n")
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if summary.trim().is_empty()
+        || body_open.starts_with(summary.trim())
+        || summary.trim().starts_with(&body_open)
+    {
+        String::new()
+    } else {
+        summary
+    }
+}
+
 /// Wrap bare http(s) URLs in real links. Input must already be escaped;
 /// the escaped form is valid inside href.
 fn linkify_urls(escaped: &str) -> String {
@@ -3444,7 +3465,7 @@ fn handle(stream: &mut TcpStream) {
                     "topic": s.topic,
                     "revision": s.revision,
                     "corrected": s.corrected,
-                    "summary": clean_summary(&s),
+                    "summary": deck_summary(&s, &full_body),
                     "full_text": full_text,
                     "published": s.published,
                     "published_ago": relative_time(s.published, now()),
@@ -3475,15 +3496,11 @@ fn handle(stream: &mut TcpStream) {
             } else {
                 "<p class=\"desc-note\">Publisher description only. Open the original for the full text.</p>".to_string()
             };
-            let summary = clean_summary(&s);
-            let deck = if summary.trim().is_empty()
-                || plain_text(&full_body)
-                    .trim_start()
-                    .starts_with(summary.trim())
-            {
+            let deck_src = deck_summary(&s, &full_body);
+            let deck = if deck_src.is_empty() {
                 String::new()
             } else {
-                format!("<p class=\"deck\">{}</p>", esc(&summary))
+                format!("<p class=\"deck\">{}</p>", esc(&deck_src))
             };
             let when = relative_time(s.published, now());
             let when_html = if when.is_empty() {
@@ -8537,6 +8554,35 @@ mod tests {
         assert!(
             l.contains("<a href=\"https://ex.com/a?b=1&amp;c=2\">https://ex.com/a?b=1&amp;c=2</a>"),
             "{l}"
+        );
+    }
+    #[test]
+    fn deck_summary_says_each_thing_once() {
+        let mut s = Story {
+            id: 1,
+            url: "https://ex.com".into(),
+            title: "T".into(),
+            summary: "Same opening sentence as the body.".into(),
+            body: String::new(),
+            source: "S".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        // Summary repeats the body opening: no deck.
+        assert_eq!(
+            deck_summary(&s, "Same opening sentence as the body. More text follows."),
+            ""
+        );
+        // Summary adds something the body does not: deck shows.
+        s.summary = "A different lead that the body never states.".into();
+        assert_eq!(
+            deck_summary(&s, "The body starts somewhere else entirely."),
+            "A different lead that the body never states."
         );
     }
     #[test]
