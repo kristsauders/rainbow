@@ -2235,3 +2235,18 @@ Live data repaired: the 10 Lipton stories updated to source name +
 math topic (source/topic are not in stories_fts, no reindex needed);
 whole-store scan confirms zero URL-as-source stories remain. Gates
 green (200 tests).
+
+## Feed titles decoded at ingest (2026-12-30, committed)
+
+Whole-store scan found three stored titles with raw HTML entities
+(MIT-TR's &#8217; in two, one &amp;): esc() rendered them as literal
+"&#8217;". Root cause: the RSS path decoded body (strip_tags+decode)
+and summary (plain_text) but took the title raw from tag_inner. Fix:
+the RSS title now goes through plain_text (decodes entities, strips
+markup, collapses whitespace); the JSON-feed title stays raw (plain
+text by spec). Unit test covers entity decode, markup strip, and the
+JSON control. Live repair: three titles decoded via html.unescape +
+full stories_fts rebuild (1597 rows = 1597 stories); verified MATCH
+integrity, story 79 renders a real apostrophe, and the known eval
+query ("google ai code theft") still ranks 640 top. URLs with &amp;:
+zero live exposure, no code change (recorded). Gates green (201).

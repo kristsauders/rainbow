@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: feed titles decoded at ingest. Three stored
+  titles carried raw HTML entities (MIT-TR's `&#8217;`) and rendered as
+  literal "&#8217;" through esc(): the RSS path decoded body and
+  summary but took the title raw. The RSS title now goes through
+  `plain_text` (decode + strip markup); JSON-feed titles stay raw
+  (plain text by spec). Unit test covers decode, markup strip, JSON
+  control. Live repair: titles decoded + full `stories_fts` rebuild
+  (1597 = 1597), MATCH integrity and the known eval query verified.
+  URLs with `&amp;`: zero live exposure, no change. Gates: fmt/clippy
+  clean, 201 tests, validate_build ok, check_packet pass.
 - 2026-12-30 Ingest: explicit `rainbow ingest <url>` now attributes
   stories to the registered source. The explicit-URL path hardcoded
   source=URL and topic="world", bypassing the sources lookup the

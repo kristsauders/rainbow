@@ -136,6 +136,15 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
         let b = cleaned.as_str();
         let title = tag_inner(b, "title").filter(|t| !t.trim().is_empty());
         let Some(title) = title else { continue };
+        // Titles carry HTML entities some feeds leave encoded: a live
+        // MIT-TR title's &#8217; rendered as literal "&#8217;" through
+        // esc(). plain_text decodes (and strips any markup), matching
+        // the summary/body path; the JSON-feed title is plain text by
+        // spec and stays as-is.
+        let title = plain_text(&title);
+        if title.trim().is_empty() {
+            continue;
+        }
         let url = tag_inner(b, "link")
             .or_else(|| {
                 b.split("href=\"")

@@ -7989,6 +7989,39 @@ mod tests {
         assert_eq!(jf[0].body, "Prose kept.");
     }
     #[test]
+    fn parse_feed_decodes_title_entities() {
+        // Regression (live 2026-12-30): three stored titles carried raw
+        // &#8217; entities (MIT-TR) and rendered as literal "&#8217;"
+        // through esc(). The RSS title now goes through plain_text like
+        // the summary/body path; the JSON-feed title stays raw (plain
+        // text by spec).
+        let rss = parse_feed(
+            "<rss><channel><item><title>How will we know when we&#8217;ve found life &amp; more?</title><link>https://ex.com/1</link><description>Body prose.</description></item></channel></rss>",
+            "S",
+            "science",
+        );
+        assert_eq!(rss.len(), 1);
+        assert_eq!(
+            rss[0].title, "How will we know when we\u{2019}ve found life & more?",
+            "entities decoded: {:?}",
+            rss[0].title
+        );
+        // Markup in a title strips too.
+        let rss2 = parse_feed(
+            "<rss><channel><item><title>Big <b>News</b> Today</title><link>https://ex.com/2</link><description>Body prose.</description></item></channel></rss>",
+            "S",
+            "world",
+        );
+        assert_eq!(rss2[0].title, "Big News Today");
+        // A JSON-feed title is plain text: entities there are literal.
+        let jf = parse_feed(
+            r#"{"items":[{"title":"Literal &amp; stays","url":"https://ex.com/3"}]}"#,
+            "S",
+            "world",
+        );
+        assert_eq!(jf[0].title, "Literal &amp; stays");
+    }
+    #[test]
     fn parse_feed_drops_read_more_link_labels() {
         // EarthSky digest items carry "Read more: <headline>" related-link
         // anchors between sections; the anchor text is navigational, not
