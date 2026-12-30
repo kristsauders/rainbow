@@ -608,8 +608,8 @@ fn topic_delta(conn: &Connection, topic: &str) -> i64 {
         return w.clamp(-5, 5);
     }
     let Ok((useful, negative)) = conn.query_row(
-        "SELECT COALESCE(SUM(CASE WHEN kind='useful' THEN 1 ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN kind IN ('not-useful','too-many') THEN 1 ELSE 0 END),0) \
+        "SELECT COALESCE(SUM(CASE WHEN kind IN ('useful','worth-it') THEN 1 ELSE 0 END),0), \
+         COALESCE(SUM(CASE WHEN kind IN ('not-useful','too-many','not-worth-it') THEN 1 ELSE 0 END),0) \
          FROM feedback JOIN stories ON stories.id=feedback.story_id WHERE stories.topic=?1",
         [topic],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
@@ -2067,7 +2067,16 @@ fn handle(stream: &mut TcpStream, state: &Arc<Mutex<Connection>>) {
             }
             "/api/feedback" => {
                 let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
-                if !["useful", "not-useful", "too-many", "error"].contains(&kind) {
+                if ![
+                    "useful",
+                    "not-useful",
+                    "too-many",
+                    "error",
+                    "worth-it",
+                    "not-worth-it",
+                ]
+                .contains(&kind)
+                {
                     respond(
                         stream,
                         400,
@@ -3523,6 +3532,72 @@ fn cmd_maintain(args: &[String]) {
     );
 }
 
+/// L01: once a week, one older story asks "was this worth your
+/// time?" Deterministic pick by week number; already-answered
+/// stories are skipped. Optional answer via /api/feedback.
+fn weekly_worth_it(conn: &Connection, now: i64) -> Option<i64> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM stories WHERE published>0 AND published<=?1 AND id NOT IN \
+         (SELECT story_id FROM feedback WHERE kind IN ('worth-it','not-worth-it')) ORDER BY id",
+        )
+        .ok()?;
+    let rows: Vec<i64> = stmt
+        .query_map([now - 604_800], |r| r.get(0))
+        .ok()?
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if rows.is_empty() {
+        return None;
+    }
+    let idx = usize::try_from(now.div_euclid(604_800)).unwrap_or(0) % rows.len();
+    Some(rows[idx])
+}
+
+/// L01 drift guard: narrowing alarm when the recent feed collapses
+/// to a single topic. Returns the alarm text, if any.
+fn narrowing_alarm(conn: &Connection) -> Option<String> {
+    let mut stmt = conn
+        .prepare("SELECT topic FROM stories ORDER BY id DESC LIMIT 20")
+        .ok()?;
+    let topics: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .ok()?
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for topic in &topics {
+        *counts.entry(topic.as_str()).or_default() += 1;
+    }
+    let dominant = counts.values().max().copied().unwrap_or(0);
+    if topics.len() >= 10 && dominant * 5 >= topics.len() * 4 {
+        Some(format!(
+            "narrowing alarm: {dominant} of last {} stories share one topic",
+            topics.len()
+        ))
+    } else {
+        None
+    }
+}
+
+fn cmd_worth_it() {
+    let conn = open_db();
+    match weekly_worth_it(&conn, now()) {
+        Some(id) => println!(
+            "was this worth your time? story {id} (answer: POST /api/feedback kind worth-it|not-worth-it)"
+        ),
+        None => println!("no weekly worth-it prompt due"),
+    }
+}
+
+fn cmd_drift() {
+    let conn = open_db();
+    match narrowing_alarm(&conn) {
+        Some(a) => println!("{a}"),
+        None => println!("no drift alarm"),
+    }
+}
+
 fn cmd_prefer(args: &[String]) {
     let (Some(topic), Some(w)) = (args.first(), args.get(1)) else {
         eprintln!("usage: rainbow prefer <topic> <weight -5..5>");
@@ -3708,6 +3783,8 @@ fn main() {
         Some("reindex") => cmd_reindex(&args[1..]),
         Some("budget") => cmd_budget(&args[1..]),
         Some("prefer") => cmd_prefer(&args[1..]),
+        Some("worth-it") => cmd_worth_it(),
+        Some("drift") => cmd_drift(),
         Some("diary") => cmd_diary(&args[1..]),
         Some("learning") => cmd_learning(&args[1..]),
         Some("enqueue") => cmd_enqueue(&args[1..]),
@@ -4773,6 +4850,41 @@ mod tests {
         assert_eq!(
             claim_budget(&conn, "ask", 2, 1_760_000_000 + 86_400),
             Some(1)
+        );
+    }
+    #[test]
+    fn l01_weekly_worth_it_and_narrowing_alarm() {
+        let dir = std::env::temp_dir().join(format!("rb-l01w-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for i in 0..12 {
+            let topic = if i < 2 { "ai-tech" } else { "world" };
+            conn.execute(
+                "INSERT INTO stories(url,title,topic,published) VALUES(?1,?2,?3,?4)",
+                (
+                    format!("https://x/{i}"),
+                    "t",
+                    topic,
+                    1_760_000_000 - 700_000 - i,
+                ),
+            )
+            .unwrap();
+        }
+        let now = 1_760_000_000;
+        let pick = weekly_worth_it(&conn, now).unwrap();
+        assert!((1..=12).contains(&pick));
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'worth-it',?2)",
+            (pick, now),
+        )
+        .unwrap();
+        let pick2 = weekly_worth_it(&conn, now).unwrap();
+        assert_ne!(pick2, pick, "answered story must rotate out");
+        assert!(
+            narrowing_alarm(&conn).is_some(),
+            "11 world + 1 ai-tech is narrowing"
         );
     }
 }

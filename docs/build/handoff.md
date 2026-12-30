@@ -468,3 +468,14 @@ cannot overshoot. CLI `rainbow budget
 `e04_budget_claims_are_atomic_and_per_task`;
 live second claim refused. Packet left
 queued: live provider conformance.
+
+## L01 worth-it prompt and drift alarm (2026-12-29)
+`rainbow worth-it` deterministically
+picks one older story per week,
+rotating past answered ones;
+`worth-it`/`not-worth-it` are now
+valid feedback kinds. `rainbow drift`
+raises a narrowing alarm when >=80%
+of the last 20 stories share a topic.
+Test `l01_weekly_worth_it_and_narrowing_alarm`.
+Packet left queued: control ranking.
