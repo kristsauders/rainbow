@@ -1339,7 +1339,12 @@ fn cmd_media(args: &[String]) {
 // ---- X03 embeddings: optional local provider, lexical fallback ----
 const EMBEDDING_MODEL: &str = "rainbow-hash-v1";
 const EMBEDDING_DIM: usize = 64;
-const SEARCH_CANDIDATE_CAP: usize = 50;
+// Safety valve for the semantic-fallback scan, not a working bound:
+// retention keeps the partition to visible stories (hundreds to a few
+// thousand), and scoring all of it is sub-millisecond. Only reachable
+// with retention disabled over a long period; if it ever trips, the
+// newest story_ids win (a sensible bias for a news feed).
+const EMBEDDING_SCAN_CAP: i64 = 20_000;
 /// Deterministic in-process CPU embedding: hashed keyword buckets.
 /// No network, no model files; replaced by a real provider behind the
 /// same partition/reindex contract when one is configured.
@@ -1457,22 +1462,27 @@ fn safe_snippet(text: &str, terms: &[String], radius: usize) -> String {
 }
 
 fn search_ranked(conn: &Connection, query: &str, model: &str, limit: usize) -> Vec<i64> {
-    let rows: Vec<(i64, String)> =
-        match conn.prepare("SELECT story_id, vector FROM embeddings WHERE model=?1") {
-            Ok(mut st) => st
-                .query_map([model], |r| {
-                    Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?))
-                })
-                .map_or_default(|it| it.filter_map(Result::ok).collect()),
-            Err(_) => Vec::new(),
-        };
+    // Score the whole partition. Retention bounds it to visible
+    // stories; the LIMIT is only a pathological safety valve (see
+    // EMBEDDING_SCAN_CAP). An earlier cap*4 slice scored just the
+    // first 200 index rows, silently dropping most of a grown
+    // partition.
+    let rows: Vec<(i64, String)> = match conn.prepare(
+        "SELECT story_id, vector FROM embeddings WHERE model=?1 ORDER BY story_id DESC LIMIT ?2",
+    ) {
+        Ok(mut st) => st
+            .query_map(rusqlite::params![model, EMBEDDING_SCAN_CAP], |r| {
+                Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?))
+            })
+            .map_or_default(|it| it.filter_map(Result::ok).collect()),
+        Err(_) => Vec::new(),
+    };
     if rows.is_empty() {
         return Vec::new();
     }
     let qv = embed_text(query);
     let mut scored: Vec<(f64, i64)> = rows
         .iter()
-        .take(SEARCH_CANDIDATE_CAP * 4)
         .map(|(id, vec)| (cosine(&qv, &json_to_vector(vec)), *id))
         .filter(|(score, _)| *score > 0.0)
         .collect();
@@ -12909,6 +12919,40 @@ mod tests {
         assert!(
             search_ranked(&conn, "quantum", "other-model", 10).is_empty(),
             "other model partition untouched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn search_ranked_scores_whole_partition_not_first_slice() {
+        // The semantic fallback must consider the whole partition. An
+        // earlier cap*4 slice scored only the first 200 index rows, so
+        // a match past that was silently dropped once the store grew.
+        // 260 vectors; the only matching one sits at the highest
+        // story_id. Zero vectors score 0 and are filtered, so the hit
+        // can only come from a full scan.
+        let dir = std::env::temp_dir().join(format!("rb-scan-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let dim = i64::try_from(EMBEDDING_DIM).unwrap_or(64);
+        let zero = vector_to_json(&vec![0.0; EMBEDDING_DIM]);
+        for id in 1..=259 {
+            conn.execute(
+                "INSERT INTO embeddings(model,story_id,revision,vector,dim,created) VALUES(?1,?2,1,?3,?4,1)",
+                params![EMBEDDING_MODEL, id, zero, dim],
+            )
+            .unwrap();
+        }
+        let match_vec = vector_to_json(&embed_text("quantum computing"));
+        conn.execute(
+            "INSERT INTO embeddings(model,story_id,revision,vector,dim,created) VALUES(?1,260,1,?2,?3,1)",
+            params![EMBEDDING_MODEL, match_vec, dim],
+        )
+        .unwrap();
+        assert_eq!(
+            search_ranked(&conn, "quantum computing", EMBEDDING_MODEL, 10),
+            vec![260],
+            "the match past the old 200-row slice is found"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

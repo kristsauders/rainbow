@@ -2576,3 +2576,19 @@ add hidden content until the owner's significance decision. Conclusion:
 source expansion is not a high-value lever right now; do not re-evaluate
 without a new reason (a topic the owner explicitly wants covered, or a
 significance change that unblocks evergreen content).
+
+Search fallback scan fix (2026-12-30): found and fixed a latent defect in
+search_ranked (the embedding fallback for FTS-empty queries). It scored
+only the first cap*4=200 partition rows in index order; with the live
+partition now at 561 vectors (reindex refreshed 173 -> 561 visible-story
+hash vectors, CPU-only, no model calls) it would have silently ignored
+~64%. Now scores the whole partition; a 20k-row cap is a pathological
+safety valve only (newest story_ids win if tripped). New unit test pins
+it (match past the old 200-row slice found); eval_search still 14/14;
+gates green (213 tests). Deployed and live-verified (/search, /feed 200).
+Decision entry added. Also verified this session, no change needed:
+retention healthy (last_auto_prune ran 12:09, the 34 >30-day stories all
+arrived after it and the once-a-day gate is due tomorrow - not a bug);
+backup timer enabled, first automatic run tonight 03:15; jobs table has
+no stuck rows; FTS consistent (0 orphans, 1738/1738); process 12.9 MB RSS,
+2.2% CPU; WAL + busy_timeout=5000 in force.

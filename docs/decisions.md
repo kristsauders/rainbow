@@ -707,3 +707,36 @@ answer. The first four change what he will experience or something he decided.
   the budget outpaces thin-story arrival, so no starvation in practice).
 - **Status:** accepted (reversible; revert path: set
   fetch.articles.backlog_per_tick = 0 or remove the enqueue call).
+
+## 2026-12-30 — Semantic-fallback scan covers the whole partition (bug fix)
+- **Decision:** `search_ranked` (the embedding re-rank fallback that fires
+  when FTS returns nothing) scores the whole `rainbow-hash-v1` partition.
+  It previously took only the first `SEARCH_CANDIDATE_CAP * 4` = 200 rows
+  in index order, so once the partition grew past 200 vectors (the live
+  store passed that at 561 after the reindex refresh) the fallback
+  silently ignored the rest. A generous `EMBEDDING_SCAN_CAP` (20,000)
+  remains purely as a pathological safety valve; if it ever trips (only
+  reachable with retention disabled over a long period) the newest
+  story_ids win, a sensible bias for a news feed.
+- **Why:** The T43 decision calls embeddings a "bounded re-rank signal"
+  and FTS the primary path; the bound was meant to limit work, not to
+  drop most of a grown partition in arbitrary index order. Retention
+  already bounds the partition to visible stories (hundreds to a few
+  thousand), and a 64-dim dot product over that is sub-millisecond, so
+  scanning all of it is the bounded work the design intends.
+- **Evidence:** New unit test `search_ranked_scores_whole_partition_not_first_slice`
+  builds 260 vectors with the only match at the highest story_id (past the
+  old 200-row slice) and asserts it is found; zero vectors score 0 and are
+  filtered, so the hit can only come from a full scan. The primary ranked
+  path is untouched: `scripts/eval_search.py` still 14/14 top-1/3/5
+  (bm25 + full pool) after the change. Gates green (fmt/clippy -D warnings,
+  213 tests, validate_build, check_packet). Live: reindex refreshed the
+  partition 173 -> 561 visible-story vectors; after deploy /search and
+  /feed return 200.
+- **Alternatives considered:** keeping cap*4 but ordering by relevance
+  (rejected: there is no relevance signal before scoring); raising the cap
+  without removing the slice (rejected: still arbitrary truncation, just
+  later); hashing-bucket prefilter (rejected: needless complexity while
+  retention keeps the partition small).
+- **Status:** accepted (implementer, reversible: revert the query and
+  restore the slice; no data or config change).

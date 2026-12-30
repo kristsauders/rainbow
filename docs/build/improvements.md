@@ -9,6 +9,17 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Search: the semantic fallback scores the whole partition.
+  `search_ranked` (used only when FTS returns nothing) took the first
+  `cap*4` = 200 rows in index order, so once the embedding partition
+  grew past 200 vectors it silently ignored the rest. The live store
+  passed that point (561 visible-story vectors after a reindex refresh,
+  up from a stale 173), so the fallback would have scored ~36% of the
+  partition. Fixed to score the whole partition; a 20,000-row cap remains
+  only as a pathological safety valve (newest story_ids win if it ever
+  trips). Primary path untouched: eval_search still 14/14. New unit test
+  pins the fix (match past the old slice found). Decision entry in
+  docs/decisions.md. Deployed; /search and /feed 200. Gates green (213).
 - 2026-12-30 Testing: committed e2e for the correction/revision trust
   path (http_corrected_story_shows_notice_and_preserved_prior_version):
   a revised story must show the "Correction:" notice and preserve the
