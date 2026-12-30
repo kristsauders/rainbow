@@ -1545,3 +1545,20 @@ were not added.
 Reminder: topic is assigned by the source row, not by content classification,
 so a regional source's feed can carry some off-region items. That is the feed's
 own content, not a mis-tag; unfollow or tune if it gets noisy.
+
+## Job-queue cooldown 2026-12-30
+
+Observed live: ten cluster jobs failed on daily-budget exhaustion (the GPU's
+loaded model had also changed under us, but the budget gate is what stopped
+them), and because the enqueue paths only skipped queued/leased payloads, the
+same pair keys were re-enqueued every tick to fail again. Fixed with a shared
+`job_active_or_failed_today` check used by the head/saved-summary and
+comparison enqueue paths, and by extending the cluster candidate set the same
+way: a payload whose job failed within the current budget day (UTC, matching
+`claim_budget`'s `now/86_400` boundary) is left alone until the budget
+refreshes. Research is user-triggered, not scheduler-driven, so it was left
+as-is. Combined with the jobs prune (fabad18) the table stays bounded and
+quiet. 2 unit tests (helper matrix + enqueue path); gates green: fmt/clippy
+-D warnings clean, 150 unit + 23 e2e, validate_build ok. check_packet.sh is
+not applicable (this is an improvements.md item, not a work.md packet). Needs
+a release rebuild + restart to take effect in the live service.

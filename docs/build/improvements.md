@@ -9,6 +9,19 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Job queue: stop re-enqueueing failed payloads (cooldown). The
+  scheduler's enqueue paths (head/saved summaries, comparisons, cluster
+  judgments) skipped a payload only when it already had a queued/leased job,
+  so a payload whose job had failed (for example the daily model budget spent)
+  became a candidate again next tick and cycled: re-enqueue, three attempts,
+  fail again. Live evidence 2026-12-30: ten cluster jobs failed on budget
+  exhaustion and the same pair keys came back every tick. Fix: a shared
+  `job_active_or_failed_today` check (and the cluster candidate set) now also
+  skips a payload whose job failed within the current budget day, mirroring
+  `claim_budget`'s UTC day boundary, so a failed payload waits until the
+  budget refreshes instead of churning. With the earlier jobs prune (fabad18)
+  the table stays bounded and quiet. 2 unit tests; gates green (150 unit + 23
+  e2e, fmt/clippy clean, validate ok).
 - 2026-12-30 Reading surface: HTML attribute residue stripped from display.
   A few content streams leak `data-<name>="..."` runs as plain text between
   sentences (MIT Tech Review `data-chronoton-*`, image `data-large-file`),
@@ -217,15 +230,6 @@ decision entry.
   stripping at display is risky (false positives on legitimate text), and
   re-fetching 753 may fail the same way, so this stays a small backlog item.
   Found 2026-12-30; root cause in rainbow-extract still open.
-- Jobs table is never pruned and failed jobs re-enqueue forever: no code
-  deletes done/failed jobs, and every enqueue path (summary, comparison,
-  research, cluster) only excludes queued/leased, so a permanently-failed
-  job's payload becomes a candidate again next tick and cycles (3 attempts,
-  failed, re-enqueue). Bounded by daily model budgets (no runaway model use),
-  but the jobs table grows and failed pairs churn. Candidate: prune old
-  done/failed jobs and/or stop re-enqueueing a payload that already has a
-  failed job (with a cooldown instead). Found during S05 review 2026-12-30;
-  pre-existing, applies to all job kinds.
 - Link-only posts carry no readable content: 75 Lemmy stories are link
   submissions whose body is just "submitted by x to y N points | M comments
   <url>" (14 have no text at all). The readability fix (43085ed) stops those

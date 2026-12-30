@@ -1851,6 +1851,23 @@ fn summary_for(conn: &Connection, story_id: i64, revision: i64) -> Option<Value>
     .ok()
 }
 
+/// A payload must not be re-enqueued when a job of the same kind is already
+/// active (queued/leased) or already failed within the current budget day.
+/// Re-enqueueing a payload that just failed (for example one that spent the
+/// daily model budget) would only fail again until the budget refreshes at
+/// the UTC day boundary, so skipping those stops the per-tick churn of failed
+/// jobs. The day boundary mirrors `claim_budget` (`now / 86_400`).
+fn job_active_or_failed_today(conn: &Connection, kind: &str, payload: &str, now_ts: i64) -> bool {
+    let day_start = now_ts.div_euclid(86_400) * 86_400;
+    conn.query_row(
+        "SELECT COUNT(*) FROM jobs WHERE kind=?1 AND payload=?2 AND (status IN ('queued','leased') OR (status='failed' AND created>=?3))",
+        params![kind, payload, day_start],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        > 0
+}
+
 /// S02: enqueue gist jobs for page-1 stories that lack a summary for their
 /// current revision. Sealed page order is already major-first; bounded per
 /// run so one tick cannot flood the worker.
@@ -1876,14 +1893,7 @@ fn enqueue_head_summaries(conn: &Connection, cap: usize) -> i64 {
         if display_body(conn, &story).chars().count() < 160 {
             continue; // thin stories get no gist; don't cycle failed jobs
         }
-        let pending: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload=?1 AND status IN ('queued','leased')",
-                [id.to_string()],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if pending > 0 {
+        if job_active_or_failed_today(conn, "summary", &id.to_string(), now()) {
             continue;
         }
         enqueue_job(conn, "summary", &id.to_string());
@@ -1917,14 +1927,7 @@ fn enqueue_saved_summaries(conn: &Connection, cap: usize) -> i64 {
         if display_body(conn, &story).chars().count() < 160 {
             continue; // thin stories get no gist; don't cycle failed jobs
         }
-        let pending: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload=?1 AND status IN ('queued','leased')",
-                [id.to_string()],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if pending > 0 {
+        if job_active_or_failed_today(conn, "summary", &id.to_string(), now()) {
             continue;
         }
         enqueue_job(conn, "summary", &id.to_string());
@@ -2119,14 +2122,7 @@ fn enqueue_head_comparisons(conn: &Connection, cap: usize) -> i64 {
         if comparison_cluster(conn, &story).is_none() {
             continue;
         }
-        let pending: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM jobs WHERE kind='comparison' AND payload=?1 AND status IN ('queued','leased')",
-                [id.to_string()],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if pending > 0 {
+        if job_active_or_failed_today(conn, "comparison", &id.to_string(), now()) {
             continue;
         }
         enqueue_job(conn, "comparison", &id.to_string());
@@ -2279,7 +2275,9 @@ fn generate_cluster_verdict(conn: &Connection, a: &Story, b: &Story) -> Option<(
 
 /// Loose-floor candidate pairs for the model pass. Different sources, each
 /// title >= 3 meaningful tokens (as `same_event` and the eval require),
-/// shared >= 2, the rule did not merge, not already judged, no job pending.
+/// shared >= 2, the rule did not merge, not already judged, and no active or
+/// same-day-failed job (a just-failed pair is left alone until the daily
+/// budget refreshes, so it does not churn every tick).
 /// Ranked by overlap then recency; the scan is bounded to the top
 /// `scan` ranked stories of the last 30 days (the feed's first page is
 /// where duplicates hurt most), so one tick cannot blow up.
@@ -2296,10 +2294,15 @@ fn cluster_candidates(conn: &Connection, cap: usize, scan: usize, now_ts: i64) -
     {
         judged.extend(rows.filter_map(Result::ok));
     }
+    // Active (queued/leased) or already-failed-today payloads are skipped:
+    // re-enqueuing a pair whose job just failed (say, the daily model budget
+    // is spent) would only fail again until the budget refreshes at the UTC
+    // day boundary, so this stops the per-tick churn of failed cluster jobs.
     let mut pending: HashSet<String> = HashSet::new();
+    let day_start = now_ts.div_euclid(86_400) * 86_400;
     if let Ok(mut st) = conn
-        .prepare("SELECT payload FROM jobs WHERE kind='cluster' AND status IN ('queued','leased')")
-        && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+        .prepare("SELECT payload FROM jobs WHERE kind='cluster' AND (status IN ('queued','leased') OR (status='failed' AND created>=?1))")
+        && let Ok(rows) = st.query_map([day_start], |r| r.get::<_, String>(0))
     {
         pending.extend(rows.filter_map(Result::ok));
     }
@@ -8311,6 +8314,124 @@ mod tests {
         // The cap bounds a single run.
         let n = enqueue_head_summaries(&conn, 0);
         assert_eq!(n, 0, "cap 0 enqueues nothing");
+    }
+
+    #[test]
+    fn job_active_or_failed_today_cooldown() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now = now();
+        let day_start = now.div_euclid(86_400) * 86_400;
+        // No jobs at all.
+        assert!(!job_active_or_failed_today(&conn, "summary", "p", now));
+        // An active job blocks re-enqueue.
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','p','queued',?1)",
+            [now],
+        )
+        .unwrap();
+        assert!(
+            job_active_or_failed_today(&conn, "summary", "p", now),
+            "queued blocks"
+        );
+        conn.execute("UPDATE jobs SET status='leased' WHERE payload='p'", [])
+            .unwrap();
+        assert!(
+            job_active_or_failed_today(&conn, "summary", "p", now),
+            "leased blocks"
+        );
+        // A done job does not block.
+        conn.execute("UPDATE jobs SET status='done' WHERE payload='p'", [])
+            .unwrap();
+        assert!(
+            !job_active_or_failed_today(&conn, "summary", "p", now),
+            "done does not block"
+        );
+        // A job that failed today blocks: the budget is spent, so a retry
+        // would only fail again until the day rolls over.
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','f','failed',?1)",
+            [day_start + 60],
+        )
+        .unwrap();
+        assert!(
+            job_active_or_failed_today(&conn, "summary", "f", now),
+            "failed today blocks"
+        );
+        // A job that failed before today does not block: the budget refreshed.
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','old','failed',?1)",
+            [day_start - 60],
+        )
+        .unwrap();
+        assert!(
+            !job_active_or_failed_today(&conn, "summary", "old", now),
+            "an older failure does not block"
+        );
+        // The check is scoped to the kind and the payload.
+        assert!(
+            !job_active_or_failed_today(&conn, "cluster", "f", now),
+            "a different kind does not block"
+        );
+        assert!(
+            !job_active_or_failed_today(&conn, "summary", "other", now),
+            "a different payload does not block"
+        );
+    }
+
+    #[test]
+    fn enqueue_head_summaries_skips_today_failure_but_retries_older() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let body = "A body long enough to clear the thin floor for summaries. The story carries real text so the summary path has something grounded to work with, and it runs well past the floor so the enqueue tests focus on state logic rather than the floor itself.";
+        for i in 1..=3 {
+            conn.execute(
+                "INSERT INTO stories(url,title,body,topic,significance,published) VALUES(?1,'T',?2,'world',1,1)",
+                params![format!("https://ex.com/{i}"), body],
+            )
+            .unwrap();
+        }
+        let ids: Vec<i64> = (1..=3).collect();
+        conn.execute(
+            "INSERT INTO sealed_pages(page,ids,created) VALUES(1,?1,1)",
+            [serde_json::to_string(&ids).unwrap()],
+        )
+        .unwrap();
+        let now = now();
+        let day_start = now.div_euclid(86_400) * 86_400;
+        // Story 1's summary job failed today (budget spent): leave it alone.
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','1','failed',?1)",
+            [day_start + 60],
+        )
+        .unwrap();
+        // Story 2's summary job failed before today (budget refreshed): retry.
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','2','failed',?1)",
+            [day_start - 60],
+        )
+        .unwrap();
+        let n = enqueue_head_summaries(&conn, 10);
+        assert_eq!(
+            n, 2,
+            "story 1 (failed today) skipped; stories 2 and 3 enqueued"
+        );
+        let q1: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload='1' AND status IN ('queued','leased')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let q2: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload='2' AND status IN ('queued','leased')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(q1, 0, "today's failure is not re-enqueued");
+        assert_eq!(q2, 1, "yesterday's failure is retried");
     }
 
     #[test]
