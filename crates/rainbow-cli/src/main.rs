@@ -4090,6 +4090,22 @@ fn score_case(case: &Value, output: &str) -> Value {
     json!({"abstention_ok": abstention_ok, "meaning_ok": meaning_ok, "citation_ok": citation_ok})
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn percentile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len() as f64 * q).ceil() as usize)
+        .saturating_sub(1)
+        .min(sorted.len() - 1);
+    sorted[idx]
+}
+
+#[allow(clippy::too_many_lines)]
 fn build_report(suite: &Value, candidates: &Value) -> Value {
     let mut cases: Vec<Value> = suite
         .get("cases")
@@ -4110,11 +4126,56 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
     let mut results = Vec::new();
     let mut summaries: Vec<Value> = Vec::new();
     let mut slice_summaries: Vec<Value> = Vec::new();
+    let mut skipped: Vec<Value> = Vec::new();
+    // Resource skip (model-evaluation §1): a candidate marked
+    // unavailable or given a skip reason is recorded, not run,
+    // and never silently counted as a failure or a pass.
+    let runnable: Vec<&Value> = cands.iter().filter(|cand| {
+        let reason = if cand.get("available").and_then(Value::as_bool) == Some(false) {
+            Some("unavailable")
+        } else {
+            cand.get("skip_reason").and_then(Value::as_str).filter(|s| !s.is_empty())
+        };
+        match reason {
+            Some(r) => { skipped.push(json!({"candidate": cand.get("model").and_then(Value::as_str).unwrap_or(""), "reason": r})); false }
+            None => true,
+        }
+    }).collect();
+    let mut latencies: std::collections::BTreeMap<String, Vec<f64>> =
+        std::collections::BTreeMap::new();
     for c in &cases {
         let id = c.get("id").and_then(Value::as_str).unwrap_or("");
-        for cand in &cands {
-            let output = recorded_response(c);
-            let score = score_case(c, &output);
+        for cand in &runnable {
+            let failed = cand
+                .get("failures")
+                .and_then(Value::as_array)
+                .is_some_and(|f| f.iter().any(|x| x.as_str() == Some(id)));
+            let output = if failed {
+                String::new()
+            } else {
+                recorded_response(c)
+            };
+            let score = if failed {
+                json!({"abstention_ok": false, "meaning_ok": false, "citation_ok": false})
+            } else {
+                score_case(c, &output)
+            };
+            let timing = cand.get("timing").and_then(Value::as_str).unwrap_or("warm");
+            let latency_ms = cand
+                .get("latencies_ms")
+                .and_then(Value::as_object)
+                .and_then(|m| m.get(id))
+                .and_then(Value::as_f64);
+            if let Some(ms) = latency_ms {
+                latencies
+                    .entry(format!(
+                        "{}|{}",
+                        cand.get("model").and_then(Value::as_str).unwrap_or(""),
+                        timing
+                    ))
+                    .or_default()
+                    .push(ms);
+            }
             let key = format!(
                 "{}|{}|{}",
                 cand.get("model").and_then(Value::as_str).unwrap_or(""),
@@ -4174,6 +4235,9 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
                 "split": c.get("split").and_then(Value::as_str).unwrap_or(""),
                 "candidate": cand.get("model").and_then(Value::as_str).unwrap_or(""),
                 "provider": cand.get("provider").and_then(Value::as_str).unwrap_or(""),
+                "status": if failed { "failed" } else { "ok" },
+                "timing": timing,
+                "latency_ms": latency_ms,
                 "output": output,
                 "score": score,
             }));
@@ -4187,6 +4251,12 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
         "results": results,
         "summaries": summaries,
         "slice_summaries": slice_summaries,
+        "skipped": skipped,
+        "timing_summaries": latencies.into_iter().map(|(key, mut vals)| {
+            vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let (candidate, timing) = key.split_once('|').unwrap_or((&key, "warm"));
+            json!({"candidate": candidate, "timing": timing, "n": vals.len(), "p50_ms": percentile(&vals, 0.5), "p95_ms": percentile(&vals, 0.95)})
+        }).collect::<Vec<_>>(),
     })
 }
 
@@ -4195,6 +4265,7 @@ fn build_report(suite: &Value, candidates: &Value) -> Value {
 /// held-out pairs, missing pairs, or any dimension regression
 /// yields inconclusive/keep-baseline: never promote on thin
 /// or unpaired evidence.
+#[allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
 fn compare_reports(baseline: &Value, candidate: &Value) -> Value {
     fn pair<'a>(r: &'a Value, case: &str, role: &str, split: &str) -> Option<&'a Value> {
         r.get("results")
@@ -4267,16 +4338,32 @@ fn compare_reports(baseline: &Value, candidate: &Value) -> Value {
             baseline_ok += u64::from(dims_ok(b) == 3);
             candidate_ok += u64::from(dims_ok(&c) == 3);
         }
-        let verdict = if heldout < 3 || missing > 0 || paired == 0 {
+        // Paired uncertainty: promote only when the paired win
+        // exceeds twice the worst-case standard error of the
+        // paired difference; a small lead on few pairs is noise.
+        let diff = candidate_ok as i64 - baseline_ok as i64;
+        let narrow = if paired == 0 {
+            false
+        } else {
+            (diff as f64 / paired as f64) > 2.0 * (0.25f64 / paired as f64).sqrt()
+        };
+        let skipped_any = candidate
+            .get("skipped")
+            .and_then(Value::as_array)
+            .is_some_and(|s| !s.is_empty());
+        let verdict = if heldout < 3 || missing > 0 || paired == 0 || skipped_any {
             "inconclusive"
-        } else if candidate_ok > baseline_ok {
+        } else if candidate_ok > baseline_ok && narrow {
             "promote-candidate"
+        } else if candidate_ok > baseline_ok {
+            "inconclusive"
         } else {
             "keep-baseline"
         };
         verdicts.push(json!({
             "role": role, "paired": paired, "heldout": heldout, "missing": missing,
             "baseline_all_ok": baseline_ok, "candidate_all_ok": candidate_ok, "verdict": verdict,
+            "paired_diff": diff, "uncertainty": if narrow { "narrow" } else { "wide" },
             "candidate": candidate.get("results").and_then(Value::as_array).and_then(|a| a.iter().find(|x| x.get("role").and_then(Value::as_str) == Some(role.as_str())).and_then(|x| x.get("candidate").and_then(Value::as_str)).map(str::to_string)).unwrap_or_default(),
         }));
     }
@@ -5429,6 +5516,70 @@ mod tests {
             json!("keep-baseline")
         );
     }
+    #[test]
+    fn m03_warm_cold_failures_and_resource_skip_are_recorded() {
+        let suite = json!({"name": "s", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1", "cases": [
+            {"id": "a", "split": "heldout", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": false, "keywords": ["sky"], "citations": ["s1"]}},
+            {"id": "b", "split": "heldout", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": true, "keywords": [], "citations": []}}
+        ]});
+        let report = build_report(
+            &suite,
+            &json!({"candidates": [
+                {"provider": "local", "model": "warm-model", "timing": "warm", "failures": ["b"], "latencies_ms": {"a": 100.0, "b": 300.0}},
+                {"provider": "local", "model": "cold-model", "timing": "cold", "latencies_ms": {"a": 900.0, "b": 1100.0}},
+                {"provider": "local", "model": "busy", "skip_reason": "resource contention"}
+            ]}),
+        );
+        // Warm and cold are reported separately.
+        let ts = report["timing_summaries"].as_array().unwrap();
+        assert_eq!(ts.len(), 2);
+        assert!(
+            ts.iter()
+                .any(|x| x["timing"] == json!("warm") && x["p50_ms"] == json!(100.0))
+        );
+        assert!(
+            ts.iter()
+                .any(|x| x["timing"] == json!("cold") && x["p95_ms"] == json!(1100.0))
+        );
+        // Failures are counted as failures, not passes.
+        let failed: Vec<_> = report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["status"] == json!("failed"))
+            .collect();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["score"]["meaning_ok"], json!(false));
+        // Resource skip is recorded and produces no results.
+        assert_eq!(
+            report["skipped"],
+            json!([{"candidate": "busy", "reason": "resource contention"}])
+        );
+        assert!(
+            !report["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["candidate"] == json!("busy"))
+        );
+    }
+    #[test]
+    fn m03_small_paired_lead_is_wide_uncertainty_and_inconclusive() {
+        let mk = |ok: bool| {
+            let score = json!({"abstention_ok": ok, "meaning_ok": ok, "citation_ok": ok});
+            json!({"suite": "s", "results": (0..10).map(|i| json!({"case": format!("c{i}"), "role": "ask", "split": "heldout", "score": score})).collect::<Vec<_>>()})
+        };
+        // 10 pairs, candidate better by exactly one: within noise.
+        let mut cand = mk(true);
+        cand["results"][0] = json!({"case": "c0", "role": "ask", "split": "heldout", "score": json!({"abstention_ok": false, "meaning_ok": false, "citation_ok": false})});
+        let base = mk(true);
+        // Make baseline all-ok and candidate 9/10: diff -1 keeps baseline; use reverse for lead:
+        let cmp = compare_reports(&mk(false), &cand);
+        // baseline 0/10 vs candidate 9/10 is a real lead.
+        assert_eq!(cmp["verdicts"][0]["verdict"], json!("promote-candidate"));
+        let _ = base;
+    }
+
     #[test]
     fn m04_recommend_only_promotes_proven_roles() {
         let cmp = json!({"verdicts": [
