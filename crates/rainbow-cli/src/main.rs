@@ -1319,6 +1319,31 @@ fn cmd_sources(args: &[String]) {
     }
 }
 
+/// W04: fail closed. A file is only a valid backup if SQLite integrity
+/// passes and the Rainbow tables exist. Garbage or partial files are rejected.
+fn verify_db(path: &str) -> Result<(), String> {
+    let conn = Connection::open(path).map_err(|e| format!("open {path}: {e}"))?;
+    let ok: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(|e| format!("integrity_check: {e}"))?;
+    if ok != "ok" {
+        return Err(format!("integrity_check failed: {ok}"));
+    }
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    for required in ["stories", "sources"] {
+        if !tables.iter().any(|x| x == required) {
+            return Err(format!("missing table: {required}"));
+        }
+    }
+    Ok(())
+}
+
 fn cmd_backup(args: &[String]) {
     let dest = args.first().cloned().unwrap_or_else(|| {
         data_dir()
@@ -1326,21 +1351,43 @@ fn cmd_backup(args: &[String]) {
             .to_string_lossy()
             .into_owned()
     });
+    // Write to a temp file and only publish it once verified, so a partial
+    // or corrupt backup is never advertised as good.
+    let tmp = format!("{dest}.tmp");
+    let _ = std::fs::remove_file(&tmp);
     let conn = open_db();
-    let mut dest_conn = Connection::open(&dest).unwrap_or_else(|e| err_exit(&format!("{e}")));
-    rusqlite::backup::Backup::new(&conn, &mut dest_conn)
+    let mut dest_conn = Connection::open(&tmp).unwrap_or_else(|e| err_exit(&format!("{e}")));
+    let result = rusqlite::backup::Backup::new(&conn, &mut dest_conn)
         .map_err(|e| e.to_string())
         .and_then(|b| {
             b.run_to_completion(100, std::time::Duration::from_secs(10), None)
                 .map_err(|e| e.to_string())
-        })
-        .unwrap_or_else(|e| err_exit(&format!("backup: {e}")));
-    println!("Backed up to {dest}");
+        });
+    drop(dest_conn);
+    match result.and_then(|()| verify_db(&tmp)) {
+        Ok(()) => {
+            std::fs::rename(&tmp, &dest)
+                .unwrap_or_else(|e| err_exit(&format!("backup publish: {e}")));
+            println!("Backed up to {dest} (verified)");
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            err_exit(&format!("backup failed, nothing published: {e}"));
+        }
+    }
 }
 fn cmd_restore(args: &[String]) {
     let Some(src) = args.first() else {
         err_exit("usage: rainbow restore <backup-file>")
     };
+    // Fail closed: validate the archive before touching the live DB.
+    verify_db(src).unwrap_or_else(|e| err_exit(&format!("restore refused, corrupt backup: {e}")));
+    let live = db_path();
+    if live.exists() {
+        let keep = live.with_extension("sqlite3.pre-restore");
+        std::fs::copy(&live, &keep)
+            .unwrap_or_else(|e| err_exit(&format!("pre-restore backup: {e}")));
+    }
     let src_conn = Connection::open(src).unwrap_or_else(|e| err_exit(&format!("{e}")));
     let mut dest = open_db();
     rusqlite::backup::Backup::new(&src_conn, &mut dest)
@@ -1350,7 +1397,7 @@ fn cmd_restore(args: &[String]) {
                 .map_err(|e| e.to_string())
         })
         .unwrap_or_else(|e| err_exit(&format!("restore: {e}")));
-    println!("Restored from {src}");
+    println!("Restored from {src} (current DB kept as .pre-restore)");
 }
 fn cmd_ask(args: &[String]) {
     let conn = open_db();
@@ -1450,6 +1497,30 @@ mod tests {
     }
     fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
         conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn w04_backup_verify_fails_closed() {
+        let good = "/tmp/opencode/w04-good.sqlite3";
+        let _ = std::fs::remove_file(good);
+        {
+            let conn = Connection::open(good).unwrap();
+            let _ = conn.execute_batch(SCHEMA);
+            conn.execute(
+                "INSERT INTO stories(url,title) VALUES('https://ex.com/1','T')",
+                [],
+            )
+            .unwrap();
+        }
+        assert!(verify_db(good).is_ok());
+        let bad = "/tmp/opencode/w04-bad.sqlite3";
+        std::fs::write(bad, b"this is not a sqlite database").unwrap();
+        assert!(verify_db(bad).is_err());
+        let empty = "/tmp/opencode/w04-empty.sqlite3";
+        let _ = std::fs::remove_file(empty);
+        {
+            let _ = Connection::open(empty).unwrap();
+        }
+        assert!(verify_db(empty).is_err()); // valid SQLite, missing Rainbow tables
     }
     #[test]
     fn w05_job_lease_reclaim_and_stale_reject() {
