@@ -1807,3 +1807,57 @@ before wiring.
 
 Next: continue improvements.md ## Open (figures remainder, local-agent
 stages, thin topics, T34 seam) or a fresh whole-system review.
+
+## Scheduler: no more doomed cluster jobs + review pass 2026-12-30
+
+A whole-system review pass turned up a scheduler hygiene issue, now fixed
+and verified live.
+
+The problem: `enqueue_cluster_judgments` gated only on the cluster
+strategy, not the remaining daily budget. A cluster verdict has no
+extractive fallback, so a job run with a spent budget fails after
+MAX_JOB_ATTEMPTS. The 18:16 UTC tick spent the 10/10 cluster budget, then
+the 18:41 and 19:20 ticks each queued 10 more jobs that could only fail —
+20 failed cluster jobs and a misleading "21 job(s) failed in the last 24h"
+health warning. (Summary/comparison jobs don't have this problem: they
+fall back to extractive and succeed when their budget is spent.)
+
+The fix: the enqueue now peeks at the remaining budget via a new read-only
+`task_budget_remaining` (charges nothing, unlike `claim_budget`) and skips
+the batch when it is spent, or shrinks it to the remaining units. Skipped
+pairs are not marked failed — they stay candidates and are picked up when
+the budget refreshes at the UTC day boundary. The core moved to
+`enqueue_cluster_judgments_with(conn, cap, entries, now_ts)` so the budget
+gate is unit-testable; the wrapper keeps the scheduler call site and stamps
+one `now_ts` for the candidate scan and the job rows. This is not a
+ranking/threshold/prompt change: the budget limit is unchanged, the
+scheduler now just respects it at enqueue time.
+
+Evidence: 1 new unit test (fresh budget enqueues all candidates, spent
+budget enqueues none and leaves the pairs as candidates, partial budget
+caps the batch at the remaining units); gates green (160 unit + 23 e2e + 2
+core = 185, fmt/clippy -D warnings clean, validate_build ok,
+check_packet full-suite pass). Deployed (release rebuilt, service
+restarted, feed 200). Live: the 14:52:22 tick with the cluster budget
+spent logged `cluster_jobs=0` and created no new failed jobs; the 20
+pre-fix failures age out of the 24h health window on their own (no manual
+cleanup needed — they are honest history).
+
+Review findings recorded while waiting on that tick (no further changes):
+- Whole-system health is good: DB 6.9M and bounded (retention story_days=30
+  working, 1382/1395 stories inside the window), derived tables proportional
+  (article_texts 29, summaries 22, comparisons 5, cluster_judgments 10,
+  embeddings 173), 50/50 sources healthy, no recurring errors in the journal
+  (the one 11:16 SIGKILL was an earlier deploy restart, auto-recovered).
+- First live S05 clustering judgments reviewed for quality (the backlog
+  asked for this): 10 verdicts, 7 SAME / 3 diff. All 7 SAME are genuine
+  duplicates, including a near-miss pair the token rule misses ("2028
+  presidential candidates respond to Cuba strikes" vs "2028 Democrats seize
+  on Cuba strikes"); the 3 diffs are defensible (two obvious: strikes vs
+  prisoner swap). No hallucinated merges. Quality is good; noted in
+  improvements.md ## Open.
+
+Next: continue improvements.md ## Open. The freshest candidates are the
+figures remainder (context-based, grounding-adjacent, own review) and new
+verified sources for thin topics; local-agent boilerplate extraction at
+ingest still needs an evaluation before wiring.

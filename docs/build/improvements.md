@@ -9,6 +9,28 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Scheduler: the cluster-enqueue path no longer queues jobs
+  that could only fail. `enqueue_cluster_judgments` checked the cluster
+  strategy but not the remaining daily budget; a cluster verdict has no
+  extractive fallback, so every job run with a spent budget failed after
+  MAX_JOB_ATTEMPTS. Live damage: the 18:16 UTC tick spent the 10/10
+  cluster budget, then the 18:41 and 19:20 ticks each queued 10 more
+  doomed jobs — 20 failed cluster jobs and a misleading "21 job(s) failed
+  in the last 24h" health warning. The enqueue now peeks at the remaining
+  budget (new read-only `task_budget_remaining`, charges nothing) and
+  skips the batch when it is spent or shrinks it to what the budget can
+  serve. Skipped pairs are not marked failed: they stay candidates and
+  are picked up when the budget refreshes at the UTC day boundary. The
+  core moved to `enqueue_cluster_judgments_with(conn, cap, entries,
+  now_ts)` for testability; the wrapper keeps the scheduler call site and
+  stamps one `now_ts` for candidate scan and job rows. Verified live: the
+  14:52:22 tick with the budget spent logged `cluster_jobs=0` and created
+  no new failed jobs (the 20 pre-fix failures age out of the 24h window
+  on their own). 1 new unit test (fresh enqueues all, spent enqueues none
+  and leaves pairs as candidates, partial caps at the remaining units);
+  gates green (160 unit + 23 e2e + 2 core, fmt/clippy clean, validate_build
+  ok). Not a ranking/threshold/prompt change: the budget limit is
+  unchanged, the scheduler now just respects it at enqueue time.
 - 2026-12-30 Figures: figure values must have a number shape. The digit
   extractor yielded figures from DOI fragments (".1095"), joined decimals
   ("1.553.09"), URL-encoded blobs and scraped currency noise ("$222$",
@@ -351,8 +373,12 @@ decision entry.
   LLM-assisted event clustering is WIRED (S05, 2026-12-30): conservative seam
   per docs/eval-clustering-2026-12-30.md and the S05 decision entry (token
   rule stays the floor, loose-floor pairs judged, cached verdicts merge only
-  on "same", daily budget, no model on the read path). Watch the first live
-  judgments for quality. LLM boilerplate extraction at ingest and
+  on "same", daily budget, no model on the read path). First live judgments
+  reviewed 2026-12-30 (10 verdicts, 7 SAME / 3 diff): all 7 SAME are genuine
+  duplicates, including a near-miss ("2028 presidential candidates respond to
+  Cuba strikes" vs "2028 Democrats seize on Cuba strikes") the token rule
+  misses, and there are no hallucinated merges — quality is good; keep watching
+  as volume grows. LLM boilerplate extraction at ingest and
   title/summary cleaning passes remain candidates. Prefer the already-loaded
   model; ranking/threshold changes still need an evaluation result plus a
   decision entry.

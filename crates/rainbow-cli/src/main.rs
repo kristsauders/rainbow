@@ -2344,22 +2344,46 @@ fn cluster_candidates(conn: &Connection, cap: usize, scan: usize, now_ts: i64) -
 }
 
 /// S05: enqueue model judgments for loose-floor pairs, bounded per tick.
-/// Only when the cluster strategy is model; the daily budget is claimed
-/// per job run, and a spent budget simply fails the job for later.
+/// Only when the cluster strategy is model.
 fn enqueue_cluster_judgments(conn: &Connection, cap: usize) -> i64 {
     let entries = config_entries();
-    if strategy_for(&entries, "cluster") != "model" {
+    enqueue_cluster_judgments_with(conn, cap, &entries, now())
+}
+
+/// S05: the budget-aware enqueue core. A cluster verdict has no extractive
+/// fallback, so a job that runs with a spent daily budget fails after
+/// `MAX_JOB_ATTEMPTS` instead of producing anything. Peek at the remaining
+/// budget (read-only; `claim_budget` still charges each run) and skip the
+/// batch when it is spent, or shrink it to what the budget can serve, so the
+/// scheduler stops queueing jobs that could only fail. Skipped pairs are not
+/// marked failed: they stay candidates and are picked up when the budget
+/// refreshes at the UTC day boundary.
+fn enqueue_cluster_judgments_with(
+    conn: &Connection,
+    cap: usize,
+    entries: &[(String, String)],
+    now_ts: i64,
+) -> i64 {
+    if strategy_for(entries, "cluster") != "model" {
         return 0;
     }
+    let remaining = task_budget_remaining(conn, "cluster", entries, now_ts);
+    if remaining <= 0 {
+        return 0;
+    }
+    let cap = match usize::try_from(remaining) {
+        Ok(r) => cap.min(r),
+        Err(_) => cap,
+    };
     let mut enqueued = 0;
-    for (a_id, b_id) in cluster_candidates(conn, cap, 250, now()) {
+    for (a_id, b_id) in cluster_candidates(conn, cap, 250, now_ts) {
         let (Some(a), Some(b)) = (get_story(conn, a_id), get_story(conn, b_id)) else {
             continue;
         };
         let payload = cluster_key(&a.url, &b.url);
         let _ = conn.execute(
             "INSERT INTO jobs(kind,payload,created) VALUES('cluster',?1,?2)",
-            params![payload, now()],
+            params![payload, now_ts],
         );
         enqueued += 1;
     }
@@ -4778,6 +4802,32 @@ fn claim_budget(conn: &Connection, task: &str, limit: i64, now: i64) -> Option<i
         .ok()?;
     tx.commit().ok()?;
     Some(used)
+}
+
+/// E04: read-only peek at a task's remaining daily budget (limit - used,
+/// never negative). The enqueue path uses it to avoid queueing jobs that
+/// could only fail; unlike `claim_budget` it charges nothing.
+fn task_budget_remaining(
+    conn: &Connection,
+    task: &str,
+    entries: &[(String, String)],
+    now: i64,
+) -> i64 {
+    let limit = entries
+        .iter()
+        .find(|(k, _)| k == &format!("model.{task}.daily_limit"))
+        .and_then(|(_, v)| v.parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(10);
+    let day = now.div_euclid(86_400);
+    let used: i64 = conn
+        .query_row(
+            "SELECT used FROM budget_claims WHERE task=?1 AND day=?2",
+            params![task, day],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    (limit - used).max(0)
 }
 
 fn cmd_budget(args: &[String]) {
@@ -10816,6 +10866,84 @@ mod tests {
         assert!(!has(one, two), "same-source pair skipped");
         assert!(!has(one, thin), "thin title skipped");
         assert!(!has(moon1, moon2), "token-rule pair skipped (same_event)");
+    }
+    #[test]
+    fn s05_cluster_enqueue_respects_daily_budget() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now_ts = now();
+        // budget_claims.day stores the day NUMBER (now.div_euclid(86_400)),
+        // matching claim_budget/health_checks, not a timestamp.
+        let day = now_ts.div_euclid(86_400);
+        let add = |url: &str, title: &str, source: &str| {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',?4,10,1)",
+                params![url, title, source, now_ts],
+            )
+            .unwrap();
+        };
+        // Three loose-floor pairs, each sharing exactly 2 meaningful tokens
+        // (below the token rule), with disjoint vocabularies so no cross pair
+        // qualifies. Three candidate pairs for the enqueue path.
+        add("https://a1.example/x", "kettle prize mountain", "Src1");
+        add("https://a2.example/x", "kettle prize valley", "Src2");
+        add("https://b1.example/x", "anchor velvet canyon", "Src3");
+        add("https://b2.example/x", "anchor velvet coastal", "Src4");
+        add("https://c1.example/x", "timber harbor meadow", "Src5");
+        add("https://c2.example/x", "timber harbor plateau", "Src6");
+        let entries = vec![
+            ("agent.cluster.strategy".into(), "model".into()),
+            ("model.cluster.daily_limit".into(), "10".into()),
+        ];
+        let n_jobs = |c: &Connection| -> i64 {
+            c.query_row("SELECT COUNT(*) FROM jobs WHERE kind='cluster'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+
+        // Fresh budget: every candidate pair is enqueued.
+        assert_eq!(
+            enqueue_cluster_judgments_with(&conn, 10, &entries, now_ts),
+            3,
+            "fresh budget enqueues every candidate pair"
+        );
+        assert_eq!(n_jobs(&conn), 3);
+        conn.execute("DELETE FROM jobs", []).unwrap();
+
+        // Spent budget: nothing is enqueued, and the pairs are NOT marked
+        // failed — they stay candidates so a refreshed budget picks them up.
+        conn.execute(
+            "INSERT INTO budget_claims(task,day,used) VALUES('cluster',?1,10)",
+            params![day],
+        )
+        .unwrap();
+        assert_eq!(
+            enqueue_cluster_judgments_with(&conn, 10, &entries, now_ts),
+            0,
+            "spent budget enqueues nothing"
+        );
+        assert_eq!(n_jobs(&conn), 0, "no job is created to fail later");
+        assert_eq!(
+            cluster_candidates(&conn, 10, 250, now_ts).len(),
+            3,
+            "skipped pairs stay candidates"
+        );
+
+        // Partial budget (8 of 10 spent): the batch shrinks to the 2 remaining
+        // units even though the cap is 10 and 3 pairs are available.
+        conn.execute("DELETE FROM budget_claims", []).unwrap();
+        conn.execute(
+            "INSERT INTO budget_claims(task,day,used) VALUES('cluster',?1,8)",
+            params![day],
+        )
+        .unwrap();
+        assert_eq!(
+            enqueue_cluster_judgments_with(&conn, 10, &entries, now_ts),
+            2,
+            "enqueue is capped by the remaining budget"
+        );
+        assert_eq!(n_jobs(&conn), 2);
     }
     #[test]
     fn t07_extract_article_ignores_nav_scripts_and_stores_full_text() {
