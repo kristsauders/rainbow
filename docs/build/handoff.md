@@ -559,3 +559,12 @@ that story's listen_cache keys so
 stale segments are not served. Prior
 revisions stay immutable. Packet
 left queued: discovery sweep remains.
+
+## L03 marked done (2026-12-29)
+All acceptance items have evidence:
+Lobsters adapter, scout breadth
+budgets, source anomaly baseline,
+cross-source trend test, correction
+propagation. Next eligible work is
+from work.md where acceptance can
+be met without hardware/accounts.
