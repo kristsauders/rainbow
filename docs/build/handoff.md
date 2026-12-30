@@ -2280,3 +2280,22 @@ pages 1.5ms, past-end 388 -> 125ms, home 2ms. The remaining ~129ms is
 the per-pair set intersections, one-time per page on the threaded
 server; further micro-optimisation not worth the complexity. The
 scheduler head-refresh path benefits too. Gates green (202 tests).
+
+## Starter pack 37 -> 43: thin-topic feeds synced (2026-12-30, committed)
+
+Whole-system review found the six general thin-topic feeds verified and
+added live earlier the same day (London Math Society, Gödel's Lost
+Letter, STAT News, MedPage Today, EdSource, BBC Sport) were missing
+from STARTER_OPML, so new installs still got the old 37-feed pack with
+thin math/health/sports/education. Precedent is clear ("starter pack
+34 -> 37, filling the two thin topics" went into the pack), so all six
+were added with their live topics. Owner-requested feeds (ny, Seahawks,
+ham-radio, music) stay OUT of the public starter pack per the recorded
+decision ("added ... to the sources table (not the public starter
+pack)"). opml_roundtrip updated: count 43, per-feed presence checks,
+health/sports added to the required-topic list. E2E temp home:
+sources install shows 43 with the new topics; targeted re-fetch of the
+six through the real ingest path stored 125 stories matching the live
+counts (BBC Sport 50, MedPage 20, STAT 20, EdSource 15, Gödel 10, LMS
+10). No live deploy needed: STARTER_OPML only affects fresh installs;
+the live DB is already seeded. Gates green (202 tests).

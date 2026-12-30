@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Sources: starter pack 37 -> 43, syncing the six general
+  thin-topic feeds verified earlier the same day (London Math Society
+  and Gödel's Lost Letter for math, STAT News and MedPage Today for
+  health, EdSource for education, BBC Sport for sports). New installs
+  get the same coverage the live feed has; owner-requested feeds (ny,
+  sports-team, ham-radio, music) stay out of the public pack per the
+  recorded decision. Test updated (count, per-feed presence, new
+  topics); temp-home install + targeted re-fetch of the six stored 125
+  stories matching live counts. Gates: fmt/clippy clean, 202 tests,
+  validate_build ok, check_packet pass.
 - 2026-12-30 Performance: feed first-delivery pages 388ms -> 129ms.
   `dedupe_versions`' O(n^2) pair loop re-tokenized both titles per
   comparison and built two HashSets per pair. `EventKeys` precomputes

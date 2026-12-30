@@ -5798,6 +5798,12 @@ const STARTER_OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <outline text="Lemmy.world" title="Lemmy.world" type="rss" xmlUrl="https://lemmy.world/feeds/all.xml" topic="community"/>
 <outline text="Slashdot" title="Slashdot" type="rss" xmlUrl="https://news.slashdot.org/rss/slashdot.rss" topic="community"/>
 <outline text="Kottke" title="Kottke" type="rss" xmlUrl="https://feeds.feedburner.com/kottke" topic="community"/>
+<outline text="London Math Society" title="London Math Society" type="rss" xmlUrl="https://www.lms.ac.uk/rss.xml" topic="math"/>
+<outline text="Gödel's Lost Letter" title="Gödel's Lost Letter" type="rss" xmlUrl="https://rjlipton.wordpress.com/feed/" topic="math"/>
+<outline text="STAT News" title="STAT News" type="rss" xmlUrl="https://www.statnews.com/feed/" topic="health"/>
+<outline text="MedPage Today" title="MedPage Today" type="rss" xmlUrl="https://www.medpagetoday.com/rss/headlines.xml" topic="health"/>
+<outline text="EdSource" title="EdSource" type="rss" xmlUrl="https://edsource.org/feed" topic="education"/>
+<outline text="BBC Sport" title="BBC Sport" type="rss" xmlUrl="https://feeds.bbci.co.uk/sport/rss.xml" topic="sports"/>
 </body></opml>"#;
 
 fn opml_attr(tag: &str, key: &str) -> Option<String> {
@@ -12331,12 +12337,30 @@ mod tests {
                 .iter()
                 .any(|(n, u, _)| n == "BBC World News" && u.contains("bbci"))
         );
-        assert_eq!(sources.len(), 37);
+        assert_eq!(sources.len(), 43);
         assert!(
             sources
                 .iter()
                 .any(|(n, u, _)| n == "Lobsters" && u.contains("lobste.rs"))
         );
+        // Thin-topic additions verified 2026-12-30 (curl probe +
+        // temp-home re-fetch before the live add; same acceptance
+        // applies to the starter pack).
+        for (name, frag) in [
+            ("London Math Society", "lms.ac.uk"),
+            ("Gödel's Lost Letter", "rjlipton"),
+            ("STAT News", "statnews"),
+            ("MedPage Today", "medpagetoday"),
+            ("EdSource", "edsource"),
+            ("BBC Sport", "sport"),
+        ] {
+            assert!(
+                sources
+                    .iter()
+                    .any(|(n, u, _)| n == name && u.contains(frag)),
+                "starter pack missing {name}"
+            );
+        }
         let topics: std::collections::HashSet<&str> =
             sources.iter().map(|(_, _, t)| t.as_str()).collect();
         for needed in [
@@ -12349,6 +12373,8 @@ mod tests {
             "astronomy",
             "community",
             "culture",
+            "health",
+            "sports",
         ] {
             assert!(
                 topics.contains(needed),
