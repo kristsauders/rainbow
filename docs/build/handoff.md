@@ -893,3 +893,11 @@ subject_redirects in architecture.md, unmeasured perf budgets,
 no complete contrast table, no live eval or live article-fetch
 evidence, design study predates T10-T31). E03/X01/X02/R03 remain
 blocked on owner decisions/hardware, unchanged.
+
+## Phase re-check 2026-12-30 (second run)
+Re-read plan, status.tsv, handoff. Phases 0-4 and 6 gates passed
+(36 done). First unpassed phase is Phase 5 (E03, X02); X01 also
+open. All four remaining packets (E03, X01, X02, R03) blocked on
+owner decisions/hardware, not code. No build possible without
+guessing; stopping. New buildable work is in the third review:
+docs/review-2026-12-30-third-full-review.md, tasks T32-T44.
