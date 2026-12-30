@@ -149,6 +149,50 @@ pub fn plain_text(s: &str) -> String {
     strip_tags(&decode(&decode(s)))
 }
 
+/// Sentence-aware lead truncation for cards: keep whole sentences while
+/// they fit; never cut mid-sentence when a boundary exists within the
+/// limit. A sentence-boundary cut reads as a complete thought (no
+/// ellipsis); a word-boundary fallback gets the ellipsis.
+pub fn truncate_lead(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let limit = max.min(chars.len());
+    // Last sentence end (terminator followed by whitespace or EOS) that
+    // leaves at least 60 chars, so a stub never leads.
+    let mut cut = None;
+    for i in (0..limit).rev() {
+        if i >= 60 && matches!(chars[i], '.' | '!' | '?' | '…') {
+            let next = chars.get(i + 1);
+            if next.is_none_or(|c| c.is_whitespace()) {
+                cut = Some(i + 1);
+                break;
+            }
+        }
+    }
+    let mut end = limit;
+    let mut ellipsis = true;
+    if let Some(e) = cut {
+        end = e;
+        ellipsis = false;
+    } else {
+        while end > 0 && !chars[end - 1].is_whitespace() {
+            end -= 1;
+        }
+        if end == 0 {
+            end = limit;
+        }
+    }
+    let head: String = chars[..end].iter().collect();
+    let head = head.trim_end();
+    if ellipsis {
+        format!("{head}…")
+    } else {
+        head.to_string()
+    }
+}
+
 pub fn truncate_words(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -308,6 +352,24 @@ pub fn fnv(s: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_lead_keeps_whole_sentences_when_a_boundary_fits() {
+        // A sentence ending past the 60-char floor: cut there, no ellipsis.
+        let s = format!(
+            "{} done. More text follows that must not show.",
+            "x".repeat(70)
+        );
+        let out = truncate_lead(&s, 100);
+        assert!(out.ends_with("done."), "{out}");
+        assert!(!out.contains('…'), "a complete sentence reads clean");
+        // No usable boundary: word-boundary fallback with an ellipsis.
+        let flat = "word ".repeat(20);
+        let cut = truncate_lead(&flat, 40);
+        assert!(cut.ends_with('…') && cut.chars().count() <= 41, "{cut}");
+        // Short enough: unchanged.
+        assert_eq!(truncate_lead("all of it", 100), "all of it");
+    }
 
     #[test]
     fn esc_md_renders_only_bold_and_escapes_everything_else() {

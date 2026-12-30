@@ -1389,3 +1389,23 @@ Remaining queue: only E03 (deferred TTS) and R03 (blocked, physical
 phone) in the registry. Improvement candidates still open in
 improvements.md ## Open: local-agent stages (LLM-assisted clustering
 evaluation is the biggest), thin topics, T34 seam.
+
+## Reading surface cleanup + clustering eval 2026-12-30
+
+Owner feedback: cards clipped summaries with mid-phrase ellipses and the
+read view was a dense block with raw links. Fixed and deployed:
+sentence-aware card leads (truncate_lead in rainbow-core), readable_body
+cleanup for bodies and summaries (boilerplate out, blobs regrouped into
+paragraphs, bare URLs linkified server-side and in the sheet JS), and
+figure extraction no longer turns "5 points | 0 comments" into a figure.
+Live /feed and /story/906 verified after deploy. Owner principle (one
+clean reading surface across sources) recorded in the README.
+
+Clustering evaluation written: docs/eval-clustering-2026-12-30.md. The
+model keeps same_event()'s 8/8 merges and recovers 26/40 near-miss
+duplicates. Wiring it is a dedup-behaviour change: needs a decision entry
+plus the loose-floor guard; left open in improvements.md.
+
+Next candidates: wire the clustering seam behind a decision entry (eval
+exists), more verified sources for math/community, or the T34 seam
+refactor. Registry queue still only E03 (deferred) and R03 (blocked).

@@ -11,7 +11,8 @@ use rainbow_config::{
 #[allow(unused_imports)]
 use rainbow_core::{
     Figure, MONTHS, Story, cdata, days_from_civil, decode, decode_numeric, esc, esc_js, esc_md,
-    fnv, keywords, parse_date, plain_text, split_blocks, strip_tags, tag_inner, truncate_words,
+    fnv, keywords, parse_date, plain_text, split_blocks, strip_tags, tag_inner, truncate_lead,
+    truncate_words,
 };
 #[allow(unused_imports)]
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
@@ -2608,6 +2609,108 @@ const DESIGN_JS: &str = rainbow_ui::DESIGN_JS;
 const DESIGN_CSS: &str = rainbow_ui::DESIGN_CSS;
 const DESIGN_STUDY: &str = include_str!("../../../docs/design-study.html");
 
+/// Display-time cleanup for stored bodies (owner feedback 2026-12-30):
+/// drop feed boilerplate (submitted-by lead-ins and trailing source or
+/// provenance sentences) and, for single-line blobs, group sentences
+/// into readable paragraphs. Deterministic; no model.
+fn readable_body(body: &str) -> String {
+    let mut b = body.trim().to_string();
+    // Reddit/HN-style lead-in: "submitted by x to y 5 points | 0 comments".
+    if b.to_lowercase().starts_with("submitted by")
+        && let Some(i) = b.to_lowercase().find(" comments")
+        && i < 250
+    {
+        b = b[i + 9..].trim_start().to_string();
+        // The boilerplate carries the article link; the story page already
+        // offers "Open original", so the bare URL drops too.
+        if b.starts_with("http")
+            && let Some(j) = b.find(char::is_whitespace)
+        {
+            b = b[j..].trim_start().to_string();
+        }
+    }
+    // Trailing provenance sentences: "Source: X", "From X via …",
+    // anything mentioning "this rss feed".
+    let kept: Vec<String> = split_sentences(&b)
+        .iter()
+        .filter(|s| {
+            let low = s.trim_start().to_lowercase();
+            !(low.starts_with("source:")
+                || (low.starts_with("from ") && low.contains("via"))
+                || low.starts_with("submitted by")
+                || low.contains("this rss feed"))
+        })
+        .map(|s| s.trim().to_string())
+        .collect();
+    b = kept.join(" ");
+    // Single-line blob: regroup sentences into paragraphs of up to three
+    // sentences, never leaving a stub.
+    if !b.contains('\n') && b.chars().count() > 500 {
+        let mut paras: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut count = 0;
+        for s in split_sentences(&b) {
+            let t = s.trim();
+            if t.is_empty() {
+                continue;
+            }
+            cur.push_str(t);
+            cur.push(' ');
+            count += 1;
+            if count == 3 || cur.chars().count() > 450 {
+                paras.push(cur.trim().to_string());
+                cur.clear();
+                count = 0;
+            }
+        }
+        if count > 0 {
+            paras.push(cur.trim().to_string());
+        }
+        b = paras.join("\n\n");
+    }
+    b
+}
+
+/// The publisher's summary, cleaned like the body (boilerplate out) and
+/// limited to its first paragraph, so decks and card fallbacks read the
+/// same as the story page.
+fn clean_summary(s: &Story) -> String {
+    readable_body(&s.summary)
+        .split("\n\n")
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+/// Wrap bare http(s) URLs in real links. Input must already be escaped;
+/// the escaped form is valid inside href.
+fn linkify_urls(escaped: &str) -> String {
+    let mut out = String::new();
+    let mut rest = escaped;
+    while !rest.is_empty() {
+        let hit = ["https://", "http://"]
+            .iter()
+            .filter_map(|p| rest.find(p).map(|i| (i, *p)))
+            .min_by_key(|&(i, _)| i);
+        let Some((i, _)) = hit else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..i]);
+        let after = &rest[i..];
+        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+        let url = &after[..end];
+        out.push_str("<a href=\"");
+        out.push_str(url);
+        out.push_str("\">");
+        out.push_str(url);
+        out.push_str("</a>");
+        rest = &after[end..];
+    }
+    out
+}
+
 /// U01: render stored body as real paragraphs (blank-line split;
 /// "# " lines become headings), escaping everything first.
 fn paragraphs(body: &str) -> String {
@@ -2618,7 +2721,7 @@ fn paragraphs(body: &str) -> String {
             if let Some(h) = b.strip_prefix("# ") {
                 format!("<h2>{}</h2>", esc(&plain_text(h)))
             } else {
-                format!("<p>{}</p>", esc(&plain_text(b)))
+                format!("<p>{}</p>", linkify_urls(&esc(&plain_text(b))))
             }
         })
         .collect()
@@ -2651,9 +2754,11 @@ fn meta_line(s: &Story, now_ts: i64) -> String {
 /// (truncated tighter); the publisher's summary is the fallback.
 fn card_inner(s: &Story, now_ts: i64, lead: bool, saved: bool, gist: Option<&str>) -> String {
     let lede = if let Some(g) = gist.filter(|g| !g.trim().is_empty()) {
-        format!("<p class=\"lede\">{}</p>", esc(&truncate_words(g, 60)))
+        // Sentence-aware: the card shows whole thoughts, not a clipped
+        // phrase with an ellipsis (owner feedback 2026-12-30).
+        format!("<p class=\"lede\">{}</p>", esc(&truncate_lead(g, 220)))
     } else {
-        let summary = truncate_words(&plain_text(&s.summary), 240);
+        let summary = truncate_lead(&clean_summary(s), 320);
         if summary.trim().is_empty() {
             String::new()
         } else {
@@ -3322,7 +3427,7 @@ fn handle(stream: &mut TcpStream) {
         {
             let full_body = display_body(&conn, &s);
             let full_text = has_full_article(&conn, s.id);
-            let paras: Vec<String> = full_body
+            let paras: Vec<String> = readable_body(&full_body)
                 .split("\n\n")
                 .map(str::trim)
                 .filter(|b| !b.is_empty())
@@ -3339,7 +3444,7 @@ fn handle(stream: &mut TcpStream) {
                     "topic": s.topic,
                     "revision": s.revision,
                     "corrected": s.corrected,
-                    "summary": plain_text(&s.summary),
+                    "summary": clean_summary(&s),
                     "full_text": full_text,
                     "published": s.published,
                     "published_ago": relative_time(s.published, now()),
@@ -3370,7 +3475,7 @@ fn handle(stream: &mut TcpStream) {
             } else {
                 "<p class=\"desc-note\">Publisher description only. Open the original for the full text.</p>".to_string()
             };
-            let summary = plain_text(&s.summary);
+            let summary = clean_summary(&s);
             let deck = if summary.trim().is_empty()
                 || plain_text(&full_body)
                     .trim_start()
@@ -3398,16 +3503,17 @@ fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}{comparison}{gist}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">Weight up</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}{comparison}{gist}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">Weight up</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
+                    topic_href = url_encode(&s.topic),
                     rev = s.revision,
                     when_html = when_html,
                     badge = badge,
                     deck = deck,
                     url = esc(&s.url),
-                    paras = paragraphs(&full_body),
+                    paras = paragraphs(&readable_body(&full_body)),
                     desc_notice = desc_notice,
                     notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
@@ -8271,6 +8377,11 @@ mod tests {
         }
         let html = figures_from(&extract_figures(text));
         assert!(!html.contains("critics") && !html.contains("on the other hand"));
+        // Feed boilerplate never yields a figure ("5 points | 0 comments").
+        let bo = extract_figures(
+            "submitted by rss to latam 5 points | 0 comments https://ex.com/a real content sentence here",
+        );
+        assert!(bo.is_empty(), "boilerplate yields no figure: {bo:?}");
         // Any dated entry is likewise a verbatim source sentence.
         for entry in extract_timeline(text) {
             assert!(text.contains(&entry), "timeline must quote the source");
@@ -8403,6 +8514,30 @@ mod tests {
                 && JS.contains("closeSheet")
         );
         assert!(CSS.contains("--accent-text") && CSS.contains("#sheet"));
+    }
+    #[test]
+    fn readable_body_cleans_boilerplate_and_blobs() {
+        // Feed boilerplate drops out; the real sentences stay.
+        let blob = "submitted by rss to latam 5 points | 0 comments https://ex.com/a The armed forces declared readiness. The military also accused rivals of disinformation. Families joined the commemorations. Source: Example via This RSS Feed.";
+        let out = readable_body(blob);
+        assert!(!out.contains("submitted by"), "{out}");
+        assert!(!out.contains("https://ex.com/a"), "{out}");
+        assert!(!out.contains("Source:"), "{out}");
+        assert!(
+            out.contains("The armed forces declared readiness."),
+            "{out}"
+        );
+        // A long single line regroups into several paragraphs.
+        let long = ("Sentence number that is long enough to matter here. ").repeat(12);
+        let out2 = readable_body(&long);
+        assert!(out2.contains("\n\n"), "blob becomes paragraphs: {out2}");
+        assert!(out2.split("\n\n").count() >= 3, "{out2}");
+        // Bare URLs become links; & stays escaped inside href.
+        let l = linkify_urls(&esc("see https://ex.com/a?b=1&c=2 now"));
+        assert!(
+            l.contains("<a href=\"https://ex.com/a?b=1&amp;c=2\">https://ex.com/a?b=1&amp;c=2</a>"),
+            "{l}"
+        );
     }
     #[test]
     fn u03_two_layouts_same_actions_prepaint() {

@@ -3,9 +3,22 @@
 
 use rainbow_core::{Figure, esc};
 
+/// Feed metadata never yields figures: "submitted by x to y 5 points |
+/// 0 comments" and RSS provenance lines are not content numbers.
+fn is_boilerplate(sentence: &str) -> bool {
+    let low = sentence.to_lowercase();
+    low.contains("submitted by")
+        || low.contains("points |")
+        || low.contains("comments http")
+        || low.contains("this rss feed")
+}
+
 pub fn extract_figures(text: &str) -> Vec<Figure> {
     let mut out = Vec::new();
     for sentence in text.split(". ") {
+        if is_boilerplate(sentence) {
+            continue;
+        }
         let words: Vec<&str> = sentence.split_whitespace().collect();
         for (i, w) in words.iter().enumerate() {
             let num: String = w

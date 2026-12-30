@@ -9,6 +9,20 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 UI/processing: reading surface cleanup (owner feedback: cards
+  were clipped with ellipses mid-phrase and the read view was a dense block
+  with raw links). Cards now lead with whole sentences (sentence-aware
+  truncate_lead in rainbow-core: sentence-boundary cut when one fits, else
+  word cut with ellipsis; gist 220 chars, summary 320). Story bodies and
+  summaries go through readable_body: feed boilerplate dropped (submitted-by
+  lead-ins, trailing source/provenance sentences, boilerplate article link),
+  single-line blobs regrouped into paragraphs, bare URLs linkified on both
+  the server and the sheet's JS. Figure extraction skips boilerplate
+  sentences so "5 points | 0 comments" no longer becomes a figure. Owner
+  principle recorded in README: one clean reading surface, consistent
+  formatting, good readability. Evidence: live /feed and /story/906 checked
+  after deploy (no "submitted by" left, paragraphs present, cards lead with
+  full sentences); 139 unit + 22 e2e pass; fmt/clippy clean; validate ok.
 - 2026-12-30 Features: topic browse. /topics lists every topic with live
   story counts; /feed?topic=<t> shows that topic's stories in the same
   learned order as the main feed, paginated. A browse list like search,
@@ -157,10 +171,13 @@ decision entry.
 
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
-  Candidates to spec and evaluate before wiring: LLM-assisted event clustering
-  (same_event is title-token matching only), LLM boilerplate extraction at
-  ingest, title/summary cleaning passes. Ranking/threshold changes still need
-  an evaluation result plus a decision entry; prefer the already-loaded model.
+  LLM-assisted event clustering is evaluated (docs/eval-clustering-2026-12-30.md:
+  model keeps the token rule's 8/8 merges and recovers 26/40 near-miss
+  duplicates). Wiring it is a dedup-behaviour change: needs a decision entry
+  plus the conservative loose-floor guard before it ships. LLM boilerplate
+  extraction at ingest and title/summary cleaning passes remain candidates.
+  Prefer the already-loaded model; ranking/threshold changes still need an
+  evaluation result plus a decision entry.
 - Thin topics: math (arXiv math.HO) and community (Slashdot, Kottke) still
   carry few sources; the starter pack is 37 as of 2026-12-30. More verified
   feeds still welcome where they stay under the 1 MB fetch guard and fit the

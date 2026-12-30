@@ -3,7 +3,9 @@
 A self-hosted news feed that rewards your time instead of charging you for
 your attention. You choose the sources. Rainbow fetches them, works out what
 is new and what matters, and serves one fast, endless feed: as easy as social
-media, and actually good for you. No ads, no trackers, no engagement tricks.
+media, and actually good for you. No ads, no trackers, no engagement tricks,
+and every source reformatted into one clean reading surface: no pop-ups, no
+ad slots, one consistent typography and real paragraphs.
 
 It runs as a single Rust binary on your own machine and serves over your LAN.
 A local language model is optional: when one is configured it writes the gist
@@ -111,9 +113,9 @@ provider and which stay extractive.
 Working local release. One Rust binary plus a SQLite data folder: conditional
 feed ingest, sealed feed pages, Reading and Index layouts with light/dark
 themes, full-screen story reader with gist and coverage comparison, opt-in
-full-text extraction, search, saved, feedback-driven preferences, Ask and
-research jobs, OPML source packs, pairing, backup and restore, automatic
-retention. Screenshots above come from the built-in fixture corpus, which is
+full-text extraction, search, topic browsing, saved, feedback-driven
+preferences, Ask and research jobs, OPML source packs, pairing, backup and
+restore, automatic retention. Screenshots above come from the built-in fixture corpus, which is
 synthetic; no real article content is shipped.
 
 ## Going deeper
