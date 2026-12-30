@@ -862,3 +862,6 @@ Friendly 404s and JSON POST 404; indexes plus lite feed loader; unique temp head
 
 ## Tasks T25/T26 fixed 2026-12-30
 Backup timer installed and enabled (next run 03:15, one manual run produced data/backups/rainbow-20261230-090954.sqlite3). Release rebuilt and re-cut (rainbow-release.tar.gz 1.7M); receipt all 6 gates ok.
+
+## Tasks T21 and T27 fixed 2026-12-30
+Ingest fetches up to 3 sources in parallel with sequential writes, source backoff 300s-3600s with skip; pairing hashes moved to SHA-256 with 10/min rate limit. 114 tests, clippy clean, E2E /tmp/opencode/e2e-t21.

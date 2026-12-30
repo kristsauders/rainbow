@@ -62,6 +62,12 @@ case "${1:-}" in
   T22)
     cargo test --workspace t22_ -- --nocapture
     ;;
+  T27)
+    cargo test --workspace t27_ -- --nocapture
+    ;;
+  T21)
+    cargo test --workspace t21_ -- --nocapture
+    ;;
   T20)
     cargo test --workspace t20_ -- --nocapture
     ;;

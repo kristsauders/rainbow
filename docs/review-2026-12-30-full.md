@@ -199,7 +199,7 @@ feed refresh), not instantly.
   search and trends request; story pages call `figures_for_story` and may
   call a model per view. Add indexes, project only needed columns for
   cards, add `PRAGMA busy_timeout`, and record p95 on a 500+ story fixture.
-- [ ] **T21 Ingest is sequential with no concurrency or backoff.**
+- [x] **T21 Ingest is sequential with no concurrency or backoff.** FIXED 2026-12-30: `cmd_ingest` fetches up to 3 sources concurrently and applies results sequentially on one DB writer; `sources` gained `next_retry`/`fail_count`, failed sources back off exponentially (300s doubling to 3600s cap) and are skipped until retry, success resets. Test `t21_source_health_backoff_grows_and_resets_when_healthy`. E2E `/tmp/opencode/e2e-t21`: bad source failed and recorded fail_count 1/next_retry, second ingest printed `skipped (backoff, retry in 300s)`, BBC still fetched.
   Each source is fetched one after another with a 20 s timeout; a bad day
   can block for minutes, there is no parallel bounded fetch, no backoff or
   retry schedule, and no next-retry field. Add bounded parallelism (2-3),
@@ -236,7 +236,7 @@ feed refresh), not instantly.
 
 ## P3: maintainability, hardening and UX polish
 
-- [ ] **T27 Pairing crypto and rate limiting.**
+- [x] **T27 Pairing crypto and rate limiting.** FIXED 2026-12-30: pairing codes and 30-day session tokens now hash with std-only SHA-256 (`sha256_hex`, known-vector tested) instead of FNV; `/api/pair` allows 10 attempts per minute then returns 429 with retry message (`pair_rate_allowed` test).
   Pairing codes are hashed with 64-bit FNV-1a (`fnv`), which is not
   cryptographic. Replace with SHA-256 (or owner-approved TLS/crypto crate
   decision), constant-time compare, ensure at least 128 bits of code

@@ -11,8 +11,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PAGE_SIZE: usize = 20;
@@ -247,9 +247,16 @@ fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
         .collect();
-    for col in ["etag", "last_modified", "last_checked", "last_status"] {
+    for col in [
+        "etag",
+        "last_modified",
+        "last_checked",
+        "last_status",
+        "next_retry",
+        "fail_count",
+    ] {
         if !cols.iter().any(|c| c == col) {
-            let ty = if col == "last_checked" {
+            let ty = if ["last_checked", "next_retry", "fail_count"].contains(&col) {
                 "INTEGER"
             } else {
                 "TEXT"
@@ -267,7 +274,7 @@ fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
 const SCHEMA_VERSION: i64 = 2;
 const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stories_url ON stories(url);
 CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER NOT NULL);
@@ -993,9 +1000,17 @@ fn record_source_health(
     last_modified: &str,
 ) {
     let now = SystemClock::now();
-    let _ = conn.execute(
-        "UPDATE sources SET last_checked=?1, last_status=?2, etag=CASE WHEN ?3<>'' THEN ?3 ELSE etag END, last_modified=CASE WHEN ?4<>'' THEN ?4 ELSE last_modified END WHERE url=?5",
-        params![now, status, etag, last_modified, url]);
+    let healthy = status == "ok" || status == "not-modified";
+    if healthy {
+        let _ = conn.execute(
+            "UPDATE sources SET last_checked=?1, last_status=?2, etag=CASE WHEN ?3<>'' THEN ?3 ELSE etag END, last_modified=CASE WHEN ?4<>'' THEN ?4 ELSE last_modified END, next_retry=0, fail_count=0 WHERE url=?5",
+            params![now, status, etag, last_modified, url]);
+    } else {
+        // T21: exponential backoff capped at one hour.
+        let _ = conn.execute(
+            "UPDATE sources SET last_checked=?1, last_status=?2, etag=CASE WHEN ?3<>'' THEN ?3 ELSE etag END, last_modified=CASE WHEN ?4<>'' THEN ?4 ELSE last_modified END, fail_count=fail_count+1, next_retry=?1 + CASE WHEN fail_count<1 THEN 300 WHEN fail_count=1 THEN 600 WHEN fail_count=2 THEN 1200 WHEN fail_count=3 THEN 2400 ELSE 3600 END WHERE url=?5",
+            params![now, status, etag, last_modified, url]);
+    }
 }
 
 /// R01: anonymous browser harvesting (architecture §6). Every denial is
@@ -3070,6 +3085,7 @@ fn status_reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
@@ -4039,6 +4055,18 @@ fn handle(stream: &mut TcpStream) {
                 );
             }
             "/api/pair" => {
+                let allowed = PAIR_RATE
+                    .lock()
+                    .is_ok_and(|mut g| pair_rate_allowed(&mut g, now()));
+                if !allowed {
+                    respond(
+                        stream,
+                        429,
+                        "application/json",
+                        "{\"error\":\"too many pairing attempts; wait a minute\"}",
+                    );
+                    return;
+                }
                 let code = v.get("code").and_then(Value::as_str).unwrap_or("");
                 if pairing_valid(&conn, code) {
                     let token = issue_session(&conn);
@@ -4945,6 +4973,17 @@ fn cmd_doctor() {
     println!("disk_free_mb={free_mb}");
     println!("ok: local server needs no credentials; model providers are optional.");
 }
+struct FetchJob {
+    url: String,
+    name: String,
+    topic: String,
+    etag: String,
+    last_modified: String,
+}
+type OutcomeSlot = Option<Result<FetchOutcome, FetchError>>;
+type SharedResults = Arc<Mutex<Vec<OutcomeSlot>>>;
+
+#[allow(clippy::too_many_lines)]
 fn cmd_ingest(args: &[String]) {
     if !disk_writes_ok(&data_dir()) {
         eprintln!("low disk: refusing ingest writes; feed reads unaffected");
@@ -4956,20 +4995,21 @@ fn cmd_ingest(args: &[String]) {
         .filter(|a| a.starts_with("http"))
         .cloned()
         .collect();
-    let mut jobs: Vec<(String, String, String)> = urls
+    let mut jobs: Vec<(String, String, String, i64)> = urls
         .into_iter()
-        .map(|u| (u.clone(), u.clone(), "world".to_string()))
+        .map(|u| (u.clone(), u, "world".to_string(), 0))
         .collect();
     if jobs.is_empty() {
         // Poll configured sources; on empty store, seed fixtures so first launch is readable.
-        let rows: Vec<(String, String, String)> =
-            match conn.prepare("SELECT url,name,topic FROM sources WHERE enabled=1") {
+        let rows: Vec<(String, String, String, i64)> =
+            match conn.prepare("SELECT url,name,topic,next_retry FROM sources WHERE enabled=1") {
                 Ok(mut st) => st
                     .query_map([], |r| {
                         Ok((
                             r.get::<usize, String>(0)?,
                             r.get::<usize, String>(1)?,
                             r.get::<usize, String>(2)?,
+                            r.get::<usize, i64>(3).unwrap_or(0),
                         ))
                     })
                     .map_or_default(|it| it.filter_map(Result::ok).collect()),
@@ -4982,12 +5022,19 @@ fn cmd_ingest(args: &[String]) {
             return;
         }
     }
-    let (_timeout_secs, max_per_feed) = ingest_limits();
-    let (articles_enabled, mut articles_left) = article_fetch_config(&config_entries());
-    let mut total = 0;
-    for (url, name, topic) in &jobs {
+    // T21: bounded parallel fetch (3 workers), sequential single-writer apply.
+    let now_ts = now();
+    let mut pending: Vec<FetchJob> = Vec::new();
+    for (url, name, topic, next_retry) in &jobs {
         if url.contains("fixture.rainbow.local") {
             eprintln!("{url}: fixture source, skipped (no network fetch)");
+            continue;
+        }
+        if args.is_empty() && *next_retry > now_ts {
+            println!(
+                "{url}: skipped (backoff, retry in {}s)",
+                next_retry - now_ts
+            );
             continue;
         }
         let (etag, last_modified): (String, String) = conn
@@ -4997,7 +5044,50 @@ fn cmd_ingest(args: &[String]) {
                 |r| Ok((r.get(0).unwrap_or_default(), r.get(1).unwrap_or_default())),
             )
             .unwrap_or_default();
-        match fetch_conditional(url, &etag, &last_modified) {
+        pending.push(FetchJob {
+            url: url.clone(),
+            name: name.clone(),
+            topic: topic.clone(),
+            etag,
+            last_modified,
+        });
+    }
+    let pending = Arc::new(pending);
+    let results: SharedResults = Arc::new(Mutex::new((0..pending.len()).map(|_| None).collect()));
+    let workers = pending.len().clamp(1, 3);
+    let mut handles = Vec::new();
+    for w in 0..workers {
+        let pending = Arc::clone(&pending);
+        let results = Arc::clone(&results);
+        handles.push(std::thread::spawn(move || {
+            let mut i = w;
+            while i < pending.len() {
+                let job = &pending[i];
+                let res = fetch_conditional(&job.url, &job.etag, &job.last_modified);
+                if let Ok(mut slots) = results.lock() {
+                    slots[i] = Some(res);
+                }
+                i += workers;
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    let (_timeout_secs, max_per_feed) = ingest_limits();
+    let (articles_enabled, mut articles_left) = article_fetch_config(&config_entries());
+    let mut total = 0;
+    let mut outcomes: Vec<OutcomeSlot> = results
+        .lock()
+        .map_or_default(|mut g| g.iter_mut().map(Option::take).collect());
+    for (i, job) in pending.iter().enumerate() {
+        let Some(outcome) = outcomes.get_mut(i).and_then(Option::take) else {
+            continue;
+        };
+        let url = &job.url;
+        let name = &job.name;
+        let topic = &job.topic;
+        match outcome {
             Ok(FetchOutcome::Fresh(body, etag, lm)) => {
                 record_source_health(&conn, url, "ok", &etag, &lm);
                 let items = parse_feed(&body, name, topic);
@@ -5033,6 +5123,7 @@ fn cmd_ingest(args: &[String]) {
     }
     println!("Ingest complete: {total} stored (deduped by URL, revisions bumped).");
 }
+
 fn cmd_add_source(args: &[String]) {
     if args.len() < 2 {
         err_exit("usage: rainbow add-source <name> <url> [topic]");
@@ -6422,6 +6513,107 @@ fn sanitized_export(conn: &Connection) -> String {
 /// short code is stored; validation checks expiry and revocation.
 /// HTTPS is required for LAN pairing (architecture §5); this seam
 /// does not change host networking.
+/// T27: compact SHA-256 for pairing/session hashes (std-only).
+#[allow(
+    clippy::many_single_char_names,
+    clippy::unreadable_literal,
+    clippy::too_many_lines,
+    clippy::needless_range_loop,
+    clippy::cast_possible_truncation
+)]
+fn sha256_hex(input: &str) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut data = input.as_bytes().to_vec();
+    let bit_len = (data.len() as u64) * 8;
+    data.push(0x80);
+    while data.len() % 64 != 56 {
+        data.push(0);
+    }
+    data.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in data.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, val) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(val);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{word:08x}"));
+    }
+    out
+}
+
+fn pair_rate_allowed(state: &mut Option<(i64, u32)>, now_ts: i64) -> bool {
+    match *state {
+        Some((start, count)) if now_ts - start < 60 => {
+            if count >= 10 {
+                false
+            } else {
+                *state = Some((start, count + 1));
+                true
+            }
+        }
+        _ => {
+            *state = Some((now_ts, 1));
+            true
+        }
+    }
+}
+static PAIR_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
+
 fn fnv(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in s.bytes() {
@@ -6439,7 +6631,7 @@ fn issue_pairing(conn: &Connection, label: &str) -> (i64, String) {
         "{:016x}",
         nanos ^ (u64::from(std::process::id()) << 32) ^ now().cast_unsigned()
     );
-    let hash = format!("{:x}", fnv(&code));
+    let hash = sha256_hex(&code);
     conn.execute(
         "INSERT INTO pairings(code_hash,label,created,expires) VALUES(?1,?2,?3,?4)",
         params![hash, label, now(), now() + 15 * 60],
@@ -6469,7 +6661,7 @@ fn random_session_token() -> String {
 }
 fn issue_session(conn: &Connection) -> String {
     let token = random_session_token();
-    let hash = format!("{:x}", fnv(&token));
+    let hash = sha256_hex(&token);
     let _ = conn.execute(
         "INSERT INTO pairings(code_hash,label,created,expires) VALUES(?1,'browser session',?2,?3)",
         params![hash, now(), now() + 30 * 86_400],
@@ -6483,7 +6675,7 @@ fn pair_page_html() -> String {
 }
 
 fn pairing_valid(conn: &Connection, code: &str) -> bool {
-    let hash = format!("{:x}", fnv(code));
+    let hash = sha256_hex(code);
     conn.query_row(
         "SELECT expires,revoked FROM pairings WHERE code_hash=?1",
         [&hash],
@@ -8840,6 +9032,63 @@ mod tests {
     }
 
     #[test]
+    fn t27_sha256_and_pair_rate_limit() {
+        assert_eq!(
+            sha256_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(sha256_hex("").len(), 64);
+        let mut state = None;
+        for i in 0..10 {
+            assert!(pair_rate_allowed(&mut state, 1000), "attempt {i}");
+        }
+        assert!(!pair_rate_allowed(&mut state, 1000), "11th attempt blocked");
+        assert!(pair_rate_allowed(&mut state, 1000 + 61), "window resets");
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let (_, code) = issue_pairing(&conn, "phone");
+        assert!(pairing_valid(&conn, &code));
+    }
+    #[test]
+    fn t21_source_health_backoff_grows_and_resets_when_healthy() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO sources(name,url,topic) VALUES('S','https://ex.com/feed','world')",
+            [],
+        )
+        .unwrap();
+        record_source_health(&conn, "https://ex.com/feed", "error: timeout", "", "");
+        let (f1, r1): (i64, i64) = conn
+            .query_row(
+                "SELECT fail_count,next_retry FROM sources WHERE url='https://ex.com/feed'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(f1, 1);
+        assert!(r1 >= now() + 299);
+        record_source_health(&conn, "https://ex.com/feed", "error: timeout", "", "");
+        let (f2, r2): (i64, i64) = conn
+            .query_row(
+                "SELECT fail_count,next_retry FROM sources WHERE url='https://ex.com/feed'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(f2, 2);
+        assert!(r2 > r1, "second failure backs off longer");
+        record_source_health(&conn, "https://ex.com/feed", "ok", "etag", "");
+        let (f3, r3): (i64, i64) = conn
+            .query_row(
+                "SELECT fail_count,next_retry FROM sources WHERE url='https://ex.com/feed'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((f3, r3), (0, 0));
+    }
+    #[test]
     fn t20_indexes_exist_and_feed_loader_skips_bodies() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
@@ -8988,7 +9237,7 @@ mod tests {
         assert!(pair_page_html().contains("pair-code"));
         assert!(JS.contains("function pairDevice") && JS.contains("'/api/pair'"));
         // Revoking the session row invalidates the cookie token.
-        let hash = format!("{:x}", fnv(&token));
+        let hash = sha256_hex(&token);
         conn.execute("UPDATE pairings SET revoked=1 WHERE code_hash=?1", [&hash])
             .unwrap();
         assert!(!pairing_valid(&conn, &token));
