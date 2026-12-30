@@ -2368,7 +2368,7 @@ fn correction_notice(conn: &Connection, s: &Story) -> String {
 }
 
 fn layout_script() -> &'static str {
-    "<script>(function(){var t=localStorage.getItem('rainbow-theme')||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||'reading';})();</script>"
+    "<script>(function(){var t=localStorage.getItem('rainbow-theme')||'system';var d=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';var q=new URLSearchParams(location.search).get('layout');if(q==='index'||q==='reading'){localStorage.setItem('rainbow-layout',q);document.documentElement.dataset.layout=q;}else{document.documentElement.dataset.layout=localStorage.getItem('rainbow-layout')||'reading';}})();</script>"
 }
 fn page(title: &str, body: &str) -> String {
     format!(
@@ -2383,18 +2383,18 @@ fn page(title: &str, body: &str) -> String {
 const CSS: &str = r"
 :root{--bg:#faf7f2;--fg:#1d1a16;--mut:#6b6257;--card:#fff;--line:#e3dccd;--accent:#7a4a1f;--accent-text:#fff;--focus:#1d6fd1;--s1:.5rem;--s2:1rem;--s3:1.5rem;--s4:2.5rem}
 [data-theme=dark]{--bg:#171512;--fg:#ece6dc;--mut:#b8ad9c;--card:#221f1c;--line:#3a342e;--accent:#e0a85e;--accent-text:#1d1a16;--focus:#8ec3ff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
+*{box-sizing:border-box}html,body{overflow-x:hidden}body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
 header{display:flex;gap:1rem;align-items:center;padding:.75rem 1rem;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .brand{font-weight:700;text-decoration:none;color:inherit;font-size:1.25rem}nav a{color:inherit;margin-right:.75rem}
 main{max-width:760px;margin:0 auto;padding:1rem}
 [data-layout=index] main{max-width:1100px;display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 [data-layout=index] main>h1,[data-layout=index] main>form{grid-column:1/-1}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;margin-bottom:1rem}
-[data-layout=index] .card{padding:.75rem}[data-layout=index] .lede,[data-layout=index] .why{display:none}[data-layout=index] .card button{display:none}.card h2{margin:.2rem 0}.card h2 a{color:inherit;text-decoration:none}
+[data-layout=index] .card{padding:.6rem}[data-layout=index] .lede,[data-layout=index] .why{display:none}[data-layout=index] .card h2{font-size:1.05rem;margin:.2rem 0}[data-layout=index] .card h2 a{color:inherit;text-decoration:none}[data-layout=index] .meta{font-size:.85rem}[data-layout=index] .card .btn,[data-layout=index] .card button{padding:.3rem .6rem;font-size:.9rem}
 .meta{color:var(--mut);font-size:.9rem}.why{color:var(--mut);font-size:.95rem}
 button,a.btn{cursor:pointer;background:var(--accent);color:var(--accent-text);border:0;border-radius:6px;padding:.45rem .8rem;min-height:44px;min-width:44px;text-decoration:none;display:inline-flex;align-items:center}
 input,select{font:inherit;padding:.4rem;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px}
-[data-layout=reading] .card p.lede{font-size:1.15rem}
+.card h2 a{color:inherit}[data-layout=reading] main{max-width:680px}[data-layout=reading] .card p.lede{font-size:1.15rem;line-height:1.7}[data-layout=reading] .card{padding:1.25rem;margin-bottom:1.5rem}
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 #sheet{position:fixed;inset:auto 1rem 1rem 1rem;max-height:85vh;overflow:auto;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:var(--s3);z-index:20;box-shadow:0 8px 40px rgba(0,0,0,.35)}
 @media(min-width:700px){#sheet{left:50%;right:auto;transform:translateX(-50%);width:640px}}
@@ -6004,6 +6004,20 @@ mod tests {
                 && JS.contains("closeSheet")
         );
         assert!(CSS.contains("--accent-text") && CSS.contains("#sheet"));
+    }
+    #[test]
+    fn u03_two_layouts_same_actions_prepaint() {
+        assert!(
+            !CSS.contains("[data-layout=index] .card button{display:none}"),
+            "index must keep Save/Listen"
+        );
+        assert!(CSS.contains("[data-layout=index] main{max-width:1100px"));
+        assert!(CSS.contains("[data-layout=reading] main{max-width:680px"));
+        assert!(
+            layout_script().contains("URLSearchParams")
+                && layout_script().contains("rainbow-layout")
+        );
+        assert!(JS.contains("rainbow-layout") && JS.contains("history.replaceState"));
     }
     #[test]
     fn u01_index_compact_and_anchor_focus_restore() {
