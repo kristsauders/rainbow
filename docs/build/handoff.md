@@ -1044,3 +1044,7 @@ server's 10-min scheduler will fetch them on its next tick; no manual
 ingest forced to avoid write contention.
 
 Continuous-improvement backlog lives in docs/build/improvements.md (done + open items).
+
+Live sync 2026-12-30 (2): `rainbow sources install` added The Hechinger
+Report and BBC Education to the live DB (backup rainbow.sqlite3.bak-2026-
+12-30-edusync); live total 31. Education topic now 4 sources.
