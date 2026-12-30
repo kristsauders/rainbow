@@ -14,6 +14,8 @@ use rainbow_core::{
     keywords, parse_date, plain_text, split_blocks, strip_tags, tag_inner, truncate_words,
 };
 #[allow(unused_imports)]
+use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
+#[allow(unused_imports)]
 use rainbow_extract::{extract_article, parse_feed, score_significance, strip_html_block};
 #[allow(unused_imports)]
 use rainbow_fetch::{
@@ -960,36 +962,6 @@ fn seed(conn: &Connection) {
     conn.execute("INSERT OR IGNORE INTO sources(name,url,topic) VALUES('Fixture Wire (synthetic)','https://fixture.rainbow.local/feed.xml','world')", []).ok();
 }
 
-fn extract_figures(text: &str) -> Vec<Figure> {
-    let mut out = Vec::new();
-    for sentence in text.split(". ") {
-        let words: Vec<&str> = sentence.split_whitespace().collect();
-        for (i, w) in words.iter().enumerate() {
-            let num: String = w
-                .chars()
-                .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '$' || *c == '%')
-                .collect();
-            if num.chars().any(|c| c.is_ascii_digit()) {
-                let unit = words
-                    .get(i + 1)
-                    .copied()
-                    .unwrap_or("")
-                    .trim_end_matches([',', ';']);
-                let s = sentence.trim().trim_end_matches('.').to_string();
-                if !s.is_empty() {
-                    out.push(Figure {
-                        value: num,
-                        unit: unit.to_string(),
-                        sentence: s,
-                    });
-                }
-                break; // one figure per sentence keeps figures typed and sourced
-            }
-        }
-    }
-    out
-}
-
 // ---- X02 media: local re-encoded assets only; never hotlink or autoplay ----
 fn media_kind_for(url: &str) -> Option<&'static str> {
     let u = url.to_lowercase();
@@ -1476,20 +1448,6 @@ fn timeline_html(text: &str) -> String {
     )
 }
 
-/// E05 enrichment fallback: figures from the body, enriched with
-/// figures from the summary, deduped by source sentence. Every
-/// figure stays a verbatim quote from stored text; enrichment
-/// never invents a number or a counterclaim.
-fn enrich_figures(body: &str, summary: &str) -> Vec<Figure> {
-    let mut out = extract_figures(body);
-    for f in extract_figures(summary) {
-        if !out.iter().any(|g| g.sentence == f.sentence) {
-            out.push(f);
-        }
-    }
-    out
-}
-
 /// Which source produced the figures shown. Model enrichment is
 /// only claimed when a local provider is configured and the daily
 /// budget allows; otherwise the honest answer is the extractive
@@ -1556,25 +1514,6 @@ fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
         }
     }
     out
-}
-
-fn figures_from(figures: &[Figure]) -> String {
-    use std::fmt::Write as _;
-    let mut html = String::new();
-    for f in figures {
-        let _ = write!(
-            html,
-            "<p class=\"figure\"><strong>{}</strong> {} <span class=\"sr\">Figure from source: {}</span></p>",
-            esc(&f.value),
-            if f.unit.is_empty() {
-                String::new()
-            } else {
-                format!("{} ", esc(&f.unit))
-            },
-            esc(&f.sentence)
-        );
-    }
-    html
 }
 
 /// T08: conservative event matching. Titles must share at least three

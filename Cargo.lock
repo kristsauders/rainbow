@@ -184,6 +184,7 @@ version = "0.1.0"
 dependencies = [
  "rainbow-config",
  "rainbow-core",
+ "rainbow-enrich",
  "rainbow-extract",
  "rainbow-fetch",
  "rainbow-llm",
@@ -208,6 +209,9 @@ version = "0.1.0"
 [[package]]
 name = "rainbow-enrich"
 version = "0.1.0"
+dependencies = [
+ "rainbow-core",
+]
 
 [[package]]
 name = "rainbow-extract"
