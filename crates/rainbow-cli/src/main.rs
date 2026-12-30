@@ -235,6 +235,7 @@ CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS article_texts(story_id INTEGER PRIMARY KEY, body TEXT DEFAULT '', url TEXT DEFAULT '', fetched INTEGER DEFAULT 0, error TEXT DEFAULT '');
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
 
@@ -3239,8 +3240,9 @@ fn handle(stream: &mut TcpStream) {
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
         {
-            let paras: Vec<String> = s
-                .body
+            let full_body = display_body(&conn, &s);
+            let full_text = has_full_article(&conn, s.id);
+            let paras: Vec<String> = full_body
                 .split("\n\n")
                 .map(str::trim)
                 .filter(|b| !b.is_empty())
@@ -3258,6 +3260,7 @@ fn handle(stream: &mut TcpStream) {
                     "revision": s.revision,
                     "corrected": s.corrected,
                     "summary": plain_text(&s.summary),
+                    "full_text": full_text,
                     "published": s.published,
                     "published_ago": relative_time(s.published, now()),
                     "paragraphs": paras,
@@ -3278,9 +3281,17 @@ fn handle(stream: &mut TcpStream) {
                 r"<script>var segs=[],idx=0;async function speak(){{if(speechSynthesis.speaking){{speechSynthesis.cancel();localStorage.setItem('rb-listen',idx);return;}}if(!segs.length){{var r=await fetch('/api/listen/{__ID__}');var d=await r.json();segs=d.segments;idx=parseInt(localStorage.getItem('rb-listen')||'0',10)||0;}}var u=new SpeechSynthesisUtterance(segs[idx]);u.onend=function(){{idx++;localStorage.setItem('rb-listen',idx);if(idx<segs.length)speak();else localStorage.removeItem('rb-listen');}};speechSynthesis.speak(u);}}var __askCtl=null;async function ask(e){{e.preventDefault();if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/ask',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__},question:document.getElementById('q').value}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('ans').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}async function research(){{if(__askCtl)__askCtl.abort();__askCtl=new AbortController();try{{var r=await fetch('/api/research',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{story_id:{__ID__}}}),signal:__askCtl.signal}});var d=await r.json();if(!__askCtl.signal.aborted)document.getElementById('res').textContent=d.answer;}}catch(err){{if(err.name!=='AbortError')throw err;}}}}</script>",
                 __ID__ = s.id
             );
+            let full_body = display_body(&conn, &s);
+            let desc_notice = if has_full_article(&conn, s.id) {
+                String::new()
+            } else {
+                "<p class=\"desc-note\">Publisher description only. Open the original for the full text.</p>".to_string()
+            };
             let summary = plain_text(&s.summary);
             let deck = if summary.trim().is_empty()
-                || plain_text(&s.body).trim_start().starts_with(summary.trim())
+                || plain_text(&full_body)
+                    .trim_start()
+                    .starts_with(summary.trim())
             {
                 String::new()
             } else {
@@ -3300,7 +3311,7 @@ fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></section></article>{script}",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><span>{topic}</span></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" onclick=\"save({id},this)\">Save</button><button class=\"btn\" onclick=\"speak()\">Listen</button></div><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form onsubmit=\"ask(event)\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" onclick=\"research()\">Gather related evidence</button></p><div id=\"res\"></div></section></article>{script}",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -3309,7 +3320,8 @@ fn handle(stream: &mut TcpStream) {
                     badge = badge,
                     deck = deck,
                     url = esc(&s.url),
-                    paras = paragraphs(&s.body),
+                    paras = paragraphs(&full_body),
+                    desc_notice = desc_notice,
                     notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
                     timeline = timeline_html(&s.body),
@@ -3700,6 +3712,195 @@ fn handle(stream: &mut TcpStream) {
     respond(stream, 405, "text/plain", "method not allowed");
 }
 
+/// T07: article fetching is opt-in and bounded per ingest run.
+fn article_fetch_config(entries: &[(String, String)]) -> (bool, usize) {
+    let enabled = config_value(entries, "fetch.articles.enabled")
+        .is_some_and(|v| v == "true" || v == "1" || v == "yes");
+    let max = config_value(entries, "fetch.articles.max_per_ingest")
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(5, |v| v.clamp(0, 20));
+    (enabled, max)
+}
+
+/// Remove an element and its content (script/style/noscript/svg) by name.
+fn strip_html_block(html: &str, tag: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = String::new();
+    let mut i = 0;
+    while i < html.len() {
+        let Some(rel) = lower[i..].find(&open) else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        let start = i + rel;
+        let after = start + open.len();
+        let boundary = html[after..]
+            .chars()
+            .next()
+            .is_none_or(|c| c == '>' || c.is_whitespace());
+        if !boundary {
+            out.push_str(&html[i..after]);
+            i = after;
+            continue;
+        }
+        out.push_str(&html[i..start]);
+        if let Some(cend) = lower[after..].find(&close) {
+            i = after + cend + close.len();
+        } else {
+            i = html.len();
+        }
+    }
+    out
+}
+
+/// Conservative paragraph extraction from a cleaned HTML block.
+fn extract_paragraphs(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while let Some(rel) = lower[i..].find("<p") {
+        let start = i + rel;
+        let after = start + 2;
+        let Some(next) = html[after..].chars().next() else {
+            break;
+        };
+        if next != '>' && !next.is_whitespace() {
+            i = after;
+            continue;
+        }
+        let Some(gt_rel) = html[after..].find('>') else {
+            break;
+        };
+        let inner_start = after + gt_rel + 1;
+        let Some(end_rel) = lower[inner_start..].find("</p>") else {
+            break;
+        };
+        let inner = &html[inner_start..inner_start + end_rel];
+        let text = plain_text(inner);
+        let lower_text = text.to_lowercase();
+        let boilerplate = [
+            "subscribe",
+            "sign up for",
+            "cookie policy",
+            "newsletter",
+            "all rights reserved",
+        ];
+        if text.chars().count() >= 30
+            && text.chars().any(char::is_alphabetic)
+            && !boilerplate.iter().any(|b| lower_text.contains(b))
+            && !out.iter().any(|p| p == &text)
+        {
+            out.push(text);
+        }
+        i = inner_start + end_rel + 4;
+    }
+    out
+}
+
+/// T07: extract main article text conservatively. Prefers `<article>`,
+/// otherwise scans `<p>` blocks after removing scripts/styles/navigation.
+/// Returns None when there is not enough real prose, so callers fall back
+/// to the publisher's feed description instead of showing nav clutter.
+fn extract_article(html: &str) -> Option<String> {
+    let mut cleaned = html.to_string();
+    for tag in [
+        "script", "style", "noscript", "svg", "nav", "header", "footer", "aside",
+    ] {
+        cleaned = strip_html_block(&cleaned, tag);
+    }
+    // Drop comments.
+    while let Some(start) = cleaned.find("<!--") {
+        let Some(end) = cleaned[start + 4..].find("-->") else {
+            cleaned.truncate(start);
+            break;
+        };
+        cleaned.replace_range(start..start + 4 + end + 3, " ");
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let scope = if let (Some(a), Some(b)) = (lower.find("<article"), lower.rfind("</article>")) {
+        if b > a { &cleaned[a..b] } else { &cleaned }
+    } else {
+        &cleaned
+    };
+    let paras = extract_paragraphs(scope);
+    let mut out = String::new();
+    for p in paras {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        let room = 12_000usize.saturating_sub(out.chars().count());
+        if room == 0 {
+            break;
+        }
+        if p.chars().count() > room {
+            out.extend(p.chars().take(room));
+            break;
+        }
+        out.push_str(&p);
+    }
+    let words = out.split_whitespace().count();
+    if out.chars().count() < 120 || words < 20 {
+        return None;
+    }
+    Some(out)
+}
+
+fn store_article_success(conn: &Connection, story_id: i64, url: &str, body: &str) {
+    let _ = conn.execute(
+        "INSERT INTO article_texts(story_id,body,url,fetched,error) VALUES(?1,?2,?3,?4,'') ON CONFLICT(story_id) DO UPDATE SET body=excluded.body,url=excluded.url,fetched=excluded.fetched,error=''",
+        params![story_id, body, url, now()],
+    );
+}
+fn store_article_failure(conn: &Connection, story_id: i64, url: &str, error: &str) {
+    let _ = conn.execute(
+        "INSERT INTO article_texts(story_id,body,url,fetched,error) VALUES(?1,'',?2,?3,?4) ON CONFLICT(story_id) DO UPDATE SET fetched=excluded.fetched,error=excluded.error WHERE article_texts.body=''",
+        params![story_id, url, now(), error],
+    );
+}
+fn article_body(conn: &Connection, story_id: i64) -> Option<String> {
+    conn.query_row(
+        "SELECT body FROM article_texts WHERE story_id=?1 AND body<>''",
+        [story_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+fn has_full_article(conn: &Connection, story_id: i64) -> bool {
+    article_body(conn, story_id).is_some()
+}
+fn display_body(conn: &Connection, s: &Story) -> String {
+    article_body(conn, s.id).unwrap_or_else(|| s.body.clone())
+}
+
+/// Fetch and store article text for one story when the opt-in is on.
+/// Returns true when full text became available (or was already stored).
+fn maybe_fetch_article(conn: &Connection, story_id: i64, url: &str) -> bool {
+    if has_full_article(conn, story_id) {
+        return true;
+    }
+    if let Err(e) = check_url(url) {
+        store_article_failure(conn, story_id, url, &e);
+        return false;
+    }
+    match fetch_url(url) {
+        Ok(html) => {
+            if let Some(text) = extract_article(&html) {
+                store_article_success(conn, story_id, url, &text);
+                true
+            } else {
+                store_article_failure(conn, story_id, url, "no clean article text found");
+                false
+            }
+        }
+        Err(e) => {
+            store_article_failure(conn, story_id, url, &e.to_string());
+            false
+        }
+    }
+}
+
 /// T17: read the ingest fetch limits from config, clamped to safe bounds.
 fn ingest_limits_from(entries: &[(String, String)]) -> (u64, usize) {
     let timeout = config_value(entries, "ingest.timeout_secs")
@@ -3885,6 +4086,8 @@ const KNOWN_KEYS: &[&str] = &[
     "ingest.head_refresh_secs",
     "scheduler.enabled",
     // R01: anonymous browser harvesting, opt-in.
+    "fetch.articles.enabled",
+    "fetch.articles.max_per_ingest",
     "fetch.browser.enabled",
     "fetch.browser.allow",
     "fetch.browser.proxy",
@@ -4296,6 +4499,7 @@ fn cmd_ingest(args: &[String]) {
         }
     }
     let (_timeout_secs, max_per_feed) = ingest_limits();
+    let (articles_enabled, mut articles_left) = article_fetch_config(&config_entries());
     let mut total = 0;
     for (url, name, topic) in &jobs {
         if url.contains("fixture.rainbow.local") {
@@ -4316,6 +4520,19 @@ fn cmd_ingest(args: &[String]) {
                 for it in items.iter().take(max_per_feed) {
                     if insert_story(&conn, it).is_ok() {
                         total += 1;
+                        if articles_enabled && articles_left > 0 {
+                            let sid: Option<i64> = conn
+                                .query_row("SELECT id FROM stories WHERE url=?1", [&it.url], |r| {
+                                    r.get(0)
+                                })
+                                .ok();
+                            if let Some(sid) = sid
+                                && !has_full_article(&conn, sid)
+                            {
+                                let _ = maybe_fetch_article(&conn, sid, &it.url);
+                                articles_left -= 1;
+                            }
+                        }
                     }
                 }
                 println!("{url}: {} stories", items.len());
@@ -7528,6 +7745,48 @@ mod tests {
         assert!(check_url("https://example.com/feed.xml").is_ok());
     }
 
+    #[test]
+    fn t07_extract_article_ignores_nav_scripts_and_stores_full_text() {
+        let html = r"<html><head><script>alert(1)</script><style>.x{}</style></head><body><nav>Home Subscribe</nav><article><p>First real paragraph of the article with enough words to count as prose.</p><p>Second paragraph explains the main point with details and a number 42 for readers.</p></article><footer>All rights reserved</footer></body></html>";
+        let text = extract_article(html).expect("article text");
+        assert!(text.contains("First real paragraph"));
+        assert!(text.contains("Second paragraph"));
+        assert!(
+            !text.contains("alert")
+                && !text.contains("Home Subscribe")
+                && !text.contains("All rights")
+        );
+        assert_eq!(text.matches("\n\n").count(), 1);
+        assert!(extract_article("<nav>only nav</nav>").is_none());
+        assert!(extract_article("<article><p>too short</p></article>").is_none());
+        let (entries, unknown) =
+            parse_config("[fetch.articles]\nenabled = \"true\"\nmax_per_ingest = \"3\"\n");
+        assert!(unknown.is_empty(), "unknown: {unknown:?}");
+        assert_eq!(article_fetch_config(&entries), (true, 3));
+        assert_eq!(article_fetch_config(&parse_config("").0), (false, 5));
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','A','s','feed description','S','world')",
+            [],
+        )
+        .unwrap();
+        let s = get_story(&conn, 1).unwrap();
+        assert!(!has_full_article(&conn, 1));
+        assert_eq!(display_body(&conn, &s), "feed description");
+        store_article_success(&conn, 1, &s.url, &text);
+        assert!(has_full_article(&conn, 1));
+        assert_eq!(display_body(&conn, &s), text);
+        store_article_failure(&conn, 2, "https://ex.com/b", "blocked");
+        let err: String = conn
+            .query_row(
+                "SELECT error FROM article_texts WHERE story_id=2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(err, "blocked");
+    }
     #[test]
     fn t11_save_validates_story_and_unsave_removes() {
         let conn = Connection::open_in_memory().unwrap();

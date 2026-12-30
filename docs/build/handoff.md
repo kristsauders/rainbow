@@ -829,3 +829,6 @@ Save validates story existence, unsave and saved-ids endpoints added, Saved page
 
 ## Task T06 blocked 2026-12-30 (owner decision)
 LAN mutations are unauthenticated. Fixing this needs a product decision: require pairing cookie/bearer for writes (depends on T12 browser pairing flow) or accept open writes on the private LAN. Live bind is 0.0.0.0 for phone access, so I did not guess.
+
+## Task T07 fixed 2026-12-30
+Opt-in bounded article fetch with conservative extraction, article_texts store (with failure records), full-text display and description-only notice. 103 tests, clippy clean, E2E /tmp/opencode/e2e-t07 extracted two real BBC articles.

@@ -102,7 +102,7 @@ feed refresh), not instantly.
   threat model with the owner; require a pairing cookie/bearer for
   mutations when bound beyond loopback (or gate writes to loopback), and
   document it.
-- [ ] **T07 No article fetch or full-text extraction.**
+- [x] **T07 No article fetch or full-text extraction.** FIXED 2026-12-30: opt-in `fetch.articles.enabled` + bounded `fetch.articles.max_per_ingest` (default 5) fetch article HTML through the guarded fetch, `extract_article` removes script/style/nav/header/footer/aside/comments, prefers `<article>` and requires >= 120 chars of paragraph prose; text stored in `article_texts` with failure errors recorded; story page and `/api/story` use full text when present and show "Publisher description only" otherwise. Tests `t07_extract_article_ignores_nav_scripts_and_stores_full_text`. E2E `/tmp/opencode/e2e-t07`: enabled ingest of BBC feed stored two real articles (5914 and 5142 chars), `/api/story/13` full_text true, short fixture story shows the description notice.
   `fetch_url` is only used by tests. Story bodies are the feed description;
   there is no opt-in per-source/global article fetch, no bounded extraction
   or fallback record, and no "Publisher description only" notice on the
