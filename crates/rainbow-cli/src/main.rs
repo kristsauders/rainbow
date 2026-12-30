@@ -2064,7 +2064,7 @@ fn validate_suite(suite: &Value) -> Result<(), String> {
             return Err(format!("suite: duplicate case id {id}"));
         }
         match c.get("split").and_then(Value::as_str) {
-            Some("dev") | Some("heldout") => {}
+            Some("dev" | "heldout") => {}
             _ => return Err(format!("case {id}: split must be dev or heldout")),
         }
         if c.get("license")
@@ -2089,7 +2089,7 @@ fn recorded_response(case_id: &str) -> String {
 }
 
 fn build_report(suite: &Value, candidates: &Value) -> Value {
-    let mut cases: Vec<&Value> = suite
+    let mut cases: Vec<Value> = suite
         .get("cases")
         .and_then(Value::as_array)
         .cloned()
