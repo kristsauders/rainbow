@@ -739,3 +739,8 @@ backed up then migrated: pairings/jobs/preferences/diary/candidates added,
 decide_conditional extracted + tested; OPML import unescapes; install
 prints topic coverage. Double-ingest E2E: 5 of 11 sources answer 304
 on second run. Next: I04 (revisions), then I05 (significance).
+
+## I04 closed 2026-12-30
+insert_story revises only on body change; FTS delete before upsert.
+Double-ingest E2E: 0 revisions >1, 0 snapshots, FTS president = 11.
+Next: I05 (significance baseline, independence honesty).

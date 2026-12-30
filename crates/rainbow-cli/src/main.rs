@@ -350,6 +350,8 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
     // I04: keep the previous revision immutably before overwriting; same URL
     // only ever revises one story (syndication never adds an independent source).
     let mut corrected = s.corrected;
+    let mut body_changed = false;
+    let mut existed = false;
     if let Ok(old) = conn.query_row(
         "SELECT id,revision,url,title,summary,body,source FROM stories WHERE url=?1",
         params![s.url],
@@ -365,32 +367,50 @@ fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
             ))
         },
     ) {
-        let _ = conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![old.0, old.1, old.2, old.3, old.4, old.5, old.6, now()]);
-        // Correction propagation: a changed body means the story was
-        // corrected even if the new text does not say so, and stale
-        // listen segments for earlier revisions must not be served.
-        if old.5 != s.body {
+        existed = true;
+        // I04: revise only when the body actually changes. An unchanged
+        // re-ingest is a metadata refresh: no snapshot, no revision
+        // bump, no FTS churn, no correction flag.
+        body_changed = old.5 != s.body;
+        if body_changed {
+            // Drop the stale FTS entry now, while stories still holds
+            // the old body (see the FTS insert below).
+            let _ = conn.execute("DELETE FROM stories_fts WHERE rowid=?1", params![old.0]);
+            let _ = conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![old.0, old.1, old.2, old.3, old.4, old.5, old.6, now()]);
+            // Correction propagation: a changed body means the story
+            // was corrected even if the new text does not say so, and
+            // stale listen segments for earlier revisions must not be
+            // served.
             corrected = true;
+            let _ = conn.execute(
+                "DELETE FROM listen_cache WHERE key LIKE ?1",
+                params![format!("{}:%", old.0)],
+            );
         }
-        let _ = conn.execute(
-            "DELETE FROM listen_cache WHERE key LIKE ?1",
-            params![format!("{}:%", old.0)],
-        );
     }
-    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=stories.revision+1,corrected=excluded.corrected",
-        params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, s.independent, s.revision, i64::from(corrected), now()])
+    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=CASE WHEN ?14 THEN stories.revision+1 ELSE stories.revision END,corrected=CASE WHEN ?14 THEN excluded.corrected ELSE stories.corrected END",
+        params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, s.independent, s.revision, i64::from(corrected), now(), body_changed])
         .map_err(|e| e.to_string())?;
-    // External-content FTS: index by the real story rowid, not the URL.
-    let rowid = if conn.changes() > 0 && s.id == 0 {
-        conn.last_insert_rowid()
-    } else {
-        conn.query_row("SELECT id FROM stories WHERE url=?1", params![s.url], |r| {
+    // External-content FTS: index by the real story rowid, looked up by
+    // URL after the upsert. last_insert_rowid() is unreliable on an
+    // ON CONFLICT DO UPDATE, which would index the revision under the
+    // previous insert's rowid and corrupt the index.
+    let rowid = conn
+        .query_row("SELECT id FROM stories WHERE url=?1", params![s.url], |r| {
             r.get::<usize, i64>(0)
         })
-        .unwrap_or(0)
-    };
-    if rowid > 0 {
-        let _ = conn.execute("INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,?2,?3,?4) ON CONFLICT(rowid) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body", params![rowid, s.title, summary, s.body]);
+        .unwrap_or(0);
+    if rowid > 0 && (!existed || body_changed) {
+        // Insert the fresh index entry. The stale one was deleted
+        // above, before the upsert: for an external-content table,
+        // DELETE reads the old terms from the content row, so deleting
+        // after the update removes the new terms and leaves stale ones
+        // indexed; and deleting a rowid with no index entry errors.
+        // Unchanged re-ingests skip this entirely: the entry is current.
+        let _ = conn.execute(
+            "INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,?2,?3,?4)",
+            params![rowid, s.title, summary, s.body],
+        );
     }
     Ok(())
 }
@@ -5873,12 +5893,12 @@ mod tests {
     fn i04_same_url_revises_and_distinct_urls_stay_separate() {
         let conn = Connection::open(":memory:").unwrap();
         conn.execute_batch(SCHEMA).unwrap();
-        let mk = |url: &str, title: &str| Story {
+        let mk = |url: &str, title: &str, body: &str| Story {
             id: 0,
             url: url.into(),
             title: title.into(),
             summary: "s".into(),
-            body: "b".into(),
+            body: body.into(),
             source: "Wire".into(),
             topic: "world".into(),
             lang: "en".into(),
@@ -5888,17 +5908,43 @@ mod tests {
             revision: 1,
             corrected: false,
         };
-        insert_story(&conn, &mk("https://ex.com/a", "Big event")).unwrap();
-        insert_story(&conn, &mk("https://ex.com/a", "Big event (updated)")).unwrap();
-        insert_story(&conn, &mk("https://ex.com/b", "Big event")).unwrap(); // similar title, distinct URL: stay separate
-        let (rev, indep): (i64, i64) = conn
+        insert_story(&conn, &mk("https://ex.com/a", "Big event", "first body")).unwrap();
+        // Unchanged body: metadata refresh only, no revision or snapshot.
+        insert_story(
+            &conn,
+            &mk("https://ex.com/a", "Big event (updated)", "first body"),
+        )
+        .unwrap();
+        let (rev, corr): (i64, i64) = conn
             .query_row(
-                "SELECT revision, independent FROM stories WHERE url='https://ex.com/a'",
+                "SELECT revision, corrected FROM stories WHERE url='https://ex.com/a'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!((rev, indep), (2, 1));
+        assert_eq!((rev, corr), (1, 0));
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM story_revisions", [], |r| r
+                .get::<usize, i64>(0))
+                .unwrap(),
+            0
+        );
+        // Changed body: exactly one immutable prior snapshot, revision
+        // bump, corrected flag.
+        insert_story(
+            &conn,
+            &mk("https://ex.com/a", "Big event (updated)", "second body"),
+        )
+        .unwrap();
+        insert_story(&conn, &mk("https://ex.com/b", "Big event", "first body")).unwrap(); // similar title, distinct URL: stay separate
+        let (rev, indep, corr): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT revision, independent, corrected FROM stories WHERE url='https://ex.com/a'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((rev, indep, corr), (2, 1, 1));
         assert_eq!(
             conn.query_row("SELECT COUNT(*) FROM stories", [], |r| r
                 .get::<usize, i64>(0))
@@ -5911,6 +5957,68 @@ mod tests {
                 .unwrap(),
             1
         );
+        assert_eq!(
+            conn.query_row(
+                "SELECT body FROM story_revisions WHERE story_id=1",
+                [],
+                |r| r.get::<usize, String>(0)
+            )
+            .unwrap(),
+            "first body"
+        );
+    }
+    #[test]
+    fn i04_fts_matches_after_insert_and_revision() {
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mk = |url: &str, body: &str| Story {
+            id: 0,
+            url: url.into(),
+            title: "Story".into(),
+            summary: "s".into(),
+            body: body.into(),
+            source: "Wire".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        insert_story(
+            &conn,
+            &mk("https://ex.com/a", "The president signed a bill"),
+        )
+        .unwrap();
+        insert_story(&conn, &mk("https://ex.com/b", "Local weather is mild")).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stories_fts WHERE stories_fts MATCH 'president'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        // Revise the same URL: FTS must follow the new body, not keep the
+        // old one or index it under a stale rowid.
+        insert_story(&conn, &mk("https://ex.com/a", "Markets rose on earnings")).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stories_fts WHERE stories_fts MATCH 'president'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "old body must leave the index on revision");
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stories_fts WHERE stories_fts MATCH 'Markets'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
     }
     #[test]
     fn i01_fetch_policy_blocks_private() {
@@ -6729,6 +6837,7 @@ mod tests {
         };
         insert_story(&conn, &s).unwrap();
         s.title = "Corrected title".into();
+        s.body = "Corrected body.".into();
         s.corrected = true;
         insert_story(&conn, &s).unwrap();
         let cur = get_story(&conn, 1).unwrap();
