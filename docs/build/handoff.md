@@ -1311,6 +1311,20 @@ Committed and deployed.
 
 Next: performance review of the feed query and read path.
 
+## X01 closed 2026-12-30 (audit reopen resolved)
+
+The audit reopened X01 (no TLS server). Closed via the architecture §7
+"configured trusted local proxy" route: new e2e
+`x01_https_local_test_through_a_trusted_local_proxy` (openssl self-signed
+cert + socat OPENSSL-LISTEN,verify=0 proxying to the server; curl verifies
+the cert and gets the feed over TLS; skips when a tool is absent). Pairing
+expiry/revocation, asset auth and cross-device anchors were already covered
+by unit/e2e tests; pairings table confirmed in the live DB. No serving-path
+code changed, so no redeploy needed. Proxy recipe recorded in status.tsv.
+
+Next: X02 (media pipeline) — needs a licensed fixture clip and ffmpeg; check
+availability before scoping.
+
 ## Comparison e2e closed 2026-12-30
 
 `http_comparison_panel_renders_with_linked_citations` (tests/http.rs): seeds

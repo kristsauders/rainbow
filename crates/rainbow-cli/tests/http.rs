@@ -771,3 +771,95 @@ fn http_comparison_panel_renders_with_linked_citations() {
         api.body
     );
 }
+
+#[test]
+fn x01_https_local_test_through_a_trusted_local_proxy() {
+    // Architecture §7: authenticated LAN use requires HTTPS through a
+    // configured trusted local proxy or direct TLS, and the release check
+    // uses disposable local test infrastructure. Here: a self-signed cert
+    // from the openssl CLI and a socat OPENSSL-LISTEN proxy in front of the
+    // server. No host networking changes. Skips cleanly when a tool is absent.
+    let tool = |name: &str| -> Option<PathBuf> {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|d| d.join(name))
+                .find(|p| p.is_file())
+        })
+    };
+    let (Some(openssl), Some(socat)) = (tool("openssl"), tool("socat")) else {
+        eprintln!("skip: openssl/socat not on PATH");
+        return;
+    };
+    let srv = start();
+    let cert = srv.home.join("test-cert.pem");
+    let key = srv.home.join("test-key.pem");
+    let cert_gen = Command::new(&openssl)
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-keyout",
+            key.to_str().unwrap(),
+            "-out",
+            cert.to_str().unwrap(),
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "-addext",
+            "basicConstraints=critical,CA:true",
+        ])
+        .output()
+        .expect("openssl req");
+    assert!(cert_gen.status.success(), "cert generation failed");
+    let port = free_port();
+    let target_port = srv.base.rsplit(':').next().unwrap().to_string();
+    let mut proxy = Command::new(&socat)
+        .args([
+            &format!(
+                "OPENSSL-LISTEN:{port},cert={},key={},verify=0,fork,reuseaddr",
+                cert.to_str().unwrap(),
+                key.to_str().unwrap()
+            ),
+            &format!("TCP:127.0.0.1:{target_port}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn socat");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "proxy did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let curl = Command::new("curl")
+        .args([
+            "-sS",
+            "--cacert",
+            cert.to_str().unwrap(),
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            &format!("https://localhost:{port}/feed"),
+        ])
+        .output()
+        .expect("curl");
+    let code = String::from_utf8_lossy(&curl.stdout).into_owned();
+    assert_eq!(
+        code.trim(),
+        "200",
+        "HTTPS through the trusted proxy serves the feed: {code} {}",
+        String::from_utf8_lossy(&curl.stderr)
+    );
+    let _ = proxy.kill();
+    let _ = proxy.wait();
+}
