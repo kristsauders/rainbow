@@ -135,6 +135,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_stories_url ON stories(url);
 CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, story_id INTEGER, kind TEXT, created INTEGER);
 CREATE TABLE IF NOT EXISTS sealed_pages(page INTEGER PRIMARY KEY, ids TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER);
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
 ";
 
@@ -1436,6 +1437,33 @@ mod tests {
             rss[0].published,
             parse_date("2026-12-30T01:21:28Z").unwrap()
         );
+    }
+    /// W05: claim a queued job with a lease; stale leases reclaim; only the
+    /// current lease owner may commit, atomically and idempotently.
+    fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
+        let id: Option<i64> = conn.query_row(
+        "SELECT id FROM jobs WHERE status='queued' OR (status='leased' AND lease_until<?1) ORDER BY id LIMIT 1",
+        [now], |r| r.get(0)).ok();
+        let id = id?;
+        let _ = conn.execute("UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 WHERE id=?3", (owner, now + 60, id));
+        Some(id)
+    }
+    fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
+        conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+    }
+    #[test]
+    fn w05_job_lease_reclaim_and_stale_reject() {
+        let conn = Connection::open_in_memory().unwrap();
+        let _ = conn.execute_batch(SCHEMA);
+        conn.execute("INSERT INTO jobs(kind,created) VALUES('ingest',1)", [])
+            .unwrap();
+        let id = claim_job(&conn, "worker-a", 100).unwrap();
+        assert!(claim_job(&conn, "worker-b", 110).is_none()); // leased, not stale yet
+        let id2 = claim_job(&conn, "worker-b", 200).unwrap(); // lease expired at 160
+        assert_eq!(id, id2);
+        assert!(!commit_job(&conn, id, "worker-a", 210)); // stale owner rejected
+        assert!(commit_job(&conn, id, "worker-b", 210));
+        assert!(!commit_job(&conn, id, "worker-b", 220)); // idempotent: already done
     }
     #[test]
     fn i02_parser_bounds_and_malformed() {
