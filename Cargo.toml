@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/rainbow-core",
     "crates/rainbow-config",
@@ -11,14 +11,15 @@ members = [
     "crates/rainbow-intel",
     "crates/rainbow-agent",
     "crates/rainbow-tts",
+    "crates/rainbow-engine",
     "crates/rainbow-server",
     "crates/rainbow-cli",
     "crates/rainbow-ui",
 ]
 
 [workspace.package]
-edition = "2021"
-rust-version = "1.75"
+edition = "2024"
+rust-version = "1.101"
 license = "Apache-2.0"
 version = "0.1.0"
 
@@ -32,5 +33,4 @@ pedantic = "warn"
 [profile.release]
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = "symbols"

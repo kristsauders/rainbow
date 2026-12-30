@@ -4,15 +4,23 @@ A personal, self-hosted news experience. You choose the sources. Ranking is
 guided by benefit to you, not clicks or revenue. Runs locally, moves
 easily, and is built to be iterated on by agents and humans alike.
 
-**Start here:** the north star is [`ORIGINAL-BRIEF.md`](ORIGINAL-BRIEF.md)
-(the founding brief, verbatim). The design is
-[`docs/design.md`](docs/design.md) (v0.1 draft, under iteration).
-Decisions live in [`docs/decisions.md`](docs/decisions.md).
+It gathers from places you choose, works out what is new and what matters, and
+presents it as a calm edition with an end.
+
+**Start here**
+
+1. [`ORIGINAL-BRIEF.md`](ORIGINAL-BRIEF.md): the north star, verbatim
+2. [`docs/philosophy.md`](docs/philosophy.md): what it owes its reader and the people in the news
+3. [`docs/design.md`](docs/design.md): the product, scope and roadmap
+4. [`docs/ui.md`](docs/ui.md): how it looks and behaves
+5. [`docs/architecture.md`](docs/architecture.md): how it is built
+6. [`docs/decisions.md`](docs/decisions.md): what is decided and what is proposed
+
+Agents: read [`AGENTS.md`](AGENTS.md).
 
 ## Status
 
-Design phase. No code yet. Next: iterate the design, then break it into
-tasks, then build milestone by milestone (feed end-to-end early).
+Design v0.3, under review. The crates are placeholders and nothing runs yet.
 
 ## Quick start (once built)
 

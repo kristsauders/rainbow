@@ -155,67 +155,124 @@ Status: `proposed` until the user confirms, then `accepted`.
   a decision entry here. Recorded in `CONTRIBUTING.md` rule 8.
 - **Status:** accepted.
 
-## 2026-12-29 — Design pass 2: runtime, data model, API (v0.2)
-- **Decision:** Tokio + axum/hyper + serde; `rusqlite` (bundled) on a
-  bounded thread pool; UUIDv7 IDs; epoch-ms internally / RFC 3339 in JSON;
-  versioned `/api/v1/` with a JSON error envelope; core tables and job
-  states as specified in design §3.1. Language & shape entry above is
-  flipped to **accepted** by this pass.
-- **Why:** The review found M0 would invent these ad hoc. Cheap to fix
-  now, expensive later.
-- **Status:** accepted.
+## 2026-12-29: Corrections to this log
+- Seven v0.2 entries had been pasted twice. The second copies were removed.
+- The v0.2 entries were marked `accepted` by the assistant before the owner had
+  confirmed them one by one. **Treat every entry titled "(v0.2)" as
+  `proposed`.** Where one conflicts with an entry below, the later one is the
+  current proposal.
+- Section numbers in older entries refer to earlier versions of the design.
 
-## 2026-12-29 — Story identity, lifecycle, and feed snapshots (v0.2)
-- **Decision:** Dedup and clustering are separate steps with separate
-  thresholds. Cluster lifecycle: new → developing → updated → dormant →
-  superseded; updates supersede representatives; retractions demote,
-  never delete. Feed pagination serves from an immutable
-  `feed_snapshots` row built on first page fetch; merges mark clusters
-  dirty and apply only at the next snapshot.
-- **Why:** Review P0s: no identity function, unstable pagination under
-  live re-ranking.
-- **Status:** accepted.
+---
 
-## 2026-12-29 — Credibility displayed, not multiplied; benefit is not dwell (v0.2)
-- **Decision:** Syndication detection (near-duplicate + shared byline/
-  agency) makes corroboration count independent sources only. Credibility
-  is a displayed, componentized signal in v1, not a ranking multiplier.
-  Affinity ranks save/ask/return over expand, with dwell weakest and
-  capped. Perspectives: diversity for judgments, convergence for facts.
-- **Why:** Review P0/P1: circular trust tiers, Goodhart drift via dwell.
-- **Status:** accepted.
+# Design v0.3
 
-## 2026-12-29 — Trust boundary: fetched content is data (v0.2)
-- **Decision:** Prompts delimit fetched content as data; structured
-  outputs are validated and rejected, not repaired; agent tools are
-  read-only and allow-listed; citations must reference real item IDs.
-  Browser harvesting uses a dedicated, profile-isolated, read-only
-  browser with an allow-list and full audit log. Fetch hardening:
-  resolve-then-pin IPs, per-hop redirect re-checks, size/decompression
-  caps, http/https only.
-- **Why:** Review P0s: prompt injection and browser credential risk.
-- **Status:** accepted.
+The first entry is the owner's instruction. The rest are proposals awaiting his
+answer. The first four change what he will experience or something he decided.
 
-## 2026-12-29 — Sources in the DB; auth and media (v0.2)
-- **Decision:** Sources live in the SQLite `sources` table (CLI/UI/OPML);
-  config seeds presets only. Loopback-only default bind; LAN requires a
-  token via `Authorization` header, constant-time compare, `/ask`
-  rate-limited. Thumbnails are generated locally on ingest, off the
-  fetch path.
-- **Status:** accepted.
+## 2026-12-29: Taste and humanity lead; the name is not a theme (v0.3)
+- **Decision:** The interface does not use the rainbow name literally. Ethics,
+  culture and judgment shape the system, the UI and the content from the ground
+  up. Commercial constraints do not apply.
+- **How:** `philosophy.md`, `ui.md` §2. This withdraws the earlier review's idea
+  of making the spectrum literal.
+- **Status:** accepted (owner's instruction). The details are proposed.
 
-## 2026-12-29 — Shared-GPU politeness (v0.2)
-- **Decision:** Enrichment defers when an interactive model is busy
-  (llama-swap state check), enforces tokens/day before enqueue, and
-  `rainbow doctor` reports model residency. Caps are benchmarked on
-  this machine in M1 before finalizing.
-- **Why:** The 3090 is shared and evicting; the host agent session runs
-  on it. Review P0.
-- **Status:** accepted.
+## 2026-12-29: Reddit is not a v1 source (v0.3)
+- **Decision:** Remove Reddit. Use Hacker News, Lobsters, Lemmy, Mastodon, Bluesky
+  and Wikipedia attention instead.
+- **Why:** Tested 2026-12-29: JSON 403, RSS 404, robots.txt disallows all. New
+  public API requests have closed, and remaining access ends in March 2027.
+- **Alternatives:** Automating a logged-in account (against the project's own
+  access rule, and risks the account); third-party archives (stale, and a way
+  around a refusal).
+- **Reverses:** "Reddit: public data first", which he accepted.
+- **Status:** proposed.
 
-## 2026-12-29 — Agent constitution (v0.2)
-- **Decision:** Agents (and humans) must never silently change ranking
-  weights, add trackers/telemetry, fetch paywalled content, or weaken
-  SSRF/prompt-injection guards; any user-visible behavior change needs
-  a decision entry here. Recorded in `CONTRIBUTING.md` rule 8.
-- **Status:** accepted.
+## 2026-12-29: The feed has an end (v0.3)
+- **Decision:** An edition of 40 to 80 stories, then "That's what's new", with
+  earlier stories continuing below for anyone who keeps scrolling.
+- **Why:** It keeps effortless scrolling and restores a natural place to stop. It
+  also makes speed and exact return far simpler.
+- **Alternatives:** Endless feed; a hard stop.
+- **Status:** proposed.
+
+## 2026-12-29: One feed, no lanes (v0.3)
+- **Decision:** Remove Now, Trending, New, Deep dives and Your topics. Those
+  qualities earn a story its place in the single feed.
+- **Why:** The brief says not to make him think about navigating.
+- **Status:** proposed.
+
+## 2026-12-29: Browser harvesting without logged-in sessions (v0.3)
+- **Decision:** Keep the `browser` kind, off by default, with an empty profile and
+  only on sites that allow automated reading.
+- **Why:** A live session is the most dangerous thing the system could hold, and
+  site terms often forbid automating an account.
+- **Narrows:** "Browser-assisted harvesting", which he accepted.
+- **Status:** proposed.
+
+## 2026-12-29: Editions are filled from three pools (v0.3)
+- **Decision:** Essential, Yours and Discovery, replacing multiplied scores.
+  Significance ignores personal interest. Scrolling past teaches nothing.
+- **Why:** Multiplication let low interest erase major events.
+- **Status:** proposed.
+
+## 2026-12-29: Serif for sources, sans for the machine (v0.3)
+- **Decision:** The typeface shows who is speaking. Publisher headlines are
+  preferred over generated ones.
+- **Status:** proposed.
+
+## 2026-12-29: Summaries must be grounded or absent (v0.3)
+- **Decision:** Every sentence cites passages. Code checks names, numbers and
+  quotes. Failing sentences are dropped, and thin sources are not summarized.
+- **Status:** proposed.
+
+## 2026-12-29: Compare claims, not political sides (v0.3)
+- **Decision:** Show agreed, disputed, one source only and not known. No model
+  assigns political labels.
+- **Status:** proposed.
+
+## 2026-12-29: Private people are not profiled (v0.3)
+- **Decision:** Entity pages for public figures, organizations and places only.
+- **Status:** proposed.
+
+## 2026-12-29: Editions are built ahead and pin story revisions (v0.3)
+- **Decision:** Background composition. Page loads only read. Entries reference an
+  immutable revision.
+- **Refines:** "Story identity, lifecycle, and feed snapshots".
+- **Status:** proposed.
+
+## 2026-12-29: Embeddings run in-process on the CPU (v0.3)
+- **Decision:** Built-in embedder. Story grouping needs no LLM in the normal case.
+- **Why:** The local model server has no embedding model, and core features should
+  not depend on one. The model will be chosen by benchmark.
+- **Status:** proposed.
+
+## 2026-12-29: Background work uses loaded models only (v0.3)
+- **Decision:** Ordered candidates per task. Background work never forces a model
+  swap by default.
+- **Refines:** "Shared-GPU politeness". Load is visible; use is not.
+- **Status:** proposed.
+
+## 2026-12-29: Pairing and session cookies (v0.3)
+- **Decision:** One-time pairing code, then a strict per-device cookie, with `Host`
+  and `Origin` checks. Bearer tokens for scripts.
+- **Why:** Browsers cannot send an Authorization header for pages, images or audio.
+- **Replaces:** header-only auth in "Sources in the DB; auth and media".
+- **Status:** proposed.
+
+## 2026-12-29: Models are contained by capability (v0.3)
+- **Decision:** Prompt wording is not a security boundary. No model can see reading
+  history, compose a URL or change settings.
+- **Refines:** "Trust boundary: fetched content is data".
+- **Status:** proposed.
+
+## 2026-12-29: Design study before the UI is built (v0.3)
+- **Decision:** Static, realistic pages in two or three directions. The owner picks.
+  Only he approves visual work.
+- **Status:** proposed.
+
+## 2026-12-29: Build settings (v0.3)
+- **Decision:** Release builds unwind on panic. Rust edition 2024 with a current
+  minimum version. Add `rainbow-engine` to own jobs and orchestration.
+- **Status:** proposed; applied to the skeleton, simple to reverse.

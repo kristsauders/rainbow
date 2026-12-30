@@ -1,0 +1,32 @@
+# Model routing for a machine running llama-swap, where large models share one
+# GPU and evict each other. Merge into rainbow.toml.
+#
+# Candidates are tried in order. With loaded-only, background work uses whichever
+# candidate is already loaded and never forces a swap. The order is a starting
+# guess until the model benchmark has been run.
+
+[providers.local]
+kind = "openai-compatible"
+url = "http://127.0.0.1:9292/v1"
+residency = "llama-swap" # reads /running to see what is loaded
+background_policy = "loaded-only"
+interactive_policy = "on-demand"
+tokens_per_day = 2000000
+
+[tasks.classify]
+candidates = ["local/helper", "local/glimmer-ninfer"]
+
+[tasks.same_story]
+candidates = ["local/glimmer-ninfer", "local/strata-qwen4"]
+
+[tasks.summarize]
+candidates = ["local/glimmer-ninfer", "local/strata-qwen4"]
+
+[tasks.compare_claims]
+candidates = ["local/glimmer-ninfer", "local/strata-qwen4"]
+
+[tasks.ask]
+candidates = ["local/glimmer-ninfer", "local/strata-qwen4"]
+
+[tasks.research]
+candidates = ["local/strata-qwen4", "local/glimmer-ninfer"]
