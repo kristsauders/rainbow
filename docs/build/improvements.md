@@ -9,6 +9,24 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: the bare "Comments" feed placeholder no longer
+  renders as junk prose. Hacker News and Lobsters describe a link submission
+  with a placeholder description (`<a href="…discussion">Comments</a>`);
+  strip_tags reduced it to the lone word "Comments", which the story page
+  showed as body text right above the "Open original" button (and the card
+  used as its lede). 80 live stories were affected (59 HN + 21 Lobsters).
+  Fix: `readable_body` now treats a body that is exactly "Comments"
+  (case-insensitive, trimmed) as empty, so those stories render the clean
+  link-only state (description note + "Open original"). Display-time and
+  exact-match, so it fixes every existing story without a re-ingest, and
+  legitimate prose that merely contains the word is untouched (regression
+  test covers the false-positive guard). Verified live: all 80 affected story
+  pages render clean, 0 feed cards show a "Comments" lede, and stories whose
+  bodies legitimately contain "comments" still render. Trailing-placeholder
+  variants (a real body ending in "… Comments", Politico's "… lead image"
+  video captions) are separate, riskier patterns left in ## Open. Gates:
+  fmt/clippy clean, 152 unit + 23 e2e + 2 core, validate_build ok.
+  check_packet.sh not applicable (processing item, not a work.md packet).
 - 2026-12-30 Telemetry: fetch failures now say what actually failed.
   `FetchError::Http` displayed as "curl exit {code}", so a server answering
   HTTP 503 was logged as the impossible "curl exit 503" (seen live on
@@ -260,6 +278,20 @@ decision entry.
 
 ## Open
 
+- Remaining feed-placeholder variants (found 2026-12-30, smaller cousins of
+  the bare-"Comments" fix above, left unwired because they are riskier):
+  (a) a real body that ENDS in a placeholder, e.g. a Lobsters text post whose
+  stored body is "<post text> Comments" (story 376) or a Lemmy image post
+  carrying "No alt text … Disqus comments" (story 510) — the trailing word is
+  junk but the body has content, so stripping a trailing placeholder is a
+  narrower-but-riskier edit than the exact-match fix; (b) Politico video
+  stories whose `content:encoded` is "<h3>title</h3><p><img …>lead image</p>",
+  storing "<title> lead image" (~11 live stories) — the title is repeated and
+  "lead image" is a caption, so the body adds nothing. A careful pass could
+  drop a trailing/standalone "lead image" caption and a trailing bare
+  "Comments"/"Disqus comments" run without touching bodies that carry real
+  sentences; each needs its own false-positive review and a regression test
+  before wiring. Do not batch them with the exact-match fix.
 - Local-agent stages (owner 2026-12-30, decisions.md): local LLM agents are
   okay at crawling/ingestion/processing; be efficient and performant.
   LLM-assisted event clustering is WIRED (S05, 2026-12-30): conservative seam

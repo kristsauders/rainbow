@@ -1656,3 +1656,34 @@ clean, 151 unit + 23 e2e + 2 core pass, validate_build ok.
 
 Next: continue improvements.md ## Open (local-agent stages, thin topics, T34
 seam) or a fresh whole-system review.
+
+## "Comments" feed placeholder fixed 2026-12-30
+
+Whole-system review found the one clear content-quality signal left: Hacker
+News and Lobsters describe a link submission with a placeholder description
+(`<a href="…discussion">Comments</a>`); strip_tags reduced it to the lone word
+"Comments", which the story page rendered as junk body text right above the
+"Open original" button (and the card used as its lede). 80 live stories were
+affected (59 HN + 21 Lobsters).
+
+Fix: `readable_body` treats a body that is exactly "Comments" (case-insensitive,
+trimmed) as empty, so those stories render the clean link-only state
+(description note + "Open original"). It is display-time (fixes every existing
+story, no re-ingest) and exact-match (no false positives on prose that merely
+contains the word). Regression test covers the guard.
+
+Evidence: unit test `readable_body_drops_bare_comments_placeholder`; full live
+scan of all 80 affected story pages renders clean, 0 feed cards show a
+"Comments" lede, and stories whose bodies legitimately contain "comments"
+(376, 420) still render. Deployed (release rebuilt, service restarted, feed
+200). Gates: fmt/clippy -D warnings clean, 152 unit + 23 e2e + 2 core pass,
+validate_build ok. check_packet.sh not applicable (processing item).
+
+Deliberately NOT wired (recorded in improvements.md ## Open): trailing
+placeholder variants that sit on bodies with real content (a Lobsters text post
+ending in "… Comments", a Lemmy image post's "Disqus comments", Politico video
+"… lead image" captions). Those are narrower-but-riskier edits needing their
+own false-positive review.
+
+Next: continue improvements.md ## Open (placeholder variants, local-agent
+stages, thin topics, T34 seam) or a fresh whole-system review.

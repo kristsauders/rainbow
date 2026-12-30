@@ -2844,6 +2844,15 @@ fn strip_attr_residue(s: &str) -> String {
 
 fn readable_body(body: &str) -> String {
     let mut b = strip_attr_residue(body).trim().to_string();
+    // Hacker News and Lobsters describe a link submission with a bare
+    // "Comments" placeholder (a link to the discussion, no article text);
+    // strip_tags leaves just the word, which used to render as junk prose
+    // above the "Open original" button. Treat it as empty so the story
+    // shows the clean link-only state. Exact match only, so legitimate
+    // sentences that merely contain the word "comments" are untouched.
+    if b.eq_ignore_ascii_case("comments") {
+        return String::new();
+    }
     // Reddit/HN-style lead-in: "submitted by x to y 5 points | 0 comments".
     if b.to_lowercase().starts_with("submitted by")
         && let Some(i) = b.to_lowercase().find(" comments")
@@ -9463,6 +9472,21 @@ mod tests {
             l.contains("<a href=\"https://ex.com/a?b=1&amp;c=2\">https://ex.com/a?b=1&amp;c=2</a>"),
             "{l}"
         );
+    }
+    #[test]
+    fn readable_body_drops_bare_comments_placeholder() {
+        // HN and Lobsters describe a link submission with a bare "Comments"
+        // placeholder (a link to the discussion, no article text). It must
+        // clean to empty so the story renders the link-only state instead of
+        // junk prose above the "Open original" button.
+        assert_eq!(readable_body("Comments"), "");
+        assert_eq!(readable_body("comments"), "");
+        assert_eq!(readable_body("  COMMENTS  "), "");
+        // A legitimate sentence that merely contains the word is untouched.
+        let real = "The comments section filled quickly, and the article drew wide attention from readers across the country.";
+        let out = readable_body(real);
+        assert!(out.contains("comments section"), "real prose kept: {out}");
+        assert!(!out.is_empty(), "{out}");
     }
     #[test]
     fn readable_body_strips_html_attribute_residue() {
