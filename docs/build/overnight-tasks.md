@@ -1801,3 +1801,16 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   start timed out once under full-suite parallel load and passed on rerun
   (and in isolation); not reproducible, no code change. Gates: fmt OK,
   clippy clean, 342 tests 0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 Docs audit: two stale open items verified and rewritten.
+  (a) Image alt text: the generic "Story image" alt is already gone —
+  omitted alt renders decorative `alt=""`, imported alt renders verbatim,
+  video carries it as aria-label (media.rs, tested); publisher alt/caption
+  flow through `rainbow media import [credit] [alt]`, and automatic image
+  import stays out of scope by design (authorized media only), so no
+  schema/import gap remains. (b) architecture.md drift: the nightly bullet
+  claimed a weekly restore drill, but the daily timer script proves the
+  backup restores on every run (`rainbow drill`, 14 newest kept) — text
+  fixed; the repo-safety paragraph claimed a secret scanner that does not
+  exist (no hook, no CI step) — rewritten to the real practice (staged-diff
+  check, data-folder locality). Gates: fmt OK, clippy clean, 342 tests
+  0 fail, validate_build ok, check_packet pass.

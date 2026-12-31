@@ -3391,3 +3391,13 @@ Flake note: `http_first_run_welcome_pack_add_and_disappear` timed out on
 server start once under full-suite parallel load; passed on rerun and in
 isolation. Gates: fmt OK, clippy clean, 342 tests 0 fail, validate_build ok,
 check_packet pass.
+
+Docs audit corrections (2026-12-31): verified and rewrote two stale open
+items in improvements.md. Image alt text is fully resolved (decorative
+empty alt, imported alt verbatim, aria-label on video, manual import path
+carries publisher alt/caption; automatic import out of scope by design).
+architecture.md: nightly bullet now matches the daily drill script (drill
+every run, 14 newest kept); the repo-safety paragraph no longer claims a
+non-existent secret scanner and states the real staged-diff practice.
+No code changes. Gates: fmt OK, clippy clean, 342 tests 0 fail,
+validate_build ok, check_packet pass.

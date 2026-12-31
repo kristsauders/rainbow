@@ -333,7 +333,8 @@ checks; choosing a strategy or model endpoint never grants it additional capabil
 - **`init`** creates the folder, writes a config, finds local model servers, and offers source
   packs. It works with no model present.
 - **Nightly:** backup through SQLite's backup API, integrity check, compaction, blob cleanup.
-  Once a week it restores a backup to a temporary folder and opens a feed from it.
+  Every run proves the fresh backup restores: `rainbow drill` restores it to a temporary
+  folder and opens a feed from it. The 14 newest backups are kept.
 - **Source care:** detects feeds that went silent, moved or began returning thin text, then
   suggests a fix. Permanent redirects are followed; anything else waits for approval.
 - **Low disk:** stops media first, then fetching. It never stops reading.
@@ -370,6 +371,7 @@ a story in several languages, thin feeds, hostile articles, and the full fixture
 `ui.md` §14. The repo is public, so fixtures use openly licensed or purpose-written text.
 Copyrighted recordings stay in a private folder outside git.
 
-**Keeping the public repo safe.** A secret scanner runs before commit and in CI, over history as
-well as the change. Reading data, source choices, learned preferences, hand-ranked days and weekly
-reports live only in the data folder. Tests and screenshots use invented readers.
+**Keeping the public repo safe.** The repo is public, so personal data never enters it: reading
+data, source choices, learned preferences, the preference diary and feedback live only in the
+data folder, and each commit's staged diff is checked for personal details before it lands.
+Tests and screenshots use invented readers.

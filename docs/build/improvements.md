@@ -1056,8 +1056,13 @@ decision entry.
     `docs/proposals-sentence-citations-2026-12-30.md` tasks 1-4). What
     remains is the pressable rendering (task 5), which awaits owner input
     on interaction taste; the columns stay dormant until then.
-  - Image alt text is generic (`alt="Story image"`); carry publisher alt/caption
-    through asset metadata. Needs schema/import path.
+  - Image alt text: verified resolved (2026-12-31). The generic
+    `alt="Story image"` is gone — omitted alt renders decorative `alt=""`,
+    imported alt renders verbatim, and video carries it as `aria-label`
+    (media.rs; tested in tests/media.rs). Publisher alt/caption flow through
+    `rainbow media import <story_id> <url> [credit] [alt]`; automatic image
+    import stays out of scope by design (authorized media only, manual,
+    license-gated), so no schema/import gap remains.
   - Sheet gestures: verified present (2026-12-31) — the static review
     listed them as absent, but swipe down, outside tap, left/right story,
     Escape and the back button are all wired per ui.md §6 (35-sheet.js,
@@ -1087,8 +1092,12 @@ decision entry.
     eviction no longer burns all attempts within seconds and then sits
     failed for the day; a graceful shutdown re-queues with retry_after=0 so
     work resumes immediately.
-  - Architecture timer text still says weekly restore while the supplied
-    timer is daily (docs note only; behavior matches the daily script).
+  - Architecture doc drift: fixed (2026-12-31). The nightly bullet said
+    "once a week" the backup is restored; the supplied timer and
+    `rainbow-scheduled-backup.sh` run the drill on every (daily) run, and
+    the text now says so. The repo-safety paragraph claimed a secret
+    scanner in commit and CI that does not exist; it now states the real
+    practice (staged-diff check before each commit, data-folder locality).
 - Embedding partition drifts between manual reindexes (observed
   2026-12-30, deliberately deferred, do not build without a new reason):
   new stories carry no vector and revised stories keep their old-revision
