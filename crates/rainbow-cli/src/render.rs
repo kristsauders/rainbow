@@ -929,14 +929,17 @@ pub(crate) fn sources_html(conn: &Connection) -> String {
                 } else if status.is_empty() || status == "0" {
                     ("not checked yet", String::new())
                 } else if let Some(reason) = status.strip_prefix("error:") {
-                    (
-                        reason.trim(),
-                        if reason.trim().len() > 90 {
-                            format!("{}…", &reason.trim()[..90])
-                        } else {
-                            reason.trim().to_string()
-                        },
-                    )
+                    // T65: truncate on a char boundary, not a byte offset —
+                    // the old `&reason[..90]` panicked when a multi-byte
+                    // character straddled byte 90. Matches the chars().take()
+                    // pattern used elsewhere (e.g. the feed lede).
+                    let reason = reason.trim();
+                    let title = if reason.chars().count() > 90 {
+                        format!("{}…", reason.chars().take(90).collect::<String>())
+                    } else {
+                        reason.to_string()
+                    };
+                    (reason, title)
                 } else {
                     (status.as_str(), status.clone())
                 };

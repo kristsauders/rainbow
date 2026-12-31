@@ -82,7 +82,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T60 | P2 | 5 | Correct doc drift and wire hermetic checks into CI | — | T45–T59 | done |
 | T62 | P2 | 5 | Verify the lower-severity fix bundle | — | T64–T71 | queued |
 | T64 | P2 | 5 | Validate `story_id` in `/api/feedback` | — | — | done |
-| T65 | P2 | 5 | ASCII-safe error truncation in Sources page | — | — | queued |
+| T65 | P2 | 5 | ASCII-safe error truncation in Sources page | — | — | done |
 | T66 | P2 | 5 | Decode entities in JSON Feed `content_html` | — | — | queued |
 | T67 | P2 | 5 | Timezone-aware feed date parsing | — | — | queued |
 | T68 | P2 | 5 | Budget accounting dedupe (evaluation + decision first) | — | T61 | blocked |

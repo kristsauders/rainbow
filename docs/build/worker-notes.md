@@ -39,6 +39,7 @@ This is the shared notebook for small models working through
 | T60 | host-opencode | 2026-12-31 21:18 | see note below | done |
 | T61 | host-opencode | 2026-12-31 21:20 | see note below | done |
 | T64 | host-opencode | 2026-12-31 21:23 | see note below | done |
+| T65 | host-opencode | 2026-12-31 21:25 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -503,6 +504,29 @@ This is the shared notebook for small models working through
   validate_build ok (46 packets); check_public ok; check_packet full suite ok.
 - End-to-end: temp-home server — absent id 999999 → `404 {"error":"story not
   found"}`, negative id → 400, missing id → 400.
+- Follow-ups noticed: none.
+
+### T65 — ASCII-safe error truncation in Sources page (done)
+- Files: `crates/rainbow-cli/src/render.rs` (`sources_html`),
+  `src/tests/render.rs`.
+- What changed: the Sources page truncated an `error:` reason with
+  `&reason.trim()[..90]`, a **byte** slice. When a multi-byte UTF-8 character
+  straddled byte 90 the slice index was not a char boundary and the page
+  panicked (500 on `/sources`). It now truncates with
+  `chars().take(90).collect::<String>()` (char-boundary safe), matching the
+  `chars().take()` pattern used for the feed lede, and the length guard counts
+  chars, not bytes.
+- Decision: none beyond the card; this is a pure crash fix.
+- Tests: new `sources_html_renders_multibyte_error_reason_without_panic`
+  seeds a reason of 31 ASCII bytes + 60 three-byte chars (91 chars / 211
+  bytes, so both old and new code truncate) and asserts the page renders with
+  the ellipsis and the leading ASCII intact. Verified the fixture lands byte
+  90 mid-character, so the old slice genuinely panicked — the test is a real
+  regression guard, not a vacuous pass.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 429 pass;
+  validate_build ok (46 packets); check_public ok; check_packet full suite ok.
+- End-to-end: covered by the unit test (the panic was in `sources_html`
+  itself); `/sources` rendering is otherwise unchanged.
 - Follow-ups noticed: none.
 
 ## Task note template

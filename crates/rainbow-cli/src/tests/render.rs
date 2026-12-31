@@ -1091,3 +1091,30 @@ fn ui_research_sheet_surfaces_a_refused_post() {
         "a refused research POST shows the error immediately"
     );
 }
+
+#[test]
+fn sources_html_renders_multibyte_error_reason_without_panic() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // T65: 31 ASCII bytes followed by 60 three-byte characters. The reason is
+    // 91 chars / 211 bytes, so both the old byte-length check and the new
+    // char-count check truncate it — but byte 90 lands inside a three-byte
+    // character, so the old `&reason[..90]` byte slice panicked. The
+    // char-boundary-safe truncation must render it without panicking.
+    let mut reason = "a".repeat(31);
+    reason.push_str(&"中".repeat(60));
+    conn.execute(
+        "INSERT INTO sources(name,url,topic,enabled,last_status,last_checked,fail_count) VALUES('Multi','https://multi.example/f.xml','world',1,?1,?2,3)",
+        params![format!("error:{reason}"), now() - 60],
+    )
+    .unwrap();
+    let html = sources_html(&conn);
+    assert!(
+        html.contains('…'),
+        "the over-long reason is truncated with an ellipsis"
+    );
+    assert!(
+        html.contains(&"a".repeat(31)),
+        "the leading ASCII chars survive the truncation"
+    );
+}
