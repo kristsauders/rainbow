@@ -173,13 +173,84 @@ fn err_exit(msg: &str) -> ! {
     std::process::exit(1)
 }
 
+// ---- T53/F21: private file permissions ----
+
+/// F21: reading history, saved stories, preferences, diary, and pairing
+/// hashes must not be world- or group-readable. Dirs are 0700, database and
+/// backup files 0600. These helpers only ever tighten a mode.
+#[cfg(unix)]
+pub(crate) fn set_private_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+#[cfg(not(unix))]
+pub(crate) fn set_private_mode(_path: &Path, _mode: u32) {}
+
+/// F21: file names that hold reading data. The `rainbow.sqlite3` prefix
+/// covers the `-wal`/`-shm` siblings and the `.pre-migration`/`.pre-restore`
+/// safety copies; `rainbow-*.sqlite3` are the timestamped scheduled backups
+/// and `backup.sqlite3` the manual one.
+fn is_private_data_file(name: &str) -> bool {
+    name.starts_with("rainbow.sqlite3")
+        || name.starts_with("backup.sqlite3")
+        || (name.starts_with("rainbow-") && name.ends_with(".sqlite3"))
+}
+
+/// F21: tighten a home folder: every directory at or under `root` to 0700
+/// and every private data file to 0600. Never deletes, never loosens. This
+/// backs `rainbow maintain permissions`; the creation paths call
+/// `set_private_mode` directly for their fresh files.
+#[cfg(unix)]
+pub(crate) fn tighten_private_home_under(root: &Path) -> usize {
+    let mut tightened = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        set_private_mode(&dir, 0o700);
+        tightened += 1;
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() && is_private_data_file(&entry.file_name().to_string_lossy()) {
+                set_private_mode(&path, 0o600);
+                tightened += 1;
+            }
+        }
+    }
+    tightened
+}
+
+#[cfg(not(unix))]
+pub(crate) fn tighten_private_home_under(_root: &Path) -> usize {
+    0
+}
+
+pub(crate) fn tighten_private_home() -> usize {
+    tighten_private_home_under(&data_dir())
+}
+
 fn open_db() -> Connection {
     let p = db_path();
     if let Some(parent) = p.parent() {
         let _ = std::fs::create_dir_all(parent);
+        // F21: the home is a private directory; a freshly created database
+        // is private from the first byte. Existing loose files are left to
+        // `rainbow maintain permissions` (the repair step, never automatic).
+        set_private_mode(parent, 0o700);
     }
+    let fresh = !p.exists();
     let conn =
         Connection::open(&p).unwrap_or_else(|e| err_exit(&format!("open db {}: {e}", p.display())));
+    if fresh {
+        set_private_mode(&p, 0o600);
+    }
     let _ = conn.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
     );

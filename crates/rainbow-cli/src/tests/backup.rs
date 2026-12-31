@@ -128,3 +128,60 @@ fn g22_consolidate_moves_old_strays_with_sidecars_and_never_deletes() {
     assert!(kept[0].contains("target exists"));
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+/// T53/F21: the repair pass tightens the home (dirs 0700, reading-data
+/// files 0600) and never touches anything else, never deletes, never
+/// loosens.
+#[cfg(unix)]
+#[test]
+fn t53_tighten_private_home_fixes_loose_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = temp_home("perm");
+    write_file(&home.join("rainbow.sqlite3"), "live");
+    write_file(&home.join("rainbow.sqlite3-wal"), "wal");
+    write_file(&home.join("rainbow.sqlite3.pre-migration"), "safety");
+    write_file(&home.join("backup.sqlite3"), "retained");
+    write_file(
+        &home.join("backups/rainbow-20261231-000000.sqlite3"),
+        "scheduled",
+    );
+    write_file(&home.join("config.toml"), "[ui]\ntheme = \"auto\"\n");
+    write_file(&home.join("assets/img.jpg"), "media");
+    // Deliberately loosen everything the repair pass should touch.
+    let loose = std::fs::Permissions::from_mode(0o666);
+    for p in [
+        home.join("rainbow.sqlite3"),
+        home.join("rainbow.sqlite3-wal"),
+        home.join("rainbow.sqlite3.pre-migration"),
+        home.join("backup.sqlite3"),
+        home.join("backups/rainbow-20261231-000000.sqlite3"),
+    ] {
+        std::fs::set_permissions(&p, loose.clone()).unwrap();
+    }
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(home.join("backups"), std::fs::Permissions::from_mode(0o777)).unwrap();
+
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    // Modes to prove untouched: whatever umask gave them, the repair pass
+    // must not change config or asset files.
+    let config_mode = mode(&home.join("config.toml"));
+    let asset_mode = mode(&home.join("assets/img.jpg"));
+    let n = tighten_private_home_under(&home);
+    assert!(n >= 7, "counted the tightened paths: {n}");
+    assert_eq!(mode(&home), 0o700);
+    assert_eq!(mode(&home.join("backups")), 0o700);
+    for f in [
+        "rainbow.sqlite3",
+        "rainbow.sqlite3-wal",
+        "rainbow.sqlite3.pre-migration",
+        "backup.sqlite3",
+        "backups/rainbow-20261231-000000.sqlite3",
+    ] {
+        assert_eq!(mode(&home.join(f)), 0o600, "{f} is private");
+    }
+    // Never loosens, never deletes: config and asset files keep their modes.
+    assert_eq!(mode(&home.join("config.toml")), config_mode);
+    assert_eq!(mode(&home.join("assets/img.jpg")), asset_mode);
+    assert!(home.join("config.toml").is_file());
+    std::fs::remove_dir_all(&home).unwrap();
+}

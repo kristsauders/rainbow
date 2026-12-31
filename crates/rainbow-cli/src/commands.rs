@@ -15,9 +15,10 @@ use super::{
     providers_from_config, quotes_for, recommend_route, reindex, related_versions_same,
     relative_time, report_import_rejects, reset_learned_state, retention_audit, run_drill,
     run_drill_archive, run_one_job, safe_asset_rel, sanitized_export, scheduler_config,
-    scout_sweep, scout_transition, seed, set_maintenance_value, set_preference, source_anomalies,
-    start_experiment, strategy_for, try_prune_old_at, undo_diary, undo_experiment, unseen_stories,
-    validate_suite, verify_backup_assets, verify_db, visit_page_ids, weekly_worth_it,
+    scout_sweep, scout_transition, seed, set_maintenance_value, set_preference, set_private_mode,
+    source_anomalies, start_experiment, strategy_for, tighten_private_home, try_prune_old_at,
+    undo_diary, undo_experiment, unseen_stories, validate_suite, verify_backup_assets, verify_db,
+    visit_page_ids, weekly_worth_it,
 };
 use crate::health::health_budget_line;
 use crate::out_line;
@@ -32,6 +33,13 @@ pub(crate) fn cmd_backup(args: &[String]) {
     });
     // Write to a temp file and only publish it once verified, so a partial
     // or corrupt backup is never advertised as good.
+    // F21: a fresh destination directory is private; the backup file is
+    // 0600 before it is published.
+    if let Some(parent) = Path::new(&dest).parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        set_private_mode(parent, 0o700);
+    }
     let tmp = format!("{dest}.tmp");
     let _ = std::fs::remove_file(&tmp);
     let conn = open_db();
@@ -85,10 +93,13 @@ pub(crate) fn cmd_backup(args: &[String]) {
         let _ = std::fs::remove_file(&tmp);
         err_exit(&format!("backup assets publish: {e}"))
     });
+    // F21: the published backup is private from the first byte.
+    set_private_mode(Path::new(&tmp), 0o600);
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_dir_all(&side);
         err_exit(&format!("backup publish: {e}"));
     }
+    set_private_mode(Path::new(&dest), 0o600);
     println!(
         "Backed up to {dest} (verified, {} asset(s))",
         asset_paths.len()
@@ -123,8 +134,13 @@ pub(crate) fn cmd_restore(args: &[String]) {
             });
         drop(dest);
         match copied {
-            Ok(()) => std::fs::rename(&tmp, &keep)
-                .unwrap_or_else(|e| err_exit(&format!("pre-restore publish: {e}"))),
+            Ok(()) => {
+                // F21: the safety snapshot is private like the rest.
+                set_private_mode(&tmp, 0o600);
+                std::fs::rename(&tmp, &keep)
+                    .unwrap_or_else(|e| err_exit(&format!("pre-restore publish: {e}")));
+                set_private_mode(&keep, 0o600);
+            }
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
                 err_exit(&format!("pre-restore backup: {e}"));
@@ -499,9 +515,19 @@ pub(crate) fn cmd_maintain(args: &[String]) {
         }
         return;
     }
+    if args.first().map(String::as_str) == Some("permissions") {
+        // T53/F21 repair: tighten the home (dirs 0700, private data files
+        // 0600) without deleting or loosening anything.
+        let n = tighten_private_home();
+        println!(
+            "permissions: tightened {n} path(s) under {}",
+            data_dir().display()
+        );
+        return;
+    }
     if args.first().map(String::as_str) != Some("prune") {
         eprintln!(
-            "usage: rainbow maintain prune <days> | revisions | health | disk | audit <days> | backups-audit [--prune-older-than <days>] | vacuum"
+            "usage: rainbow maintain prune <days> | revisions | health | disk | audit <days> | backups-audit [--prune-older-than <days>] | vacuum | permissions"
         );
         std::process::exit(2);
     }

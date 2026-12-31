@@ -25,6 +25,7 @@ This is the shared notebook for small models working through
 | T46 | host-opencode | 2026-12-31 15:25 | see note below | done |
 | T47 | host-opencode | 2026-12-31 15:40 | see note below | done |
 | T50 | host-opencode | 2026-12-31 16:05 | see note below | done |
+| T53 | host-opencode | 2026-12-31 16:30 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -123,6 +124,30 @@ This is the shared notebook for small models working through
   with the card's bypass hosts (refused) and loopback forms including
   `[::1]`, `LOCALHOST`, and 127/8 addresses (allowed); smoke_clean ok.
 - Follow-ups noticed: none.
+
+### T53 — Private file permissions + repair (done)
+- Files: `crates/rainbow-cli/src/main.rs`, `crates/rainbow-cli/src/commands.rs`,
+  `crates/rainbow-cli/src/tests/backup.rs`, `docs/architecture.md` §9.
+- What changed: new homes are private from the first byte: `open_db`
+  tightens the home dir to 0700 and a freshly created DB to 0600;
+  `cmd_backup` creates a 0700 destination dir and publishes 0600 backups;
+  `cmd_restore` publishes the `.pre-restore` safety copy at 0600;
+  `migrate`'s `.pre-migration` copy was already 0600 (T46). New
+  `rainbow maintain permissions` walks the home and tightens dirs to 0700
+  and reading-data files (`rainbow.sqlite3*`, `backup.sqlite3*`,
+  `backups/rainbow-*.sqlite3`) to 0600; it never deletes or loosens.
+- Decision / deviation from card: the walk tightens every directory under
+  the home, not just `backups/`, matching "walks data_dir() and tightens
+  those modes". Live-folder repair is still an explicit owner ops step.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 416 pass
+  (1 new); validate_build ok; check_public ok.
+- End-to-end: temp-home CLI run: `init` + `backup` produce 700 home and
+  600 DB/backup; after `chmod 777/644` loosening, `maintain permissions`
+  reports "tightened 7 path(s)" and stat shows 700/600 again. New test
+  `t53_tighten_private_home_fixes_loose_modes` (modes, untouched config/
+  assets, no deletes). smoke_clean ok.
+- Follow-ups noticed: owner should run `rainbow maintain permissions`
+  once on the live data folder (card step 3, deliberately not done here).
 
 ## Task note template
 

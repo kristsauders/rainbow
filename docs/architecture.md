@@ -274,8 +274,14 @@ refused. LAN model servers would be a separate owner decision.
   <file>` does the same for an existing backup plus its assets.
 - **`rainbow maintain`** exposes the maintenance operations on demand:
   `prune <days>`, `revisions`, `health`, `disk`, `audit <days>`,
-  `backups-audit`, `vacuum`. Inside `serve` the scheduler tick runs the daily
+  `backups-audit`, `vacuum`, `permissions`. Inside `serve` the scheduler tick runs the daily
   retention and revision bounding automatically.
+- **Private files** (T53/F21): the reading history, saved stories,
+  preferences, diary, and pairing hashes live in a home folder that is
+  created `0700` with `0600` database and backup files; fresh homes and
+  backups are private from the first byte. `rainbow maintain permissions`
+  repairs an existing home: it walks the folder and tightens those modes,
+  never deleting or loosening anything.
 - **`rainbow export-data`** writes JSON (stories, sources, saved,
   preferences); `rainbow sources export` writes OPML.
 - **Scout** (`rainbow scout`) suggests candidate sources with provenance;
