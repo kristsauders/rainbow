@@ -156,7 +156,7 @@ pub(crate) fn cmd_media(args: &[String]) {
         eprintln!("low disk: refusing media writes; feed reads unaffected");
         return;
     }
-    if args.first().is_none_or(|a| a != "import") || args.len() < 4 {
+    if args.first().is_none_or(|a| a != "import") || args.len() < 3 {
         err_exit(
             "usage: rainbow media import <story_id> <url> [credit] [alt]  (authorized media only; re-encoded locally; omit alt for decorative media)",
         );

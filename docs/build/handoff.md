@@ -4846,3 +4846,25 @@ does carry a genuine feed error — the synthetic welcome stories are old —
 which is exactly what the invariant catches.) Mutation-proven: swallowing
 health's error exit reddens the test; restored, zero residue. Gates: fmt,
 clippy -D warnings, 387 tests 0 fail, validate_build ok, check_packet.
+
+## media import matches its own usage (2026-12-31, fix, security testing)
+
+Self-found while pinning the media-import SSRF guard: the usage line
+documents `[credit] [alt]` as optional and the code reads them with
+`args.get(3)`/`args.get(4)`, but the arg-count gate required 4 args, so
+`rainbow media import <id> <url>` died on the usage error instead of
+importing. Gate relaxed from `< 4` to `< 3`; every doc in the repo already
+described the optional contract, so this aligns code with documentation
+rather than changing behaviour anyone relies on.
+
+New e2e `cli_media_import_refuses_private_and_metadata_urls`: loopback,
+private (192.168/10), link-local (169.254.169.254, the cloud-metadata
+address) and CGNAT (100.64) URLs are all refused with "media URL refused"
+before any download — literal IPs, so the loop is hermetic even offline —
+and a three-arg local fixture import succeeds end to end (re-encodes to
+800x450; skips cleanly without ffmpeg). The refusal calls carry a credit
+arg so the usage gate can never interfere: the loop pins the SSRF guard
+alone, the three-arg case pins the gate fix alone. Mutation-proven both
+ways: restoring the `< 4` gate reddens the three-arg case, dropping the
+guard reddens the refusal loop; restored, zero residue. Gates: fmt, clippy
+-D warnings, 388 tests 0 fail (was 387), validate_build ok, check_packet.

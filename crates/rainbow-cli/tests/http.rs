@@ -5353,3 +5353,82 @@ fn cli_operator_commands_report_honestly() {
     );
     std::fs::remove_dir_all(&home).ok();
 }
+
+#[test]
+fn cli_media_import_refuses_private_and_metadata_urls() {
+    // The media import URL path must pass the same SSRF guard as sources:
+    // loopback, private, link-local (cloud metadata) and CGNAT targets are
+    // refused before any download. Literal IPs, so no DNS is involved: the
+    // loop is hermetic even offline.
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-cli-media-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    for url in [
+        "http://127.0.0.1:9/x.png",
+        "http://192.168.1.1/x.png",
+        "http://10.0.0.1/x.png",
+        "http://169.254.169.254/latest/meta-data/x.png",
+        "http://100.64.0.1/x.png",
+    ] {
+        // Five args so the usage gate never interferes: this loop pins the
+        // SSRF guard alone, not the arg-count contract.
+        let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+            .args(["media", "import", "1", url, "Fixture credit"])
+            .env("RAINBOW_HOME", &home)
+            .output()
+            .expect("run media import");
+        assert!(
+            !out.status.success(),
+            "{url} must be refused before any download"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("media URL refused"),
+            "{url} refused by the guard, not a fetch fault: {err}"
+        );
+    }
+    // The usage line documents [credit] [alt] as optional, so a three-arg
+    // import (no credit) must work, not hit the usage gate. Local fixture,
+    // re-encoded like x02; needs ffmpeg.
+    let has_ffmpeg = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths)
+            .map(|d| d.join("ffmpeg"))
+            .any(|p| p.is_file())
+    });
+    if has_ffmpeg {
+        let id: i64 = {
+            let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+            conn.execute(
+                "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://fixture.example/no-credit','Fixture story without credit','Fixture Wire','A fixture story long enough for the media pipeline to attach its own project-owned media.','world',1,5,1)",
+                [],
+            )
+            .unwrap();
+            conn.query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+                .unwrap()
+        };
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/media/still.png")
+            .to_str()
+            .unwrap()
+            .to_string();
+        let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+            .args(["media", "import", &id.to_string(), &fixture])
+            .env("RAINBOW_HOME", &home)
+            .output()
+            .expect("run media import");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success() && stdout.contains("800x450"),
+            "three-arg import works: {stdout} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    std::fs::remove_dir_all(&home).ok();
+}

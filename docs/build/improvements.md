@@ -1349,6 +1349,18 @@ decision entry.
   twice: dropping validate's exit(2) and swallowing health's error exit
   each redden the test. Gates: fmt, clippy -D warnings, 387 tests,
   validate_build, check_packet.
+- 2026-12-31 Fix+testing: `rainbow media import` matches its own usage
+  (self-found while testing the SSRF guard). The usage line documents
+  `[credit] [alt]` as optional and the code reads them with `args.get(3/4)`,
+  but the arg-count gate required 4 args, so `media import <id> <url>` died
+  on the usage error. Gate relaxed to `< 3`. New e2e
+  `cli_media_import_refuses_private_and_metadata_urls`: loopback, private,
+  link-local (cloud metadata) and CGNAT URLs are refused with "media URL
+  refused" before any download (literal IPs, hermetic), and a three-arg
+  local fixture import succeeds (re-encodes to 800x450; skips without
+  ffmpeg). Mutation-proven both ways: restoring the `< 4` gate reddens the
+  three-arg case, dropping the guard reddens the refusal loop. Gates: fmt,
+  clippy -D warnings, 388 tests, validate_build, check_packet.
 
 ## Open
 
