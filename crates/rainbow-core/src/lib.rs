@@ -263,6 +263,11 @@ pub fn parse_date(s: &str) -> Option<i64> {
         let (y, md) = date.split_once('-')?;
         let (m, d) = md.split_once('-')?;
         let (y, m, d): (i64, i64, i64) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+        // G27: feeds are external input; out-of-range components would
+        // overflow days_from_civil (debug builds panic, release wraps).
+        if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+            return None;
+        }
         let (hh, mm, _ss) = match rest.split_once(':') {
             Some((h, r)) => (
                 h.parse().unwrap_or(0),
@@ -292,6 +297,10 @@ pub fn parse_date(s: &str) -> Option<i64> {
     };
     let m = i64::try_from(MONTHS.iter().position(|x| *x == mon)? + 1).ok()?;
     let (day, year): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
+    // G27: same range guard as the ISO branch.
+    if !(1..=9999).contains(&year) || !(1..=31).contains(&day) {
+        return None;
+    }
     let (hh, mm) = time.split_once(':').map_or((0, 0), |(h, r)| {
         (
             h.parse().unwrap_or(0),

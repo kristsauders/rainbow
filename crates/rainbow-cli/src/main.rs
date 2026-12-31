@@ -7210,6 +7210,9 @@ mod tests_backup;
 #[path = "tests/common.rs"]
 mod tests_common;
 #[cfg(test)]
+#[path = "tests/fuzz.rs"]
+mod tests_fuzz;
+#[cfg(test)]
 #[path = "tests/ingest.rs"]
 mod tests_ingest;
 #[cfg(test)]

@@ -909,7 +909,7 @@ dated line in the progress log.
   health) built from `STARTER_OPML`, each with a checkbox and one "Add
   selected" POST. Keep the CLI starter install. Tests for the empty state,
   adding a pack, duplicates ignored. Acceptance: e2e.
-- [ ] **G27. Parser and date fuzz loops.** Deterministic (fixed seed) loops
+- [x] **G27. Parser and date fuzz loops.** Deterministic (fixed seed) loops
   feeding truncated XML, nested CDATA, huge attributes, bad entities, odd
   encodings and random byte strings into `parse_feed`, `parse_date`,
   `url_decode` and `strip_tags`; assert no panic, bounded output and no
@@ -1377,6 +1377,17 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   400, panel gone) (tests/http.rs); headless screenshots before/after the
   CSS stack fix. Full gates green (224 unit + 55 e2e), suite + check_packet
   pass.
+- 2026-12-30 G27: parser and date fuzz loops. New tests/fuzz.rs runs a
+  fixed-seed splitmix64 loop (400 random byte-pool strings through
+  `url_decode`, `strip_tags`, `parse_date` and every third through
+  `parse_feed`, plus nine hostile fixtures: truncated XML, nested CDATA,
+  20 KB attribute, bad entities, invalid UTF-8) asserting no panic and
+  bounded output. The loop exposed a real overflow: `parse_date` accepted
+  18-digit years from external feeds and `days_from_civil` overflowed i64
+  (debug panic, release wrap); both branches now refuse year/day/month
+  outside sane ranges (1..=9999 / 1..=31 / 1..=12) and the fuzz asserts the
+  malformed dates return None while real dates still parse. Full gates
+  green (225 unit + 55 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
