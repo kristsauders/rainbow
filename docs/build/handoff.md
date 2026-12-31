@@ -4358,3 +4358,45 @@ green after.
 Gates: fmt OK, clippy clean, 369 tests 0 fail (was 368), validate_build
 ok (46 packets), check_packet full suite. Release binary needs a rebuild
 to carry this fix (deploy still owner-gated).
+
+## Story URLs rendered as links without a scheme check (2026-12-31, security)
+
+Found sweeping href escaping after the esc_js and pager fixes. Feed item
+URLs reach the renderer from three paths: RSS `<link>` (tag_inner, no
+scheme check), JSON feed `url` (no scheme check), and Atom `<link href>`
+(atom_entry_link, gates http(s)). The two ungated paths store whatever
+scheme the publisher gave. The story page then rendered it as a clickable
+href in two places: the "Open original" button and the gist citation list
+(each citation excerpt linked to the story URL). A `javascript:` or
+`data:` URL would become a live link. CSP `script-src 'self'` blocks
+script execution from those schemes, so this is defense-in-depth, not an
+open execution hole — but a non-http URL has no business being a link.
+
+Fix is render-side, not ingest-side: stories.url is a UNIQUE identity
+key, so blanking or skipping non-http URLs at ingest would collide
+(overwrite) or drop real items. Instead:
+- render.rs: `is_linkable_url` (http(s) allowlist, ASCII-lowercased so
+  `JAVASCRIPT:` etc. cannot slip through) and `open_original_button`
+  (the anchor for http(s), empty otherwise).
+- router.rs: story page uses `{open_original}` instead of the inline
+  anchor; the `url` binding is gone.
+- main.rs gist_html: citation excerpt links only when `is_linkable_url`,
+  else renders as an unlinked blockquote quote.
+http(s) stories render byte-identically (same anchor, same esc).
+
+Sweep confirmed these were the only two story-URL link sites: the other
+interpolated hrefs are /story/{id}, /feed?topic (url_encode), the search
+pager (now url_encode), and the source-list URL shown as text in a span
+(source URLs pass check_url at add). Feed cards link to /story/{id}, not
+external URLs.
+
+Tests: http_story_page_omits_link_for_non_http_url and
+http_gist_citation_unlinked_for_non_http_url seed a `javascript:` story
+(with a citation) and assert no "Open original", no `javascript:` href,
+and the citation excerpt still renders unlinked. Both proven red by
+mutating is_linkable_url to always-true; green after restore (render.rs
+verified clean vs HEAD, no MUTATION-TEST residue).
+
+Gates: fmt OK, clippy clean, 371 tests 0 fail (was 369), validate_build
+ok (46 packets), check_packet full suite. Release binary needs a rebuild
+to carry this fix (deploy still owner-gated).

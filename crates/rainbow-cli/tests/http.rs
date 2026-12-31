@@ -481,6 +481,75 @@ fn http_data_topic_attributes_use_html_attribute_escaping() {
     );
 }
 
+/// A feed item's URL is publisher-supplied and could carry any scheme.
+/// Only http(s) may become a clickable link; a `javascript:` (or other
+/// non-http) URL must not render an "Open original" anchor at all. The
+/// stored URL is untouched (it is the identity key), so the page simply
+/// has no external link for that story.
+#[test]
+fn http_story_page_omits_link_for_non_http_url() {
+    let srv = start();
+    let db = srv.home.join("rainbow.sqlite3");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,source,body,topic,published,significance,independent)
+         VALUES('javascript:alert(1)','Hostile link probe','A probe.','Hostile Wire',
+                'Body text for the probe story, long enough to render.','world',1,10,1)",
+        [],
+    )
+    .unwrap();
+    let id: i64 = conn
+        .query_row("SELECT last_insert_rowid()", [], |r| r.get(0))
+        .unwrap();
+    drop(conn);
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        !page.body.contains("Open original"),
+        "a javascript: URL must not render an Open original link"
+    );
+    assert!(
+        !page.body.contains("javascript:"),
+        "no javascript: href anywhere on the page"
+    );
+}
+
+/// The gist panel's citation list links each excerpt to the story URL.
+/// For a non-http story URL the excerpt must still render (the grounding
+/// signal stays) but as an unlinked quote, never as a javascript: href.
+#[test]
+fn http_gist_citation_unlinked_for_non_http_url() {
+    let srv = start();
+    let db = srv.home.join("rainbow.sqlite3");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES('javascript:alert(1)','Hostile cite probe','Body text long enough for the summary path to have real grounded text to work with.','TestWire','world','en',1,40,1,1,0,1)",
+        [],
+    )
+    .unwrap();
+    let id: i64 = conn
+        .query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO story_summaries(story_id,revision,body,model,citations,created)
+         VALUES(?1,1,'A grounded gist.','strata-qwen4','[{\"revision\":1,\"start\":0,\"end\":10,\"excerpt\":\"a grounded quote from the article\",\"checked\":true}]',1)",
+        rusqlite::params![id],
+    )
+    .unwrap();
+    drop(conn);
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("a grounded quote from the article"),
+        "the citation excerpt still renders"
+    );
+    assert!(
+        !page.body.contains("href=\"javascript:"),
+        "a non-http URL must not become a citation link"
+    );
+}
+
 #[test]
 fn http_search_zero_state_survives_embedding_fallback_collisions() {
     let srv = start();

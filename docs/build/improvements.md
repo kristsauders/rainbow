@@ -1159,6 +1159,20 @@ decision entry.
   (2 pages) and asserts the Next link percent-encodes the query; red
   before, green after. Gates: fmt, clippy -D warnings, 369 tests,
   validate_build, check_packet.
+- 2026-12-31 Security: story URLs are rendered as links without a scheme
+  check. Feed item URLs (RSS `<link>`, JSON `url`) are publisher-supplied
+  and only the Atom path gated on http(s); a `javascript:`/`data:` URL
+  would render as a clickable href on the story page ("Open original")
+  and in the gist citation list. CSP `script-src 'self'` blocks execution,
+  but a non-http URL should not be a link at all. The stored URL is the
+  story's identity key (UNIQUE index), so blanking/skipping at ingest
+  would collide or drop items — the fix is render-side: new
+  `is_linkable_url` (http(s) allowlist, case-insensitive) gates both the
+  "Open original" button (`open_original_button`, omitted otherwise) and
+  the citation link (unlinked quote otherwise). http(s) stories render
+  byte-identically. Two e2e tests (button + citation), both proven red by
+  mutating `is_linkable_url` to always-true, green after restore. Gates:
+  fmt, clippy -D warnings, 371 tests, validate_build, check_packet.
 
 ## Open
 

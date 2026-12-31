@@ -451,3 +451,27 @@ pub(crate) fn pager_html(pg: usize, has_next: bool) -> String {
         format!("<p class=\"pager\">{}</p>", links.join(" "))
     }
 }
+
+/// True for URLs safe to render as a clickable external link: only the
+/// http(s) schemes, matched case-insensitively. Feed item URLs are
+/// publisher-supplied and could carry any scheme (`javascript:`, `data:`,
+/// ...); CSP `script-src 'self'` blocks script execution from those, but
+/// they have no business being links at all.
+pub(crate) fn is_linkable_url(url: &str) -> bool {
+    let scheme = url.to_ascii_lowercase();
+    scheme.starts_with("http://") || scheme.starts_with("https://")
+}
+
+/// The story page's "Open original" control. Only http(s) URLs become a
+/// link; the control is omitted for anything else. The stored URL is
+/// untouched — it is the story's identity key.
+pub(crate) fn open_original_button(url: &str) -> String {
+    if is_linkable_url(url) {
+        format!(
+            "<a class=\"btn primary\" href=\"{}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a>",
+            esc(url)
+        )
+    } else {
+        String::new()
+    }
+}

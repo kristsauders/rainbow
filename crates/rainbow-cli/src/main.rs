@@ -77,8 +77,9 @@ thread_local! {
 /// G19: presentation seam re-exported so router and tests keep
 /// resolving these names from the crate root.
 pub(crate) use render::{
-    card_inner, layout_script, page, pager_html, paragraphs, relative_time, render_catchup,
-    render_feed_cards, safe_snippet, topic_feed_html, topic_tiles, unix_day_local,
+    card_inner, is_linkable_url, layout_script, open_original_button, page, pager_html, paragraphs,
+    relative_time, render_catchup, render_feed_cards, safe_snippet, topic_feed_html, topic_tiles,
+    unix_day_local,
 };
 
 /// G19: jobs seam re-exported so the rest of the crate keeps
@@ -2909,6 +2910,7 @@ fn gist_html(conn: &Connection, s: &Story) -> String {
     };
     let mut cites = String::new();
     if let Some(arr) = sum["citations"].as_array() {
+        let linkable = is_linkable_url(&s.url);
         for c in arr {
             let Some(excerpt) = c["excerpt"].as_str() else {
                 continue;
@@ -2916,12 +2918,18 @@ fn gist_html(conn: &Connection, s: &Story) -> String {
             if excerpt.trim().is_empty() {
                 continue;
             }
-            let _ = write!(
-                cites,
-                "<li><blockquote><a href=\"{url}\" target=\"_blank\" rel=\"noopener\">{excerpt}</a></blockquote></li>",
-                url = esc(&s.url),
-                excerpt = esc(excerpt)
-            );
+            // Only http(s) story URLs become links; anything else stays an
+            // unlinked quote (is_linkable_url).
+            let inner = if linkable {
+                format!(
+                    "<a href=\"{url}\" target=\"_blank\" rel=\"noopener\">{excerpt}</a>",
+                    url = esc(&s.url),
+                    excerpt = esc(excerpt)
+                )
+            } else {
+                esc(excerpt)
+            };
+            let _ = write!(cites, "<li><blockquote>{inner}</blockquote></li>");
         }
     }
     // F3: the aggregate "Passages it rests on" list confused readers —
