@@ -1073,9 +1073,14 @@ decision entry.
 - Operations/retention audit remaining items (fixed above: atomic claim,
   fail-closed disk guard + ingest job, transactional retention with asset
   cascade):
-  - Worker lease/retry contract is weaker than architecture.md: fixed 60 s
-    lease, MAX_JOB_ATTEMPTS 3, no renewal/dedupe key/priority/dead state;
-    failed jobs have no done_at (pruning uses COALESCE(done_at,created)).
+  - Worker lease/retry contract is still weaker than architecture.md:
+    fixed 60 s lease (no renewal), MAX_JOB_ATTEMPTS 3, no dedupe key, no
+    priority, no dead state. Done since: failed jobs record done_at and
+    last_error, and retries now back off (60 s, doubling per attempt,
+    capped at 10 min, `jobs.retry_after`) so a transient fault like a model
+    eviction no longer burns all attempts within seconds and then sits
+    failed for the day; a graceful shutdown re-queues with retry_after=0 so
+    work resumes immediately.
   - Architecture timer text still says weekly restore while the supplied
     timer is daily (docs note only; behavior matches the daily script).
 - Embedding partition drifts between manual reindexes (observed

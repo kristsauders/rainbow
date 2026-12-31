@@ -308,8 +308,8 @@ pub(crate) fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64>
     // two workers racing over SQLite can never both claim the same job.
     conn.query_row(
         "UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 \
-         WHERE id = (SELECT id FROM jobs WHERE status='queued' OR (status='leased' AND lease_until<?3) ORDER BY id LIMIT 1) \
-         AND (status='queued' OR (status='leased' AND lease_until<?3)) RETURNING id",
+         WHERE id = (SELECT id FROM jobs WHERE (status='queued' AND retry_after<=?3) OR (status='leased' AND lease_until<?3) ORDER BY id LIMIT 1) \
+         AND ((status='queued' AND retry_after<=?3) OR (status='leased' AND lease_until<?3)) RETURNING id",
         params![owner, now + 60, now],
         |r| r.get(0),
     )
@@ -326,7 +326,7 @@ pub(crate) fn requeue_leases(conn: &Connection, owner_suffix: &str, now: i64) ->
     let pattern = format!("%{owner_suffix}");
     let requeued = conn
         .execute(
-            "UPDATE jobs SET status='queued', lease_owner=NULL, lease_until=0 \
+            "UPDATE jobs SET status='queued', lease_owner=NULL, lease_until=0, retry_after=0 \
              WHERE status='leased' AND lease_owner LIKE ?1 AND attempts < ?2",
             params![pattern, MAX_JOB_ATTEMPTS],
         )
@@ -366,9 +366,25 @@ pub(crate) fn fail_job(
     } else {
         "failed"
     };
+    // Backoff the retry: 60 s after the first failure, doubling per attempt,
+    // capped at 10 min. A transient fault (a model eviction that answers in
+    // ~4 s) used to burn all attempts within seconds and then sit `failed`
+    // for the rest of the day; spacing the attempts lets a later one land
+    // once the model is back.
+    let retry_after = if target == "queued" {
+        let mut backoff = JOB_RETRY_BACKOFF_SECS;
+        let mut a = attempts;
+        while a > 1 && backoff < JOB_RETRY_MAX_BACKOFF_SECS {
+            backoff *= 2;
+            a -= 1;
+        }
+        now + backoff.min(JOB_RETRY_MAX_BACKOFF_SECS)
+    } else {
+        now
+    };
     conn.execute(
-        "UPDATE jobs SET status=?1, lease_owner=NULL, lease_until=0, last_error=?5, done_at=CASE WHEN ?1='failed' THEN ?4 ELSE done_at END WHERE id=?2 AND status='leased' AND lease_owner=?3",
-        params![target, id, owner, now, reason],
+        "UPDATE jobs SET status=?1, lease_owner=NULL, lease_until=0, last_error=?5, retry_after=?6, done_at=CASE WHEN ?1='failed' THEN ?4 ELSE done_at END WHERE id=?2 AND status='leased' AND lease_owner=?3",
+        params![target, id, owner, now, reason, retry_after],
     )
     .is_ok_and(|n| n == 1)
 }
@@ -641,3 +657,8 @@ pub(crate) fn spawn_job_worker(stop: Arc<AtomicBool>) {
 }
 
 pub(crate) const MAX_JOB_ATTEMPTS: i64 = 3;
+/// Retry backoff: a failed job is re-queued no sooner than this many seconds
+/// out, doubling per attempt up to the cap (60, 120, 240, ... capped). Gives
+/// a transient fault (model eviction) time to clear before the next attempt.
+pub(crate) const JOB_RETRY_BACKOFF_SECS: i64 = 60;
+pub(crate) const JOB_RETRY_MAX_BACKOFF_SECS: i64 = 600;

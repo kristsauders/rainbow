@@ -3331,3 +3331,21 @@ the next deploy (release rebuilt, service NOT restarted). Registry queue is
 empty (only E03 TTS deferred + R03 phone remain, both owner-gated); next
 work is owner decisions (T06 LAN auth, significance broadening, Secure
 cookie, EarthSky split) or new self-found improvements.
+
+Job retry backoff (2026-12-31, ops follow-up to the R1 eviction pattern).
+A failing job re-queued immediately, so a transient fault (model eviction
+answering in ~4 s) burned all 3 attempts within seconds and then sat failed
+for the day (dedupe blocks re-enqueue). Now fail_job writes jobs.retry_after
+(60 s, doubling per attempt, cap 10 min) and claim_job only re-claims a
+queued job once that window passes, so a later attempt can land after the
+model reloads. requeue_leases (graceful shutdown) resets retry_after=0 so
+work resumes immediately on restart. Migration add_jobs_retry_after_column
+(SCHEMA + both migrate branches, idempotent). Tests: backoff schedule + claim
+gating over all 3 attempts, migration on an old jobs table, unknown-kind retry
+test now advances the clock past each window. Gates: fmt OK, clippy clean,
+338 workspace tests 0 fail, validate_build ok, check_packet pass. Temp-home
+smoke: fresh schema has retry_after, doctor ok. Release rebuilt, live service
+NOT restarted (backoff deploys with the next restart). Remaining worker
+contract gaps (no lease renewal, no dedupe key/priority/dead state) stay open
+in improvements.md. Registry queue still empty (E03 TTS + R03 phone are
+owner-gated); next is owner decisions or new self-found improvements.

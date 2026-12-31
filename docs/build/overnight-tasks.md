@@ -1753,3 +1753,20 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   unit + 64 e2e + rest 0 fail, validate_build ok, check_packet pass. Live
   churn stops after the next deploy (release binary rebuilt, service not
   restarted).
+- 2026-12-31 Ops follow-up: job retry backoff (from the R1 eviction pattern
+  and the open worker-contract item). A failing job used to re-queue
+  immediately, so a transient fault (a model eviction that answers in ~4 s)
+  burned all three attempts within seconds and then sat `failed` for the
+  rest of the day (dedupe blocks re-enqueue). Now `fail_job` records a
+  `jobs.retry_after` window (60 s after the first failure, doubling per
+  attempt, capped at 10 min) and `claim_job` only re-claims a queued job
+  once that window passes, so a later attempt can land after the model is
+  back. A graceful shutdown (`requeue_leases`) resets retry_after=0 so work
+  resumes immediately on restart. New column via `add_jobs_retry_after_column`
+  (SCHEMA + both migrate branches, idempotent). Tests: backoff schedule +
+  claim gating across all three attempts, migration on an old jobs table,
+  and the existing unknown-kind retry test updated to advance the clock past
+  each window. Gates: fmt OK, clippy clean, 338 workspace tests 0 fail,
+  validate_build ok, check_packet pass. Temp-home smoke: fresh schema has
+  retry_after, doctor ok. Live service not restarted (release rebuilt); the
+  backoff takes effect on the next deploy.

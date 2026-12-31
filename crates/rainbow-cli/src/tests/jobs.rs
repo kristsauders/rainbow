@@ -3,7 +3,7 @@
 use super::*;
 use crate::ingest::source_identity;
 use crate::jobs::{
-    MAX_JOB_ATTEMPTS, claim_job, enqueue_cluster_judgments_with, fail_job,
+    JOB_RETRY_BACKOFF_SECS, MAX_JOB_ATTEMPTS, claim_job, enqueue_cluster_judgments_with, fail_job,
     job_active_or_failed_today,
 };
 use rainbow_core::strip_tags;
@@ -1698,8 +1698,14 @@ fn w05_worker_run_retries_unknown_kinds_then_marks_failed() {
             .unwrap(),
         "done"
     );
+    // Each retry waits out its backoff window (60 s, then 120 s), so the
+    // clock advances between attempts.
+    let mut now = 100;
+    let mut wait = JOB_RETRY_BACKOFF_SECS;
+    let mut last_now = now;
     for _ in 0..3 {
-        assert_eq!(run_one_job(&conn, "w1", 100), Some(boom));
+        last_now = now;
+        assert_eq!(run_one_job(&conn, "w1", now), Some(boom));
         // Requeue clears the lease so the next round can claim it.
         assert!(
             conn.query_row(
@@ -1715,6 +1721,8 @@ fn w05_worker_run_retries_unknown_kinds_then_marks_failed() {
                     .unwrap()
                     == "failed"
         );
+        now += wait;
+        wait *= 2;
     }
     assert_eq!(
         conn.query_row("SELECT status FROM jobs WHERE id=?1", [boom], |r| r
@@ -1725,8 +1733,8 @@ fn w05_worker_run_retries_unknown_kinds_then_marks_failed() {
     let done_at: i64 = conn
         .query_row("SELECT done_at FROM jobs WHERE id=?1", [boom], |r| r.get(0))
         .unwrap();
-    assert_eq!(done_at, 100, "failed jobs record when they failed");
-    assert_eq!(run_one_job(&conn, "w1", 100), None);
+    assert_eq!(done_at, last_now, "failed jobs record when they failed");
+    assert_eq!(run_one_job(&conn, "w1", now), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2113,6 +2121,7 @@ fn fail_job_records_the_reason_and_migrate_adds_the_column() {
     )
     .unwrap();
     rainbow_store::add_jobs_last_error_column(&old).unwrap();
+    rainbow_store::add_jobs_retry_after_column(&old).unwrap();
     let cols: Vec<String> = old
         .prepare("PRAGMA table_info(jobs)")
         .unwrap()
@@ -2124,4 +2133,73 @@ fn fail_job_records_the_reason_and_migrate_adds_the_column() {
         cols.contains(&"last_error".to_string()),
         "migration adds last_error"
     );
+    assert!(
+        cols.contains(&"retry_after".to_string()),
+        "migration adds retry_after"
+    );
+    // Both migrations are idempotent on a table that already has them.
+    rainbow_store::add_jobs_last_error_column(&old).unwrap();
+    rainbow_store::add_jobs_retry_after_column(&old).unwrap();
+}
+
+#[test]
+fn fail_job_backs_off_and_claim_respects_retry_after() {
+    // A transient fault (model eviction) used to burn all attempts within
+    // seconds; the retry now waits a backing-off window so a later attempt
+    // can land once the model is back.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO jobs(id,kind,status,lease_owner,lease_until,attempts,created)
+         VALUES(1,'cluster','leased','w',999,1,1000)",
+        [],
+    )
+    .unwrap();
+    // First failure (attempts=1): re-queued, retry no sooner than +60 s.
+    assert!(fail_job(&conn, 1, "w", 1010, MAX_JOB_ATTEMPTS, "evicted"));
+    let (status, retry_after): (String, i64) = conn
+        .query_row("SELECT status, retry_after FROM jobs WHERE id=1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(status, "queued");
+    assert_eq!(retry_after, 1010 + JOB_RETRY_BACKOFF_SECS);
+    // The worker cannot claim it until the window passes.
+    assert!(claim_job(&conn, "w2", 1010 + JOB_RETRY_BACKOFF_SECS - 1).is_none());
+    // Once the window passes it is claimable again (attempts -> 2).
+    assert_eq!(
+        claim_job(&conn, "w2", 1010 + JOB_RETRY_BACKOFF_SECS),
+        Some(1)
+    );
+    // Second failure (attempts=2): backoff doubles to 120 s.
+    conn.execute(
+        "UPDATE jobs SET lease_owner='w2', lease_until=9999 WHERE id=1",
+        [],
+    )
+    .unwrap();
+    let t2 = 1010 + JOB_RETRY_BACKOFF_SECS;
+    assert!(fail_job(&conn, 1, "w2", t2, MAX_JOB_ATTEMPTS, "evicted"));
+    let retry_after: i64 = conn
+        .query_row("SELECT retry_after FROM jobs WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(retry_after, t2 + JOB_RETRY_BACKOFF_SECS * 2);
+    // Claim the third attempt once its (doubled) window passes, then failing
+    // exhausts the attempts: failed, no further retry.
+    let t3 = t2 + JOB_RETRY_BACKOFF_SECS * 2;
+    assert_eq!(claim_job(&conn, "w3", t3), Some(1));
+    assert!(fail_job(
+        &conn,
+        1,
+        "w3",
+        t3 + 1,
+        MAX_JOB_ATTEMPTS,
+        "evicted"
+    ));
+    let (status, attempts): (String, i64) = conn
+        .query_row("SELECT status, attempts FROM jobs WHERE id=1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(status, "failed");
+    assert_eq!(attempts, 3);
 }

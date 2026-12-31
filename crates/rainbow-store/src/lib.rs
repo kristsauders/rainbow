@@ -181,6 +181,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_visit_columns(conn)?;
         add_summary_timeline_column(conn)?;
         add_jobs_last_error_column(conn)?;
+        add_jobs_retry_after_column(conn)?;
         ensure_indexes(conn);
         let _ = cleanup_stored_text(conn);
         conn.execute(
@@ -197,6 +198,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_visit_columns(conn)?;
         add_summary_timeline_column(conn)?;
         add_jobs_last_error_column(conn)?;
+        add_jobs_retry_after_column(conn)?;
         ensure_indexes(conn);
     }
     Ok(())
@@ -276,6 +278,28 @@ pub fn add_jobs_last_error_column(conn: &Connection) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A failing job used to re-queue immediately, so a transient fault (a
+/// model eviction that returns an instant error) burned all three attempts
+/// within seconds and then sat `failed` for the rest of the day. `retry_after`
+/// spaces the attempts out so a later one can land once the model is back.
+pub fn add_jobs_retry_after_column(conn: &Connection) -> Result<(), String> {
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(jobs)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    if !cols.iter().any(|c| c == "retry_after") {
+        conn.execute(
+            "ALTER TABLE jobs ADD COLUMN retry_after INTEGER DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("add jobs.retry_after: {e}"))?;
+    }
+    Ok(())
+}
 pub const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0, note TEXT DEFAULT '');
@@ -287,7 +311,7 @@ CREATE TABLE IF NOT EXISTS reads(story_id INTEGER PRIMARY KEY, revision INTEGER 
 CREATE TABLE IF NOT EXISTS seen(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, last_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS feed_visit(singleton INTEGER PRIMARY KEY CHECK(singleton=1), ids TEXT NOT NULL, created INTEGER NOT NULL, since INTEGER NOT NULL DEFAULT 0, fingerprint TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER, last_error TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER, last_error TEXT DEFAULT '', retry_after INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS diary(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT DEFAULT '', prev TEXT DEFAULT '', new TEXT DEFAULT '', text TEXT NOT NULL, created INTEGER NOT NULL, undone INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
