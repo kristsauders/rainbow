@@ -105,13 +105,17 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
 /// (the "Today" anchor, so sealed pages keep their dividers); `prev_day`
 /// is the day of the last card rendered on the previous page, so infinite
 /// scroll does not repeat a divider when a page starts mid-day. Stories
-/// without a published date carry no day and break no chain.
+/// without a published date carry no day and break no chain. `quiet_marker`
+/// (T81) swaps the first earlier-day divider after today for the gentler
+/// "Earlier than this morning"; the crossing is decided from `prev`, so it
+/// fires at most once across an infinite-scroll sequence of pages.
 pub(crate) fn render_feed_cards(
     conn: &Connection,
     stories: &[Story],
     now_ts: i64,
     ref_day: i64,
     prev_day: Option<i64>,
+    quiet_marker: bool,
 ) -> String {
     let stories = dedupe_versions(conn, stories.to_vec());
     let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
@@ -120,16 +124,30 @@ pub(crate) fn render_feed_cards(
     let forms = feature_enabled(&config_entries(), "forms");
     let mut out = String::new();
     let mut prev = prev_day;
+    // T81: the quiet marker fires at most once per rendered sequence. The
+    // learned order is significance-first, not day-monotonic, so days step
+    // back and forth; only the first crossing out of today gets the gentle
+    // label, later crossings keep their bare labels.
+    let mut quiet_emitted = false;
     for (i, s) in stories.iter().enumerate() {
         if s.published > 0 {
             let day = unix_day_local(s.published);
             if prev.is_none_or(|p| p != day) {
+                let crossing = quiet_marker
+                    && !quiet_emitted
+                    && day < ref_day
+                    && prev.is_some_and(|p| p >= ref_day);
+                if crossing {
+                    quiet_emitted = true;
+                }
+                let label = if crossing {
+                    "Earlier than this morning".to_string()
+                } else {
+                    day_label(day, ref_day)
+                };
                 let _ = std::fmt::Write::write_fmt(
                     &mut out,
-                    format_args!(
-                        "<div class=\"day-marker\">{}</div>",
-                        day_label(day, ref_day)
-                    ),
+                    format_args!("<div class=\"day-marker\">{label}</div>"),
                 );
             }
             prev = Some(day);

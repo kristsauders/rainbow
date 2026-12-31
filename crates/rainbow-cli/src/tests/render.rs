@@ -383,7 +383,7 @@ fn g15_feed_day_dividers_track_day_changes_and_page_boundaries() {
         story(6, 0),            // no published date: no divider, breaks no chain
         story(7, noon(20_810)), // Wednesday, Dec 23
     ];
-    let html = render_feed_cards(&conn, &stories, 0, ref_day, None);
+    let html = render_feed_cards(&conn, &stories, 0, ref_day, None, false);
     // Page 1 always opens with a divider; one per real day change.
     assert_eq!(html.matches("class=\"day-marker\"").count(), 3);
     assert!(html.contains(">Today<"), "opens with Today");
@@ -399,10 +399,10 @@ fn g15_feed_day_dividers_track_day_changes_and_page_boundaries() {
     // A page that starts mid-day: the previous page's last day is
     // today, so the first (today) card gets no divider.
     let same_day = vec![story(1, noon(ref_day)), story(2, noon(ref_day))];
-    let html = render_feed_cards(&conn, &same_day, 0, ref_day, Some(ref_day));
+    let html = render_feed_cards(&conn, &same_day, 0, ref_day, Some(ref_day), false);
     assert_eq!(html.matches("class=\"day-marker\"").count(), 0);
     // ...but a different previous day still opens the page with one.
-    let html = render_feed_cards(&conn, &same_day, 0, ref_day, Some(ref_day - 1));
+    let html = render_feed_cards(&conn, &same_day, 0, ref_day, Some(ref_day - 1), false);
     assert_eq!(html.matches("class=\"day-marker\"").count(), 1);
     assert!(html.contains(">Today<"));
 }
@@ -1288,4 +1288,124 @@ fn t80_picture_rhythm_two_consecutive_max() {
     picture_rhythm(&mut a);
     picture_rhythm(&mut b);
     assert_eq!(a, b);
+}
+
+/// T81: with the quiet marker on, the first earlier-day group after today
+/// reads "Earlier than this morning" instead of the bare label, exactly
+/// once; later days keep their normal labels; the flag-off rendering is
+/// unchanged; and an infinite-scroll page that starts already-earlier does
+/// not add a second marker.
+#[test]
+fn t81_quiet_marker_first_earlier_day() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let story = |id: i64, published: i64| Story {
+        id,
+        url: format!("https://8.8.8.8/t81/{id}"),
+        title: format!("Story {id}"),
+        summary: "A summary.".into(),
+        body: "Body text.".into(),
+        source: "Fixture Wire (synthetic)".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    let ref_day = 20_817; // 2026-12-30, the visit's frozen day.
+    let noon = |day: i64| day * 86_400 + 12 * 3600;
+    let stories = vec![
+        story(1, noon(ref_day)),
+        story(2, noon(ref_day)),
+        story(3, noon(ref_day - 1)), // the first earlier day
+        story(4, noon(ref_day - 1)),
+        story(5, noon(20_810)), // an even earlier day, keeps its label
+    ];
+    // Flag on: today stays "Today", the first earlier day is quiet, the
+    // older day keeps its weekday label, and there is exactly one marker.
+    let html = render_feed_cards(&conn, &stories, 0, ref_day, None, true);
+    assert_eq!(
+        html.matches("Earlier than this morning").count(),
+        1,
+        "exactly one quiet marker: {html}"
+    );
+    assert!(html.contains(">Today<"), "today keeps its label");
+    assert!(
+        !html.contains(">Yesterday<"),
+        "the first earlier day replaces Yesterday: {html}"
+    );
+    assert!(
+        html.contains(">Wednesday, Dec 23<"),
+        "a later earlier day keeps its weekday label: {html}"
+    );
+    // Flag off: the legacy labels, no quiet marker.
+    let off = render_feed_cards(&conn, &stories, 0, ref_day, None, false);
+    assert!(off.contains(">Yesterday<"), "flag off keeps Yesterday");
+    assert!(
+        !off.contains("Earlier than this morning"),
+        "flag off adds no quiet marker"
+    );
+    // Infinite scroll: a page that starts already-earlier (prev < ref_day)
+    // sees no crossing, so it adds no second quiet marker.
+    let older = vec![story(5, noon(20_810))];
+    let p2 = render_feed_cards(&conn, &older, 0, ref_day, Some(ref_day - 1), true);
+    assert!(
+        !p2.contains("Earlier than this morning"),
+        "an already-earlier page adds no marker: {p2}"
+    );
+    assert!(p2.contains(">Wednesday, Dec 23<"), "{p2}");
+    // A page whose previous day was today does carry the crossing marker.
+    let first_earlier = vec![story(3, noon(ref_day - 1))];
+    let p2b = render_feed_cards(&conn, &first_earlier, 0, ref_day, Some(ref_day), true);
+    assert_eq!(
+        p2b.matches("Earlier than this morning").count(),
+        1,
+        "the crossing page carries the marker: {p2b}"
+    );
+}
+
+/// T81: the learned order is significance-first, so days step back and
+/// forth. The quiet marker still fires only on the first crossing out of
+/// today; later crossings keep their bare labels.
+#[test]
+fn t81_quiet_marker_fires_once_on_non_monotonic_order() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let story = |id: i64, published: i64| Story {
+        id,
+        url: format!("https://8.8.8.8/t81b/{id}"),
+        title: format!("Story {id}"),
+        summary: "A summary.".into(),
+        body: "Body text.".into(),
+        source: "Fixture Wire (synthetic)".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    let ref_day = 20_817;
+    let noon = |day: i64| day * 86_400 + 12 * 3600;
+    // today, an older day, today again, then yesterday: two downward
+    // crossings, but only the first becomes the quiet marker.
+    let stories = vec![
+        story(1, noon(ref_day)),
+        story(2, noon(20_810)),
+        story(3, noon(ref_day)),
+        story(4, noon(ref_day - 1)),
+    ];
+    let html = render_feed_cards(&conn, &stories, 0, ref_day, None, true);
+    assert_eq!(
+        html.matches("Earlier than this morning").count(),
+        1,
+        "the quiet marker fires once even when days step back: {html}"
+    );
+    assert!(
+        html.contains(">Yesterday<"),
+        "the later crossing stays bare"
+    );
 }

@@ -53,6 +53,7 @@ This is the shared notebook for small models working through
 | T78 | host-opencode | 2026-12-31 22:26 | see note below | done |
 | T79 | host-opencode | 2026-12-31 22:33 | see note below | done |
 | T80 | host-opencode | 2026-12-31 22:37 | see note below | done |
+| T81 | host-opencode | 2026-12-31 22:42 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1089,6 +1090,43 @@ This is the shared notebook for small models working through
 - Follow-ups noticed: the two-picture rhythm is dormant until licensed media
   lands (T85 territory); when pictures ship, wire `picture_rhythm` into the
   feed and emit `data-picture`.
+
+### T81 — "Earlier than this morning" quiet marker (done)
+- Files: `crates/rainbow-cli/src/render.rs` (`render_feed_cards`),
+  `crates/rainbow-cli/src/router.rs` (passes the flag),
+  `src/tests/render.rs` (2 tests), `scripts/experiment_run.py` (already
+  registered `quiet_marker`).
+- What changed: `render_feed_cards` takes a `quiet_marker: bool`. When on,
+  the first day group that crosses from the reader's local today (last group
+  at or after `ref_day`) into an earlier day renders
+  `<div class="day-marker">Earlier than this morning</div>` instead of the
+  bare label; later days keep their normal labels. The router passes
+  `feature_enabled(&config_entries(), "quiet_marker")`. No padding, no
+  reorder; the "caught up" end state is untouched.
+- Once-only nuance: the learned order is significance-first, not
+  day-monotonic, so days step back and forth. The marker is gated by a
+  per-sequence `quiet_emitted` flag so only the first crossing out of today
+  becomes the gentle label; later crossings stay bare. Because the crossing
+  is a single transition it lands on one page, so infinite-scroll pages that
+  start already-earlier (prev < ref_day) add no second marker, and a page
+  whose previous day was today carries it.
+- Tests: 2 new (453 total). `t81_quiet_marker_first_earlier_day`: today/
+  yesterday/older fixture asserts exactly one quiet marker, Today kept,
+  Yesterday replaced, the older day keeps its weekday label, flag-off keeps
+  Yesterday with no marker, and the two infinite-scroll page cases.
+  `t81_quiet_marker_fires_once_on_non_monotonic_order`: a significance-
+  interleaved order (today, older, today, yesterday) still yields exactly
+  one quiet marker with the later crossing bare.
+- Experiment: `experiment_run.py quiet_marker --seed-db <live>`. With the
+  corrected harness B carries `feature.quiet_marker = "on"`; B's /feed shows
+  exactly one "Earlier than this morning" (first crossing) while later
+  crossings stay "Yesterday"/weekday, A shows none. A/B differ.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 453 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; reading_flow_check.py passes end-to-end (flag off default).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
 
 ## Task note template
 
