@@ -46,6 +46,17 @@ async function addSource(e){
   }catch(err){toast('Could not add source');return false;}
 }
 async function toggleSource(id){if(await postJson('/api/sources/toggle',{id:id}))location.reload();else toast('Could not update');}
+// G26: first-run welcome: add the checked topic packs, then reload (the
+// welcome panel disappears once the store has sources).
+async function addPacks(form){
+  var packs=[].slice.call(form.querySelectorAll('input[name="pack"]:checked')).map(function(c){return c.value;});
+  if(!packs.length){toast('Pick at least one topic');return;}
+  var r=await fetch('/api/sources/pack',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({packs:packs})}).catch(function(){return null;});
+  if(!r||!r.ok){toast('Could not add those packs');return;}
+  var d=await r.json().catch(function(){return {};});
+  toast(d.added?d.added+' sources added':'Nothing new to add');
+  location.reload();
+}
 // G25: suggest feeds a site declares; fills the form, never subscribes.
 async function discoverFeeds(btn){
   var url=document.getElementById('src-url').value.trim();

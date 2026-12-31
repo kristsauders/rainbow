@@ -5004,6 +5004,57 @@ fn discover_source_feeds(url: &str) -> Result<Vec<(String, String, String)>, Str
     }
 }
 
+/// G26: first-run topic packs. Each pack groups starter-OPML topics;
+/// the panel shows on /feed only while the store has zero sources, and
+/// one POST adds the selected packs (duplicates ignored).
+const WELCOME_PACKS: [(&str, &str, &str); 5] = [
+    ("news", "World & national news", "world,us"),
+    ("tech", "Technology & AI", "ai-tech"),
+    ("science", "Science, space & math", "science,astronomy,math"),
+    ("culture", "Culture & community", "culture,community"),
+    ("health", "Health & medicine", "health"),
+];
+
+/// G26: the welcome panel markup. Pure over the starter OPML.
+fn welcome_panel_html() -> String {
+    use std::fmt::Write as _;
+    let feeds = parse_opml(STARTER_OPML);
+    let mut rows = String::new();
+    for (key, label, topics) in WELCOME_PACKS {
+        let n = feeds
+            .iter()
+            .filter(|(_, _, t)| topics.split(',').any(|w| w == *t))
+            .count();
+        if n == 0 {
+            continue;
+        }
+        let _ = write!(
+            rows,
+            "<label class=\"pack\"><input type=\"checkbox\" name=\"pack\" value=\"{key}\" checked> <strong>{label}</strong> · {n} feeds</label>"
+        );
+    }
+    format!(
+        "<div class=\"panel welcome\"><h2>Welcome to Rainbow</h2><p>A self-hosted reading feed. Pick a few topics and Rainbow will check their feeds from now on; stories appear as they publish. You can add or remove sources any time on <a href=\"/sources\">Sources</a>.</p><form data-action=\"add-pack\">{rows}<button>Add selected</button></form><p class=\"note\">This panel disappears once you have a source. Prefer one feed at a time? Use the Add form on /sources.</p></div>"
+    )
+}
+
+/// G26: add the selected starter packs. Unknown pack names error; feeds
+/// already present are ignored (`INSERT OR IGNORE` in `add_source_row`).
+fn add_source_packs(conn: &Connection, packs: &[String]) -> Result<i64, String> {
+    let mut added = 0i64;
+    for key in packs {
+        let Some((_, _, topics)) = WELCOME_PACKS.iter().find(|(k, _, _)| k == key) else {
+            return Err(format!("unknown pack {key}"));
+        };
+        for (name, url, topic) in parse_opml(STARTER_OPML) {
+            if topics.split(',').any(|w| w == topic) && add_source_row(conn, &name, &url, &topic)? {
+                added += 1;
+            }
+        }
+    }
+    Ok(added)
+}
+
 fn sources_html(conn: &Connection) -> String {
     let now_ts = now();
     let quiet = quiet_source_names(conn, now_ts);

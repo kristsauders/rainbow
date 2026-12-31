@@ -71,6 +71,7 @@ document.addEventListener('submit',function(ev){
   var f=ev.target.closest('form[data-action]');if(!f)return;ev.preventDefault();
   var a=f.getAttribute('data-action');
   if(a==='add-source'){addSource(ev);} else if(a==='add-preference'){addPreference(ev);}
+  else if(a==='add-pack'){addPacks(f);}
   else if(a==='pair'){pairDevice(ev);} else if(a==='ask'){askPage(f);}
   else if(a==='ask-sheet'){askSheet(ev,parseInt(f.getAttribute('data-id'),10));}
 });

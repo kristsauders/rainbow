@@ -3112,3 +3112,49 @@ fn g25_resolve_against_handles_base_forms() {
     );
     assert_eq!(resolve_against("not a url", "x.xml"), "x.xml");
 }
+
+#[test]
+fn g26_welcome_panel_lists_packs_and_pack_add_is_idempotent() {
+    let html = welcome_panel_html();
+    for label in [
+        "World & national news",
+        "Technology & AI",
+        "Science, space & math",
+        "Culture & community",
+        "Health & medicine",
+    ] {
+        assert!(html.contains(label), "{label} listed");
+    }
+    assert_eq!(
+        html.matches("name=\"pack\"").count(),
+        5,
+        "one checkbox per pack"
+    );
+    assert!(html.contains("Add selected"), "single submit button");
+    assert!(html.contains("data-action=\"add-pack\""), "form action");
+
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let packs: Vec<String> = vec!["news".to_string()];
+    assert_eq!(
+        add_source_packs(&conn, &packs).unwrap(),
+        10,
+        "news pack = world (6) + us (4) starter feeds"
+    );
+    assert_eq!(
+        add_source_packs(&conn, &packs).unwrap(),
+        0,
+        "duplicates ignored"
+    );
+    assert!(
+        add_source_packs(&conn, &["bogus".to_string()]).is_err(),
+        "unknown pack errors"
+    );
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 10);
+    // Two packs at once: tech adds 7 more, science 14.
+    let two: Vec<String> = vec!["tech".to_string(), "science".to_string()];
+    assert_eq!(add_source_packs(&conn, &two).unwrap(), 21);
+}

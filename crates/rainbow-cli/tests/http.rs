@@ -3062,3 +3062,92 @@ fn http_sources_discover_live_probe_skips_offline() {
     assert_eq!(r.status, 200, "public page fetch: {}", r.body);
     assert!(r.body.contains("\"feeds\""), "{}", r.body);
 }
+
+#[test]
+fn http_first_run_welcome_pack_add_and_disappear() {
+    // G26: a store with zero sources shows the welcome panel on /feed;
+    // one POST adds the selected packs (duplicates ignored, unknown pack
+    // 400s); once sources exist the panel is gone.
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-welcome-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    let port = free_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["serve", &format!("127.0.0.1:{port}")])
+        .env("RAINBOW_HOME", &home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let srv = Server {
+        child,
+        base: format!("http://127.0.0.1:{port}"),
+        home: home.clone(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if req(&srv.base, "GET", "/healthz", &[], None).is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(feed.status, 200);
+    assert!(feed.body.contains("Welcome to Rainbow"), "welcome panel");
+    assert!(feed.body.contains("value=\"news\""), "news pack checkbox");
+    assert!(feed.body.contains("Add selected"), "single submit");
+
+    let body = "{\"packs\":[\"news\"]}";
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/sources/pack",
+        &[("Content-Type", "application/json")],
+        Some(body),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200);
+    assert!(
+        ok.body.contains("\"added\":10"),
+        "news pack adds 10 feeds: {}",
+        ok.body
+    );
+    // Duplicates ignored, unknown pack refused.
+    let again = req(
+        &srv.base,
+        "POST",
+        "/api/sources/pack",
+        &[("Content-Type", "application/json")],
+        Some(body),
+    )
+    .unwrap();
+    assert!(
+        again.body.contains("\"added\":0"),
+        "idempotent: {}",
+        again.body
+    );
+    let bogus = req(
+        &srv.base,
+        "POST",
+        "/api/sources/pack",
+        &[("Content-Type", "application/json")],
+        Some("{\"packs\":[\"bogus\"]}"),
+    )
+    .unwrap();
+    assert_eq!(bogus.status, 400);
+
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert!(
+        !feed.body.contains("Welcome to Rainbow"),
+        "panel gone once sources exist"
+    );
+}

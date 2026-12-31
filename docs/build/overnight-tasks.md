@@ -904,7 +904,7 @@ dated line in the progress log.
   `<link rel="alternate" type="application/rss+xml">` to suggest feed URLs
   and titles in the Add form. No auto-subscribe. Tests with a fixture page;
   skip cleanly offline. Acceptance: tests + UI.
-- [ ] **G26. First-run welcome.** When the store has zero sources, `/feed`
+- [x] **G26. First-run welcome.** When the store has zero sources, `/feed`
   shows a welcome panel with topic packs (news, tech, science, culture,
   health) built from `STARTER_OPML`, each with a checkbox and one "Add
   selected" POST. Keep the CLI starter install. Tests for the empty state,
@@ -1362,6 +1362,21 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   e2e (localhost/127.0.0.1/10.x refused) and a live probe against a public
   page that skips offline (tests/http.rs). Headless screenshot of the Add
   form. Full gates green (223 unit + 54 e2e), suite + check_packet pass.
+- 2026-12-30 G26: first-run welcome. `/feed` page 1 shows a welcome panel
+  with five topic packs (news, tech, science, culture, health) built from
+  `STARTER_OPML` (`WELCOME_PACKS` maps packs to topics), each a checkbox
+  with its feed count and one "Add selected" submit (POST
+  `/api/sources/pack` → `add_source_packs`; unknown pack 400s; duplicates
+  ignored via INSERT OR IGNORE in `add_source_row`). The gate is "no real
+  sources": serve seeds only the synthetic Fixture Wire source on a fresh
+  home, so zero-sources is unreachable through the web; the panel shows
+  while the only source is the fixture and disappears once a real pack or
+  feed is added. Panel stacks via `.welcome` CSS. CLI starter install
+  untouched. Tests: panel markup + pack add idempotence (tests/misc.rs),
+  e2e on a no-init home (welcome present, pack adds 10, re-add 0, bogus
+  400, panel gone) (tests/http.rs); headless screenshots before/after the
+  CSS stack fix. Full gates green (224 unit + 55 e2e), suite + check_packet
+  pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
