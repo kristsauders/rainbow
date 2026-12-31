@@ -1514,6 +1514,18 @@ decision entry.
   Gates: fmt, clippy -D warnings, 405 tests 0 fail, validate_build,
   check_packet, temp-home /api/trends smoke.
 
+- 2026-12-31 T34 step (self-found, "simplify" direction): all 30
+  operator-facing CLI commands moved out of main.rs into
+  `crates/rainbow-cli/src/commands.rs` (backup family first, then the
+  ops/eval family, then the rest), one module per area like the G19 test
+  split. Pure moves: set-compare proof shows 287 functions before and
+  257 + 30 after, none lost, none duplicated; `out_line` gained
+  `#[macro_export]` so modules can import it. main.rs: 8563 -> 7341
+  lines and now holds only the dispatch, the serve loop, scheduler/worker
+  threads and the helpers the HTTP layer shares. Gates per batch: fmt,
+  clippy -D warnings, 405 tests 0 fail, validate_build, check_packet,
+  temp-home CLI smokes.
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

@@ -5150,3 +5150,21 @@ full-body `load_stories_learned` wrapper was removed. The remaining
 fallback and reindex. On the live DB that is ~2500 body reads per trends
 request saved. Gates: fmt, clippy -D warnings, 405 tests 0 fail,
 validate_build, check_packet, temp-home trends smoke.
+
+## T34 continues: the CLI command surface is its own module (2026-12-31)
+
+Continuing the paused T34 seam, the 30 operator-facing `cmd_*` functions
+moved from main.rs into `crates/rainbow-cli/src/commands.rs`, in three
+gated batches (backup family, ops/eval family, the rest). Pure moves:
+a set-compare of top-level functions shows 287 before and 257 + 30 after,
+none lost, none duplicated, all 30 `cmd_*` in the new module. Two small
+support changes: `out_line` gained `#[macro_export]` (macro_rules were
+not importable from child modules) and `redact_secret` is now imported
+from rainbow_config where it lives (the one test user imports it
+explicitly). main.rs is 7341 lines: dispatch, serve loop, scheduler and
+worker threads, and the helpers the HTTP layer shares (ask, reindex,
+seed, scout_*, set_preference, ...). The remaining T34 bulk (the handle
+entry, the job queue, the render layer) still wants the store/context
+seam described in the 2026-12-30 entry. Gates: fmt, clippy -D warnings,
+405 tests 0 fail, validate_build, check_packet, temp-home smokes
+(init/backup/drill/export/budget/sources/ranking compare).
