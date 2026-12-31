@@ -91,7 +91,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T71 | P2 | 5 | CSPRNG pairing codes and checked session insert | — | — | done |
 | T72 | P2 | 5 | Prune after ingest; honest new/revised/unchanged counts | — | — | done |
 | T73 | P3 | 5 | Deduplicate budget claims by (task, payload, day) | — | T68 | blocked |
-| T74 | P2 | 5 | Expand browser-JS e2e coverage | — | T60 | queued |
+| T74 | P2 | 5 | Expand browser-JS e2e coverage | — | T60 | done |
 | T75 | P2 | 5 | Backup/drill test with uncheckpointed WAL writer | — | T46 | queued |
 | T76 | P3 | 5 | Structured scheduler metrics / request IDs | — | — | queued |
 | T77 | P1 | 6 | Gravity classifier (grave/serious/neutral/light) | `gravity` | T63 | queued |

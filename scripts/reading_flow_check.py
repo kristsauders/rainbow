@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Browser check for the reading flow: infinite scroll, seen tracking, fresh
-head ranking, and light/dark desktop/mobile screenshots.
+head ranking, light/dark desktop/mobile screenshots, and (T74) the browser
+JS layer: sheet open/close with Escape and focus return, the j/k/s/l/x///?
+shortcuts, Ask abort on sheet close, Listen panel render/stop, theme and
+layout switches preserving scroll position, and zero console errors.
 
 Usage: python3 scripts/reading_flow_check.py
 Env: RAINBOW_BIN (default target/release/rainbow then target/debug/rainbow),
@@ -65,6 +68,9 @@ class CDP:
     def __init__(self, ws):
         self.ws = ws
         self.i = 0
+        # T74: non-response messages are CDP events (console/exception/
+        # log); collect them so the check can assert zero console errors.
+        self.events = []
 
     async def send(self, method, params=None):
         self.i += 1
@@ -75,6 +81,7 @@ class CDP:
                 if "error" in msg:
                     raise RuntimeError(f"{method}: {msg['error']}")
                 return msg.get("result", {})
+            self.events.append(msg)
 
     async def ev(self, expr):
         r = await self.send("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True})
@@ -101,6 +108,30 @@ async def poll(cdp, expr, timeout=10, pred=lambda v: bool(v)):
             return last
         await asyncio.sleep(0.08)
     raise AssertionError(f"poll timeout {expr}: last={last!r}")
+
+
+# T74: real key events through the browser input pipeline (trusted events,
+# exactly what a keyboard produces), not synthetic KeyboardEvents.
+KEY_VK = {
+    "j": ("KeyJ", 74),
+    "k": ("KeyK", 75),
+    "s": ("KeyS", 83),
+    "l": ("KeyL", 76),
+    "x": ("KeyX", 88),
+    "/": ("Slash", 191),
+    "?": ("Slash", 191),
+    "Escape": ("Escape", 27),
+}
+
+
+async def press(cdp, key, settle=0.12):
+    code, vk = KEY_VK[key]
+    for typ in ("keyDown", "keyUp"):
+        await cdp.send(
+            "Input.dispatchKeyEvent",
+            {"type": typ, "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk},
+        )
+    await asyncio.sleep(settle)
 
 
 async def main():
@@ -147,6 +178,7 @@ async def main():
             cdp = CDP(ws)
             await cdp.send("Page.enable")
             await cdp.send("Runtime.enable")
+            await cdp.send("Log.enable")  # T74: console + network log entries
             await cdp.send("Emulation.setDeviceMetricsOverride", {"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": False})
             await cdp.send("Page.navigate", {"url": f"http://127.0.0.1:{port}/feed"})
             await cdp.wait_load()
@@ -288,6 +320,213 @@ async def main():
                 "(function(){return !document.querySelector('.card[data-id=\"'+%s+'\"]');})()" % json.dumps(hide_id)
             ), f"story {hide_id} still in the fresh head after hide"
 
+            # ---- T74: browser-JS e2e coverage ------------------------------
+            # All of the following run on the live /feed document with real
+            # key events, checking the page's own handlers (sheet, shortcuts,
+            # ask abort, listen panel, theme/layout switches) end to end.
+
+            # T74: the sheet opens over the feed as an aria-modal dialog that
+            # takes focus and locks the body, and Escape closes it: sheet
+            # gone, body unlocked, URL back on /feed, focus returned to the
+            # opener link.
+            opener_id = await cdp.ev(
+                "[].slice.call(document.querySelectorAll('main .card'))[0].getAttribute('data-id')"
+            )
+            await cdp.ev(
+                "(function(){var a=document.querySelectorAll('main .card')[0].querySelector('h2 a');if(a)a.click();})()"
+            )
+            await poll(cdp, "!!document.getElementById('sheet')", timeout=5)
+            assert await cdp.ev(
+                "(function(){var s=document.getElementById('sheet');return s.getAttribute('role')==='dialog'&&s.getAttribute('aria-modal')==='true';})()"
+            ), "sheet is not an aria-modal dialog"
+            assert await cdp.ev(
+                "(function(){var s=document.getElementById('sheet');var c=s.querySelector('.close');return !!(c&&document.activeElement===c);})()"
+            ), "sheet open did not focus the close button"
+            assert await cdp.ev("document.body.style.overflow") == "hidden", "sheet open did not lock the body"
+            assert (
+                await cdp.ev("location.pathname")
+            ) == "/story/" + opener_id, "sheet open did not push the story URL"
+            assert await cdp.ev(
+                "(function(){return !!(history.state&&String(history.state.sheet)=== %s);})()" % json.dumps(opener_id)
+            ), "sheet pushState did not carry the story id"
+            await press(cdp, "Escape")
+            await poll(cdp, "!document.getElementById('sheet')", timeout=5)
+            assert await cdp.ev("document.body.style.overflow") == "", "sheet close did not unlock the body"
+            await poll(cdp, "location.pathname==='/feed'", timeout=5)
+            assert await poll(
+                cdp,
+                "(function(){var a=document.querySelectorAll('main .card')[0].querySelector('h2 a');return document.activeElement===a;})()",
+                timeout=5,
+            ), "focus did not return to the opener link after Escape"
+
+            # T74: Ask aborts on close. Wrap fetch to watch the /api/ask
+            # request's abort signal, submit a question inside the sheet,
+            # then Escape: the in-flight ask must be aborted and the
+            # controller cleared, so a stale answer can never land after
+            # the reader moved on.
+            await cdp.ev(
+                "(function(){var a=document.querySelectorAll('main .card')[0].querySelector('h2 a');if(a)a.click();})()"
+            )
+            await poll(cdp, "!!document.getElementById('sheet')", timeout=5)
+            await cdp.ev(
+                "(function(){if(window.__fetchWrapped)return;window.__of=window.fetch;window.__hold=null;"
+                "window.fetch=function(u,o){var p=window.__of.apply(this,arguments);"
+                "if(String(u).indexOf('/api/ask')===0&&o&&o.signal){var s=o.signal;window.__hold={aborted:false};"
+                "var note=function(){if(window.__hold)window.__hold.aborted=true;};"
+                "if(s.aborted)note();else s.addEventListener('abort',note);return p;}return p;};"
+                "window.__fetchWrapped=1;})()"
+            )
+            await cdp.ev(
+                "(function(){var q=document.getElementById('sheet-q');q.value='What should I know about this story?';"
+                "var f=q.closest('form');f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));})()"
+            )
+            await poll(cdp, "!!window.__hold", timeout=5)
+            await press(cdp, "Escape")
+            await poll(cdp, "(window.__hold&&window.__hold.aborted===true)", timeout=5)
+            assert await cdp.ev("!document.getElementById('sheet')"), "sheet still open after ask abort"
+            # The ask controller itself lives inside the bundle's IIFE, so
+            # the observable contract is what is asserted here: closing the
+            # sheet aborted the in-flight ask (above), and the page stayed
+            # clean (zero-console-errors check at the end catches any
+            # "Could not ask" rendering or uncaught rejection).
+            await cdp.ev("(function(){window.fetch=window.__of;window.__fetchWrapped=0;})()")
+
+            # T74: "?" opens the keyboard help sheet (focus on its close
+            # button) and Escape closes it with focus returning to the opener.
+            await cdp.ev(
+                "(function(){var a=document.querySelectorAll('main .card')[0].querySelector('h2 a');if(a)a.focus();})()"
+            )
+            await press(cdp, "?")
+            await poll(cdp, "!!document.getElementById('sheet-help')", timeout=5)
+            assert await cdp.ev(
+                "(function(){var h=document.getElementById('sheet-help');var b=h&&h.querySelector('button');return !!(b&&document.activeElement===b);})()"
+            ), "help sheet did not focus its close button"
+            await press(cdp, "Escape")
+            await poll(cdp, "!document.getElementById('sheet-help')", timeout=5)
+            assert await poll(
+                cdp,
+                "(function(){var a=document.querySelectorAll('main .card')[0].querySelector('h2 a');return document.activeElement===a;})()",
+                timeout=5,
+            ), "focus did not return after the help sheet closed"
+
+            # T74: j/k move the selection between cards and keep focus on
+            # the selected card's title link.
+            await cdp.ev(
+                "(function(){var a=document.querySelectorAll('main .card')[0].querySelector('h2 a');if(a)a.focus();})()"
+            )
+            await press(cdp, "j")
+            assert await cdp.ev(
+                "(function(){var cs=document.querySelectorAll('.card');var c=cs[1];return !!(c&&c.classList.contains('selected')&&document.activeElement===c.querySelector('h2 a'));})()"
+            ), "j did not select and focus the second card"
+            await press(cdp, "j")
+            assert await cdp.ev(
+                "(function(){var cs=document.querySelectorAll('.card');var c=cs[2];return !!(c&&c.classList.contains('selected')&&document.activeElement===c.querySelector('h2 a'));})()"
+            ), "the second j did not advance the selection"
+            await press(cdp, "k")
+            assert await cdp.ev(
+                "(function(){var cs=document.querySelectorAll('.card');var c=cs[1];return !!(c&&c.classList.contains('selected')&&document.activeElement===c.querySelector('h2 a'));})()"
+            ), "k did not move the selection back"
+
+            # T74: s saves the selected card: the button flips to Saved and
+            # a saved row lands, keyboard-only.
+            await press(cdp, "k")
+            saved_id = await cdp.ev("[].slice.call(document.querySelectorAll('.card'))[0].getAttribute('data-id')")
+            await press(cdp, "s")
+            await poll(
+                cdp,
+                "(function(){var c=document.querySelectorAll('.card')[0];var b=c.querySelector('button[data-action=\"save\"]');return !!(b&&b.textContent==='Saved'&&b.disabled);})()",
+                timeout=5,
+            )
+            c = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            saved_rows = [r[0] for r in c.execute("SELECT story_id FROM saved")]
+            c.close()
+            assert int(saved_id) in saved_rows, "s did not write a saved row"
+
+            # T74: l starts the listen panel for the selected card. Headless
+            # Chrome has no speech engine, so the synthesis boundary is a
+            # deterministic stub; the panel lifecycle under test (render,
+            # segments, stop, resume position) is the real page code.
+            stub = await cdp.ev(
+                "(function(){try{Object.defineProperty(window,'speechSynthesis',{configurable:true,writable:true,"
+                "value:{__stub:1,speaking:false,cancel:function(){this.speaking=false;},speak:function(){window.__spoke=(window.__spoke||0)+1;this.speaking=true;}}});"
+                "return window.speechSynthesis.__stub===1?'stubbed':'not-stubbed';}catch(e){return 'error:'+e;}})()"
+            )
+            assert stub == "stubbed", f"could not stub speechSynthesis: {stub}"
+            listen_id = int(
+                await cdp.ev("[].slice.call(document.querySelectorAll('.card'))[0].getAttribute('data-id')")
+            )
+            await press(cdp, "l")
+            await poll(
+                cdp,
+                "(function(){var p=document.getElementById('listen-panel');return !!(p&&p.querySelectorAll('.listen-seg').length>0);})()",
+                timeout=5,
+            )
+            assert await cdp.ev("(window.__spoke||0)>=1"), "listen did not speak the first segment"
+            assert await cdp.ev(
+                "(function(){var p=document.getElementById('listen-panel');return !!(p&&p.querySelector('[data-action=\"listen-stop\"]'));})()"
+            ), "listen panel has no stop control"
+            await cdp.ev(
+                "(function(){var b=document.querySelector('#listen-panel [data-action=\"listen-stop\"]');if(b)b.click();})()"
+            )
+            await poll(cdp, "!document.getElementById('listen-panel')", timeout=5)
+            assert await cdp.ev(
+                "(localStorage.getItem('rb-listen-'+%s)!==null)" % json.dumps(listen_id)
+            ), "stop did not persist the listen resume position"
+
+            # T74: x marks the selected card as read: the card leaves the
+            # page and a reads row lands (keyboard path to the same invariant
+            # the hide button was checked for above).
+            await press(cdp, "j")
+            hidden_id = int(
+                await cdp.ev("[].slice.call(document.querySelectorAll('.card'))[1].getAttribute('data-id')")
+            )
+            before = await cdp.ev("document.querySelectorAll('.card').length")
+            await press(cdp, "x")
+            await poll(
+                cdp,
+                "document.querySelectorAll('.card').length",
+                pred=lambda n: n == before - 1,
+                timeout=5,
+            )
+            c = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            reads = [r[0] for r in c.execute("SELECT story_id FROM reads")]
+            c.close()
+            assert hidden_id in reads, "x did not write a reads row"
+
+            # T74: / jumps to the search page; the feed stays one navigation
+            # away.
+            await press(cdp, "/")
+            await poll(cdp, "location.pathname==='/search'", timeout=5)
+            assert await cdp.ev("!!document.querySelector('main')"), "search page did not render"
+            await cdp.send("Page.navigate", {"url": f"http://127.0.0.1:{port}/feed"})
+            await cdp.wait_load()
+            await poll(cdp, "document.querySelectorAll('main .card').length", pred=lambda n: n >= 20)
+
+            # T74: theme and layout switches restyle in place and keep the
+            # reader's scroll position.
+            await cdp.ev("document.documentElement.style.scrollBehavior='auto'")
+            await cdp.ev("window.scrollTo(0,600)")
+            await asyncio.sleep(0.15)
+            y0 = await cdp.ev("window.scrollY")
+            assert y0 > 0, "could not scroll for the switch check"
+            await cdp.ev(
+                "(function(){var s=document.getElementById('theme');s.value='dark';s.dispatchEvent(new Event('change',{bubbles:true}));})()"
+            )
+            await poll(cdp, "document.documentElement.dataset.theme==='dark'", timeout=5)
+            assert await cdp.ev("window.scrollY") == y0, "theme switch moved the scroll position"
+            await cdp.ev(
+                "(function(){var s=document.getElementById('layout');s.value='index';s.dispatchEvent(new Event('change',{bubbles:true}));})()"
+            )
+            await poll(cdp, "document.documentElement.dataset.layout==='index'", timeout=5)
+            assert await cdp.ev("window.scrollY") == y0, "layout switch moved the scroll position"
+            assert (
+                await cdp.ev("location.search.indexOf('layout=index')>=0")
+            ), "layout switch did not record the URL"
+            await cdp.ev(
+                "(function(){var s=document.getElementById('layout');s.value='reading';s.dispatchEvent(new Event('change',{bubbles:true}));"
+                "var t=document.getElementById('theme');t.value='light';t.dispatchEvent(new Event('change',{bubbles:true}));})()"
+            )
+
             # G31: keyboard-only navigation. The first tab stop is the skip
             # link; Enter moves focus to the main landmark. Runs last
             # because fragment navigation pushes history entries.
@@ -298,7 +537,22 @@ async def main():
             await asyncio.sleep(0.3)
             assert await cdp.ev("location.hash") == "#main", "skip link navigates to #main"
             assert await cdp.ev("(document.activeElement||{}).id") == "main", "focus moves to main"
-        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, day_markers {markers_before} -> {markers_after}, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes")
+
+            # T74: zero console errors across the whole run (uncaught
+            # exceptions, console.error, and error-level log entries
+            # including failed resource loads).
+            await cdp.ev("1")  # drain any events still in flight
+            bad = []
+            for m in cdp.events:
+                meth = m.get("method")
+                if meth == "Runtime.exceptionThrown":
+                    bad.append("exceptionThrown")
+                elif meth == "Runtime.consoleAPICalled" and m.get("params", {}).get("type") == "error":
+                    bad.append("console.error")
+                elif meth == "Log.entryAdded" and m.get("params", {}).get("entry", {}).get("level") == "error":
+                    bad.append("log-entry:" + str(m["params"]["entry"].get("url", "")))
+            assert not bad, f"console errors during the check: {bad[:5]}"
+        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, day_markers {markers_before} -> {markers_after}, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes, sheet_open_escape+focus_return=yes, ask_abort_on_close=yes, help_question+escape=yes, jk_selection+focus=yes, s_save_row+button=yes, l_listen_panel+stop+resume=yes, x_hide_read_row=yes, slash_search_nav=yes, theme_switch_scroll_preserved=yes, layout_switch_scroll_preserved=yes, console_errors=0")
         print("screenshots: " + ", ".join(shots))
     finally:
         if chrome:

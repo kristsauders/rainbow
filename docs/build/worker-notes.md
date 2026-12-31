@@ -46,6 +46,7 @@ This is the shared notebook for small models working through
 | T70 | host-opencode | 2026-12-31 21:36 | see note below | done |
 | T71 | host-opencode | 2026-12-31 21:42 | see note below | done |
 | T72 | host-opencode | 2026-12-31 21:46 | see note below | done |
+| T74 | host-opencode | 2026-12-31 22:00 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -760,6 +761,61 @@ This is the shared notebook for small models working through
   validate_build ok (46 packets); check_packet full suite ok.
 - Follow-ups noticed: the serve-loop's own `cmd_ingest(&[])` (main.rs
   scheduler thread) now prunes on its tick too — intended, same day gate.
+
+### T74 — Expand browser-JS e2e coverage (done)
+- Files: `scripts/reading_flow_check.py` only. No Rust changes (the card
+  listed `src/tests/render.rs` as a possible file; the JS behaviors checked
+  here are already pinned server-side by the render.rs unit tests, and the
+  browser check needed no new Rust surface).
+- What changed: the CDP check now covers, on the live /feed document with
+  real trusted key events (`Input.dispatchKeyEvent`), everything the card
+  names:
+  - Sheet: opening via the card's title link makes an `aria-modal` dialog
+    that focuses its close button, locks the body, pushes `/story/{id}`
+    with `history.state.sheet`; Escape closes it, unlocks the body, returns
+    to `/feed`, and returns focus to the opener link.
+  - `?` opens the keyboard help sheet (focus on its close button); Escape
+    closes it and returns focus to the opener.
+  - `j`/`k` move the `.selected` card and keep focus on the selected
+    card's title link.
+  - `s` saves the selected card: button flips to `Saved`+disabled and a
+    `saved` row lands (checked in the temp-home DB).
+  - `l` renders the Listen panel with segments and a stop control; Stop
+    removes the panel and persists the `rb-listen-{id}` resume position.
+  - `x` marks the selected (never-opened) card read: card leaves the page
+    and a `reads` row lands.
+  - `/` navigates to /search; the feed stays one navigation away.
+  - Theme and layout `<select>` switches restyle in place with
+    `scrollY` unchanged (and the layout URL recorded); both restored
+    afterwards.
+  - Zero console errors: CDP now collects events (`Runtime.exceptionThrown`,
+    `Runtime.consoleAPICalled` type=error, `Log.entryAdded` level=error
+    incl. failed resource loads) and the run asserts none occurred.
+  - The `ok:` line carries one token per assertion group.
+- Decisions / deviations from card:
+  - Ask abort on close: the ask form's fetch is watched by a fetch wrapper
+    that records the request's abort signal; closing the sheet must abort
+    the in-flight request. The controller-clear half (`rbAskAc===null`) is
+    not assertable because the UI bundle is one IIFE (function-scoped
+    vars), so the observable contract is asserted instead: abort fired,
+    sheet gone, and the end-of-run zero-console-errors check catches any
+    "Could not ask" rendering or uncaught rejection.
+  - Listen in headless Chrome has no speech engine, so the
+    `speechSynthesis` boundary is a deterministic stub (`defineProperty`,
+    asserted to have taken). The panel lifecycle under test (render,
+    segments, stop, resume position) is the real page code.
+  - `x` hides the second card (never opened) so its `reads` row is
+    discriminating; the first card already has one from the sheet checks.
+  - Skip-when-Chrome-absent behavior kept unchanged.
+- Tests: `python3 scripts/reading_flow_check.py` run twice end-to-end
+  against the release binary with real Chrome: both runs print the
+  expanded `ok:` line (all assertion groups yes, `console_errors=0`).
+  Existing checks (infinite scroll, day markers, seen, fresh head,
+  position restore, hide, skip link) still pass in the same runs.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 437 pass;
+  validate_build ok (46 packets); check_packet full suite ok. No binary
+  change, so no deploy step for this task.
+- Follow-ups noticed: none.
 
 ## Task note template
 
