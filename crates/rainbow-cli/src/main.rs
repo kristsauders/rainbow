@@ -4953,12 +4953,18 @@ fn handle(stream: &mut TcpStream) {
                         "{\"error\":\"opml required\"}",
                     );
                 } else {
-                    let n = install_opml(&conn, xml);
+                    let res = install_opml(&conn, xml);
                     respond(
                         stream,
                         200,
                         "application/json",
-                        &json!({"ok": true, "added": n}).to_string(),
+                        &json!({
+                            "ok": true,
+                            "added": res.inserted,
+                            "rejected": res.rejected,
+                            "capped": res.capped
+                        })
+                        .to_string(),
                     );
                 }
             }
@@ -6584,9 +6590,63 @@ fn describe_pack(xml: &str) {
     }
 }
 
-fn install_opml(conn: &Connection, xml: &str) -> usize {
-    let mut n = 0;
-    for (name, url, topic) in parse_opml(xml) {
+/// G12: source input caps. Names and topics are labels, URLs are feed
+/// addresses; all stay small on purpose. One import is capped so a single
+/// oversized or hostile file cannot flood the store or the fetch queue.
+const MAX_SOURCE_NAME: usize = 120;
+const MAX_SOURCE_TOPIC: usize = 60;
+const MAX_SOURCE_URL: usize = 2048;
+const MAX_IMPORT_SOURCES: usize = 500;
+
+/// Validate one source's fields, returning Err(reason) on the first
+/// problem. An empty topic is allowed (callers default it to "world").
+fn validate_source_fields(name: &str, url: &str, topic: &str) -> Result<(), String> {
+    let name = name.trim();
+    let url = url.trim();
+    let topic = topic.trim();
+    if name.is_empty() || url.is_empty() {
+        return Err("name and url are required".into());
+    }
+    if name.chars().count() > MAX_SOURCE_NAME {
+        return Err(format!("name longer than {MAX_SOURCE_NAME} characters"));
+    }
+    if !topic.is_empty() && topic.chars().count() > MAX_SOURCE_TOPIC {
+        return Err(format!("topic longer than {MAX_SOURCE_TOPIC} characters"));
+    }
+    if url.chars().count() > MAX_SOURCE_URL {
+        return Err(format!("url longer than {MAX_SOURCE_URL} characters"));
+    }
+    check_url(url)?;
+    Ok(())
+}
+
+/// G12: result of an OPML import/install: how many sources were inserted,
+/// why the rest were rejected, and whether the per-import cap stopped it.
+struct OpmlImport {
+    inserted: usize,
+    rejected: Vec<String>,
+    capped: bool,
+}
+
+fn install_opml(conn: &Connection, xml: &str) -> OpmlImport {
+    let mut inserted = 0;
+    let mut rejected = Vec::new();
+    let mut capped = false;
+    for (processed, (name, url, topic)) in parse_opml(xml).into_iter().enumerate() {
+        if processed >= MAX_IMPORT_SOURCES {
+            capped = true;
+            break;
+        }
+        // G12: validate every outline (URL guard + field caps) and count
+        // the rejects instead of importing blindly.
+        if let Err(reason) = validate_source_fields(&name, &url, &topic) {
+            rejected.push(format!("{}: {reason}", name.trim()));
+            continue;
+        }
+        let name = name.trim();
+        let url = url.trim();
+        let topic = topic.trim();
+        let topic = if topic.is_empty() { "world" } else { topic };
         if conn
             .execute(
                 "INSERT OR IGNORE INTO sources(name,url,topic) VALUES(?1,?2,?3)",
@@ -6595,10 +6655,29 @@ fn install_opml(conn: &Connection, xml: &str) -> usize {
             .unwrap_or(0)
             > 0
         {
-            n += 1;
+            inserted += 1;
         }
     }
-    n
+    OpmlImport {
+        inserted,
+        rejected,
+        capped,
+    }
+}
+
+/// G12: tell the operator what an import skipped, so a bad outline is not
+/// silently dropped.
+fn report_import_rejects(res: &OpmlImport) {
+    if !res.rejected.is_empty() {
+        println!(
+            "  skipped {} source(s): {}",
+            res.rejected.len(),
+            res.rejected.join("; ")
+        );
+    }
+    if res.capped {
+        println!("  import capped at {MAX_IMPORT_SOURCES} sources; re-run to import the rest.");
+    }
 }
 #[allow(
     clippy::collapsible_if,
@@ -6634,13 +6713,11 @@ fn opml_export(conn: &Connection) -> String {
 }
 
 fn add_source_row(conn: &Connection, name: &str, url: &str, topic: &str) -> Result<bool, String> {
+    // G12: same caps and URL guard as the OPML import path.
+    validate_source_fields(name, url, topic)?;
     let name = name.trim();
     let url = url.trim();
     let topic = topic.trim();
-    if name.is_empty() || url.is_empty() {
-        return Err("name and url are required".into());
-    }
-    check_url(url)?;
     let topic = if topic.is_empty() { "world" } else { topic };
     let n = conn
         .execute(
@@ -6824,8 +6901,12 @@ fn cmd_sources(args: &[String]) {
                 .get(1)
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .unwrap_or_else(|| STARTER_OPML.to_string());
-            let n = install_opml(&conn, &xml);
-            println!("Installed {n} new source(s) from starter pack.");
+            let res = install_opml(&conn, &xml);
+            println!(
+                "Installed {} new source(s) from starter pack.",
+                res.inserted
+            );
+            report_import_rejects(&res);
             describe_pack(&xml);
         }
         Some("list") => {
@@ -6854,10 +6935,9 @@ fn cmd_sources(args: &[String]) {
             };
             let xml = std::fs::read_to_string(path)
                 .unwrap_or_else(|e| err_exit(&format!("read {path}: {e}")));
-            println!(
-                "Imported {} new source(s) from {path}.",
-                install_opml(&conn, &xml)
-            );
+            let res = install_opml(&conn, &xml);
+            println!("Imported {} new source(s) from {path}.", res.inserted);
+            report_import_rejects(&res);
             describe_pack(&xml);
         }
         _ => err_exit("usage: rainbow sources install|list|export|import <file>"),
@@ -14415,6 +14495,59 @@ mod tests {
         assert_eq!(parsed[0].2, "world");
     }
     #[test]
+    fn g12_source_input_caps_and_opml_import_validation() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        // add_source_row enforces the caps and the URL guard.
+        assert!(add_source_row(&conn, "", "https://8.8.8.8/f.xml", "world").is_err());
+        let long_name = "n".repeat(121);
+        assert!(
+            add_source_row(&conn, &long_name, "https://8.8.8.8/f.xml", "world").is_err(),
+            "name over 120 chars refused"
+        );
+        let long_topic = "t".repeat(61);
+        assert!(
+            add_source_row(&conn, "ok", "https://8.8.8.8/f.xml", &long_topic).is_err(),
+            "topic over 60 chars refused"
+        );
+        let long_url = format!("https://8.8.8.8/{}", "u".repeat(2048));
+        assert!(
+            add_source_row(&conn, "ok", &long_url, "world").is_err(),
+            "url over 2048 chars refused"
+        );
+        assert!(
+            add_source_row(&conn, "ok", "http://127.0.0.1/feed.xml", "world").is_err(),
+            "private url refused"
+        );
+        assert!(
+            add_source_row(&conn, "ok", "https://8.8.8.8/f.xml", "world").unwrap(),
+            "a valid source is accepted"
+        );
+        // Mixed good/bad OPML: the good one inserts, the bad ones are counted.
+        let mixed = "<opml><body>\
+<outline text=\"good\" xmlUrl=\"https://8.8.8.8/good.xml\" topic=\"world\"/>\
+<outline text=\"private\" xmlUrl=\"http://127.0.0.1/x.xml\" topic=\"world\"/>\
+<outline text=\"\" xmlUrl=\"\" topic=\"world\"/>\
+</body></opml>";
+        let res = install_opml(&conn, mixed);
+        assert_eq!(res.inserted, 1, "only the good outline inserts");
+        assert_eq!(res.rejected.len(), 2, "two bad outlines rejected");
+        assert!(!res.capped);
+        // The per-import cap stops a flood at 500 sources.
+        let mut flood = String::from("<opml><body>");
+        for i in 0..501 {
+            let _ = write!(
+                flood,
+                "<outline text=\"c{i}\" xmlUrl=\"https://8.8.8.8/c{i}.xml\" topic=\"world\"/>"
+            );
+        }
+        flood.push_str("</body></opml>");
+        let res = install_opml(&conn, &flood);
+        assert!(res.capped, "a 501-source import is capped");
+        assert_eq!(res.inserted, 500, "exactly 500 insert before the cap");
+        assert_eq!(res.rejected.len(), 0, "every flood outline validates");
+    }
+    #[test]
     fn escaping() {
         assert_eq!(esc("<a>\""), "&lt;a&gt;&quot;");
     }
@@ -15575,9 +15708,11 @@ mod tests {
             "add-source shows the server's actual refusal reason"
         );
         assert!(
-            JS.contains("toast('Imported '+d.added+' source(s)')")
-                && JS.contains("toast('No new sources found in that file')"),
-            "OPML import reports how many sources were added"
+            JS.contains("'Imported '+d.added+' source(s)'")
+                && JS.contains("toast('No new sources found in that file')")
+                && JS.contains("d.rejected")
+                && JS.contains("d.capped"),
+            "OPML import reports how many sources were added, any rejects, and the cap"
         );
     }
 

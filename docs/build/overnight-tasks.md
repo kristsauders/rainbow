@@ -748,11 +748,19 @@ dated line in the progress log.
   and_assets_cached` still confirms assets keep immutable/max-age=300. Live:
   /feed and /story -> `no-cache`, /assets/ui.css -> `public, max-age=31536000,
   immutable`. Full gates green (204 unit + 46 e2e), deployed.
-- [ ] **G12. Validate and cap source input.** `install_opml` and
-  `add_source_row`: run `check_url` at import time (reject and count bad
-  URLs), cap name 120 chars, topic 60, URL 2048, and cap one import at 500
-  sources. Return the rejected list to the UI toast/summary. Tests for each
-  cap and for a mixed good/bad OPML. Acceptance: tests + UI feedback.
+- [x] **G12. Validate and cap source input.** Done: new `validate_source_fields`
+  (name required and <= 120 chars, topic <= 60, URL <= 2048, plus `check_url`
+  public-IP guard) is shared by `add_source_row` and `install_opml`.
+  `install_opml` now returns `OpmlImport { inserted, rejected, capped }`:
+  every outline is validated, rejects are counted and returned with the
+  reason, and one import is capped at 500 sources. The API response carries
+  `added`/`rejected`/`capped`; the CLI prints a "skipped N source(s)" summary;
+  the Sources-page toast shows rejects (first 3) and the cap. Tests:
+  `g12_source_input_caps_and_opml_import_validation` (all caps, private URL
+  refused, mixed good/bad OPML, 501-source flood capped at 500); `b5` import
+  toast assertion updated. Live: /api/sources/import with a mixed OPML
+  returned `{"added":1,"rejected":["priv: private IP blocked"]}` (test row
+  removed after). Full gates green (205 unit + 46 e2e), deployed.
 - [ ] **G13. Graceful shutdown.** On SIGTERM/SIGINT stop accepting, let
   in-flight requests finish (bounded wait), requeue leased jobs owned by this
   process and exit; avoids 60 s stale leases and lost model calls on every
@@ -1119,6 +1127,10 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   keep immutable/max-age); redirect no-cache too; sealed-page e2e asserts it;
   live /feed + /story no-cache, /assets/ui.css immutable; full gates green
   (204 unit + 46 e2e), deployed.
+- 2026-12-30 G12: source input validated and capped everywhere (name 120,
+  topic 60, URL 2048, check_url at import, 500-source import cap); rejects
+  returned to API/CLI/toast; unit test for caps + mixed OPML + flood cap;
+  live import API verified; full gates green (205 unit + 46 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
