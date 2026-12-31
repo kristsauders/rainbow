@@ -254,3 +254,76 @@ fn g27_attr_residue_stripping_is_panic_free_on_multibyte_junk() {
         let _ = readable_body(&s, "title");
     }
 }
+
+#[test]
+fn g27_request_parser_survive_raw_byte_fuzz() {
+    // parse_request is the first code that touches network bytes: request
+    // line, headers, body. The parse_request_from seam lets the suite feed
+    // it arbitrary bytes without a socket. The pool mixes line terminators,
+    // colons, digits, header names and NUL/high bytes.
+    let mut rng = Rng(0x2026_1233);
+    let pool: Vec<u8> = b"GETPOSTHEAD /?=&\r\n:0123456789abcXYZ-Content-LengthTransfer-EncodingHTTP/1.1\0\x7f\x80\xfe"
+        .to_vec();
+    for _ in 0..400 {
+        let len = usize::try_from(rng.next() % 600).unwrap_or(0);
+        let bytes: Vec<u8> = (0..len)
+            .map(|_| pool[usize::try_from(rng.next() % pool.len() as u64).unwrap_or(0)])
+            .collect();
+        let mut cur = std::io::Cursor::new(&bytes);
+        if let Ok(Some((method, target, body, headers))) = parse_request_from(&mut cur) {
+            assert!(
+                !method.is_empty() && !target.is_empty(),
+                "method and target present"
+            );
+            assert!(headers.len() <= MAX_HEADERS, "header cap holds");
+            assert!(body.len() <= 1_000_000, "body cap holds");
+        }
+    }
+    let parse = |b: &[u8]| {
+        let mut cur = std::io::Cursor::new(b);
+        parse_request_from(&mut cur)
+    };
+    // Empty input: the connection closed without a request.
+    assert!(parse(b"").unwrap().is_none());
+    // Valid minimal request.
+    let v = parse(b"GET / HTTP/1.1\r\n\r\n").unwrap().unwrap();
+    assert_eq!((v.0.as_str(), v.1.as_str()), ("GET", "/"));
+    // Method without a target: refused.
+    assert!(parse(b"GET\r\n\r\n").is_err());
+    // Header line without a colon: refused.
+    assert!(parse(b"GET / HTTP/1.1\r\nbadheader\r\n\r\n").is_err());
+    // Header flood past the cap: refused; exactly at the cap: accepted.
+    let mut flood = b"GET / HTTP/1.1\r\n".to_vec();
+    for i in 0..=MAX_HEADERS {
+        flood.extend_from_slice(format!("X-H{i}: v\r\n").as_bytes());
+    }
+    flood.extend_from_slice(b"\r\n");
+    assert!(parse(&flood).is_err());
+    let mut ok_flood = b"GET / HTTP/1.1\r\n".to_vec();
+    for i in 0..MAX_HEADERS {
+        ok_flood.extend_from_slice(format!("X-H{i}: v\r\n").as_bytes());
+    }
+    ok_flood.extend_from_slice(b"\r\n");
+    assert!(parse(&ok_flood).unwrap().is_some());
+    // Request line over MAX_LINE_BYTES: refused.
+    let mut long = b"GET /".to_vec();
+    long.extend_from_slice(&[b'a'; MAX_LINE_BYTES + 1]);
+    long.extend_from_slice(b" HTTP/1.1\r\n\r\n");
+    assert!(parse(&long).is_err());
+    // Content-Length over the cap, with a real body behind it: refused
+    // (without the cap this would allocate and read it).
+    let mut big = b"POST / HTTP/1.1\r\nContent-Length: 1500000\r\n\r\n".to_vec();
+    big.extend_from_slice(&vec![b'x'; 1_500_000]);
+    assert!(parse(&big).is_err());
+    // Garbage Content-Length: treated as no body, the request proceeds.
+    let v = parse(b"POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\nbody")
+        .unwrap()
+        .unwrap();
+    assert_eq!(v.2, "", "garbage Content-Length means no body");
+    // Transfer-Encoding: refused outright (no smuggling ambiguity).
+    assert!(parse(b"GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
+    // EOF mid-header (no trailing newline): refused.
+    assert!(parse(b"GET / HTTP/1.1\r\nHost: x").is_err());
+    // EOF mid-body: refused.
+    assert!(parse(b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc").is_err());
+}

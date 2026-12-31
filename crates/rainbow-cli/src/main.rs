@@ -4247,7 +4247,15 @@ fn parse_request(stream: &mut TcpStream) -> Result<Option<ParsedRequest>, ()> {
         return Ok(None);
     };
     let mut reader = BufReader::new(clone);
-    let Some(line) = read_limited_line(&mut reader, MAX_LINE_BYTES)? else {
+    parse_request_from(&mut reader)
+}
+
+/// The request parser over any `BufRead` (G27 fuzz seam: the suite feeds it
+/// arbitrary bytes without a socket). Behaviour is identical to the socket
+/// wrapper: one request per connection, bounded lines and headers, no
+/// chunked bodies, a 1 MB Content-Length cap.
+fn parse_request_from<R: BufRead>(reader: &mut R) -> Result<Option<ParsedRequest>, ()> {
+    let Some(line) = read_limited_line(reader, MAX_LINE_BYTES)? else {
         return Ok(None);
     };
     let mut parts = line.split_whitespace();
@@ -4260,7 +4268,7 @@ fn parse_request(stream: &mut TcpStream) -> Result<Option<ParsedRequest>, ()> {
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut count = 0;
     loop {
-        let Some(line) = read_limited_line(&mut reader, MAX_LINE_BYTES)? else {
+        let Some(line) = read_limited_line(reader, MAX_LINE_BYTES)? else {
             return Err(());
         };
         if line == "\r\n" || line == "\n" {

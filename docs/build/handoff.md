@@ -5087,6 +5087,26 @@ change, zero API surface change (the core API never needed the defaults).
 
 Evidence: fmt, clippy -D warnings, 404 tests 0 fail, validate_build,
 check_packet, temp-home smoke (init seeded 12 stories, backup verified,
-drill restored, health ran). The 2026-12-31 SQLite ADR's "49 deps" stays
-as written (decisions.md is append-only history); this entry records the
-trim.
+drill restored, health ran), and a release-build smoke (the owner deploys
+the release binary: init, sources install, backup and drill all pass with
+the trimmed features; binary still 4.1M). The 2026-12-31 SQLite ADR's
+"49 deps" stays as written (decisions.md is append-only history); this
+entry records the trim.
+
+## Request-parser fuzz seam (2026-12-31, tests, self-found)
+
+The parser audit sweep continued after the robots fuzz: parse_request (the
+first code touching network bytes) had no direct tests. It is now split
+into a thin socket wrapper and `parse_request_from<R: BufRead>` - a
+mechanical refactor, no behaviour change - and the G27 suite fuzzes it
+through the seam with raw bytes: 400 random mixes (terminators, colons,
+digits, header names, NUL/high bytes) with property asserts, plus
+deterministic shapes for every boundary (empty input, minimal request,
+missing target, colon-less header, header flood at/past the cap, over-long
+request line, over-cap Content-Length with a real body behind it, garbage
+Content-Length, Transfer-Encoding refusal, EOF mid-header/mid-body).
+Mutation-proven twice (header cap, body cap); restored, zero residue.
+Audited alongside and found already safe: parse_byte_range (fully pinned
+by g39), cookie parsing (hashed comparison), /api/seen (.take(200) bound),
+read_limited_line (bounded, EOF-safe). Gates: fmt, clippy -D warnings, 405
+tests 0 fail (was 404), validate_build, check_packet.

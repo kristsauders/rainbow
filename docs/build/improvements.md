@@ -1469,6 +1469,21 @@ decision entry.
   Gates: fmt, clippy -D warnings, 404 tests 0 fail, validate_build,
   check_packet, temp-home smoke (init/backup/drill/health).
 
+- 2026-12-31 Tests (self-found, parser-audit follow-up): the request
+  parser - the first code that touches network bytes - is fuzz-covered.
+  `parse_request` split into a thin socket wrapper and a `parse_request_from`
+  seam over any `BufRead`, so the G27 suite feeds it arbitrary bytes without
+  a socket: 400 random mixes of terminators/colons/digits/NUL/high bytes
+  with property asserts (method+target present, header cap, 1 MB body cap),
+  plus deterministic shapes pinning each boundary (empty input, minimal
+  request, missing target, colon-less header, header flood at and past the
+  cap, over-long request line, over-cap Content-Length with a real body,
+  garbage Content-Length, Transfer-Encoding refusal, EOF mid-header and
+  mid-body). Mutation-proven twice: header cap and body cap removals each
+  redden; restored, zero residue. No behaviour change (the refactor is
+  mechanical; the router path is unchanged). Gates: fmt, clippy -D warnings,
+  405 tests 0 fail, validate_build, check_packet.
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation
