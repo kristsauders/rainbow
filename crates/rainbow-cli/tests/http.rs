@@ -3191,3 +3191,82 @@ fn http_hide_marks_read_without_opening_and_leaves_fresh_head() {
         "read-without-opening leaves the fresh head"
     );
 }
+
+#[test]
+fn http_model_timeline_renders_in_gist_and_none_suppresses() {
+    // F2 end to end: a model summary's grounded timeline renders inside
+    // the gist panel (once, above the prose); a NONE verdict shows no
+    // timeline anywhere; a corrected revision hides the stale timeline.
+    let srv = start();
+    let (id_event, id_essay) = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f2-event','Council votes','On Dec 2, 2026 the council voted on the budget. On Dec 9, 2026 the budget passed after debate.','TestWire','world','en',1,40,1,1,0,1)",
+            [],
+        )
+        .unwrap();
+        let id_event: i64 = conn
+            .query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO story_summaries(story_id,revision,body,model,citations,timeline,created)
+             VALUES(?1,1,'The council acted on the budget.','strata-qwen4','[]','[\"Dec 2, 2026: The council voted\",\"Dec 9, 2026: The budget passed\"]',1)",
+            rusqlite::params![id_event],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f2-essay','An essay','Some reflective prose about writing, without any dated events at all in the body text whatsoever.','TestWire','culture','en',2,10,1,1,0,1)",
+            [],
+        )
+        .unwrap();
+        let id_essay: i64 = conn
+            .query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO story_summaries(story_id,revision,body,model,citations,timeline,created)
+             VALUES(?1,1,'A reflective essay.','strata-qwen4','[]','[]',1)",
+            rusqlite::params![id_essay],
+        )
+        .unwrap();
+        (id_event, id_essay)
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{id_event}"), &[], None).unwrap();
+    assert!(
+        page.body.contains("Dec 2, 2026: The council voted"),
+        "the grounded model timeline renders"
+    );
+    assert_eq!(
+        page.body.matches("<ul class=\"timeline\">").count(),
+        1,
+        "exactly one timeline: the extractive one is suppressed"
+    );
+    let gist_pos = page.body.find("class=\"panel gist\"").unwrap();
+    let tl_pos = page.body.find("Dec 2, 2026: The council voted").unwrap();
+    let prose_pos = page.body.find("class=\"prose\"").unwrap();
+    assert!(
+        gist_pos < tl_pos && tl_pos < prose_pos,
+        "the timeline sits in the gist panel above the prose"
+    );
+    // NONE verdict: the essay gets no timeline anywhere.
+    let essay = req(&srv.base, "GET", &format!("/story/{id_essay}"), &[], None).unwrap();
+    assert!(
+        !essay.body.contains("Timeline"),
+        "a NONE verdict suppresses the timeline"
+    );
+    // Corrected revision: the pinned timeline is stale and must not render.
+    {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "UPDATE stories SET revision=2 WHERE id=?1",
+            rusqlite::params![id_event],
+        )
+        .unwrap();
+    }
+    let after = req(&srv.base, "GET", &format!("/story/{id_event}"), &[], None).unwrap();
+    assert!(
+        !after.body.contains("Dec 9, 2026: The budget passed"),
+        "the stale model timeline is hidden after a correction"
+    );
+}

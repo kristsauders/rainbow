@@ -395,7 +395,7 @@ evaluation result plus a `docs/decisions.md` entry.
   sheet (`ui.js`) and the API/page markup; `.desc-note` CSS removed.
   Tests updated (`http_corrected_story_shows_notice_and_preserved_prior_version`,
   `e01_correction_notice_warns_and_lists_prior_revisions`); full gates green.
-- [ ] **F2. Model-written timeline when an event has one (eval + decision
+- [x] **F2. Model-written timeline when an event has one (eval + decision
   first).** Today's timeline is dated-sentence extraction, so it appears on
   some stories and not others and reads oddly on essays. Prototype: when the
   summary job runs, the model may return 2–5 short timeline entries (date +
@@ -1511,6 +1511,26 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   judgment-under-variant load + related + dedupe + canonical-preference-
   beats-rank. E2e temp home: clean story leads, variant hidden. Full
   gates green (234 unit + 5 core + 56 e2e), suite + check_packet pass.
+- 2026-12-30 F2: model-written timeline (summary@2). Evaluated first on
+  10 live stories (docs/eval-timeline-2026-12-30.md): extractive fires
+  10/10 (incl. essays/roundups the owner says read oddly); the model
+  timeline appears on the 3 true event sequences (clearly better: concise,
+  ordered, dated), the essay and one sports piece, and NONE on the two
+  opinion/roundups, the book list and the single announcement. Grounding:
+  25/25 entries ground once apostrophe/quote/dash folding is applied (all
+  strict-checker flags were curly-vs-straight apostrophes; no hallucinated
+  dates/numbers/names). Decision entry records the one deviation: NONE
+  suppresses with no extractive fallback (a NONE-fallback would recreate
+  the essays-that-motivated-F2 noise); extractive fallback stays for model
+  unreachable/INSUFFICIENT/unparseable. Implemented: summary@2 prompt
+  (evaluated wording), `timeline_entry_grounded` + `parse_summary_reply`
+  (ungrounded entries dropped, cap 5), `story_summaries.timeline` column
+  (idempotent ALTER, migration verified on a temp home), gist panel renders
+  the timeline above the prose, `story_timeline` suppresses the extractive
+  timeline whenever a model summary exists, stale revisions fall back.
+  Tests: grounding/parse/storage-suppression units + e2e (single timeline,
+  NONE suppression, correction hides stale). Full gates green (237 unit +
+  57 e2e + 5 + 6), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

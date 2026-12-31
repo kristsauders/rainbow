@@ -394,7 +394,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         }))
                         .collect::<Vec<_>>(),
                     "figures": figures_html_for_story(&conn, &s),
-                    "timeline": story_timeline(&s),
+                    "timeline": story_timeline(&conn, &s),
                     "notice": correction_notice(&conn, &s),
                     "assets": assets_html(&conn, s.id),
                     "gist": summary_for(&conn, s.id, s.revision),
@@ -452,7 +452,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     paras = paragraphs(&readable_body(&full_body, &s.title)),
                     notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
-                    timeline = story_timeline(&s),
+                    timeline = story_timeline(&conn, &s),
                     why = why_text,
                     figures = figures_html_for_story(&conn, &s),
                     related = related,

@@ -3030,3 +3030,31 @@ fmt OK, clippy -D warnings clean, 234 unit + 5 core + 56 e2e 0 fail,
 validate_build ok (46 packets), check_packet.sh pass. Next: README
 polish task (docs/build/improvements.md ## Open) or Phase R review
 pass.
+
+F2: model-written timeline, summary@2 (2026-12-30). Evaluated on 10 live
+stories (docs/eval-timeline-2026-12-30.md): extractive timeline fires
+10/10 including essays/roundups; the model timeline appears on true event
+sequences (better output), suppresses on opinion/roundup/book-list/
+single-announcement via NONE; 25/25 entries ground with typographic
+folding (all strict flags were apostrophe variants). Decision entry
+records the deviation: NONE suppresses with no extractive fallback;
+extractive fallback only for model unreachable/INSUFFICIENT/unparseable.
+Code: summary@2 prompt (evaluated wording, G29 token covered by the
+decision entry); fold_typographic + timeline_entry_grounded (digit-run
+equality for years/numbers, month-prefix word check, folded case-
+insensitive proper nouns, nothing-checkable rejected); parse_summary_reply
+(ungrounded entries dropped, cap 5); story_summaries.timeline column
+(SCHEMA + idempotent ALTER, verified on temp home by drop-and-migrate);
+write_summary/summary_for carry it pinned to revision; gist_html renders
+<h3>Timeline above the prose; story_timeline(conn, s) suppresses the
+extractive timeline whenever a model summary exists (entries in the gist
+panel or NONE); router API/page updated; jobs.rs summary branch passes
+the timeline. Never called on the read path. Tests: f2_timeline_entry_
+grounding, f2_parse_summary_reply, f2_model_timeline_renders_and_
+suppresses_extractive (incl. corrected-revision fallback), e2e
+http_model_timeline_renders_in_gist_and_none_suppresses. Gates: fmt OK,
+clippy -D warnings clean, 237 unit + 57 e2e + 5 + 6 0 fail, validate_build
+ok (46 packets), check_packet.sh pass. Live service not restarted; it
+picks this up on the next deploy. Next open: F3 (rethink "Passages it
+rests on") or the improvements.md follow-ups (jobs.last_error diagnosis,
+client-side ask/research cancellation).

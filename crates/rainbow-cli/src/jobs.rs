@@ -456,10 +456,18 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
             .unwrap_or_default();
         if let Ok(story_id) = payload.trim().parse::<i64>()
             && let Some(story) = get_story(conn, story_id)
-            && let Some((body, model, citations)) = generate_summary(conn, &story)
+            && let Some((body, model, citations, timeline)) = generate_summary(conn, &story)
         {
             if !commit_with_result(conn, id, owner, now, |c| {
-                write_summary(c, story_id, story.revision, &body, &model, &citations)
+                write_summary(
+                    c,
+                    story_id,
+                    story.revision,
+                    &body,
+                    &model,
+                    &citations,
+                    &timeline,
+                )
             }) {
                 fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
             }

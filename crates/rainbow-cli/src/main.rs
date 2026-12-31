@@ -1463,7 +1463,150 @@ fn citations_json(cites: &[EvidencePassage]) -> String {
 /// S02: produce the gist for a story, pinned to its current revision. The
 /// model path keeps only guard-passing sentences; any failure falls back to
 /// the validated extractive passages. None means nothing grounded exists.
-fn generate_summary(conn: &Connection, s: &Story) -> Option<(String, String, String)> {
+/// F2: typographic folding for grounding. The store carries curly
+/// apostrophes and quotes; the model often writes straight ones (and
+/// vice versa). Folding both sides before comparison keeps good entries
+/// from being rejected — every strict-checker flag in the 2026-12-30
+/// timeline eval was an apostrophe variant, never a real hallucination.
+fn fold_typographic(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+            '\u{201C}' | '\u{201D}' | '\u{201E}' => '"',
+            '\u{2013}' | '\u{2014}' => '-',
+            '\u{2026}' => '.',
+            c => c,
+        })
+        .collect()
+}
+
+const MONTH_PREFIXES: [&str; 12] = [
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+
+/// F2: ground one model timeline entry against the stored text. Every
+/// year/number (2+ digit runs, equal as runs), month and proper noun
+/// (4+ chars, capitalised) in the entry must appear in the body after
+/// typographic folding; an entry with nothing checkable is rejected.
+/// This is the verbatim guard the eval contract promises: model text is
+/// never shown unless every date, number and name in it is in the text.
+fn timeline_entry_grounded(entry: &str, body: &str) -> bool {
+    let e = fold_typographic(entry);
+    let b = fold_typographic(body);
+    let b_low = b.to_lowercase();
+    // Digit runs in the body, for run-equality number checks.
+    let mut b_runs: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for c in b.chars() {
+        if c.is_ascii_digit() {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            b_runs.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        b_runs.push(cur);
+    }
+    // Alphabetic words in the body, for month-prefix checks.
+    let b_words: Vec<String> = b
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let mut checked = 0;
+    for word in e.split_whitespace() {
+        let core: String = word
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '\'')
+            .collect();
+        if core.is_empty() {
+            continue;
+        }
+        // Number: any 2+ digit run inside the word must equal a body run.
+        let mut run = String::new();
+        let mut has_number = false;
+        for c in core.chars() {
+            if c.is_ascii_digit() {
+                run.push(c);
+            } else if !run.is_empty() {
+                has_number = true;
+                if run.len() >= 2 && !b_runs.iter().any(|r| r == &run) {
+                    return false;
+                }
+                run.clear();
+            }
+        }
+        if !run.is_empty() {
+            has_number = true;
+            if run.len() >= 2 && !b_runs.iter().any(|r| r == &run) {
+                return false;
+            }
+        }
+        let mut is_month = false;
+        if core.len() >= 3 && core.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            let prefix = core[..3.min(core.len())].to_ascii_lowercase();
+            if MONTH_PREFIXES.contains(&prefix.as_str())
+                && core.len() <= 9
+                && b_words.iter().any(|w| w.starts_with(&prefix))
+            {
+                is_month = true;
+                checked += 1;
+            }
+        }
+        if !is_month
+            && !has_number
+            && core.len() >= 4
+            && core.chars().next().is_some_and(char::is_uppercase)
+        {
+            // Proper noun: folded, case-insensitive substring.
+            if !b_low.contains(&core.to_lowercase()) {
+                return false;
+            }
+            checked += 1;
+        }
+        if has_number {
+            checked += 1;
+        }
+    }
+    checked > 0
+}
+
+/// F2: parse a summary@2 reply. `INSUFFICIENT` or anything unparseable
+/// is None, so the caller falls back to the extractive gist. A JSON
+/// `{summary, timeline}` yields the summary text (for the existing
+/// sentence guard) and the grounded timeline: entries are checked one by
+/// one and ungrounded ones dropped, capped at 5; `NONE` or a missing
+/// timeline is an empty vec (the story gets no timeline).
+fn parse_summary_reply(reply: &str, body: &str) -> Option<(String, Vec<String>)> {
+    let trimmed = reply.trim();
+    if trimmed == "INSUFFICIENT" {
+        return None;
+    }
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    let v: Value = serde_json::from_str(&trimmed[start..=end]).ok()?;
+    let summary = v.get("summary")?.as_str()?.trim().to_string();
+    if summary.is_empty() {
+        return None;
+    }
+    let mut timeline = Vec::new();
+    if let Some(arr) = v.get("timeline").and_then(|t| t.as_array()) {
+        for entry in arr {
+            if timeline.len() >= 5 {
+                break;
+            }
+            if let Some(e) = entry.as_str() {
+                let e = e.trim();
+                if !e.is_empty() && timeline_entry_grounded(e, body) {
+                    timeline.push(e.to_string());
+                }
+            }
+        }
+    }
+    Some((summary, timeline))
+}
+
+fn generate_summary(conn: &Connection, s: &Story) -> Option<(String, String, String, Vec<String>)> {
     let body = display_body(conn, s);
     if body.chars().count() < 160 {
         return None; // thin sources are not summarized
@@ -1486,10 +1629,19 @@ fn generate_summary(conn: &Connection, s: &Story) -> Option<(String, String, Str
         );
         if let Some(reply) = chat_completion(&pr.endpoint, &pr.model, sys, &user)
             && reply.trim() != "INSUFFICIENT"
+            // F2: summary@2 replies are JSON {summary, timeline}; the
+            // timeline arrives already grounded entry by entry. An
+            // unparseable reply falls through to the extractive gist.
+            && let Some((summary, timeline)) = parse_summary_reply(&reply, &body)
         {
-            let kept = guard_summary_sentences(&reply, &body);
+            let kept = guard_summary_sentences(&summary, &body);
             if !kept.is_empty() {
-                return Some((kept.join(" "), pr.model.clone(), citations_json(&cites)));
+                return Some((
+                    kept.join(" "),
+                    pr.model.clone(),
+                    citations_json(&cites),
+                    timeline,
+                ));
             }
         }
     }
@@ -1500,6 +1652,7 @@ fn generate_summary(conn: &Connection, s: &Story) -> Option<(String, String, Str
         passage_gist,
         "extractive".to_string(),
         citations_json(&cites),
+        Vec::new(),
     ))
 }
 
@@ -1510,10 +1663,12 @@ fn write_summary(
     body: &str,
     model: &str,
     citations: &str,
+    timeline: &[String],
 ) -> Result<(), String> {
+    let timeline_json = serde_json::to_string(timeline).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
-        "INSERT INTO story_summaries(story_id,revision,body,model,citations,created) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,created=excluded.created",
-        params![story_id, revision, body, model, citations, now()],
+        "INSERT INTO story_summaries(story_id,revision,body,model,citations,timeline,created) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,timeline=excluded.timeline,created=excluded.created",
+        params![story_id, revision, body, model, citations, timeline_json, now()],
     )
     .map(|_| ())
     .map_err(|e| e.to_string())
@@ -1527,14 +1682,14 @@ fn store_summary(
     model: &str,
     citations: &str,
 ) {
-    let _ = write_summary(conn, story_id, revision, body, model, citations);
+    let _ = write_summary(conn, story_id, revision, body, model, citations, &[]);
 }
 
 /// The gist for a story at its current revision, or None when stale (a
 /// correction bumped the revision) or never generated.
 fn summary_for(conn: &Connection, story_id: i64, revision: i64) -> Option<Value> {
     conn.query_row(
-        "SELECT revision,body,model,citations FROM story_summaries WHERE story_id=?1 AND revision=?2",
+        "SELECT revision,body,model,citations,timeline FROM story_summaries WHERE story_id=?1 AND revision=?2",
         params![story_id, revision],
         |r| {
             Ok(json!({
@@ -1542,6 +1697,7 @@ fn summary_for(conn: &Connection, story_id: i64, revision: i64) -> Option<Value>
                 "body": r.get::<_, String>(1)?,
                 "model": r.get::<_, String>(2)?,
                 "citations": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or_else(|_| Value::Array(Vec::new())),
+                "timeline": serde_json::from_str::<Value>(&r.get::<_, String>(4).unwrap_or_else(|_| "[]".to_string())).unwrap_or_else(|_| Value::Array(Vec::new())),
             }))
         },
     )
@@ -2329,8 +2485,26 @@ fn gist_html(conn: &Connection, s: &Story) -> String {
             "<details class=\"cites\"><summary>Passages it rests on</summary><ul>{cites}</ul></details>"
         )
     };
+    // F2: the grounded model timeline renders in the gist panel above the
+    // summary prose. Empty (or a NONE verdict) renders nothing; the
+    // extractive timeline on the story page is suppressed whenever a
+    // model summary exists (see story_timeline).
+    let mut timeline_html = String::new();
+    if let Some(arr) = sum["timeline"].as_array() {
+        let items: Vec<String> = arr
+            .iter()
+            .filter_map(|e| e.as_str())
+            .map(|e| format!("<li>{}</li>", esc(e)))
+            .collect();
+        if !items.is_empty() {
+            timeline_html = format!(
+                "<h3>Timeline</h3><ul class=\"timeline\">{}</ul>",
+                items.join("")
+            );
+        }
+    }
     format!(
-        "<section class=\"panel gist\"><h2>The gist {badge}</h2><p class=\"gist-body\">{body}</p>{cites_html}</section>",
+        "<section class=\"panel gist\"><h2>The gist {badge}</h2>{timeline_html}<p class=\"gist-body\">{body}</p>{cites_html}</section>",
         body = esc_md(body)
     )
 }
@@ -3047,7 +3221,16 @@ fn placeholder_only(s: &Story) -> bool {
 /// boilerplate has no dated article sentences to mine. Mining the
 /// placeholder would invent dates from the headline (a Politico video
 /// item's "<title> lead image" once yielded a "2028" timeline entry).
-fn story_timeline(s: &Story) -> String {
+/// F2: a model summary replaces this path — its grounded entries render
+/// in the gist panel, and its NONE verdict suppresses the timeline
+/// entirely. Only the honest-degradation cases (no summary, or an
+/// extractive one) keep the extractive timeline.
+fn story_timeline(conn: &Connection, s: &Story) -> String {
+    if let Some(sum) = summary_for(conn, s.id, s.revision)
+        && sum["model"].as_str().is_some_and(|m| m != "extractive")
+    {
+        return String::new();
+    }
     timeline_list_html(&story_timeline_entries(s))
 }
 

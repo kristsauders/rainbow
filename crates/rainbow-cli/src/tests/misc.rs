@@ -1125,7 +1125,7 @@ fn placeholder_only_stories_get_no_figures_or_timeline() {
     };
     assert!(placeholder_only(&politico));
     assert_eq!(figures_for_story(&conn, &politico).len(), 0);
-    assert_eq!(story_timeline(&politico), "");
+    assert_eq!(story_timeline(&conn, &politico), "");
     // A real story keeps its figures and timeline.
     let real = Story {
             id: 2,
@@ -1149,7 +1149,7 @@ fn placeholder_only_stories_get_no_figures_or_timeline() {
             .any(|f| f.value == "$1.2"),
         "real figure survives"
     );
-    assert!(story_timeline(&real).contains("class=\"timeline\""));
+    assert!(story_timeline(&conn, &real).contains("class=\"timeline\""));
     // A placeholder body with a real summary is not placeholder-only
     // (figures may come from the summary), but the body-only timeline
     // stays empty rather than mining the placeholder.
@@ -1169,7 +1169,7 @@ fn placeholder_only_stories_get_no_figures_or_timeline() {
         corrected: false,
     };
     assert!(!placeholder_only(&mixed));
-    assert_eq!(story_timeline(&mixed), "");
+    assert_eq!(story_timeline(&conn, &mixed), "");
 }
 
 #[test]
@@ -2113,11 +2113,11 @@ fn w05_stale_owner_result_write_is_rejected_and_error_rolls_back() {
     // The original worker wakes up late: its result write and commit
     // must both be refused, leaving no stale gist behind.
     assert!(!commit_with_result(&conn, id, "w1", 210, |c| {
-        write_summary(c, 1, 1, "stale", "extractive", "[]")
+        write_summary(c, 1, 1, "stale", "extractive", "[]", &[])
     }));
     assert!(summary_for(&conn, 1, 1).is_none());
     assert!(commit_with_result(&conn, id, "w2", 210, |c| {
-        write_summary(c, 1, 1, "fresh", "extractive", "[]")
+        write_summary(c, 1, 1, "fresh", "extractive", "[]", &[])
     }));
     assert_eq!(summary_for(&conn, 1, 1).unwrap()["body"], "fresh");
     // A failing result write rolls back and leaves the job leased, not done.
@@ -3441,5 +3441,163 @@ fn h9_judgment_under_variant_url_matches_canonical_pair() {
     assert_eq!(
         out[0].url, "https://ex.com/story",
         "canonical preference beats rank order"
+    );
+}
+
+// ---- F2: model-written timeline (summary@2) ----
+
+#[test]
+fn f2_timeline_entry_grounding() {
+    // Curly apostrophes in the body, straight in the entry: folding must
+    // let this through (the eval's only flags were apostrophe variants).
+    let body = "Paul Nurse\u{2019}s laboratory made the discovery in 1986. In 2001 he won the Nobel prize.";
+    assert!(timeline_entry_grounded(
+        "1986: Nurse's lab shows cell division control",
+        body
+    ));
+    // A hallucinated name is refused.
+    assert!(!timeline_entry_grounded(
+        "1986: Smith's lab shows cell division control",
+        body
+    ));
+    // A hallucinated number is refused.
+    assert!(!timeline_entry_grounded(
+        "1987: Nurse's lab shows cell division control",
+        body
+    ));
+    // A hallucinated month is refused (no Mar* word in the body).
+    assert!(!timeline_entry_grounded(
+        "March 1986: Nurse's lab shows cell division control",
+        body
+    ));
+    // An entry with nothing checkable is refused.
+    assert!(!timeline_entry_grounded(
+        "The lab confirmed the result",
+        body
+    ));
+    // A month spelled out vs abbreviated grounds against the body.
+    let body2 = "Dec. 31, 2026: the NFL announced its rosters.";
+    assert!(timeline_entry_grounded(
+        "December 31, 2026: The NFL announced the rosters",
+        body2
+    ));
+    // Proper nouns keep hyphens and are case-insensitive.
+    let body3 = "The Seahawks named Jaxon Smith-Njigba on Dec 31, 2026.";
+    assert!(timeline_entry_grounded(
+        "December 31, 2026: Smith-Njigba named",
+        body3
+    ));
+}
+
+#[test]
+fn f2_parse_summary_reply() {
+    let body = "Sales rose $1.2 million last year. On Dec 2, 2026 the council voted. On Dec 9, 2026 the budget passed.";
+    // Grounded entries kept, ungrounded dropped.
+    let (sum, tl) = parse_summary_reply(
+        r#"{"summary": "Council actions.", "timeline": ["Dec 2, 2026: The council voted", "Dec 99, 2026: Bogus claim"]}"#,
+        body,
+    )
+    .unwrap();
+    assert_eq!(sum, "Council actions.");
+    assert_eq!(tl, vec!["Dec 2, 2026: The council voted".to_string()]);
+    // NONE is an empty timeline, not a parse failure.
+    let (_, tl) = parse_summary_reply(r#"{"summary": "S.", "timeline": "NONE"}"#, body).unwrap();
+    assert!(tl.is_empty(), "NONE yields an empty timeline");
+    // INSUFFICIENT and unparseable replies fall back (None).
+    assert!(parse_summary_reply("INSUFFICIENT", body).is_none());
+    assert!(parse_summary_reply("plain prose, no json", body).is_none());
+    assert!(
+        parse_summary_reply(r#"{"timeline": []}"#, body).is_none(),
+        "missing summary is None"
+    );
+    // Cap at 5 entries.
+    let six = r#"{"summary": "S.", "timeline": ["Dec 2, 2026: one", "Dec 2, 2026: two", "Dec 2, 2026: three", "Dec 2, 2026: four", "Dec 2, 2026: five", "Dec 2, 2026: six"]}"#;
+    let (_, tl) = parse_summary_reply(six, body).unwrap();
+    assert_eq!(tl.len(), 5);
+}
+
+#[test]
+fn f2_model_timeline_renders_and_suppresses_extractive() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected)
+         VALUES('https://ex.com/tl','Council votes','s','On Dec 2, 2026 the council voted. On Dec 9, 2026 the budget passed after debate.','Src','world','en',1,40,1,1,0)",
+        [],
+    )
+    .unwrap();
+    let s = story_by_url(&conn, "https://ex.com/tl").unwrap();
+    // A model summary with grounded entries: the gist panel renders the
+    // timeline above the prose, and the standalone extractive timeline is
+    // suppressed (no double timeline).
+    write_summary(
+        &conn,
+        s.id,
+        1,
+        "The council acted on the budget.",
+        "strata-qwen4",
+        "[]",
+        &[
+            "Dec 2, 2026: The council voted".to_string(),
+            "Dec 9, 2026: The budget passed".to_string(),
+        ],
+    )
+    .unwrap();
+    let g = gist_html(&conn, &s);
+    assert!(
+        g.contains("Timeline"),
+        "gist panel shows the model timeline"
+    );
+    assert!(g.contains("Dec 9, 2026: The budget passed"));
+    let tl_pos = g.find("class=\"timeline\"").unwrap();
+    let body_pos = g.find("gist-body").unwrap();
+    assert!(
+        tl_pos < body_pos,
+        "timeline renders above the summary prose"
+    );
+    assert_eq!(
+        story_timeline(&conn, &s),
+        "",
+        "extractive timeline suppressed"
+    );
+    // NONE verdict: model summary, empty timeline -> still suppressed.
+    write_summary(
+        &conn,
+        s.id,
+        1,
+        "A reflective essay.",
+        "strata-qwen4",
+        "[]",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(story_timeline(&conn, &s), "");
+    assert!(!gist_html(&conn, &s).contains("class=\"timeline\""));
+    // Extractive summary (honest degradation): the extractive path stays.
+    write_summary(&conn, s.id, 1, "Fallback gist.", "extractive", "[]", &[]).unwrap();
+    assert!(story_timeline(&conn, &s).contains("class=\"timeline\""));
+    // No summary at all: extractive path.
+    conn.execute("DELETE FROM story_summaries WHERE story_id=?1", [s.id])
+        .unwrap();
+    assert!(story_timeline(&conn, &s).contains("class=\"timeline\""));
+    // Corrected revision: the pinned summary is stale, so the timeline is
+    // not rendered and the extractive path takes over until regeneration.
+    write_summary(
+        &conn,
+        s.id,
+        1,
+        "The council acted.",
+        "strata-qwen4",
+        "[]",
+        &["Dec 2, 2026: The council voted".to_string()],
+    )
+    .unwrap();
+    conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [s.id])
+        .unwrap();
+    let s2 = story_by_url(&conn, "https://ex.com/tl").unwrap();
+    assert!(gist_html(&conn, &s2).is_empty(), "stale gist hidden");
+    assert!(
+        story_timeline(&conn, &s2).contains("class=\"timeline\""),
+        "extractive timeline takes over after a correction"
     );
 }

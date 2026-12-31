@@ -1053,3 +1053,40 @@ answer. The first four change what he will experience or something he decided.
   still apply); reads on a hidden variant do not transfer (documented).
 - **Status:** accepted as a proposal; implementation is a follow-up
   packet, not part of H6.
+
+## 2026-12-30 — Model-written story timeline (F2)
+
+- **What (F2, 2026-12-30):** the summary prompt bumps to `summary@2`: the
+  model returns JSON `{summary, timeline}` where the timeline is 2-5 short
+  dated factual lines or `NONE`. Entries are grounded against the stored
+  text (dates, numbers, proper nouns verbatim, with typographic
+  normalisation); ungrounded entries are dropped and a story with no
+  grounded entry gets no timeline. `NONE` suppresses the timeline with no
+  extractive fallback. The timeline is stored in a new
+  `story_summaries.timeline` column (idempotent migration), pinned to the
+  story revision, rendered in the gist panel above the prose, and produced
+  only by the summary job — never on the read path.
+- **Why:** the extractive timeline fires on 10/10 live stories in the eval
+  (docs/eval-timeline-2026-12-30.md), including the essays, roundups and
+  book lists the owner says read oddly, and its entries are raw unordered
+  sentences. On the three true event sequences the model timeline is
+  clearly better (concise, ordered, dated); it suppresses exactly the
+  non-event pieces. Grounding: 25/25 model entries ground once apostrophe/
+  quote/dash normalisation is applied (every strict-checker flag was a
+  curly-vs-straight apostrophe; no hallucinated dates, numbers or names).
+- **Deviation recorded:** the task text said "NONE or model unavailable ->
+  extractive fallback". The eval shows a NONE-fallback would re-show the
+  timeline on exactly the essays that motivated F2, so NONE suppresses;
+  the extractive fallback (>=2 distinct dated sentences) is kept only for
+  honest degradation: model unreachable, INSUFFICIENT, or an unparseable
+  reply.
+- **How:** `generate_summary` parses the JSON reply, runs the existing
+  sentence guard on the summary, and grounds each timeline entry with a
+  new `timeline_entry_grounded` (typographic folding, verbatim substring
+  checks for years/months, 2+ digit numbers, 4+ char proper nouns);
+  `write_summary` stores the grounded entries as JSON; `summary_for` and
+  the gist panel render them above the prose; a corrected revision (row
+  revision != story revision) shows no timeline.
+- **Status:** accepted (prompt change evaluated first per the
+  ranking/prompt/threshold rule; `summary@2` registered below in the
+  prompt-version registry entry's spirit — see the G29 registry test).
