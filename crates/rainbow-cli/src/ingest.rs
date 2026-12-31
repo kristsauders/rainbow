@@ -94,6 +94,10 @@ pub(crate) fn browser_fetch(
         .output();
     proxy.stop();
     let _ = std::fs::remove_dir_all(&profile);
+    // Persist what the proxy refused during this navigation (off-list or
+    // private targets, blocked redirects, mutating methods) so the owner can
+    // see the enforcement at work; the proxy itself stays database-free.
+    log_browser_denials(conn, &proxy.denials());
     let out = out.map_err(|e| format!("browser navigation failed: {e}; no fallback"))?;
     let ok = out.status.success() && !out.stdout.is_empty();
     let _ = conn.execute(
@@ -107,6 +111,18 @@ pub(crate) fn browser_fetch(
         ));
     }
     Ok(strip_tags(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Record proxy denials as failed `browser_log` rows (ok=0). Bounded by the
+/// proxy's denial cap and pruned by the same retention window as every other
+/// `browser_log` row, so the audit cannot grow without bound.
+pub(crate) fn log_browser_denials(conn: &Connection, denials: &[String]) {
+    for target in denials {
+        let _ = conn.execute(
+            "INSERT INTO browser_log(url,ok,created) VALUES(?1,0,?2)",
+            params![target, now()],
+        );
+    }
 }
 
 pub(crate) fn cmd_browse(args: &[String]) {

@@ -1253,17 +1253,22 @@ decision entry.
   renders through the proxy and logs ok=1; a non-allow-listed host is refused
   with no browser launched). Gates: fmt, clippy -D warnings, 377 tests,
   validate_build, check_packet.
+- 2026-12-31 Security: proxy denials are audited (R01 child follow-up). The
+  built-in proxy records every refusal (off-list or private target, mutating
+  method) in a bounded in-memory sink (MAX_DENIALS = 32) and `browser_fetch`
+  drains it into `browser_log` as ok=0 rows when the navigation ends, under
+  the same retention prune. The proxy itself stays database-free; policy-level
+  refusals (before the proxy starts) remain unlogged by design. Tests: the
+  enforcement test now asserts the recorded targets and the drain; a new cap
+  test (MAX_DENIALS+8 attempts -> exactly MAX_DENIALS recorded) and a hermetic
+  log test. Mutation-proven: disabling the tunnel's record reddens the
+  enforcement test. Live temp-home e2e: a clean example.com navigation logged
+  ok=1 plus 8 real denials — the chromium binary's own background calls
+  (update/accounts/www.google.com) refused and audited; an off-list navigation
+  still exits 1 with no browser launched and no log row. Gates: fmt, clippy
+  -D warnings, 379 tests, validate_build, check_packet.
 
 ## Open
-
-- Browser proxy denial audit (found 2026-12-31, R01 child follow-up): the
-  built-in proxy enforces the allow-list/SSRF rules per request but does not
-  log denials, to keep it database-free (avoids test pollution and
-  connection-thread lifecycle complexity). Top-level navigations are still
-  logged by `browser_fetch`. A follow-up could record blocked redirect or
-  subresource attempts (through the caller's connection or a bounded audit
-  file with retention) so the owner can see what the browser tried to reach and
-  was refused. Not urgent: a denial already fails the navigation.
 
 - Ask scope (product question, 2026-12-31, found during the input-validation
   audit): `/api/ask` ignores the `story_id` the sheet and story page send.

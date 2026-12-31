@@ -2,9 +2,9 @@
 //! main.rs (G19 step 1).
 use super::tests_common::*;
 use super::*;
-use crate::ingest::{browser_fetch, browser_policy};
+use crate::ingest::{browser_fetch, browser_policy, log_browser_denials};
 use crate::jobs::{claim_job, commit_with_result};
-use crate::proxy::{BrowserProxy, browser_request_ok, host_allowed};
+use crate::proxy::{BrowserProxy, MAX_DENIALS, browser_request_ok, host_allowed};
 use crate::render::{local_offset_secs, parse_z_offset};
 use rainbow_extract::{is_boilerplate_paragraph, score_significance};
 use rainbow_fetch::{
@@ -2831,7 +2831,93 @@ fn r01_proxy_enforces_allowlist_and_ssrf_per_request() {
         "POST http://93.184.216.34/ HTTP/1.1\r\nHost: 93.184.216.34\r\nContent-Length: 0\r\n\r\n",
     );
     assert!(!resp.starts_with("HTTP/1.1 2"), "POST refused: {resp}");
+    // Every refusal is audited: the sink holds what was attempted (the
+    // off-list CONNECT authority, the private CONNECT, the off-list GET and
+    // the mutating POST), and draining it empties it.
+    let denials = proxy.denials();
+    for expected in [
+        "evil.example.org:443",
+        "127.0.0.1:80",
+        "http://evil.example.org/",
+        "http://93.184.216.34/",
+    ] {
+        assert!(
+            denials.iter().any(|d| d == expected),
+            "denial audit records {expected}: {denials:?}"
+        );
+    }
+    assert!(proxy.denials().is_empty(), "denials drain once");
     proxy.stop();
+}
+
+#[test]
+fn r01_proxy_denial_audit_is_bounded() {
+    // A page that keeps hammering off-list hosts cannot inflate the sink past
+    // MAX_DENIALS; the buffer simply stops growing. Every request below is
+    // denied before any lookup, so the loop is hermetic.
+    let entries = vec![
+        ("fetch.browser.enabled".to_string(), "true".to_string()),
+        (
+            "fetch.browser.allow".to_string(),
+            "93.184.216.34".to_string(),
+        ),
+    ];
+    let proxy = BrowserProxy::start(entries).unwrap();
+    let addr = format!("127.0.0.1:{}", proxy.port());
+    for i in 0..(MAX_DENIALS + 8) {
+        let _ = raw_proxy(
+            &addr,
+            &format!(
+                "CONNECT off-{i}.example.org:443 HTTP/1.1\r\nHost: off-{i}.example.org:443\r\n\r\n"
+            ),
+        );
+    }
+    let denials = proxy.denials();
+    assert_eq!(
+        denials.len(),
+        MAX_DENIALS,
+        "denial sink caps at MAX_DENIALS: {}",
+        denials.len()
+    );
+    proxy.stop();
+}
+
+#[test]
+fn r01_browser_denials_are_logged_as_failed_rows() {
+    // The drain is persisted as browser_log rows with ok=0, the same shape
+    // as a failed navigation, under the same retention prune.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    log_browser_denials(
+        &conn,
+        &[
+            "evil.example.org:443".to_string(),
+            "http://off.example/x/".to_string(),
+        ],
+    );
+    let (count, failed): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(ok), 0) FROM browser_log",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(count, 2, "both denials are logged");
+    assert_eq!(failed, 0, "denials are logged as failed rows");
+    let urls: Vec<String> = conn
+        .prepare("SELECT url FROM browser_log ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(urls, vec!["evil.example.org:443", "http://off.example/x/"]);
+    // An empty drain writes nothing.
+    log_browser_denials(&conn, &[]);
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM browser_log", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
 }
 
 /// Send raw bytes to a proxy and read everything it answers before closing.

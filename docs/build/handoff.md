@@ -4636,3 +4636,52 @@ navigations are still logged by `browser_fetch`.
 Gates: fmt OK, clippy -D warnings clean, 377 tests 0 fail (was 376),
 validate_build ok (46 packets), check_packet full suite. Release binary
 rebuilt with the change (deploy still owner-gated).
+
+## Proxy denials are audited (2026-12-31, security, R01 child follow-up)
+
+Closed the follow-up the proxy packet itself named: the built-in proxy
+enforced the allow-list/SSRF rules per request but recorded nothing, so a
+blocked redirect or subresource was invisible. The proxy now keeps a shared,
+bounded denial sink (`Denials = Arc<Mutex<Vec<String>>>`, `MAX_DENIALS = 32`):
+every refusal — off-list or private target on `CONNECT`/absolute-form
+`GET`/`HEAD`, and any mutating method or other refused form — appends its
+target. `BrowserProxy::denials()` drains it; `browser_fetch` drains once the
+browser exits and writes the targets into `browser_log` as ok=0 rows
+(`log_browser_denials`), under the same retention prune as every other row.
+The proxy itself stays database-free, so hermetic tests never touch a DB and
+no connection thread outlives its navigation. Policy-level refusals (the
+target fails `browser_policy` before the proxy even starts) remain unlogged,
+per the standing R01 invariant that a denied navigation is never attempted or
+logged; the sink is bounded so a page hammering off-list hosts cannot inflate
+memory or the audit log.
+
+Evidence:
+- `r01_proxy_enforces_allowlist_and_ssrf_per_request` extended: after the
+  four raw refusals it asserts the sink holds each attempted target (the
+  off-list CONNECT authority, the private CONNECT, the off-list GET, the
+  mutating POST) and that a second drain is empty.
+- `r01_proxy_denial_audit_is_bounded` (new): MAX_DENIALS+8 off-list CONNECTs
+  record exactly MAX_DENIALS.
+- `r01_browser_denials_are_logged_as_failed_rows` (new): the drain persists
+  as ok=0 browser_log rows in order; an empty drain writes nothing.
+- Mutation-proven: disabling the tunnel's `record_denial` reddens the
+  enforcement test (the CONNECT target is missing from the sink). Restored,
+  zero residue.
+- Live temp-home e2e (release binary): a clean `browse
+  https://example.com/` (allow=example.com) returned the DOM and logged ok=1
+  plus 8 real denials — the chromium binary's own background calls
+  (clients2/update/accounts/www.google.com) refused by the proxy and audited,
+  which is exactly the visibility this follow-up was for. An off-list
+  `browse https://www.rust-lang.org/` still exits 1 with no browser launched
+  and no new log row (policy-level refusal stays unlogged by design).
+
+Self-review: the sink is drained exactly once, after the browser process has
+exited, so no connection thread can append after the drain; a poisoned mutex
+yields an empty drain (fail-open on the audit, never on enforcement — the
+denial itself already happened). The cap is per-proxy (per-navigation), which
+matches the lifecycle. No schema change: denial rows reuse `browser_log`,
+already pruned by retention.
+
+Gates: fmt OK, clippy -D warnings clean, 379 tests 0 fail (was 377),
+validate_build ok (46 packets), check_packet full suite. Release binary
+rebuilt with the change (deploy still owner-gated).

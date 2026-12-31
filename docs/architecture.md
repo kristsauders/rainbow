@@ -258,7 +258,9 @@ the most dangerous thing we could hold. Because the browser does its own lookups
 redirects, it is pointed at a built-in loopback proxy that re-applies the allow-list and the
 SSRF rules below to *every* request the browser makes, not just the first URL, pins the
 resolved public IP, and refuses everything else. The proxy binds to 127.0.0.1 only, so nothing
-off this machine can reach it.
+off this machine can reach it. What the proxy refuses is recorded (bounded, in memory) and
+written to `browser_log` when the navigation ends, so the owner can see what the browser tried
+to reach and was denied.
 
 **SSRF.** HTTP and HTTPS only. Resolve the name, reject private, loopback, link-local,
 carrier-grade NAT and IPv6 equivalents, then connect to that exact address. Repeat for each
