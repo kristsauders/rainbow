@@ -1049,10 +1049,13 @@ decision entry.
 
 - Product/UX audit remaining items (static review 2026-12-30, recorded
   for follow-up; sheet parity/focus/saved-count fixed above):
-  - Sentence-level grounding: gist/comparison citations are one aggregate
-    "Passages it rests on" list; docs/ui.md and decisions.md want each
-    sentence pressable with its exact supporting passage. Needs schema/generation
-    change (store per-sentence citation ids) before rendering.
+  - Sentence-level grounding: the schema/generation half is done
+    (2026-12-31: `sentence_citations` column on both gist and comparison
+    rows, exact 1:1 for extractive text, conservative quote/number/term
+    binding for model text; see
+    `docs/proposals-sentence-citations-2026-12-30.md` tasks 1-4). What
+    remains is the pressable rendering (task 5), which awaits owner input
+    on interaction taste; the columns stay dormant until then.
   - Image alt text is generic (`alt="Story image"`); carry publisher alt/caption
     through asset metadata. Needs schema/import path.
   - Sheet gestures (swipe down, outside tap, left/right story) are specified
