@@ -69,6 +69,31 @@ to change the default or flip the live config; agents do not do that on their ow
 | `tts_engine` | browser speech vs espeak-ng / piper | browser speech | pending | |
 | `pushed_history_ip` | accept vs rewrite public history | accept (recommended) | pending | |
 
+## T96 findings — mobile headlines (2026-12-31)
+
+At 390 px the feed column is ~358 px. Measured on a frozen nine-story
+fixture (mix of short and long headlines) with per-line Range widths in
+headless Chrome 159, before/after screenshots in
+`/tmp/opencode/rb-exp-mobile_headlines/report.html`:
+
+| Approach | Wrapped heads | First-line fill | Last-line fill | Notes |
+|---|---|---|---|---|
+| `balance` everywhere (default) | 5 | 60-99%, uneven | 80.8% avg | lines equalized and stop short of the margin; a 3-line head measured 59.8/74.8/57.7% and reads as a compressed block hugging the left |
+| `wrap` on phones | 5 | 90-99% | 64.2% avg | lines fill the column; the last line falls ragged, the way a narrow-column newspaper sets heads |
+| `pretty` on phones | 5 | 90-99% | 67.3% avg | same fill as `wrap` plus an orphan fix on the last line (3-line head: 90.2/68.4/35 vs 90.2/82.4/19.7) |
+
+`pretty` is Chrome/Edge 117+ and Safari 26+; Firefox does not support it
+and drops the declaration, which would leave the base `balance` in place —
+the very problem being fixed. The shipped rule therefore uses the cascade:
+`text-wrap:wrap;text-wrap:pretty` inside `@media(max-width:700px)` on the
+`rb-mh` body (flag on). Firefox keeps `wrap`, Chrome/Safari 26 use
+`pretty`. Desktop (>700 px) keeps `balance`; at 1280 px the computed
+`text-wrap` is still `balance`. No horizontal overflow at 390 px or at the
+195 px viewport that equals 200% zoom, where the headlines stay readable.
+
+Recommendation for the owner: flip the default to on. The decision stays
+`pending` in the table above until the owner records it.
+
 ## Rules for implementers
 
 - Add the new `feature.<name>` key to `KNOWN_KEYS` in

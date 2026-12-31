@@ -111,7 +111,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T91 | P2 | 6 | Next-page prefetch | `prefetch` | T89 | done |
 | T92 | P3 | 6 | Header auto-hide on scroll | `header_autohide` | T63 | done |
 | T93 | P2 | 6 | Structured "Why this?" view | `why_view` | T63, T78 | done |
-| T96 | P2 | 6 | Mobile feed headline width optimization | `mobile_headlines` | T63 | queued |
+| T96 | P2 | 6 | Mobile feed headline width optimization | `mobile_headlines` | T63 | done |
 | T94 | P3 | 7 | Owner decision integration and default flips | — | owner picks | queued |
 | T95 | P3 | 7 | Final whole-system re-review | — | T45–T93 | queued |
 

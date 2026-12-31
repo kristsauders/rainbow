@@ -201,8 +201,10 @@ async def main():
     # are exercised by the scroll and position-restore steps.
     # T92: header_autohide on, so the scroll hide/show behavior is
     # exercised by the infinite-scroll and screenshot steps.
+    # T96: mobile_headlines on, so the 390px screenshots exercise the
+    # natural headline wrap the owner asked for.
     with open(os.path.join(home, "config.toml"), "a") as f:
-        f.write('\n[feature]\nvoices = "on"\ncontent_visibility = "on"\nprefetch = "on"\nheader_autohide = "on"\n')
+        f.write('\n[feature]\nvoices = "on"\ncontent_visibility = "on"\nprefetch = "on"\nheader_autohide = "on"\nmobile_headlines = "on"\n')
     db = os.path.join(home, "rainbow.sqlite3")
     conn = sqlite3.connect(db)
     # T57: spread stories across local days (published ~1 day apart) so the

@@ -66,6 +66,7 @@ This is the shared notebook for small models working through
 | T91 | host-opencode | 2026-12-31 23:21 | see note below | done |
 | T92 | host-opencode | 2026-12-31 23:24 | see note below | done |
 | T93 | host-opencode | 2026-12-31 23:28 | see note below | done |
+| T96 | host-opencode | 2026-12-31 23:33 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1571,6 +1572,39 @@ This is the shared notebook for small models working through
 - Experiment: `why_view` runs clean; B's /story/1 carries the disclosure,
   A none (A/B differ).
 - Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 471 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean.
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
+
+### T96 — Mobile feed headline width optimization (done)
+- Files: `crates/rainbow-ui/src/ui.css` (phone-width rule),
+  `crates/rainbow-cli/src/render.rs` (rb-mh body class),
+  `crates/rainbow-cli/src/tests/render.rs` (CSS assertion),
+  `crates/rainbow-cli/tests/http.rs` (1 test),
+  `scripts/reading_flow_check.py` (flag on),
+  `docs/build/experiments.md` (findings section).
+- Investigation (frozen 9-story fixture, 390x844 emulation, per-line Range
+  widths in Chrome 159): `balance` everywhere equalizes lines and stops
+  short of the margin (3-line head measured 59.8/74.8/57.7% fill); `wrap`
+  on phones fills the column (first lines 90-99%); `pretty` keeps that fill
+  and fixes the orphan last line (3-line head 90.2/68.4/35 vs 90.2/82.4/19.7
+  for wrap). `pretty` is Chrome 117+/Safari 26+ only; Firefox drops it and
+  would keep the base `balance`, so the shipped rule cascades
+  `text-wrap:wrap;text-wrap:pretty` inside `@media(max-width:700px)` on the
+  `rb-mh` body: Firefox keeps `wrap`, Chrome/Safari 26 use `pretty`.
+- Winner: the wrap+pretty hybrid, behind `feature.mobile_headlines`
+  (default off; the owner's pick flips the default in T94). Desktop keeps
+  `balance` (computed value still `balance` at 1280 px).
+- Acceptance: 390 px screenshots show headlines using more of the column
+  without early wrapping (live-seed A/B in the experiment report); no
+  horizontal overflow at 390 px or at the 195 px viewport equal to 200%
+  zoom, where headlines stay readable; desktop unaffected.
+- Tests: 2 new (473 total): the CSS rule pin and the rb-mh body hook.
+- Experiment: `mobile_headlines` runs clean with screenshots; B's feed
+  carries rb-mh and the natural wrap, A the balanced block (A/B differ).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 473 pass;
   validate_build ok (46 packets); check_packet full suite ok; check_public
   clean.
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed

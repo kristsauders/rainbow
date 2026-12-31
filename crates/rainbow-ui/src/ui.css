@@ -302,3 +302,10 @@ figure{margin:1.5rem 0}
 .rb-autohide header.rb-hidden{transform:translateY(-100%)}
 .rb-autohide header:focus-within{transform:translateY(0)}
 @media (prefers-reduced-motion:reduce){.rb-autohide header{transition:none}}
+
+/* T96: phone-width headline wrapping (feature.mobile_headlines). At
+   phone width the balanced headline equalizes line lengths and stops
+   short of the right margin, reading as a compressed block; natural wrap
+   fills each line to the edge and lets the rag fall where it may, the
+   way a narrow-column newspaper sets headlines. Desktop keeps balance. */
+@media(max-width:700px){.rb-mh .card h2{text-wrap:wrap;text-wrap:pretty}}

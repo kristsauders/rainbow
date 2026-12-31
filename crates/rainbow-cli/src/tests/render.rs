@@ -1697,3 +1697,21 @@ fn t93_why_structured_cluster_move_appends_sentence() {
         "grouping line: {grouped:?}"
     );
 }
+
+/// T96: the phone headline rule is pinned. Inside the 700px breakpoint the
+/// rb-mh body (flag on) wraps headlines naturally with `pretty` as a
+/// progressive enhancement (Firefox drops the second declaration and keeps
+/// `wrap`); outside it the base `text-wrap:balance` on `.card h2` stays, so
+/// desktop keeps the design study's balanced wrapping.
+#[test]
+fn t96_mobile_headline_css_rule() {
+    let css = rainbow_ui::CSS;
+    assert!(
+        css.contains("@media(max-width:700px){.rb-mh .card h2{text-wrap:wrap;text-wrap:pretty}}"),
+        "the phone headline rule must pin wrap with a pretty enhancement"
+    );
+    assert!(
+        css.contains("text-wrap:balance"),
+        "desktop keeps balanced wrapping"
+    );
+}

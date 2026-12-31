@@ -6892,3 +6892,27 @@ fn t93_why_view_disclosure() {
     );
     drop(srv);
 }
+
+/// T96: with `feature.mobile_headlines` on the server-rendered body
+/// carries the `rb-mh` hook (the CSS then wraps phone-width headlines
+/// naturally); off, the body markup is unchanged.
+#[test]
+fn t96_mobile_headlines_body_hook() {
+    let srv = start();
+    let off = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(off.status, 200, "{}", off.body);
+    assert!(!off.body.contains("rb-mh"), "flag off adds nothing");
+    let cfg = std::fs::read_to_string(srv.home.join("config.toml")).unwrap();
+    std::fs::write(
+        srv.home.join("config.toml"),
+        format!("{cfg}\n[feature]\nmobile_headlines = \"on\"\n"),
+    )
+    .unwrap();
+    let on = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert!(
+        on.body.contains("<body class=\"rb-mh\">"),
+        "flag on marks the body"
+    );
+    drop(srv);
+}

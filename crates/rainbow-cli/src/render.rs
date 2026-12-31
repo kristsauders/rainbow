@@ -253,15 +253,19 @@ pub(crate) fn page(title: &str, body: &str) -> String {
 /// next-page prefetch link here; an empty fragment keeps `page()` output
 /// byte-identical to before.
 pub(crate) fn page_with_head(title: &str, body: &str, head_extra: &str) -> String {
-    // T90/T92: body hooks for opt-in features. rb-cv skips drawing
+    // T90/T92/T96: body hooks for opt-in features. rb-cv skips drawing
     // offscreen cards (content-visibility); rb-autohide slides the sticky
-    // header away on scroll down. Off, the markup is unchanged.
+    // header away on scroll down; rb-mh lets phone-width headlines wrap
+    // naturally instead of balancing. Off, the markup is unchanged.
     let mut body_cls: Vec<&str> = Vec::new();
     if feature_enabled(&config_entries(), "content_visibility") {
         body_cls.push("rb-cv");
     }
     if feature_enabled(&config_entries(), "header_autohide") {
         body_cls.push("rb-autohide");
+    }
+    if feature_enabled(&config_entries(), "mobile_headlines") {
+        body_cls.push("rb-mh");
     }
     let cv = if body_cls.is_empty() {
         String::new()
