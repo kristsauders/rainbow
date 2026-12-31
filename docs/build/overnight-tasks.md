@@ -165,13 +165,17 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
 
 ## Phase B: product and UX (medium)
 
-- [ ] **B1. Sheet gestures.** Implement the specified story-sheet gestures in
-  `crates/rainbow-ui/src/ui.js`/`ui.css`: swipe down at scroll top closes, tap
-  outside the reader closes, horizontal swipe moves to next/previous feed card
-  when available. Scope handlers to the sheet, never hijack page scrolling,
-  and preserve Escape/back/focus restore. Add JS/CSS assertions and a
-  headless-browser check if Chrome is available. Acceptance: no focus or
-  keyboard regression; screenshots or script output recorded.
+- [x] **B1. Sheet gestures.** Done `ac8bebc`: `attachSheetGestures` in
+  `ui.js` handles swipe down at scroll top (with finger-follow transform up to
+  160px, reduced-motion respected) to close, tap on the #sheet gutter outside
+  `.reader` to close, and horizontal swipe to previous/next feed card using
+  `history.replaceState` so history does not stack. Also fixed a real bug:
+  Escape returned early when the sheet was open (dead branch) and now closes
+  the sheet before modal shortcut blocking. Unit JS/CSS assertions
+  (`u01_sheet_gestures_and_escape_are_wired`) plus a live headless-Chrome CDP
+  check in a temp home verified Escape, outside tap, swipe-down, swipe
+  next/previous and close back to `/feed`. Deployed release and restarted
+  rainbow; live ui.js carries gestures. Gates green (188 unit + 39 e2e).
 - [ ] **B2. Accessibility and alt text.** Add an optional `alt` argument to
   `rainbow media import`, carry it in asset metadata (idempotent schema
   migration + render), fall back to empty alt only for decorative media; update
@@ -344,3 +348,5 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 A8: commit `6157a7d`, function-word units filtered from figures
   with live sweep evidence; gates green (187 unit + 39 e2e).
 - Phase A complete (A1-A8; A5 already covered).
+- 2026-12-30 B1: commit `ac8bebc`, sheet gestures + Escape fix, headless
+  Chrome check passed; gates green (188 unit + 39 e2e).

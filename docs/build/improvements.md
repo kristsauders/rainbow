@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 UX: story-sheet gestures now match the spec: swipe down at
+  scroll top closes (with finger-follow feedback and reduced-motion
+  respect), tapping the gutter outside the reader closes, and horizontal
+  swipe moves to the previous/next feed card with history.replaceState.
+  Fixed a real keyboard bug: Escape previously returned early whenever the
+  sheet was open; it now closes the sheet before shortcut blocking. Unit
+  assertions plus a headless-Chrome CDP check in a temp home covered
+  Escape, outside tap, swipe-down, swipe next/previous and close back to
+  /feed. Gates green (188 unit + 39 e2e).
 - 2026-12-30 Processing: figure extraction now also rejects function-word
   units seen in a live sweep (`their`, `they`, `while`, `both`, `said`,
   `he'll`, `she'll`, `moves`, `bid`, `list`), with regression test
