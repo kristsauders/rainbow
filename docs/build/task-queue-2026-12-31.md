@@ -64,7 +64,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 |---|---|---|---|---|---|---|
 | T63 | P0 | 0 | Feature flag foundation | — | — | done |
 | T45 | P0 | 1 | Unicode-safe offsets in feed and HTML parsers | — | — | done |
-| T46 | P0 | 1 | WAL-safe pre-migration backup | — | — | queued |
+| T46 | P0 | 1 | WAL-safe pre-migration backup | — | — | done |
 | T47 | P0 | 1 | Refresh FTS and significance on re-ingest | — | — | queued |
 | T50 | P1 | 2 | Canonical loopback-only model endpoint check | — | T63 | queued |
 | T53 | P1 | 2 | Private file permissions (0700/0600) + repair | — | — | queued |

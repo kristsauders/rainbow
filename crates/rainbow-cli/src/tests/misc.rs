@@ -2445,6 +2445,42 @@ fn w03_migrations_idempotent() {
 }
 
 #[test]
+fn migration_backup_includes_wal_commits() {
+    // T46/F2: a raw fs::copy of the main DB loses committed frames that
+    // live only in the -wal file. The pre-migration safety copy must be a
+    // real SQLite backup that folds the WAL in and passes quick_check.
+    let db = TempDb::new("w03-wal");
+    {
+        let conn = Connection::open(db.path()).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        // A separate writer commits; with autocheckpoint off the frames
+        // stay in the -wal file and never reach the main DB file.
+        let writer = Connection::open(db.path()).unwrap();
+        writer
+            .execute_batch(
+                "CREATE TABLE legacy_notes(id INTEGER PRIMARY KEY, note TEXT NOT NULL);
+                 INSERT INTO legacy_notes(note) VALUES('committed before migration');",
+            )
+            .unwrap();
+        assert!(migrate(db.path(), &conn).is_ok());
+    }
+    let backup = db.path().with_extension("sqlite3.pre-migration");
+    let bconn = Connection::open(&backup).unwrap();
+    let ok: String = bconn
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ok, "ok", "the safety copy is a valid database");
+    let note: String = bconn
+        .query_row("SELECT note FROM legacy_notes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        note, "committed before migration",
+        "WAL-only commit made it into the copy"
+    );
+}
+
+#[test]
 fn w03_migrate_adds_missing_tables_to_v1_db() {
     // Simulate a live DB created at SCHEMA_VERSION with only the
     // early table set (no pairings/jobs/preferences/diary/candidates).

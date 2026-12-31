@@ -171,6 +171,47 @@ pub fn add_visit_columns(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// T46/F2: WAL-safe pre-migration backup. A raw `fs::copy` of the main DB
+/// loses committed frames that live only in the `-wal` file; the online
+/// backup API folds the WAL into the copy and verifies it. The file is
+/// removed on any error so a partial copy is never mistaken for the safety
+/// copy. Chunking matches the CLI backup constants (100 pages, 1 ms yield).
+const BACKUP_CHUNK_PAGES: i32 = 100;
+const BACKUP_CHUNK_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
+
+fn backup_before_migration(source: &Path, backup: &Path) -> Result<(), String> {
+    let src = Connection::open(source).map_err(|e| format!("open source for backup: {e}"))?;
+    let mut dst = Connection::open(backup).map_err(|e| format!("open backup file: {e}"))?;
+    let result = rusqlite::backup::Backup::new(&src, &mut dst)
+        .map_err(|e| format!("start backup: {e}"))
+        .and_then(|b| {
+            b.run_to_completion(BACKUP_CHUNK_PAGES, BACKUP_CHUNK_PAUSE, None)
+                .map_err(|e| format!("run backup: {e}"))
+        })
+        .and_then(|()| {
+            let ok: String = dst
+                .query_row("PRAGMA quick_check", [], |r| r.get(0))
+                .map_err(|e| format!("quick_check: {e}"))?;
+            if ok != "ok" {
+                return Err(format!("backup quick_check failed: {ok}"));
+            }
+            Ok(())
+        });
+    drop(dst);
+    drop(src);
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(backup);
+        return Err(format!("backup before migration: {e}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // T53 will centralize permissions; keep the safety copy private now.
+        let _ = std::fs::set_permissions(backup, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 /// W03: versioned migrations. Backs up the existing file before applying a
 /// pending migration so a failure never leaves the only copy damaged.
 pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
@@ -191,7 +232,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
     if current < SCHEMA_VERSION {
         if path.exists() {
             let backup = path.with_extension("sqlite3.pre-migration");
-            std::fs::copy(path, &backup).map_err(|e| format!("backup before migration: {e}"))?;
+            backup_before_migration(path, &backup)?;
         }
         conn.execute_batch(SCHEMA)
             .map_err(|e| format!("apply schema: {e}"))?;

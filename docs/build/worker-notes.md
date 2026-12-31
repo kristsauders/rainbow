@@ -22,6 +22,7 @@ This is the shared notebook for small models working through
 |---|---|---|---|---|
 | T63 | host-opencode | 2026-12-31 14:55 | see note below | done |
 | T45 | host-opencode | 2026-12-31 15:10 | see note below | done |
+| T46 | host-opencode | 2026-12-31 15:25 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -61,6 +62,26 @@ This is the shared notebook for small models working through
   g27_unicode_fuzz_stays_panic_free_and_bounded.
 - Follow-ups noticed: other `to_lowercase()` sites use contains/ends_with
   on the folded copy only; no offset slicing found beyond the three fixed.
+
+### T46 — WAL-safe pre-migration backup (done)
+- Files: `crates/rainbow-store/src/lib.rs`, `crates/rainbow-store/Cargo.toml`,
+  `crates/rainbow-cli/src/tests/misc.rs`.
+- What changed: `migrate()` now takes the `.pre-migration` safety copy with
+  the SQLite online backup API (100-page chunks, 1 ms yield, quick_check on
+  the copy, 0600 on Unix) instead of a raw `fs::copy` that loses committed
+  frames living only in the `-wal` file. Any error removes the partial copy
+  and returns a descriptive error. Added the rusqlite `backup` feature to
+  rainbow-store.
+- Decision / deviation from card: constants live in rainbow-store (the CLI's
+  helpers are private to rainbow-cli; importing upward would cycle).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 414 pass
+  (1 new); validate_build ok; check_public ok.
+- End-to-end: new `migration_backup_includes_wal_commits` proves a
+  WAL-mode DB with `wal_autocheckpoint=0` and an open writer produces a
+  `.pre-migration` copy containing the WAL-only commit and passing
+  quick_check. `scripts/smoke_clean.sh` ok (init, sources, doctor, serve
+  200, backup/restore).
+- Follow-ups noticed: T53 will centralize the 0600 permission handling.
 
 ## Task note template
 
