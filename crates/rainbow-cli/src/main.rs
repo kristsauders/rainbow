@@ -5388,7 +5388,7 @@ fn serve(bind: &str) {
     }
 }
 /// T14: safe default config with an opt-in local model example.
-const DEFAULT_CONFIG_TEMPLATE: &str = "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n\n# Retention: stories older than this many days are pruned once a day (saved kept). 0 disables.\n[retention]\nstory_days = 30\n\n# Optional local model provider (loopback only; extractive fallback stays when unreachable or the daily budget is spent).\n# [agent]\n# ask.strategy = \"model\"\n# research.strategy = \"model\"\n# summary.strategy = \"model\"\n# comparison.strategy = \"model\"\n# cluster.strategy = \"model\"\n# [model.ask]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.research]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.summary]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.comparison]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.cluster]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n\n# Optional full-article download where a feed only carries the description (opt-in; SSRF-guarded, size-capped, one attempt per story). backlog_per_tick drains full articles for visible thin stories each scheduler tick; 0 disables.\n# [fetch]\n# articles.enabled = \"false\"\n# articles.max_per_ingest = \"5\"\n# articles.backlog_per_tick = \"5\"\n";
+const DEFAULT_CONFIG_TEMPLATE: &str = "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n\n[ingest]\n# 0 recomposes the fresh head on every clean visit/reload; positive = minimum gap in seconds.\nhead_refresh_secs = 0\n\n# Retention: stories older than this many days are pruned once a day (saved kept). 0 disables.\n[retention]\nstory_days = 30\n\n# Optional local model provider (loopback only; extractive fallback stays when unreachable or the daily budget is spent). Local Qwen4 setups use daily_limit = \"500\" per task; code default is 10.\n# [agent]\n# ask.strategy = \"model\"\n# research.strategy = \"model\"\n# figures.strategy = \"model\"\n# summary.strategy = \"model\"\n# comparison.strategy = \"model\"\n# cluster.strategy = \"model\"\n# [model.ask]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.research]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.figures]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.summary]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.comparison]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.cluster]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n\n# Optional full-article download where a feed only carries the description (opt-in; SSRF-guarded, size-capped, one attempt per story). backlog_per_tick drains full articles for visible thin stories each scheduler tick; 0 disables.\n# [fetch]\n# articles.enabled = \"false\"\n# articles.max_per_ingest = \"5\"\n# articles.backlog_per_tick = \"5\"\n";
 
 fn cmd_init() {
     let conn = open_db();
@@ -13247,6 +13247,54 @@ mod tests {
             entries.iter().any(|(k, _)| k == "fetch.articles.enabled"),
             "example documents article fetch"
         );
+        // The example's defaults match the code defaults added for reload
+        // freshness and retention, and it documents every model task/budget.
+        assert_eq!(
+            entries
+                .iter()
+                .find(|(k, _)| k == "ingest.head_refresh_secs")
+                .map(|(_, v)| v.as_str()),
+            Some("0"),
+            "example reload window matches the 0-second code default"
+        );
+        assert_eq!(scheduler_config(&entries).2, 0);
+        assert_eq!(
+            entries
+                .iter()
+                .find(|(k, _)| k == "retention.story_days")
+                .map(|(_, v)| v.as_str()),
+            Some("30")
+        );
+        let example = include_str!("../../../config/rainbow.example.toml");
+        for task in [
+            "ask",
+            "research",
+            "figures",
+            "summary",
+            "comparison",
+            "cluster",
+        ] {
+            assert!(
+                example.contains(&format!("{task}.strategy = \"model\"")),
+                "example documents {task} strategy"
+            );
+        }
+        assert!(
+            example.contains("500") && example.contains("daily_limit"),
+            "example explains the 500/day local budget"
+        );
+        let (tpl_entries, tpl_unknown) = parse_config(DEFAULT_CONFIG_TEMPLATE);
+        assert!(
+            tpl_unknown.is_empty(),
+            "init template must validate; unknown: {tpl_unknown:?}"
+        );
+        assert!(
+            DEFAULT_CONFIG_TEMPLATE.contains("figures.strategy")
+                && DEFAULT_CONFIG_TEMPLATE.contains("500")
+                && DEFAULT_CONFIG_TEMPLATE.contains("head_refresh_secs"),
+            "init template documents figures, budget and reload window"
+        );
+        assert_eq!(scheduler_config(&tpl_entries).2, 0);
         assert_eq!(
             redact_secret("endpoint", "http://user:pass@example.com/v1"),
             "http://user:<redacted>@example.com/v1",

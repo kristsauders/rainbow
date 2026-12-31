@@ -12,7 +12,9 @@ layout = "reading" # reading | index
 max_per_feed = "50"
 timeout_secs = "20"
 interval_secs = "600"
-head_refresh_secs = "600"
+# 0 (default) recomposes the fresh head on every clean visit/reload so unseen
+# stories rotate in; a positive value is a minimum gap in seconds.
+head_refresh_secs = "0"
 
 [scheduler]
 enabled = "true"
@@ -47,5 +49,14 @@ browser.enabled = "false"
 # endpoint = "http://127.0.0.1:9292/v1"
 # model = "your-local-model"
 # policy = "local"
+# Code default is 10/day; the local Qwen4 setup uses 500/day per task
+# (raise it when the model is fast and free, as it is here).
 # daily_limit = "10"
 # Repeat [model.<task>] for research, figures, summary, comparison, cluster.
+# Every task falls back to extractive code, gists, or no comparison verdict
+# when its model is unavailable or the daily budget is spent.
+# Seen-story ranking, grounded gists, coverage comparisons and model-assisted
+# clustering have no extra config keys: they follow the strategies above and
+# the default-on read/seen behaviour. `retention.story_days` bounds them via
+# cascade deletes; `ingest.head_refresh_secs = 0` makes reloads show fresh
+# unseen stories.

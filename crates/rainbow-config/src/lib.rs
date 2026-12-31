@@ -27,8 +27,8 @@ pub const KNOWN_KEYS: &[&str] = &[
     "fetch.browser.proxy",
 ];
 
-/// T03: scheduler config with safe defaults (10 minutes for both the
-/// conditional ingest poll and the head-page recomposition window).
+/// T03: scheduler config with safe defaults (10-minute conditional ingest
+/// poll; clean-visit head recomposition immediate by default, 0 seconds).
 pub fn config_value(entries: &[(String, String)], key: &str) -> Option<String> {
     entries
         .iter()

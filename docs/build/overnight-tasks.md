@@ -293,12 +293,17 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   `w05_*` tests cover atomic claim, stale lease, retry exhaustion and
   done_at. No prompt/ranking semantics changed; no decision entry needed.
   Gates green (193 unit + 41 e2e).
-- [ ] **C5. Config and example truth pass.** Ensure `config/rainbow.example.toml`,
-  `DEFAULT_CONFIG_TEMPLATE`, and `validate` cover all keys added for
-  retention, reload refresh, seen, gists, comparisons, clustering, and the
-  500/day budgets. Add a test that the example uses only known keys and that
-  defaults match the documented values. Acceptance: test green and stale docs
-  updated.
+- [x] **C5. Config and example truth pass.** Fixed stale example/template
+  values and docs: `ingest.head_refresh_secs` 600 -> 0 (matching the code
+  default), explained 0 vs positive; documented the six model tasks including
+  the missing `figures.strategy`/`[model.figures]` in the init template;
+  documented the 500/day local Qwen4 budget vs code default 10; recorded that
+  seen ranking, gists, comparisons and clustering need no extra keys and are
+  bounded by `retention.story_days` and `ingest.head_refresh_secs`. Updated
+  config crate comments. Test `config_example_uses_only_known_keys` now
+  checks example/template parse cleanly, reload default 0 matches
+  `scheduler_config`, retention 30, all six strategies, 500 budget mention,
+  and figures key in the template. Gates green (194 unit + 41 e2e).
 - [ ] **C6. Error-path sweep in non-test code.** Find `unwrap`/`expect`/
   `panic!` in request, ingest, job, and storage paths that can be triggered by
   bad input or missing files; replace with bounded errors or safe fallbacks
@@ -424,3 +429,5 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 C4: worker lease/retry contract documented + stale-owner
   fail/commit test added; no production semantics change; gates green (193
   unit + 41 e2e).
+- 2026-12-30 C5: example/init template config truth pass (refresh 0, figures
+  task, 500/day note, defaults test); gates green (194 unit + 41 e2e).

@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Config/docs: example and init template told new users
+  `head_refresh_secs = 600` after the default changed to 0, omitted the
+  figures model task, and didn't explain the local 500/day budget. Example
+  now shows 0 with the reload semantics, documents all six tasks
+  (ask/research/figures/summary/comparison/cluster) and 500/day vs code
+  default 10, and notes that seen/gists/comparisons/clustering need no
+  extra keys. Test checks example + template parse, defaults match,
+  `scheduler_config` gives refresh 0 and all tasks are documented. Gates
+  green (194 unit + 41 e2e).
 - 2026-12-30 Performance/storage: added hot-query indexes
   `idx_assets_story(story_id,licensed)` (asset lookup 0.253 -> 0.005 ms on
   a synthetic 10k-asset store), `idx_jobs_kind_payload(kind,payload,status)`
