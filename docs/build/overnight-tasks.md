@@ -208,11 +208,18 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   (`http_saved_page_keeps_low_significance_stories`, includes unsave/empty
   state). Caught-up reset button and reading reset e2e already covered.
   Deployed release; gates green (189 unit + 41 e2e).
-- [ ] **B5. Source pages and health UX.** Review `/sources` and `/source/<id>`
-  (add-source guard errors, failed-source telemetry, empty feeds, OPML
-  import/export feedback). Make sure error messages say what actually failed
-  and that adding a source never shows a raw stack or credential. Add HTTP
-  tests for the fixed cases. Acceptance: tests plus a temp-home walkthrough.
+- [x] **B5. Source pages and health UX.** Reviewed `/sources` (there is no
+  `/source/<id>` route; source rows show topic, health + relative check time,
+  toggle/delete, OPML export/import). Fixed the add-source form swallowing
+  server refusals (it only toasted "Could not add source" even when the API
+  said "private IP blocked") and OPML import ignoring the added count: both
+  now parse the JSON response and show the real error / "Imported N source(s)"
+  / "No new sources found in that file", clearing the file input. Tests:
+  `b5_source_forms_surface_server_errors_and_import_counts` plus stronger
+  `http_sources_add_guard_rejects_private_and_empty` (asserts body names the
+  private-IP guard; /sources renders add form, OPML controls, health spans).
+  Deployed release; live ui.js serves the new code. Gates green (190 unit +
+  41 e2e).
 - [ ] **B6. Mobile reading audit.** At 390 px width in light and dark, inspect
   the feed cards, infinite-scroll sentinel, story sheet, figure sentences,
   gist/comparison panels, and listening panel for horizontal overflow, tiny
@@ -368,3 +375,5 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 B4: commit `bfc88ef`, fixed junk embedding-fallback search
   matches and saved page dropping low-significance stories; live verified;
   gates green (189 unit + 41 e2e).
+- 2026-12-30 B5: sources UI surfaces real add errors and OPML import counts;
+  tests added; deployed; gates green (190 unit + 41 e2e).

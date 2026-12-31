@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Sources UX: the add-source form now shows the server's real
+  refusal reason (for example "private IP blocked") instead of a generic
+  toast, and OPML import reports "Imported N source(s)" or "No new sources
+  found in that file" and clears the file input. Tests:
+  `b5_source_forms_surface_server_errors_and_import_counts` plus an expanded
+  `/sources` guard e2e (body names the private-IP guard; page renders add
+  form, OPML controls and health spans). Gates green (190 unit + 41 e2e).
 - 2026-12-30 Search/saved fixes: a no-match query on a store with
   embeddings returned 20 junk stories from hashed-bucket collisions; the
   embedding fallback now keeps a hit only when the story actually contains
