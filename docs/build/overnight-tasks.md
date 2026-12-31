@@ -1289,6 +1289,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   only tests used got explicit test imports instead of re-exports;
   probe_dimensions stayed internal. Full gates green (214 unit + 51 e2e),
   suite + check_packet pass.
+- 2026-12-30 G19 step 6: pairing/session seam extracted. sha256_hex,
+  pair_rate_allowed, session_token_from, issue_session, pairing_valid,
+  consume_pairing, cmd_pair, pair_page_html moved verbatim to
+  `crates/rainbow-cli/src/auth.rs`. main.rs 7212 -> 7032 lines. The
+  multi-line `#[allow(...)]` block above sha256_hex needed manual repair:
+  the mover's single-line attribute scan missed it, so clippy's pedantic
+  lints fired on the moved SHA-256 table until the doc+allow block was
+  reattached (and the dangling remnant removed from main.rs). Full gates
+  green (214 unit + 51 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
