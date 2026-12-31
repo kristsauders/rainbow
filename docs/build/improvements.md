@@ -1284,10 +1284,26 @@ decision entry.
   double/unknown/missing/wrong-kind ids 404) and `/api/learning/reset`
   (clears feedback + non-preference diary, keeps explicit preferences).
   A further robustness test pins the case-folded search-highlight fix
-  (suite file now 71 tests). Every state-changing endpoint has an e2e
+  (suite file now 72 tests with the ask input-validation test). Every
+  state-changing endpoint has an e2e
   test; Settings still has no POST API (theme/layout live in the client),
   so there is nothing left to cover there - revisit if a settings endpoint
   is ever added.
+- Scale bound measured at 20k stories (2026-12-31, perf_scale_check.sh,
+  current release binary): the pinned 5k budget holds with margin
+  (/feed median 5.4 ms), but at 20k stories the /feed recompose path
+  (default head_refresh_secs=0 recomposes every clean visit) reaches a
+  15.8 ms median, over the 10 ms budget; page 2+ (9.7 ms), story pages
+  (8.9 ms) and /api/story (8.6 ms) all hold. First-visit composition is
+  256 ms (one-time, informational). In-process the cost concentrates in
+  unseen_stories+dedupe (64 ms at 20k). The realistic operating point is
+  fine: the live DB holds ~1700 stories and 30-day retention at ~100
+  stories/day steadies near ~3000. No code change: the dedupe/recompose
+  path is quality-critical and the owner does not operate near 20k.
+  Revisit triggers: retention extended or intake growth pushing the
+  corpus past ~10k stories; then the options are (a) head_refresh_secs > 0
+  (a config choice for the owner) or (b) bounding the unseen+dedupe scan
+  (needs an eval proving merge behaviour is unchanged).
 - UI polish: header grouping and spacing are taste-sensitive; the card already
   dedupes metadata and the design study ships (fixed 2026-12-30, Index given
   its own cool wire direction). Any further change needs light/dark screenshots

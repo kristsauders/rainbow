@@ -3864,3 +3864,21 @@ profile dirs are always removed (no early return between create and
 cleanup); release binary is 4.0 MB, fat LTO, stripped; respond_redirect
 targets are numeric/literal only (no header injection); the scale-check
 release binary was rebuilt from current code (26 s incremental).
+
+## Scale bound at 20k stories (2026-12-31, perf exploration)
+
+Ran perf_scale_check.sh at 20k stories (release binary rebuilt from
+current code first). Findings, recorded in improvements.md under Open:
+- The pinned 5k budget still holds with margin (/feed median 5.4 ms,
+  page 2 3.4, story 3.7, api 3.5) - no regression from the ask-cap change.
+- At 20k: /feed recompose median 15.8 ms (OVER the 10 ms budget), page 2+
+  9.7, story 8.9, api 8.6 all hold. First-visit composition 256 ms
+  (one-time). In-process the cost is unseen_stories+dedupe (64 ms).
+- The default config recomposes the head on every clean visit
+  (head_refresh_secs=0), which is why the budget loop hits the recompose
+  path each time.
+- Realistic operating point is fine (~1700 live; 30-day retention at
+  ~100/day steadies near ~3000). No code change: the dedupe/recompose
+  path is quality-critical and 20k is ~7x the realistic point. Revisit
+  triggers and the two options (head_refresh_secs > 0, or bounding the
+  scan with an eval) are in the improvements.md entry.
