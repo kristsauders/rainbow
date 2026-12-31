@@ -7,6 +7,13 @@ self-review, the workspace gates, and an end-to-end check. Ranking, prompts
 and thresholds are never changed here without an evaluation result and a
 decision entry.
 
+- 2026-12-31: the active implementation queue for all post-review findings,
+  improvements, and feature proposals is
+  `docs/build/task-queue-2026-12-31.md`. Worker progress goes in
+  `docs/build/worker-notes.md`; A/B feature experiments use
+  `docs/build/experiments.md` and `scripts/experiment_run.py`; the nudge
+  prompt is in `docs/build/nudge-prompt.md`.
+
 ## Done
 
 - 2026-12-30 Release/ops: `scripts/smoke_clean.sh` and
