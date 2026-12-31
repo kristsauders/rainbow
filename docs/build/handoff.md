@@ -2618,6 +2618,10 @@ determinism holds (byte-identical repeat /feed on the 1754+ story store);
 health warnings all known/expected (historical failed jobs, daily model
 budget -> extractive).
 
+Deploy 2026-12-30 (53495ba): release rebuilt and rainbow restarted;
+service active, /feed 200, health 1872 stories / 57 healthy sources / no
+queued or leased jobs (only known historical 21-job warn).
+
 Backup completeness (2026-12-30): ops audit found backups copied only
 SQLite and the scheduled drill checked scratch copies. `rainbow backup` now
 also snapshots every referenced asset into `<backup>.assets/`, failing
