@@ -9,6 +9,17 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Operations: hardened job claiming, disk guard and retention
+  after the ops audit. `claim_job` now does one atomic
+  `UPDATE ... RETURNING` so two workers cannot both claim the same job;
+  new concurrent-claim test. Low-disk guard fails closed when `df` is
+  unavailable; health reports unknown disk as an error and `maintain
+  disk` says writes blocked; a low-disk ingest job is requeued instead of
+  committed done (`cmd_ingest` returns whether it ran). Retention prune
+  runs in one transaction, propagates errors (no more `last_auto_prune`
+  timestamp on failure), cascades orphan `assets` rows and removes their
+  re-encoded files after commit; tests force a failed prune to prove
+  rollback and asset cascade. Full gates green (180 unit + 30 e2e).
 - 2026-12-30 UI/trust: the story sheet now renders the same trust panels
   as the full story page. `/api/story` gained `notice`, `assets`,
   `gist_html` and `comparison_html` (the same server-rendered fragments
@@ -745,24 +756,34 @@ decision entry.
   - Feed uses Previous/Next links while ui.md says one endless feed; decide
     infinite scroll vs an explicit interim pagination decision (no ranking
     change either way).
-- Operations/retention audit findings (static review 2026-12-30, verify and
-  fix in priority order):
-  - Job claim is SELECT then UPDATE non-atomically and ignores UPDATE errors;
-    two workers can run one job. Result writes happen before the owner-checked
-    commit, so a stale worker can overwrite result rows. Claim atomically
-    (UPDATE ... RETURNING/rowid where status queued/expired) and make result
-    write + lease-checked completion one transaction.
+- Security audit findings (static review 2026-12-30):
+  - High: `is_local_host` uses prefix checks, so `Host: 127.attacker.example`
+    (or `10.evil.com`) passes; use exact IP/hostname parsing. POST Origin
+    comparison strips scheme/port; compare full normalized authority.
+  - High when bound to LAN: state-changing APIs (`/api/save`, `/api/feedback`,
+    `/api/prefer`, `/api/pair`, ...) require no auth; only `/media/` checks
+    pairing. T06 owner decision still open (live bind is 0.0.0.0 for phone).
+  - Medium: GET routes mutate state without CSRF checks (`/feed?refresh=1`,
+    `/feed?anchor=` page delete, clean-visit head refresh, `/api/listen/<id>`
+    cache write).
+  - Medium: media CLI download has no `--max-filesize`; `/media/` serving
+    reads the whole asset into memory instead of streaming bounded chunks.
+  - Hardening: pairing codes are reusable until expiry (docs say one-time),
+    session cookie lacks Secure/SameSite=Strict, session-token fallback on
+    urandom failure is weak, provider endpoint printing is not redacted.
+- Operations/retention audit remaining items (fixed above: atomic claim,
+  fail-closed disk guard + ingest job, transactional retention with asset
+  cascade):
+  - Result writes happen before the owner-checked commit, so a stale worker
+    can still overwrite result rows; make result write + lease-checked
+    completion one transaction per job kind.
   - Worker lease/retry contract is weaker than architecture.md: fixed 60 s
     lease, MAX_JOB_ATTEMPTS 3, no renewal/dedupe key/priority/dead state;
     failed jobs have no done_at (pruning uses COALESCE(done_at,created)).
-  - Low-disk guard fails open when `df` fails (`available_kb().is_none_or`),
-    and a low-disk ingest job is still committed done by run_one_job.
   - Backup copies only SQLite; referenced asset files under data/assets are
     not copied/verified, so restore to a clean home loses media. Drill checks
     story count on scratch copies, not the scheduled archive. Pre-restore
     raw file copy can miss WAL-only commits.
-  - Retention suppresses SQL errors and writes last_auto_prune even on
-    failure; cascade omits assets (rows/files).
   - Scheduled backup script uses set -e so a failed step skips retention;
     `ls -1t` sorts by mtime not backup timestamp.
   - config/rainbow.example.toml still says loader does not exist and lists

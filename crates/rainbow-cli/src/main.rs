@@ -5095,7 +5095,7 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             }
             // Conditional ingest on its own connection so network work
             // never holds the serving connection's lock.
-            cmd_ingest(&[]);
+            let _ = cmd_ingest(&[]);
             let conn = open_db();
             let mut ran = 0;
             while ran < 20 && run_one_job(&conn, "scheduler", now()).is_some() {
@@ -5627,19 +5627,26 @@ fn health_budget_issues(
 /// Disk headroom (writes stop at the 10 MiB floor; warn well before).
 fn health_disk_issues() -> Vec<HealthIssue> {
     let mut issues = Vec::new();
-    if let Some(kb) = available_kb(&data_dir()) {
-        if kb < 100 * 1024 {
-            issues.push(HealthIssue {
-                severity: "error",
-                area: "disk",
-                message: format!("only {} MiB free on the data volume", kb / 1024),
-            });
-        } else if kb < 500 * 1024 {
-            issues.push(HealthIssue {
-                severity: "warn",
-                area: "disk",
-                message: format!("{} MiB free on the data volume", kb / 1024),
-            });
+    match available_kb(&data_dir()) {
+        None => issues.push(HealthIssue {
+            severity: "error",
+            area: "disk",
+            message: "disk free unknown (df unavailable); writes blocked".to_string(),
+        }),
+        Some(kb) => {
+            if kb < 100 * 1024 {
+                issues.push(HealthIssue {
+                    severity: "error",
+                    area: "disk",
+                    message: format!("only {} MiB free on the data volume", kb / 1024),
+                });
+            } else if kb < 500 * 1024 {
+                issues.push(HealthIssue {
+                    severity: "warn",
+                    area: "disk",
+                    message: format!("{} MiB free on the data volume", kb / 1024),
+                });
+            }
         }
     }
     issues
@@ -5710,10 +5717,10 @@ fn source_identity(conn: &Connection, url: &str) -> (String, String) {
 }
 
 #[allow(clippy::too_many_lines)]
-fn cmd_ingest(args: &[String]) {
+fn cmd_ingest(args: &[String]) -> bool {
     if !disk_writes_ok(&data_dir()) {
         eprintln!("low disk: refusing ingest writes; feed reads unaffected");
-        return;
+        return false;
     }
     let conn = open_db();
     let urls: Vec<String> = args
@@ -5748,7 +5755,7 @@ fn cmd_ingest(args: &[String]) {
         if jobs.is_empty() {
             seed(&conn);
             println!("No sources configured; seeded local fixture corpus.");
-            return;
+            return true;
         }
     }
     // T21: bounded parallel fetch (3 workers), sequential single-writer apply.
@@ -5852,6 +5859,7 @@ fn cmd_ingest(args: &[String]) {
         }
     }
     println!("Ingest complete: {total} stored (deduped by URL, revisions bumped).");
+    true
 }
 
 fn cmd_add_source(args: &[String]) {
@@ -6826,18 +6834,25 @@ fn cmd_scout(args: &[String]) {
 
 /// L04: retention prune. Stories older than `days` are removed
 /// unless saved. Saved stories and their revisions are retained.
-fn prune_old(conn: &Connection, days: i64) -> i64 {
-    prune_old_at(conn, days, now())
-}
-
-fn prune_old_at(conn: &Connection, days: i64, at: i64) -> i64 {
+/// Retention prune with errors surfaced, in one transaction so a failed
+/// delete cannot leave half-cascaded rows or record a successful prune.
+fn try_prune_old_at(conn: &Connection, days: i64, at: i64) -> Result<i64, String> {
     let cutoff = at - days * 86_400;
-    let n = conn
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let orphan_assets: Vec<String> = match tx
+        .prepare("SELECT path FROM assets WHERE story_id NOT IN (SELECT id FROM stories)")
+    {
+        Ok(mut st) => st
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_or_default(|it| it.filter_map(Result::ok).collect()),
+        Err(_) => Vec::new(),
+    };
+    let n: i64 = tx
         .execute(
             "DELETE FROM stories WHERE published < ?1 AND id NOT IN (SELECT story_id FROM saved)",
             [cutoff],
         )
-        .unwrap_or(0)
+        .map_err(|e| format!("prune stories: {e}"))?
         .try_into()
         .unwrap_or(0);
     // S01: cascade to regeneratable derived rows so the data folder cannot
@@ -6849,17 +6864,28 @@ fn prune_old_at(conn: &Connection, days: i64, at: i64) -> i64 {
         "embeddings",
         "story_summaries",
         "story_comparisons",
+        "assets",
     ] {
-        let _ = conn.execute(
+        tx.execute(
             &format!("DELETE FROM {table} WHERE story_id NOT IN (SELECT id FROM stories)"),
             [],
-        );
+        )
+        .map_err(|e| format!("prune {table}: {e}"))?;
     }
-    let _ = conn.execute(
+    tx.execute(
         "DELETE FROM feedback WHERE story_id IS NOT NULL AND story_id NOT IN (SELECT id FROM stories)",
         [],
-    );
-    n
+    )
+    .map_err(|e| format!("prune feedback: {e}"))?;
+    tx.commit().map_err(|e| format!("commit prune: {e}"))?;
+    // The rows are gone already; remove the re-encoded media files after a
+    // successful commit so an error never loses the only reference first.
+    for rel in orphan_assets {
+        if safe_asset_rel(&rel) {
+            let _ = std::fs::remove_file(data_dir().join("assets").join(&rel));
+        }
+    }
+    Ok(n)
 }
 
 /// Jobs are payload-keyed (not `story_id`), so the story cascade above misses
@@ -6908,9 +6934,18 @@ fn auto_prune_if_due(conn: &Connection, now_ts: i64) -> i64 {
     if !auto_prune_due(last, now_ts) {
         return 0;
     }
-    let n = prune_old(conn, days);
-    set_maintenance_value(conn, "last_auto_prune", &now_ts.to_string());
-    n
+    match try_prune_old_at(conn, days, now_ts) {
+        Ok(n) => {
+            if !set_maintenance_value(conn, "last_auto_prune", &now_ts.to_string()) {
+                eprintln!("auto-prune: could not record last_auto_prune");
+            }
+            n
+        }
+        Err(e) => {
+            eprintln!("auto-prune failed (will retry next tick): {e}");
+            0
+        }
+    }
 }
 
 /// L04 cited-passage retention audit: counts stories older than
@@ -7239,7 +7274,8 @@ fn available_kb(path: &std::path::Path) -> Option<i64> {
 const MIN_FREE_KB: i64 = 10_000; // 10 MiB floor for writes
 
 fn disk_writes_ok(path: &std::path::Path) -> bool {
-    available_kb(path).is_none_or(|kb| kb >= MIN_FREE_KB)
+    // Fail closed: if disk headroom cannot be determined, do not write.
+    available_kb(path).is_some_and(|kb| kb >= MIN_FREE_KB)
 }
 
 fn cmd_maintain(args: &[String]) {
@@ -7257,7 +7293,7 @@ fn cmd_maintain(args: &[String]) {
     if args.first().map(String::as_str) == Some("disk") {
         match available_kb(&data_dir()) {
             Some(kb) => println!("free={kb} KiB (write floor {MIN_FREE_KB} KiB)"),
-            None => println!("free=unknown (df unavailable); writes allowed"),
+            None => println!("free=unknown (df unavailable); writes blocked (fail-closed)"),
         }
         return;
     }
@@ -7290,10 +7326,10 @@ fn cmd_maintain(args: &[String]) {
         std::process::exit(2);
     };
     let conn = open_db();
-    println!(
-        "pruned {} stories older than {days} days (saved kept)",
-        prune_old(&conn, days)
-    );
+    match try_prune_old_at(&conn, days, now()) {
+        Ok(n) => println!("pruned {n} stories older than {days} days (saved kept)"),
+        Err(e) => err_exit(&format!("prune failed: {e}")),
+    }
 }
 
 fn maintenance_value(conn: &Connection, key: &str) -> Option<String> {
@@ -7302,11 +7338,12 @@ fn maintenance_value(conn: &Connection, key: &str) -> Option<String> {
     })
     .ok()
 }
-fn set_maintenance_value(conn: &Connection, key: &str, value: &str) {
-    let _ = conn.execute(
+fn set_maintenance_value(conn: &Connection, key: &str, value: &str) -> bool {
+    conn.execute(
         "INSERT INTO maintenance(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         params![key, value],
-    );
+    )
+    .is_ok()
 }
 
 /// T16: the private weekly report stays in the data folder (never the repo).
@@ -7649,12 +7686,16 @@ fn cmd_learning(args: &[String]) {
 }
 
 fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
-    let id: Option<i64> = conn.query_row(
-    "SELECT id FROM jobs WHERE status='queued' OR (status='leased' AND lease_until<?1) ORDER BY id LIMIT 1",
-    [now], |r| r.get::<usize, i64>(0)).ok();
-    let id = id?;
-    let _ = conn.execute("UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 WHERE id=?3", (owner, now + 60, id));
-    Some(id)
+    // Atomic claim: the SELECT and the lease UPDATE are one statement, so
+    // two workers racing over SQLite can never both claim the same job.
+    conn.query_row(
+        "UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 \
+         WHERE id = (SELECT id FROM jobs WHERE status='queued' OR (status='leased' AND lease_until<?3) ORDER BY id LIMIT 1) \
+         AND (status='queued' OR (status='leased' AND lease_until<?3)) RETURNING id",
+        params![owner, now + 60, now],
+        |r| r.get(0),
+    )
+    .ok()
 }
 /// Return a leased job to `queued` for retry, or mark it `failed`
 /// once it has used its attempts. Owner-checked like `commit_job`.
@@ -7843,8 +7884,12 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
         })
         .unwrap_or_default();
     if kind == "ingest" {
-        cmd_ingest(&[]);
-        commit_job(conn, id, owner, now);
+        if cmd_ingest(&[]) {
+            commit_job(conn, id, owner, now);
+        } else {
+            // Low disk refused the work: retry later instead of claiming done.
+            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+        }
     } else if kind == "research" {
         let payload: String = conn
             .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
@@ -8076,7 +8121,9 @@ fn main() {
         Some("doctor") => cmd_doctor(),
         Some("health") => cmd_health(),
         Some("validate") => cmd_validate(),
-        Some("ingest") => cmd_ingest(&args[1..]),
+        Some("ingest") => {
+            let _ = cmd_ingest(&args[1..]);
+        }
         Some("add-source") => cmd_add_source(&args[1..]),
         Some("sources") => cmd_sources(&args[1..]),
         Some("backup") => cmd_backup(&args[1..]),
@@ -8605,6 +8652,42 @@ mod tests {
         );
         assert_eq!(parse_df_available_kb(""), None);
         assert!(disk_writes_ok(&std::env::temp_dir()));
+        // Unknown disk state fails closed rather than allowing writes.
+        assert!(!disk_writes_ok(Path::new(
+            "/definitely/not/a/real/rainbow/path"
+        )));
+    }
+
+    #[test]
+    fn s01_prune_failure_rolls_back_and_assets_cascade() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let old = now() - 100 * 86_400;
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/old','Old','world',1,?1)",
+            [old],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO assets(story_id,kind,path,width,height,licensed,created) VALUES(?1,'still','1-still.jpg',800,450,1,?2)",
+            params![id, now()],
+        )
+        .unwrap();
+        // A failing cleanup statement rolls the whole prune back.
+        conn.execute("DROP TABLE feedback", []).unwrap();
+        assert!(try_prune_old_at(&conn, 30, now()).is_err());
+        let stories: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stories, 1, "failed prune must not delete stories");
+        // With the schema repaired, the same prune removes story and asset row.
+        conn.execute("CREATE TABLE feedback(id INTEGER PRIMARY KEY, story_id INTEGER, kind TEXT, created INTEGER)", []).unwrap();
+        assert_eq!(try_prune_old_at(&conn, 30, now()).unwrap(), 1);
+        let assets: i64 = conn
+            .query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(assets, 0, "orphan asset row cascades with the story");
     }
 
     #[test]
@@ -8631,7 +8714,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(prune_old(&conn, 90), 1);
+        assert_eq!(try_prune_old_at(&conn, 90, now()).unwrap(), 1);
         assert_eq!(
             conn.query_row("SELECT COUNT(*) FROM stories", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
@@ -8694,7 +8777,7 @@ mod tests {
         .unwrap();
         // Simulate 30 days passing: prune a 14-day window daily.
         for day in 1..=30 {
-            prune_old_at(&conn, 14, start + day * 86_400);
+            try_prune_old_at(&conn, 14, start + day * 86_400).unwrap();
         }
         let remaining: i64 = conn
             .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
@@ -8770,7 +8853,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            prune_old_at(&conn, 30, now),
+            try_prune_old_at(&conn, 30, now).unwrap(),
             1,
             "only the old unsaved story goes"
         );
@@ -12478,6 +12561,49 @@ mod tests {
         }
         assert!(verify_db(empty).is_err()); // valid SQLite, missing Rainbow tables
     }
+    #[test]
+    fn w05_concurrent_claims_hand_out_one_job_once() {
+        let dir = std::env::temp_dir().join(format!("rb-w05race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("t.sqlite3");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            enqueue_job(&conn, "ping", "");
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = ["w1", "w2"]
+            .into_iter()
+            .map(|owner| {
+                let db = db.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let conn = Connection::open(&db).unwrap();
+                    conn.busy_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    barrier.wait();
+                    claim_job(&conn, owner, 100)
+                })
+            })
+            .collect();
+        let claimed: Vec<Option<i64>> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(
+            claimed.iter().filter(|c| c.is_some()).count(),
+            1,
+            "exactly one worker claims the single job: {claimed:?}"
+        );
+        let conn = Connection::open(&db).unwrap();
+        let (attempts, status): (i64, String) = conn
+            .query_row("SELECT attempts,status FROM jobs WHERE id=1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(attempts, 1);
+        assert_eq!(status, "leased");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn w05_job_lease_reclaim_and_stale_reject() {
         let conn = Connection::open_in_memory().unwrap();

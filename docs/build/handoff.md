@@ -2642,6 +2642,20 @@ and local LLM use. Findings for the next session:
   article extraction/cleanup, hash embeddings (T43), significance markers,
   learned preferences, Scout transitions; TTS deferred.
 
+Operations hardening (2026-12-30): ops audit confirmed non-atomic job claim,
+fail-open disk guard, low-disk ingest job still committed done, and
+retention swallowing errors with assets omitted. Fixed: atomic
+`UPDATE ... RETURNING` claim, fail-closed `disk_writes_ok` + health/maintain
+messaging, `cmd_ingest` returns bool and a refused ingest requeues,
+transactional `try_prune_old_at` propagates errors (no last_auto_prune on
+failure) and cascades `assets` rows/files. Tests: concurrent claim race,
+failed-prune rollback + asset cascade, unknown-disk fail closed. Remaining
+ops/security audit findings recorded in improvements.md ## Open (stale
+worker result writes, lease/retry contract, backup assets/WAL/drill, script
+retention, config example; security host-prefix bypass, POST Origin
+authority, LAN API auth T06, GET state mutations, media limits, pairing
+hardening).
+
 Story sheet parity and focus fix (2026-12-30): product/UX audit found the
 sheet hid correction notices, assets, gist and coverage comparison behind
 the Full page link. `/api/story` now includes `notice`, `assets`,
