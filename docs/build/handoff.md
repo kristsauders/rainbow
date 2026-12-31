@@ -3171,3 +3171,23 @@ regression from comparison 812. Gates: fmt OK, clippy clean, 246 unit +
 60 e2e + rest 0 fail, validate_build ok, check_packet pass. Live service
 not restarted. Next: F12 (story-page regression + screenshot pack) or
 F13 (idea backlog exploration).
+
+F12: story-page regression + screenshot pack (2026-12-31). New e2e
+http_story_page_regression_pack (fixture helper f12_seed_fixture) asserts
+the full brief order on the real server: gist < comparison < quotes <
+timeline < prose < other sources < background < actions < tools, with the
+quote rendering verbatim and the timeline entries present, plus a
+description-only story carrying no "publisher description only" notice.
+Corrected-story contract already covered by
+http_corrected_story_shows_notice_and_preserved_prior_version. New
+scripts/story_shots.sh reproduces the shot pack from a seeded temp home
+with the release binary: docs/shots/story-page/{light,dark}-{desktop,
+full, mobile-390}.png; README docs/img/story-{light,dark}.png refreshed
+(the old ones predated F5/F6/F8). docs/ui.md section 6 rewritten to the
+shipped reading order and section 8 states the correction contract
+(badge + preserved-versions disclosure, no explanation card, stale gist/
+comparison hidden). README story-page bullet rewritten. Screenshots
+visually checked light/dark desktop + full + mobile. Gates: fmt OK,
+clippy clean, 245 unit + 61 e2e + rest 0 fail, validate_build ok,
+check_packet pass. Live service not restarted. Next: F13 (story-page idea
+backlog) or the improvements.md follow-ups.

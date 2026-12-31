@@ -493,7 +493,7 @@ evaluation result plus a `docs/decisions.md` entry.
   `$1.2 million`, `Dr. Smith`, `e.g.`) and a regression case for the dangling
   line. Re-check model gists/comparisons after the change. Acceptance: tests
   green, guard unchanged.
-- [ ] **F12. Story-page regression + screenshot pack.** Add a browser/e2e check
+- [x] **F12. Story-page regression + screenshot pack.** Add a browser/e2e check
   that a corrected story shows the minimal badge + prior versions disclosure
   and no correction explanation card; a description-only story shows no
   "publisher description only" notice; a story with a model timeline/quote/
@@ -1595,3 +1595,21 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
   Run at least one pass per session and record dated docs under
   `docs/reviews/` plus follow-up tasks.
+- 2026-12-31 F12: story-page regression + screenshot pack. New e2e
+  http_story_page_regression_pack seeds one fixture (gist, clustered
+  comparison with an F10-valid citation, a verbatim quote span, dated
+  sentences, two unclustered older background stories, and a
+  description-only story) and asserts the full brief order
+  gist < comparison < quotes < timeline < prose < other sources <
+  background < actions < tools, that the quote and timeline content
+  actually render, and that the description-only story carries no
+  "publisher description only" notice. The corrected-story contract
+  (minimal badge + prior-version disclosure, no explanation card) stays
+  covered by the existing e2e. scripts/story_shots.sh seeds temp homes
+  with the same fixture, serves them with the release binary and captures
+  headless-Chrome shots into docs/shots/story-page/
+  {light,dark}-{desktop,full,mobile-390}.png, refreshing the README
+  docs/img/story-{light,dark}.png. docs/ui.md section 6 rewritten to the
+  shipped order, section 8 gained the correction contract; README story
+  bullet rewritten. Gates: fmt OK, clippy clean, 245 unit + 61 e2e +
+  rest 0 fail, validate_build ok, check_packet pass.

@@ -34,11 +34,13 @@ Either way the read path never waits on a model.
   taste, then freshness. A visit freezes its page order so the feed never
   reshuffles under you mid-read; a clean reload gives a fresh head that
   skips stories you read and ranks ones you merely saw below unseen ones.
-- **Story pages that respect your time.** A gist of the facts, a note on how
-  coverage differs when more than one outlet covered the event, the other
-  sources counted honestly (wire copies don't count as independent), figures
-  quoted verbatim, and a full-screen reader. Retention prunes old stories
-  automatically, so storage stays bounded.
+- **Story pages that respect your time.** A story reads as a brief: a gist of
+  the facts, verbatim quotes and a dated timeline when the text carries them,
+  a note on how coverage differs when more than one outlet covered the event,
+  the other sources counted honestly (wire copies don't count as independent),
+  background from your feed when it adds context, figures quoted verbatim, and
+  the reader tools (feedback, ask, go deeper) tucked into one disclosure at the
+  end. Retention prunes old stories automatically, so storage stays bounded.
 - **Answers that stay grounded.** Ask and "go deeper" cite stored passages
   and abstain rather than invent; fetched content is treated as data, never
   as instructions.

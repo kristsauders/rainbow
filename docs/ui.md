@@ -164,17 +164,27 @@ margins, not more columns competing for his eye.
 ## 6. The story
 
 Tapping opens a sheet over the feed. The headline and picture he tapped move into
-place, so he never loses the thread. It reads top to bottom in the order questions
-occur to people:
+place, so he never loses the thread. The page (and the sheet) reads top to bottom
+in the order questions occur to people:
 
-1. **What happened**: headline, picture, summary
-2. **What is agreed and disputed**, if there is something to compare
-3. **How it unfolded**: a timeline, for developing stories
-4. **Read it**: full text when we have it legitimately, and always the source link
-5. **Every source**, with its own headline, so differences in framing are visible
-6. **Related**, at most three
+1. **What happened**: headline, summary, then the gist — a short grounded
+   account carrying a small code/LLM badge. A quiet line says it was checked
+   against the original text, and "show passages" opens the validated excerpts
+   behind it.
+2. **How coverage differs**, when more than one outlet covered the event: one
+   line per source, each citation verified at its offsets. A single source says
+   so and stops; there is no manufactured balance.
+3. **In their words**: verbatim quotes, when the stored text carries them.
+4. **How it unfolded**: a dated timeline, for developing stories.
+5. **Read it**: full text when we have it legitimately, figures quoted
+   verbatim, and always the source link.
+6. **Every source**, with its own headline, so differences in framing are
+   visible; then **background from your feed** — older stories on the same
+   topic from other sources, at most three.
+7. **Actions, then tools**: open original, save, listen; feedback, why this
+   story, ask and go deeper live in one tucked "Reader tools" disclosure at
+   the end, so the page reads as a brief until he reaches for the tools.
 
-Each sentence of a summary can be pressed to show the passage that supports it.
 Listen, Ask and Save stay within thumb reach. **Go deeper** starts a research job
 that keeps running if he leaves, and shows up on the story when it is ready.
 
@@ -211,6 +221,12 @@ Every story has a **Why this?** view in plain sentences:
 From there he can say more like this, less like this, or mute a topic or source.
 **What Rainbow thinks you like** is one page of editable sentences. Resetting it
 takes one tap and asks for no reason.
+
+Correction is a fact, not a story. A revised story wears a small "Corrected"
+badge in its byline and a "Previous version(s) preserved" disclosure listing
+the earlier revisions; there is no correction explanation card. A gist or
+comparison written against superseded text is hidden, never shown beside the
+new one.
 
 ## 9. Speed
 

@@ -3445,3 +3445,123 @@ fn http_story_order_and_reader_tools_tuck() {
     assert!(others < actions, "sources before actions");
     assert!(actions < tools, "actions before the tucked tools");
 }
+
+/// F12 fixture: a story with a gist, a clustered comparison, a verbatim
+/// quote span, dated sentences (timeline), two unclustered older stories
+/// sharing title terms (background) and a description-only story.
+/// Returns (main id, description-only id).
+fn f12_seed_fixture(db: &std::path::Path) -> (i64, i64) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES('https://example.com/f12-main','Bridge opens after long debate','The bridge opened after a long debate over the crossing.','The bridge opened after a long debate over the crossing. The plan was filed in January 2026 after years of negotiation. Officials said \"the new span will cut travel times in half for the whole region\" during the ceremony. The council approved the crossing in December 2026.','Alpha','world','en',100,10,1,1,0,1)",
+        [],
+    )
+    .unwrap();
+    let id: i64 = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO story_summaries(story_id,revision,body,model,citations,timeline,created)
+         VALUES(?1,1,'The bridge opened after a long debate over the crossing.','extractive','[]','[]',1)",
+        rusqlite::params![id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES('https://example.com/f12-rel','Bridge opens after long debate ends','','The bridge finally opened, ending a debate that lasted many months. Local officials framed the crossing as a fresh start for the region. Critics noted that the cost grew during the debate.','Beta','world','en',99,9,1,1,0,1)",
+        [],
+    )
+    .unwrap();
+    // F10-valid citation: exact offsets into Beta's stored body.
+    conn.execute(
+        "INSERT INTO story_comparisons(story_id,revision,body,model,citations,created)
+         SELECT m.id,1,
+           'Alpha: The bridge opened after a long debate over the crossing.' || char(10) ||
+           'Beta: The bridge finally opened, ending a debate that lasted many months.',
+           'extractive',
+           '[{\"story_id\":' || (SELECT id FROM stories WHERE url='https://example.com/f12-rel') ||
+           ',\"revision\":1,\"start\":0,\"end\":66,\"excerpt\":\"The bridge finally opened, ending a debate that lasted many months\",\"checked\":true}]',
+           1
+         FROM stories m WHERE m.url='https://example.com/f12-main'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES('https://example.com/f12-bg1','City bridge inspection draws fresh critics','','An inspection of the bridge drew fresh critics this month.','Gamma','world','en',50,8,1,1,0,1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES('https://example.com/f12-bg2','Debate over the bridge funding ends','','Funding for the bridge ended the debate over it.','Delta','world','en',40,7,1,1,0,1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES('https://example.com/f12-desc','Quiet item with only a description','','A short publisher description of the item.','Epsilon','world','en',30,1,1,1,0,1)",
+        [],
+    )
+    .unwrap();
+    let desc_id: i64 = conn
+        .query_row(
+            "SELECT id FROM stories WHERE url='https://example.com/f12-desc'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (id, desc_id)
+}
+
+#[test]
+fn http_story_page_regression_pack() {
+    // F12: one fixture drives the whole story-page contract: the full
+    // brief order (gist -> comparison -> quotes -> timeline -> prose ->
+    // other sources -> background -> actions -> tools), and a
+    // description-only story that must not grow a "publisher description
+    // only" notice. The corrected-story contract (minimal badge + prior
+    // version disclosure, no explanation card) is covered by
+    // http_corrected_story_shows_notice_and_preserved_prior_version.
+    let srv = start();
+    let (id, desc_id) = f12_seed_fixture(&srv.home.join("rainbow.sqlite3"));
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200, "the story renders");
+    let b = &page.body;
+    let gist = b.find("class=\"panel gist\"").expect("gist panel");
+    let cmp = b.find("How coverage differs").expect("comparison panel");
+    let quotes = b.find("class=\"panel quotes\"").expect("quotes panel");
+    let timeline = b.find("class=\"timeline\"").expect("timeline");
+    let prose = b.find("class=\"prose\"").expect("prose");
+    let others = b.find("Other sources").expect("other sources");
+    let bg = b.find("Background from your feed").expect("background");
+    let actions = b.find("reader-actions").expect("actions");
+    let tools = b.find("Reader tools").expect("tools");
+    assert!(gist < cmp, "brief before comparison");
+    assert!(cmp < quotes, "comparison before quotes");
+    assert!(quotes < timeline, "quotes before timeline");
+    assert!(timeline < prose, "timeline before prose");
+    assert!(prose < others, "prose before other sources");
+    assert!(others < bg, "other sources before background");
+    assert!(bg < actions, "background before actions");
+    assert!(actions < tools, "actions before the tucked tools");
+    assert!(
+        b.contains("the new span will cut travel times in half for the whole region"),
+        "the quote renders verbatim"
+    );
+    assert!(
+        b.contains("January 2026") && b.contains("December 2026"),
+        "the timeline entries render"
+    );
+    let desc_page = req(&srv.base, "GET", &format!("/story/{desc_id}"), &[], None).unwrap();
+    assert_eq!(desc_page.status, 200);
+    assert!(
+        !desc_page.body.to_lowercase().contains("description only"),
+        "no publisher-description-only notice"
+    );
+    assert!(
+        desc_page
+            .body
+            .contains("A short publisher description of the item."),
+        "the description is the story"
+    );
+}
