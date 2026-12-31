@@ -8,8 +8,8 @@ use rainbow_config::{
     ui_defaults_from,
 };
 use rainbow_core::{
-    Figure, Story, canonical_compare_key, content_keywords, esc, esc_js, esc_md, fnv, keywords,
-    plain_text, title_tokens,
+    Figure, Story, canonical_compare_key, content_keywords, esc, esc_md, fnv, keywords, plain_text,
+    title_tokens,
 };
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
 use rainbow_extract::{extract_article, is_comments_placeholder, strip_submitted_by_lead_in};
@@ -6310,9 +6310,9 @@ fn preferences_html(conn: &Connection) -> String {
                 let topic: String = r.get(0)?;
                 let weight: i64 = r.get(1)?;
                 Ok(format!(
-                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{topic}</strong><span class=\"src-url\">weight {weight} (range -5 to 5)</span></div><div class=\"src-meta\"><button class=\"ghost\" data-action=\"remove-preference\" data-topic=\"{topic_js}\">Remove</button></div></li>",
+                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{topic}</strong><span class=\"src-url\">weight {weight} (range -5 to 5)</span></div><div class=\"src-meta\"><button class=\"ghost\" data-action=\"remove-preference\" data-topic=\"{topic_attr}\">Remove</button></div></li>",
                     topic = esc(&topic),
-                    topic_js = esc_js(&topic),
+                    topic_attr = esc(&topic),
                     weight = weight
                 ))
             })

@@ -417,6 +417,70 @@ fn http_search_highlights_case_folding_unicode_without_panicking() {
     );
 }
 
+/// `data-topic` attributes carry owner-supplied topic strings (source
+/// topics and preference topics are length-validated only, so quotes,
+/// angle brackets and ampersands reach the page). They sit in
+/// double-quoted HTML attributes, so the escape must be the attribute
+/// one (`& < > "`), not a JS-string escape: a raw `"` would break out
+/// of the attribute. Read back via getAttribute, the JS must receive the
+/// exact original topic.
+#[test]
+fn http_data_topic_attributes_use_html_attribute_escaping() {
+    let srv = start();
+    let escaped = "q&quot;a&lt;b&gt;c&amp;d";
+    let db = srv.home.join("rainbow.sqlite3");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,source,body,topic,published,significance,independent)
+         VALUES('https://hostile.example/topic','Hostile topic probe','A probe.','Hostile Wire',
+                'Body text for the probe story, long enough to render.','q\"a<b>c&d',1,10,1)",
+        [],
+    )
+    .unwrap();
+    let id: i64 = conn
+        .query_row("SELECT last_insert_rowid()", [], |r| r.get(0))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO preferences(topic,weight,updated) VALUES('q\"a<b>c&d',2,0)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    // The value of the first data-topic="..." attribute on the page.
+    let first_data_topic = |body: &str| -> Option<String> {
+        let (_, rest) = body.split_once("data-topic=\"")?;
+        let (value, _) = rest.split_once('"')?;
+        Some(value.to_string())
+    };
+
+    // Story page: the topic-weight buttons carry data-topic.
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert_eq!(
+        first_data_topic(&page.body).as_deref(),
+        Some(escaped),
+        "story page data-topic is attribute-escaped"
+    );
+    assert!(
+        !page.body.contains("data-topic=\"q\"a"),
+        "no raw-quote breakout on the story page"
+    );
+
+    // Preferences page: the remove button carries the same attribute.
+    let prefs = req(&srv.base, "GET", "/preferences", &[], None).unwrap();
+    assert_eq!(prefs.status, 200);
+    assert_eq!(
+        first_data_topic(&prefs.body).as_deref(),
+        Some(escaped),
+        "preferences page data-topic is attribute-escaped"
+    );
+    assert!(
+        !prefs.body.contains("data-topic=\"q\"a"),
+        "no raw-quote breakout on the preferences page"
+    );
+}
+
 #[test]
 fn http_search_zero_state_survives_embedding_fallback_collisions() {
     let srv = start();

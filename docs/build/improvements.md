@@ -1131,6 +1131,21 @@ decision entry.
   char-boundary clamp makes it panic (as it does the dedicated regression
   test); restoring the clamp is green. Test-only; gates green (fmt, clippy
   -D warnings, 367 tests, validate_build, check_packet).
+- 2026-12-31 Security: `data-topic` attributes used the wrong escape.
+  The story page and the preferences page embed owner-supplied topic
+  strings (length-validated only, so quotes/angle brackets/ampersands
+  reach the page) into double-quoted HTML attributes via `esc_js`, which
+  escapes `\ ' \n` but not `"` — a topic containing `"` broke out of the
+  attribute (the 2026-12-30 pass-2 review called this "escaped"; that
+  verdict was too lenient). A `'` also reached the JS with a stray
+  backslash, corrupting the topic sent back to /api/topic/adjust. Fixed
+  by using `esc()` (the attribute escape) at both sites and deleting
+  `esc_js` from rainbow-core, which no caller needs; the format arg is
+  renamed topic_js -> topic_attr. Sweep confirmed data-id/data-ids are
+  numeric-only, so data-topic was the one attribute needing the fix. New
+  e2e test proves it: red before the fix (attribute value ended at the
+  raw quote, `Some("q")`), green after, on both pages. Gates: fmt, clippy
+  -D warnings, 368 tests, validate_build, check_packet.
 
 ## Open
 

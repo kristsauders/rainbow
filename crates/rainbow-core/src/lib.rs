@@ -33,12 +33,6 @@ pub fn esc_md(s: &str) -> String {
     out
 }
 
-pub fn esc_js(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('\'', "\\'")
-        .replace('\n', " ")
-}
-
 pub fn strip_tags(s: &str) -> String {
     // Unwrap CDATA sections first so their text survives tag stripping.
     let mut unwrapped = String::with_capacity(s.len());

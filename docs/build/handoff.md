@@ -4299,3 +4299,34 @@ that class, which is the point of pinning them.
 
 Gates: fmt OK, clippy clean (-D warnings), 367 tests 0 fail (was 366),
 validate_build ok (46 packets), check_packet full suite. Test-only.
+
+## data-topic escaping fix: esc_js was the wrong escape (2026-12-31, security)
+
+Found auditing esc_js usage. The story page (router.rs article template)
+and the preferences page (preferences_html) embed owner-supplied topic
+strings into double-quoted HTML attributes `data-topic="{...}"`. Topics
+are length-validated only (validate_source_fields, /api/sources/add,
+/api/topic/adjust all accept any characters), so `"` `<` `>` `&` reach
+the renderer. esc_js escapes `\ ' \n` but NOT `"` — a topic containing a
+quote broke out of the attribute. Reproduced: seeded a story with topic
+`q"a<b>c&d`; the rendered attribute value ended at the raw quote. The
+2026-12-30 pass-2 security review had called these "escaped"; the
+verdict was too lenient (that review predates this audit). Secondary
+bug: a `'` came back through getAttribute with a stray backslash, so
+topic-weight/remove-preference sent a corrupted topic to the API.
+
+Fix: both sites now use esc() (the HTML-attribute escape: & < > "), and
+esc_js is deleted from rainbow-core — no caller needs it (sweep: all
+other data-* attributes are numeric-only, id/ids). Format arg renamed
+topic_js -> topic_attr. The browser decodes entities inside attribute
+values, so getAttribute returns the exact original topic.
+
+Test: http_data_topic_attributes_use_html_attribute_escaping seeds a
+hostile-topic story plus a hostile-topic preference and asserts the
+first data-topic value on /story/{id} and /preferences equals
+q&quot;a&lt;b&gt;c&amp;d and no raw-quote breakout shape exists. Red
+before the fix (left: Some("q")), green after.
+
+Gates: fmt OK, clippy clean, 368 tests 0 fail (was 367), validate_build
+ok (46 packets), check_packet full suite. Release binary needs a rebuild
+to carry this fix (deploy still owner-gated).
