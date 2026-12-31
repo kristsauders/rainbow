@@ -5267,7 +5267,10 @@ probes plus a temp-home re-fetch through the real ingest path, same
 acceptance pattern as the recorded rounds. Added NME (music, live source
 65): 10 stories stored in the temp home, 7 significance > 0 with real
 bodies, matching the Gödel's Lost Letter visible-ratio precedent. The
-live scheduler ingests it on its next 10-minute tick, no restart.
+live scheduler ingests it on its next 10-minute tick, no restart. CONFIRMED 2026-12-31 06:55: the next tick ingested it without a restart
+(journal: "https://www.nme.com/feed: 10 stories"); live DB now holds 10
+NME stories, 7 significance > 0, 0 wire copies, and the live music feed
+serves them.
 Rejected under the established content-fit rule: SpaceNews (1/9
 visible), Astronomy Magazine (1/10 visible, sky-guide columns), space.com
 (1.18 MB over the fetch guard), Pitchfork (serves HTML, not a feed),
