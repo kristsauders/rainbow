@@ -4,6 +4,7 @@
 use crate::{
     CSS, JS, PAGE_SIZE, Story, changed_since_read, clean_summary, config_entries, dedupe_versions,
     feed_order_with, gists_for, linkify_urls, load_stories_lite, meta_line, read_map, topic_deltas,
+    url_encode,
 };
 use rainbow_config::ui_defaults_from;
 use rainbow_core::{MONTHS, esc, plain_text, truncate_lead};
@@ -77,7 +78,10 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
         total,
         if total == 1 { "story" } else { "stories" }
     );
-    format!("{head}{cards}{}", pager_html(pg, total > pg * PAGE_SIZE))
+    format!(
+        "{head}{cards}{}",
+        pager_html(pg, total > pg * PAGE_SIZE, topic)
+    )
 }
 
 /// G15: feed cards with day dividers. `ref_day` is the frozen visit day
@@ -430,18 +434,25 @@ pub(crate) fn card_inner(
     )
 }
 
-/// T31: feed pager with Previous and Next links.
-pub(crate) fn pager_html(pg: usize, has_next: bool) -> String {
+/// T31: feed pager with Previous and Next links. `topic` is carried
+/// through the links (percent-encoded) so paginating a topic-filtered
+/// feed stays in that topic; empty for the unfiltered feed.
+pub(crate) fn pager_html(pg: usize, has_next: bool, topic: &str) -> String {
+    let base = if topic.is_empty() {
+        String::new()
+    } else {
+        format!("topic={}&", url_encode(topic))
+    };
     let mut links = Vec::new();
     if pg > 1 {
         links.push(format!(
-            "<a class=\"btn\" href=\"/feed?page={}\">Previous page</a>",
+            "<a class=\"btn\" href=\"/feed?{base}page={}\">Previous page</a>",
             pg - 1
         ));
     }
     if has_next {
         links.push(format!(
-            "<a class=\"btn next\" href=\"/feed?page={}\">Next page</a>",
+            "<a class=\"btn next\" href=\"/feed?{base}page={}\">Next page</a>",
             pg + 1
         ));
     }

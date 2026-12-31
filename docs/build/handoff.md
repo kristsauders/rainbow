@@ -4429,3 +4429,33 @@ sheet-gesture pattern) pins the helper and the gate in the shipped bundle.
 Gates: fmt OK, clippy clean, 372 tests 0 fail (was 371), validate_build
 ok (46 packets), check_packet full suite. Release binary needs a rebuild
 to carry the new bundle (deploy still owner-gated).
+
+## Topic-feed pagination dropped the topic (2026-12-31, UX/correctness)
+
+Found auditing pager links after the search-pager fix. /feed?topic=X
+renders through topic_feed_html (render.rs), which used the shared
+pager_html for Previous/Next. pager_html built bare /feed?page={n} with
+no topic, so page 2 of a topic-filtered feed jumped to the unfiltered
+full feed — the topic filter was silently lost on pagination.
+
+Fix: pager_html now takes `topic: &str` and carries it percent-encoded
+through both links (/feed?topic={enc}&page={n}); empty topic (the
+unfiltered visit feed) yields the old /feed?page={n} unchanged. The topic
+feed passes its topic; the main feed passes "". url_encode is the private
+crate-root fn, already imported by router.rs, added to render.rs's crate
+imports.
+
+Test: http_topic_feed_pagination_keeps_the_topic seeds 25 substantive
+stories (significance 10) in topic 'paginatopic' and asserts page 1's
+Next link and page 2's Previous link both carry the topic. Note: the
+stories must be sig>0 — feed_order_with drops all sig-0 stories once >=5
+substantive exist (the fixture corpus supplies those), so a sig-0 seed
+yields an empty topic feed and no pager at all (that was a false red at
+first). Proven red by mutating pager_html to ignore the topic (the links
+render but drop the topic); green after restore. Unit test
+t31_pager_has_previous_and_next_and_sheet_traps_focus extended with a
+topic case (percent-encoded & in the topic).
+
+Gates: fmt OK, clippy clean, 373 tests 0 fail (was 372), validate_build
+ok (46 packets), check_packet full suite. Release binary needs a rebuild
+(deploy still owner-gated).

@@ -252,6 +252,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let next = pager_html(
                 pg,
                 ids.len() == PAGE_SIZE && pg * PAGE_SIZE < visit_ids.len(),
+                "",
             );
             // G26: first run (no real sources yet; serve seeds only the
             // synthetic fixture source) gets the welcome panel on page 1.

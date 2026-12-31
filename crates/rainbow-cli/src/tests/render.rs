@@ -228,13 +228,20 @@ fn topic_deltas_match_live_and_order_learned_lists() {
 
 #[test]
 fn t31_pager_has_previous_and_next_and_sheet_traps_focus() {
-    let p1 = pager_html(1, true);
+    let p1 = pager_html(1, true, "");
     assert!(p1.contains("Next page") && !p1.contains("Previous page"));
-    let p2 = pager_html(2, true);
+    let p2 = pager_html(2, true, "");
     assert!(p2.contains("Previous page") && p2.contains("/feed?page=1"));
     assert!(p2.contains("Next page") && p2.contains("/feed?page=3"));
-    assert_eq!(pager_html(1, false), "");
-    assert!(pager_html(2, false).contains("Previous page"));
+    assert_eq!(pager_html(1, false, ""), "");
+    assert!(pager_html(2, false, "").contains("Previous page"));
+    // A topic is carried through the links so pagination stays in topic.
+    let pt = pager_html(2, true, "sci&tech");
+    assert!(
+        pt.contains("/feed?topic=sci%26tech&page=1")
+            && pt.contains("/feed?topic=sci%26tech&page=3"),
+        "topic pager links keep the percent-encoded topic: {pt}"
+    );
     // The infinite-scroll hook: 40-feed.js queries `a.next` inside the
     // pager and replaces it with a scroll sentinel; if the class drops,
     // the feed silently loses endless scroll and becomes plain links.

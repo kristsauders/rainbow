@@ -2270,6 +2270,53 @@ fn topics_index_and_topic_feed_browse() {
     assert!(none.body.contains("No stories tagged not-a-topic"));
 }
 
+/// Paginating a topic-filtered feed must stay in that topic. The pager
+/// links used to be bare `/feed?page={n}`, so page 2 of a topic dropped
+/// the filter and showed the full feed.
+#[test]
+fn http_topic_feed_pagination_keeps_the_topic() {
+    let srv = start();
+    let db = srv.home.join("rainbow.sqlite3");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    for i in 0..25 {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent)
+             VALUES(?1,?2,'a summary','Topic pagination probe body text.','Probe Wire','paginatopic','en',0,10,1)",
+            rusqlite::params![
+                format!("https://8.8.8.8/topicpg/{i}"),
+                format!("Topic pagination probe {i:03}")
+            ],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    // 25 substantive stories in one topic -> 2 pages; page 1's Next link
+    // must carry the topic, not jump to the unfiltered feed. (sig>0 so
+    // feed_order_with's filler drop keeps them.)
+    let p1 = req(&srv.base, "GET", "/feed?topic=paginatopic", &[], None).unwrap();
+    assert_eq!(p1.status, 200);
+    assert!(
+        p1.body.contains("href=\"/feed?topic=paginatopic&page=2\""),
+        "the Next link keeps the topic"
+    );
+    // Page 2 is still the topic feed: its Previous link also carries the
+    // topic (the unfiltered feed's pager has no topic parameter at all).
+    let p2 = req(
+        &srv.base,
+        "GET",
+        "/feed?topic=paginatopic&page=2",
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(p2.status, 200);
+    assert!(
+        p2.body.contains("href=\"/feed?topic=paginatopic&page=1\""),
+        "the Previous link keeps the topic"
+    );
+}
+
 #[test]
 fn cli_backup_restore_roundtrip_keeps_stories() {
     // Data-safety guard for the commands the scheduled backup script and

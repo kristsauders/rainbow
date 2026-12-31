@@ -1185,6 +1185,17 @@ decision entry.
   URL quote cannot break its href). Bundle syntax verified with
   `node --check`; a bundle test pins the helper and the gate. Gates: fmt,
   clippy -D warnings, 372 tests, validate_build, check_packet.
+- 2026-12-31 UX/correctness: paginating a topic-filtered feed dropped the
+  topic. `/feed?topic=X` renders via `topic_feed_html`, whose pager was
+  the shared `pager_html` building bare `/feed?page={n}` — so page 2 of a
+  topic jumped to the unfiltered full feed. `pager_html` now takes the
+  topic and carries it percent-encoded through both links (`/feed?topic=
+  X&page={n}`); the unfiltered feed passes empty and its links are
+  unchanged. Topic feed passes its topic; e2e test seeds 25 substantive
+  stories in one topic (sig>0 so feed_order_with's filler drop keeps them)
+  and asserts both pager links keep the topic — proven red by mutating the
+  pager to ignore the topic. Unit test extended with a topic case. Gates:
+  fmt, clippy -D warnings, 373 tests, validate_build, check_packet.
 
 ## Open
 
