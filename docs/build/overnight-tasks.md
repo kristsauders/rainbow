@@ -915,7 +915,7 @@ dated line in the progress log.
   `url_decode` and `strip_tags`; assert no panic, bounded output and no
   panic on malformed dates. Keep each loop under a second. Acceptance:
   tests green.
-- [ ] **G28. Concurrency: scheduler ingest versus manual ingest.** Test two
+- [x] **G28. Concurrency: scheduler ingest versus manual ingest.** Test two
   ingests over the same fixture feed at once (threads sharing a temp home,
   WAL on): stories stored exactly once, no duplicate revisions, no locked
   errors surfaced. Fix with the existing job claim if a race shows.
@@ -1388,6 +1388,19 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   outside sane ranges (1..=9999 / 1..=31 / 1..=12) and the fuzz asserts the
   malformed dates return None while real dates still parse. Full gates
   green (225 unit + 55 e2e), suite + check_packet pass.
+- 2026-12-30 G28: concurrent ingest. New test runs two ingests over the
+  same three-item feed at once (own connections, WAL, busy_timeout, shared
+  temp home, 16 changing rounds): stories stored exactly once per URL, no
+  duplicate revision snapshots, no locked errors, and every bump has
+  exactly one snapshot (revision == 1 + snapshots). The race the test
+  targets is real: two writers that both read the same stale revision
+  would snapshot it twice and bump twice. Fixed in rainbow-store by
+  serializing the read-snapshot-upsert sequence: `insert_story` now wraps
+  the body in BEGIN IMMEDIATE / COMMIT (ROLLBACK on error); callers
+  already inside a transaction keep the plain path (no nested BEGIN).
+  Temp-home end-to-end (init + ingest + serve + /feed 200) confirms the
+  normal write path is unaffected. Full gates green (226 unit + 55 e2e),
+  suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

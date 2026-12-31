@@ -253,6 +253,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, 
 ";
 
 pub fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
+    // G28: the read-snapshot-upsert sequence must be serialized. Two
+    // concurrent ingests (scheduler tick vs manual) that both read the
+    // same stale revision would snapshot it twice and bump the revision
+    // twice. BEGIN IMMEDIATE makes the second writer wait for the first
+    // transaction, then re-read the new state. Callers already inside a
+    // transaction keep the plain path (no nested BEGIN).
+    if !conn.is_autocommit() {
+        return insert_story_body(conn, s);
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| format!("insert_story transaction: {e}"))?;
+    let result = insert_story_body(conn, s);
+    let _ = conn.execute_batch(if result.is_ok() { "COMMIT" } else { "ROLLBACK" });
+    result
+}
+
+fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
     let summary = if s.summary.is_empty() {
         s.body.chars().take(280).collect::<String>()
     } else {

@@ -853,3 +853,96 @@ fn j2_forum_thread_items_are_skipped_at_ingest() {
         "What Happened When?"
     ));
 }
+
+#[test]
+fn g28_concurrent_ingest_same_feed_stored_once_no_duplicate_revisions() {
+    // G28: two ingests over the same feed at once (own connections, WAL
+    // on, shared temp home). Stories must be stored exactly once, no
+    // duplicate revision snapshots, no locked errors surfaced.
+    let dir = std::env::temp_dir().join(format!(
+        "rainbow-g28-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rainbow.sqlite3");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
+            .unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+    }
+    let rounds: i64 = 16;
+    let errors = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let path = path.clone();
+        let errors = std::sync::Arc::clone(&errors);
+        handles.push(std::thread::spawn(move || {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
+                .unwrap();
+            for r in 0..rounds {
+                for i in 0..3 {
+                    let s = Story {
+                        id: 0,
+                        url: format!("https://ex.com/{i}"),
+                        title: format!("Story {i}"),
+                        summary: String::new(),
+                        body: format!("Round {r} body text for story {i}; enough words to matter."),
+                        source: "Concurrent Feed".to_string(),
+                        topic: "world".to_string(),
+                        lang: "en".to_string(),
+                        published: 1_767_139_200,
+                        significance: 1,
+                        independent: 1,
+                        revision: 1,
+                        corrected: false,
+                    };
+                    if let Err(e) = insert_story(&conn, &s) {
+                        errors.lock().unwrap().push(e);
+                    }
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let conn = Connection::open(&path).unwrap();
+    let errs = errors.lock().unwrap().clone();
+    for e in &errs {
+        assert!(!e.contains("locked"), "no locked errors surfaced: {e}");
+    }
+    assert!(errs.is_empty(), "concurrent inserts all succeed: {errs:?}");
+    let total: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(total, 3, "stories stored exactly once per URL");
+    let dup: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM (SELECT story_id, revision FROM story_revisions GROUP BY story_id, revision HAVING COUNT(*)>1)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(dup, 0, "no duplicate revision snapshots");
+    // The writers run at different speeds, so every write can legitimately
+    // observe a change; the invariant is that each bump has exactly one
+    // snapshot: revision == 1 + snapshots, with no duplicate snapshots.
+    for i in 0..3 {
+        let (rev, snaps): (i64, i64) = conn
+            .query_row(
+                "SELECT s.revision, (SELECT COUNT(*) FROM story_revisions r WHERE r.story_id=s.id) FROM stories s WHERE s.url=?1",
+                [format!("https://ex.com/{i}")],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(rev, 1 + snaps, "every bump has one snapshot for story {i}");
+        assert!(snaps > 0, "changed bodies snapshot for story {i}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
