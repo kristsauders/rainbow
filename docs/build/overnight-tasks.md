@@ -930,7 +930,7 @@ dated line in the progress log.
   current revision without opening the sheet; the story leaves the fresh head
   like an opened one. Update the shortcut help, tests for the API path (reuse
   `/api/read`), and `reading_flow_check.py`. Acceptance: e2e + script.
-- [ ] **G31. Skip link, landmarks and safe areas.** Add a "Skip to feed"
+- [x] **G31. Skip link, landmarks and safe areas.** Add a "Skip to feed"
   link, landmark roles/labels where missing, `env(safe-area-inset-*)` padding
   for the sheet bar and listen panel on phones, and `100dvh` sizing. Verify
   keyboard-only navigation in the browser check. Acceptance: script + notes.
@@ -1424,6 +1424,18 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   card leaves, reads row written, fresh head gone) and now runs green
   against the release binary. Full gates green (227 unit + 56 e2e),
   suite + check_packet pass.
+- 2026-12-30 G31: skip link, landmarks and safe areas. Page layout gains a
+  "Skip to feed" link as the first tab stop (`class='skip'`, single quotes
+  because the layout is an `r#""#` literal and `href="#main"` would close
+  it) targeting `<main id="main" tabindex="-1">`; nav already labelled,
+  listen panel already a labelled region. CSS: skip link visible on focus;
+  sheet bar pads by `env(safe-area-inset-top)`, sheet sizes `100dvh` with
+  bottom safe-area padding, listen panel lifts over the bottom inset and
+  caps at `45dvh`. reading_flow_check.py verifies keyboard-only nav (focus
+  skip link, Enter, focus lands on main) as its last step, after the
+  history assertions. New render test asserts the skip link precedes the
+  header and main is focusable. docs/ui.md §13 updated. Full gates green
+  (228 unit + 56 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

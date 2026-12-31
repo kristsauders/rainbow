@@ -282,7 +282,18 @@ async def main():
             assert await cdp.ev(
                 "(function(){return !document.querySelector('.card[data-id=\"'+%s+'\"]');})()" % json.dumps(hide_id)
             ), f"story {hide_id} still in the fresh head after hide"
-        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes")
+
+            # G31: keyboard-only navigation. The first tab stop is the skip
+            # link; Enter moves focus to the main landmark. Runs last
+            # because fragment navigation pushes history entries.
+            await cdp.ev("document.querySelector('a.skip').focus()")
+            assert await cdp.ev("document.activeElement.classList.contains('skip')"), "skip link focusable"
+            for typ in ("keyDown", "keyUp"):
+                await cdp.send("Input.dispatchKeyEvent", {"type": typ, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13})
+            await asyncio.sleep(0.3)
+            assert await cdp.ev("location.hash") == "#main", "skip link navigates to #main"
+            assert await cdp.ev("(document.activeElement||{}).id") == "main", "focus moves to main"
+        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes")
         print("screenshots: " + ", ".join(shots))
     finally:
         if chrome:

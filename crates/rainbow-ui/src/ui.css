@@ -35,6 +35,9 @@ input,select{font:inherit;color:var(--fg);background:var(--card);border:1px soli
 input::placeholder{color:var(--mut)}
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px;border-radius:4px}
 .sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+/* G31: skip link, visible only when focused, first in tab order. */
+.skip{position:fixed;left:-999px;top:0;z-index:100;background:var(--accent);color:var(--accent-text);padding:.5rem 1rem;border-radius:0 0 8px 0}
+.skip:focus{left:0}
 
 /* ── Header: one slim sticky bar, brand left, nav, compact controls right ── */
 header{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:.25rem 1rem;flex-wrap:wrap;padding:.3rem clamp(.75rem,4vw,1.75rem);background:var(--bg);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
@@ -119,9 +122,9 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 [data-layout=index] main>h1,[data-layout=index] main>form{margin-top:1rem}
 
 /* ── Reader: full-screen article sheet + /story page share this typography ── */
-#sheet{position:fixed;inset:0;z-index:50;background:var(--bg);color:var(--fg);overflow-y:auto;overscroll-behavior:contain;box-shadow:var(--shadow);transition:transform .18s ease}
+#sheet{position:fixed;inset:0;z-index:50;background:var(--bg);color:var(--fg);overflow-y:auto;overscroll-behavior:contain;box-shadow:var(--shadow);transition:transform .18s ease;height:100dvh;padding-bottom:env(safe-area-inset-bottom)}
 #sheet.dragging{transition:none}
-#sheet .bar{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.35rem clamp(.75rem,4vw,1.75rem);background:var(--bg);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+#sheet .bar{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.35rem clamp(.75rem,4vw,1.75rem);padding-top:calc(.35rem + env(safe-area-inset-top));background:var(--bg);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 #sheet .bar .brand{font-size:1rem}
 #sheet .bar .close{background:transparent;color:var(--fg);border:1px solid var(--line);padding:.35rem .7rem;min-height:44px;font-size:.85rem}
 #sheet .bar .close:hover{background:var(--card);filter:none}
@@ -192,7 +195,7 @@ figure{margin:1.5rem 0}
 #sheet-help h2{font:600 1.2rem/1.25 var(--serif);margin:0 0 .6rem}
 #sheet-help p{color:var(--mut);line-height:1.55}
 #feed-sentinel{height:1px}
-#listen-panel{position:fixed;right:1rem;bottom:1rem;left:1rem;max-width:430px;margin-left:auto;z-index:55;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:.75rem;max-height:45vh;display:flex;flex-direction:column;gap:.4rem}
+#listen-panel{position:fixed;right:1rem;bottom:calc(1rem + env(safe-area-inset-bottom));left:1rem;max-width:430px;margin-left:auto;z-index:55;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:.75rem;padding-bottom:calc(.75rem + env(safe-area-inset-bottom));max-height:45vh;max-height:45dvh;display:flex;flex-direction:column;gap:.4rem}
 .listen-bar{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
 .listen-list{display:flex;flex-direction:column;gap:.15rem;overflow-y:auto}
 .listen-seg{flex:0 0 auto;background:transparent;color:var(--fg);border:1px solid transparent;text-align:left;justify-content:flex-start;align-items:flex-start;white-space:normal;overflow-wrap:anywhere;font:400 .92rem/1.4 var(--sans);padding:.35rem .5rem;min-height:44px;height:auto}

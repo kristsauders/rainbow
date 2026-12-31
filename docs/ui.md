@@ -272,10 +272,14 @@ Each figure has a text version.
 ## 13. Access
 
 Target WCAG 2.2 AA, with 7:1 contrast for body text. Everything works by keyboard:
-`j` and `k` to move, `Enter` to open, `Esc` to return, `s` save, `l` listen, `a`
-ask, `/` search, `?` help. Touch targets are at least 44 px. Text scales to 200%
-without breaking. Alt text comes from the publisher; if a model describes an image,
-it says so.
+`j` and `k` to move, `Enter` to open, `Esc` to return, `s` save, `l` listen, `x`
+mark as read, `a` ask, `/` search, `?` help. The first tab stop is a "Skip to
+feed" link that moves focus to the main landmark (G31, verified keyboard-only in
+`scripts/reading_flow_check.py`). Touch targets are at least 44 px. Text scales to
+200% without breaking. On phones the sheet bar and listen panel respect
+`env(safe-area-inset-*)` and the sheet sizes with `100dvh`, so the close bar and
+playback controls stay clear of notches and home indicators. Alt text comes from
+the publisher; if a model describes an image, it says so.
 
 Contrast, measured 2026-12-30 by `scripts/contrast_check.py` (WCAG 2.2
 relative-luminance formula, parsing the live palettes in

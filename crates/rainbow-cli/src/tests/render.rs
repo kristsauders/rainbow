@@ -793,3 +793,20 @@ fn e05_timeline_extracts_dated_sentences_only() {
     assert!(timeline_html(body).contains("class=\"timeline\""));
     assert_eq!(timeline_html("No dates here at all."), "");
 }
+
+#[test]
+fn g31_page_has_skip_link_and_labelled_landmarks() {
+    let html = page("T", "<p>x</p>");
+    assert!(
+        html.contains("class='skip' href='#main'"),
+        "skip link present"
+    );
+    assert!(
+        html.contains("<main id=\"main\" tabindex=\"-1\">"),
+        "skip target is the main landmark and focusable"
+    );
+    assert!(html.contains("<nav aria-label=\"Main\">"), "nav labelled");
+    let skip_pos = html.find("class='skip'").unwrap();
+    let header_pos = html.find("<header>").unwrap();
+    assert!(skip_pos < header_pos, "skip link precedes the header");
+}
