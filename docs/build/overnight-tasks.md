@@ -1,121 +1,323 @@
-# Overnight task queue (2026-12-30)
+# Overnight task queue and keep-going guide (2026-12-30)
 
-Clear, safe tasks for small local agents. Work top to bottom. After each
-change run:
+A prioritized, self-contained queue for local agents working on Rainbow without
+the owner present. The goal is continuous, evidence-backed improvement: leave
+the system visibly better every run, and never leave the queue empty.
 
-```sh
-export PATH="$HOME/.cargo/bin:$PATH"
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-python3 scripts/validate_build.py
-scripts/check_packet.sh
-```
+## How to work this queue
 
-Rules: never push unless the owner asks in that session; never weaken the
-fetch guard, access rules, grounding checks or privacy limits; never touch
-`~/factory/private`; never restart `llama-swap` or `factory-agents`; ranking,
-prompt and threshold changes need an evaluation plus a `docs/decisions.md`
-entry. Record every finished item in `docs/build/improvements.md` and
-`docs/build/handoff.md` with fresh test/e2e evidence.
+1. Read `docs/build/README.md`, `docs/build/status.tsv`,
+   `docs/build/handoff.md`, and the latest entries of `docs/decisions.md`
+   before changing anything. `AGENTS.md` is binding.
+2. Pick the first unchecked task in this file whose prerequisites are met.
+   Small tasks are intentionally interleaved with medium ones so quick wins
+   land while larger items are in progress. If a task is blocked, write why
+   under "Blocked / owner decisions", add what you learned to its note, and
+   move to the next task. Do not idle.
+3. Read the code and tests around the change first. Prefer deleting or
+   simplifying code over adding new machinery. Keep it small, fast, tasteful.
+4. Make one focused change per commit. The repo is public: no personal
+   details, reading data, learned preferences, private hostnames, secrets, or
+   copyrighted articles. Check `git diff --staged` before every commit.
+5. Run the full gates after every change and fix what they report:
 
-## 1. Figure noise and timeline duplication (high value, small)
+   ```sh
+   export PATH="$HOME/.cargo/bin:$PATH"
+   node --check crates/rainbow-ui/src/ui.js   # when ui.js changed
+   cargo fmt --all --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   python3 scripts/validate_build.py
+   scripts/check_packet.sh
+   ```
 
-Story pages currently show up to four verbatim "figure" sentences, but
-`extract_figures` accepts junk units (`17 anniversary`, `0 December`,
-`2025 and`, `9 drone`) and repeats sentences that also appear in the
-timeline. In `crates/rainbow-enrich/src/lib.rs`:
-- Reject a figure when the following token is a stopword, month/weekday
-  name, or pure punctuation (keep real units like `%`, `million`, `days`,
-  `kg`, `billion`, `km`).
-- Add tests for the bad examples and for real figures still surviving.
-- Optionally pass timeline sentence set into the story render and drop
-  figure sentences already shown in the timeline.
-Acceptance: new unit tests, no broken number rows on story 906 in a
-temp-home/live snapshot, full gates green.
+6. Do a fresh self-review of your own diff: re-read the task acceptance,
+   check edge cases, error paths, escaping, guards, and whether a new test
+   would have caught a bug you almost made. Fix what you find before claiming
+   done.
+7. Verify end to end in a temp home (`RAINBOW_HOME=/tmp/opencode/rb-...`)
+   whenever behavior is user-visible or touches ingest/store/backup/serve.
+   Test data must be fixtures or temp copies, never the live DB.
+8. When done, tick `[x]` here with a one-line evidence note, add a dated entry
+   to `docs/build/improvements.md` under `## Done`, and update
+   `docs/build/handoff.md` with what changed, how it was checked, and what is
+   left. Mark work done only with fresh complete evidence.
+9. If the change affects the running service, deploy with
+   `cargo build --release && systemctl --user restart rainbow`, then verify
+   `systemctl --user is-active rainbow` and `curl -sS
+   http://127.0.0.1:8181/feed` returns 200. Restart only `rainbow`.
 
-## 2. Infinite-scroll and seen-tracking e2e (high value)
+## Hard rules (do not bend)
 
-Add a committed browser e2e (headless Chrome or documented script) that:
-- opens `/feed` in a temp home with >40 stories,
-- scrolls to the bottom, verifies page-2 cards append without page
-  navigation and no duplicate story ids,
-- verifies visible cards POST `/api/seen` (check the `seen` table),
-- reloads and verifies seen stories are ranked below unseen ones,
-- takes light/dark desktop/mobile screenshots for the changed reading flow.
-Put any reusable script under `scripts/` and document it in handoff.
+- Never weaken the fetch guard (SSRF checks, redirect re-checks, size caps),
+  access rules, grounding checks, or privacy limits to pass a test.
+- Never touch `~/factory/private`. Never restart `llama-swap` or
+  `factory-agents`. Never restart the model service or evict models.
+- Ranking, prompt, and threshold changes need an evaluation result saved in
+  `docs/` plus an entry in `docs/decisions.md`. Enqueue/plumbing bug fixes do
+  not count as ranking changes.
+- Do not install system packages or download large files without a clear,
+  recorded reason. TTS (`E03`) stays deferred until the owner decides.
+- Do not `git push` unless the owner asks in that session. Do not rewrite
+  history. Do not delete data, models, backups, or the live DB.
+- Live DB reads: use `sqlite3 -cmd '.timeout 5000' "$HOME/rainbow/data/rainbow.sqlite3"`.
+  Back up before any migration or destructive operation. Never point a test
+  or temp-home command at the live DB.
 
-## 3. Clustering audit with the new model budget (high value, read-only first)
+## Keep going after the queue runs low
 
-With the 500/day budget, run read-only analysis of the live store:
-- list title-similar pairs (>=2 shared meaningful tokens, different
-  sources) that are not merged, sample 20 and label same/different,
-- check whether cluster judgments are being produced, cached, and merged
-  (only cached SAME may merge; no model call on the read path),
-- verify multi-source events show both the gist and "How coverage differs"
-  near the top on representative stories (e.g. 598/505, 608/714).
-Do not change thresholds without writing an eval result in `docs/` and a
-`docs/decisions.md` entry. Record findings and any safe bug fixes.
+When fewer than five tasks are unchecked, do not stop. Run the rotating audit
+below (one area per pass), find concrete gaps, and append three to five new
+tasks here at the top of the appropriate phase with file pointers, acceptance,
+and verification steps. Keep each new task small enough for one session.
 
-## 4. Gist/comparison coverage report (small)
+Rotating audit checklist:
 
-Measure current-revision gist coverage on visible stories (`significance > 0`)
-and comparison coverage for multi-source clusters after the scheduler runs.
-Report counts, failed jobs, and any thin/stale cases. Fix enqueue bugs only;
-prompt/threshold changes need an eval and decision entry.
+1. **Security**: state-changing routes and Host/Origin checks; cookie flags;
+   redaction in validate/health/errors; pairing expiry/reuse; SSRF and media
+   caps; CSRF on GET; escaping in HTML/JSON/JS; log/DB privacy.
+2. **Product/UX**: open `/feed`, `/story/<id>`, `/saved`, `/search`, `/topics`,
+   `/sources`, `/settings` in a temp home; check empty states, keyboard flow,
+   focus restore, mobile width, dark/light contrast, loading and error states.
+   Check the reading flow: reload freshness, gist and coverage placement,
+   figures, infinite scroll, seen ranking, corrections.
+3. **Operations**: `rainbow health`, failed/queued job counts, disk guard,
+   backup/drill/vacuum script, retention cascade, scheduler ticks, model budget
+   accounting, log noise, migration idempotence.
+4. **Performance**: measure before and after with a fixture store (5k stories
+   is the target scale): feed composition, page 2, search, story render, topic
+   pages, scheduler ticks. Optimize only with numbers.
+5. **Code health**: grep for `unwrap`, `expect`, `panic!`, `TODO`, dead code,
+   oversized functions in non-test paths; look for duplicated logic that can
+   move to `rainbow-store`/`rainbow-enrich` with tests; prefer removing code.
+6. **Tests**: cover every fixed bug with a regression test; add HTTP e2e in
+   `crates/rainbow-cli/tests/http.rs` for user-visible flows; verify existing
+   tests still assert the intended behavior, not an old accident.
+7. **Docs and truth**: compare README, `docs/philosophy.md`, `docs/ui.md`,
+   `docs/synthesis.md`, and `docs/build/handoff.md` with what the code does.
+   Fix overclaims and stale counts; never invent evidence.
 
-## 5. Sheet gestures (medium)
+If every unchecked task is blocked on an owner decision, write a short
+decision brief for the owner in the blocked section, then pick an audit area
+and add safe tests, docs, or read-only analysis. Only pause for a genuine hard
+blocker (sudo, missing hardware, owner-only decision, irreversible change).
 
-Implement the specified sheet gestures in `crates/rainbow-ui/src/ui.js`:
-swipe down at scroll top closes, tap outside the reader closes, horizontal
-swipe moves to next/previous feed card when available. Scope handlers to
-the sheet only; keep Escape/back/focus behavior. Add JS/CSS assertions and
-a browser check.
+## Phase A: quick wins (small, low risk)
 
-## 6. Accessibility and alt text (medium)
+- [ ] **A1. Timeline/figure dedupe.** Weak units and letter-attached tokens
+  are already filtered in `crates/rainbow-enrich/src/lib.rs` (done in
+  `ed93a39`). Remaining: when a story page renders both a timeline and
+  figures, drop any figure sentence whose text already appears in the
+  timeline. Pass the timeline sentence set into the figure renderer (keep the
+  enrich function pure by filtering at the call site or with a small helper).
+  Add unit tests for overlap and non-overlap. Acceptance: story 906-style
+  text in a temp home shows no sentence twice; gates green.
+- [ ] **A2. Gist and comparison coverage diagnostic.** Run a read-only check
+  over the live store and a temp fixture: for visible stories
+  (`significance > 0`), how many have a current-revision gist; for
+  multi-source clusters, how many have a current comparison; list failed or
+  stuck jobs and stale-revision rows. Add a small repeatable query or
+  `rainbow` diagnostic if it stays tiny. Fix only enqueue/plumbing bugs found;
+  record findings in `docs/build/handoff.md`. Acceptance: numbers and causes
+  written down, any fix has a regression test.
+- [ ] **A3. Job failure triage.** Inspect failed jobs in the live DB
+  (`SELECT kind, payload, attempts, done_at FROM jobs WHERE status='failed'`)
+  and the worker logs. Cluster failures (e.g. malformed payloads, model
+  timeouts, unreachable URLs) and fix the smallest safe cause with a test.
+  Never change prompts or thresholds here; propose those separately. Record
+  remaining failure classes. Acceptance: cause and fix documented, test green.
+- [ ] **A4. Seen API and ranking e2e.** Add HTTP-level tests for `/api/seen`:
+  malformed JSON returns 400, unknown story ids are ignored safely, marking a
+  story seen downgrades it only on a fresh visit, and resetting reading
+  history clears seen state. Review `crates/rainbow-cli/src/main.rs` and
+  `crates/rainbow-cli/tests/http.rs` first. Acceptance: tests cover the
+  above and pass in a temp home; no change to ranking thresholds.
+- [ ] **A5. Security regression tests.** Add focused tests if missing for:
+  provider endpoint credential redaction in config/validate output, one-time
+  pairing code reuse rejection, cross-site `GET /feed?refresh=1` rejection,
+  POST-only `/api/listen/<id>`. Look at existing `http_*` tests and config
+  tests first; only add tests for behavior that exists or fix a real bug.
+  Acceptance: new tests fail on the old behavior and pass now.
+- [ ] **A6. Backup archive drill e2e.** Add an e2e that runs
+  `scripts/rainbow-scheduled-backup.sh` with the real binary in a temp home
+  containing a story and an asset, then asserts the archive sidecar exists,
+  retention keeps 14 archive/sidecar pairs, and `rainbow drill <archive>`
+  passes. No live-data restore. Acceptance: test skips cleanly if a required
+  tool is absent and passes locally.
+- [ ] **A7. Jobs-table pruning verification.** Confirm the scheduler and/or
+  worker actually prunes finished jobs (the prune helper was added in
+  `fabad18`), add a unit test covering the age cutoff and the
+  `COALESCE(done_at, created)` path, and make sure failed jobs do not grow
+  without bound. Acceptance: test proves old done/failed jobs are deleted and
+  recent/active jobs survive.
+- [ ] **A8. Figure quality sweep on stored text.** Write a read-only test or
+  script that runs `extract_figures` over a sample of stored bodies (or a
+  fixture corpus) and prints suspicious units/values. Add regression cases
+  for real false positives found. Do not tune heuristics without cases.
+  Acceptance: suspicious list reviewed and documented; new cases green.
 
-- Add an optional alt argument to `rainbow media import` and carry it in
-  asset metadata (schema migration + render), falling back to empty alt
-  only for decorative media; update `assets_html` and tests.
-- Verify keyboard focus order, 200% zoom, 44 px targets, and contrast on
-  changed pages; run `python3 scripts/contrast_check.py`.
+## Phase B: product and UX (medium)
 
-## 7. Code simplification seam (medium/large)
+- [ ] **B1. Sheet gestures.** Implement the specified story-sheet gestures in
+  `crates/rainbow-ui/src/ui.js`/`ui.css`: swipe down at scroll top closes, tap
+  outside the reader closes, horizontal swipe moves to next/previous feed card
+  when available. Scope handlers to the sheet, never hijack page scrolling,
+  and preserve Escape/back/focus restore. Add JS/CSS assertions and a
+  headless-browser check if Chrome is available. Acceptance: no focus or
+  keyboard regression; screenshots or script output recorded.
+- [ ] **B2. Accessibility and alt text.** Add an optional `alt` argument to
+  `rainbow media import`, carry it in asset metadata (idempotent schema
+  migration + render), fall back to empty alt only for decorative media; update
+  `assets_html` and tests. Separately verify keyboard focus order, 200% zoom,
+  44 px touch targets, and contrast on changed pages; run
+  `python3 scripts/contrast_check.py`. Acceptance: migration test on an old DB
+  and a render test; concrete fixes listed in handoff.
+- [ ] **B3. Browser e2e script for the reading flow.** Add a committed
+  headless-Chrome (or documented Node/Playwright-free) script under
+  `scripts/` that opens a temp-home `/feed` with >40 stories, scrolls to the
+  bottom, verifies page-2 cards append with no navigation and no duplicate
+  story ids, verifies visible cards produce `seen` rows, reloads and checks
+  seen stories rank below unseen ones, and saves light/dark desktop/mobile
+  screenshots. Skip cleanly with a clear message when Chrome is absent.
+  Document the command in `docs/build/handoff.md`. Acceptance: script runs and
+  its output is recorded.
+- [ ] **B4. Search, saved, and caught-up UX pass.** In a temp home, inspect
+  `/search` (empty state, no-match state, snippet highlighting, submit
+  behavior), `/saved` (saving/unsaving count, empty state, flatten/list
+  request state), and the caught-up page/reset controls. Fix concrete UX or
+  accessibility bugs with tests; do not restyle taste-sensitive visuals
+  without light/dark screenshots. Acceptance: list of checks and fixes in
+  handoff.
+- [ ] **B5. Source pages and health UX.** Review `/sources` and `/source/<id>`
+  (add-source guard errors, failed-source telemetry, empty feeds, OPML
+  import/export feedback). Make sure error messages say what actually failed
+  and that adding a source never shows a raw stack or credential. Add HTTP
+  tests for the fixed cases. Acceptance: tests plus a temp-home walkthrough.
+- [ ] **B6. Mobile reading audit.** At 390 px width in light and dark, inspect
+  the feed cards, infinite-scroll sentinel, story sheet, figure sentences,
+  gist/comparison panels, and listening panel for horizontal overflow, tiny
+  targets, and clipped text. Fix concrete issues with screenshots before and
+  after. Acceptance: screenshots in `/tmp/opencode/...` and notes in handoff.
+- [ ] **B7. Sentence-level citation prototype (design + plan only).** The
+  gist/comparison currently shows one aggregate "Passages it rests on" list.
+  Read `docs/ui.md` and `docs/decisions.md`, then write a short proposal in
+  `docs/proposals-...md` for storing per-sentence citation spans without
+  breaking old rows, including migration and fallback rendering. Do not wire
+  a schema change until the proposal is reviewed. Acceptance: proposal with
+  concrete schema/JSON/render steps and risks.
+- [ ] **B8. Reader JS resilience.** Audit `ui.js` for failed fetches and slow
+  loads: infinite-scroll retry/no-duplicate behavior, failed `/api/seen` POSTs
+  (must not break reading), failed sheet load fallback to `/story`, Escape
+  and focus behavior when the socket is slow. Fix real bugs with tests or
+  scripted assertions. Acceptance: notes and tests in handoff.
 
-Move feed visit/read/seen composition (`active_visit`, `ensure_visit`,
-`unseen_stories`, read/seen maps, anchor resolution) out of `main.rs` into
-a small module or `rainbow-engine`/`rainbow-store` seam with tests. Keep the
-single binary, routes and behaviors identical. Record the line-count
-reduction in handoff. Prefer moving pure functions with no behavior change.
+## Phase C: engineering, performance, code health (medium)
 
-## 8. Scale and performance check (medium)
+- [ ] **C1. Extract visit/read/seen composition.** Move `active_visit`,
+  `ensure_visit`, `unseen_stories`, read/seen maps, and anchor resolution out
+  of `crates/rainbow-cli/src/main.rs` into a small module (or
+  `rainbow-store`/`rainbow-engine` seam) with tests. Keep the single binary,
+  routes, and behavior identical. Prefer moving pure functions first. Record
+  the line-count change in handoff. Acceptance: full gates green and behavior
+  tests unchanged.
+- [ ] **C2. 5,000-story performance benchmark.** Build a repeatable fixture
+  generator (do not commit large fixtures) and measure first clean feed
+  composition, `load_stories_learned_lite`, unseen+dedupe, and page-2 fetch;
+  extend `scripts/perf_check.sh` or add a bench script. Only optimize with
+  before/after numbers. If a ranked-id cache is added, invalidate it on
+  ingest/read/seen/preference changes and test invalidation. Acceptance:
+  before/after table in handoff.
+- [ ] **C3. Query-plan and index audit.** Run `EXPLAIN QUERY PLAN` on the hot
+  queries (feed load, unseen/seen/reads joins, FTS search, story load, job
+  claim/enqueue, retention prune). Add indexes only where a measured slow
+  query improves; migrations must be idempotent and tested on an old DB.
+  Acceptance: before/after timings and test for migration.
+- [ ] **C4. Worker lease/retry contract cleanup.** Review the fixed 60 s
+  lease, attempt limit, and failed-job done_at behavior against
+  `docs/architecture.md`. Add tests for stale lease reclaim and attempt
+  exhaustion; fix clear inconsistencies without changing model prompts or
+  user-visible ranking. Write a decision entry if semantics change.
+  Acceptance: documented contract and tests.
+- [ ] **C5. Config and example truth pass.** Ensure `config/rainbow.example.toml`,
+  `DEFAULT_CONFIG_TEMPLATE`, and `validate` cover all keys added for
+  retention, reload refresh, seen, gists, comparisons, clustering, and the
+  500/day budgets. Add a test that the example uses only known keys and that
+  defaults match the documented values. Acceptance: test green and stale docs
+  updated.
+- [ ] **C6. Error-path sweep in non-test code.** Find `unwrap`/`expect`/
+  `panic!` in request, ingest, job, and storage paths that can be triggered by
+  bad input or missing files; replace with bounded errors or safe fallbacks
+  where appropriate and add tests. Keep truly impossible invariants if
+  justified with a comment. Acceptance: list of findings and fixes in handoff;
+  no behavior regression.
 
-Build a 5,000-story fixture and measure: first clean feed composition,
-`load_stories_learned_lite`, `unseen_stories`+dedupe, and page-2 fetch.
-Extend `scripts/perf_check.sh` or add a repeatable bench. Only optimize
-with before/after numbers; if a ranked id cache is added, invalidate it on
-ingest/read/seen/preference changes and test that.
+## Phase D: analysis, evaluations, read-only research
 
-## 9. Backup script archive drill (small)
+- [ ] **D1. Clustering audit with the 500/day budget.** Read-only analysis of
+  the live store: list title-similar pairs (>=2 shared meaningful tokens,
+  different sources) that are not merged, sample 20 and label same/different;
+  check whether cluster judgments are produced, cached, and merged (only
+  cached SAME may merge; never call the model on the read path); verify
+  multi-source events show both gist and "How coverage differs" near the top.
+  Do not change thresholds without a new eval in `docs/` and a
+  `docs/decisions.md` entry. Write findings in `docs/analysis-clustering-...md`
+  and fix only safe bugs with tests. Acceptance: report plus any bug fixes.
+- [ ] **D2. Model output quality spot-check.** Sample 20 current model gists
+  and comparisons from the live store; check that every number/quote is
+  present in the cited stored text, labels are honest, and no hallucinated
+  balance appears. Record pass/fail and representative examples in
+  `docs/analysis-synthesis-quality-...md`. Do not edit prompts without an
+  evaluation and decision entry. Acceptance: report with counts.
+- [ ] **D3. Source expansion research for thin topics.** Probe candidate
+  feeds for math/health/culture/science following the existing rule: curl
+  probe AND real ingest in a temp home, under the 1 MB guard, real excerpts,
+  not duplicates, scored significance > 0 on enough items. Add only verified
+  sources to the starter pack/live roster (record provenance/license) and
+  record rejects with dates in `docs/build/improvements.md`. Never retry
+  listed rejects without a new reason. Acceptance: probe + temp-home re-fetch
+  evidence for each added feed.
+- [ ] **D4. Owner decision briefs.** Keep the open owner-decision list current
+  and small: significance scorer direction (link the existing eval),
+  LAN mutation auth (T06, include the current 0.0.0.0 phone tradeoff), TTS
+  install decision (E03), EarthSky digest splitting, optional Secure cookie
+  behind the local TLS proxy. For each, write the decision, options, cost,
+  recommendation, and what is blocked. No implementation without owner
+  choice. Acceptance: brief updated in `docs/build/handoff.md`.
 
-Add an e2e that runs `scripts/rainbow-scheduled-backup.sh` with the real
-release/debug binary in a temp home containing a story and an asset, then
-asserts the archive sidecar exists, retention keeps 14 pairs, and
-`rainbow drill <archive>` passes. No live-data restore.
+## Phase E: operations, docs, release health
 
-## 10. README and demo refresh (small)
+- [ ] **E1. README and demo refresh.** Check README screenshots and copy
+  against the current reading flow (gist/comparison near top, sentence
+  figures, infinite scroll, reload freshness, seen ranking). Keep the
+  product-page tone. Add a small documented `scripts/demo_feed.sh` only if it
+  can regenerate fixture screenshots safely in a temp home. Verify no
+  personal details enter the repo. Acceptance: README builds/reads cleanly;
+  screenshots or script output checked.
+- [ ] **E2. Release receipt and smoke refresh.** Run `scripts/smoke_clean.sh`,
+  `scripts/release_receipt.py`, and the release package script; fix any stale
+  path, count, or gate and record fresh results. Do not mark closed packets
+  done again unless a gate actually fails; record evidence in handoff.
+  Acceptance: clean temp-home receipt with no personal data.
+- [ ] **E3. Live health and observability review.** Run `rainbow health`, check
+  failed/queued jobs, stuck leases, disk free, source health, and model budget
+  accounting. Make sure warnings are actionable and stable. Add a pure test
+  for any fixed formatting/logic issue. Acceptance: notes plus test.
 
-Update README screenshots after the UI changes (gist/comparison near top,
-sentence figures, infinite scroll), keep the product-page tone, and add a
-small documented `scripts/demo_feed.sh` if it can regenerate the fixture
-screenshots safely in a temp home. Verify no personal details enter the
-repo.
+## Blocked / owner decisions (document only; do not silently implement)
 
-## 11. Security/docs follow-ups (small, do not overreach)
+- **Significance scorer direction**: existing evaluation in
+  `docs/eval-significance-2026-12-30.md`; needs owner selection before any
+  marker/ranking change.
+- **LAN mutation auth T06**: live bind is 0.0.0.0 for phone access; deciding
+  auth for state-changing APIs is an owner decision. Do not break phone
+  read/write behavior unilaterally.
+- **TTS E03**: deferred until the owner decides on installing a TTS engine.
+- **EarthSky digest splitting**: product decision; leave stored digest as-is.
+- **Physical phone testing R03**: needs hardware.
 
-- Add tests for provider endpoint redaction and one-time pairing reuse if
-  not already covered.
-- Optional `Secure` cookie setting when behind the local TLS proxy; keep
-  plain loopback pairing working.
-- LAN mutation auth remains an owner decision (T06); document only, do not
-  silently break phone read/write behavior.
+## Progress log
+
+Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
+
+- 2026-12-30 A1 (partial): weak units and letter-attached tokens filtered in
+  `ed93a39`; timeline/figure overlap still open.

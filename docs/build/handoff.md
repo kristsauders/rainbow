@@ -2813,3 +2813,17 @@ window, clean visit after the window picks up the newer story (re-sealing
 byte-identically), and explicit `?refresh=1` forces an immediate
 recomposition with 302 to `/feed`. Offline, temp home, deterministic; e2e
 29 -> 30, workspace unit tests stay 178. No production code changed.
+
+Reading-flow deploy and overnight queue ready (2026-12-30): commits
+cec00b4, ef6a5d2 and ed93a39 built release and restarted the rainbow user
+service. Verified active; /feed 200 in 0.02s; clean reload refresh 302 in
+0.06s (dedupe + comparison enqueue pre-indexed); live schema v6 with reads,
+seen and feed_visit; feed cards render with the sentinel/ui.js asset;
+stories 598 and 405 show gist + "How coverage differs" above prose; story
+906 figures no longer show 17th-anniversary/MQ-9-style noise. Live job
+worker is draining queued summaries (94 current summaries, 119 summary jobs
+done, 19 queued at check time; 8 comparisons, 12 done; 40 cluster
+judgments). Expanded `docs/build/overnight-tasks.md` into a 30-task queue
+across phases A-E with explicit keep-going loop, rotating audit checklist,
+hard rules, blocked owner decisions, and a progress log. Full gates green
+(184 unit + 37 e2e, fmt/clippy/validate_build/check_packet clean).

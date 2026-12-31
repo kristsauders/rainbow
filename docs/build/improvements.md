@@ -21,10 +21,12 @@ decision entry.
   three-page comparison jobs (20/tick). Figures show their full verbatim
   source sentence (max 4) instead of bare number rows; weak units (months,
   weekdays, articles, ordinals) and letter-attached tokens (17th, MQ-9) are
-  filtered from figures. Fresh-head dedupe now uses a title-token inverted
-  index instead of the O(n^2) pair scan, keeping reloads fast at ~1.9k
-  stories. Audit in `docs/ui-audit-2026-12-30.md`; overnight queue in
-  `docs/build/overnight-tasks.md`. Full gates green (184 unit + 37 e2e).
+  filtered from figures. Fresh-head dedupe and comparison enqueue now use
+  title-token inverted indexes instead of repeated pair scans, keeping
+  reloads fast at ~1.9k stories (live refresh 0.70s -> 0.06s). Audit in
+  `docs/ui-audit-2026-12-30.md`; expanded overnight queue and keep-going
+  guide in `docs/build/overnight-tasks.md`. Full gates green (184 unit +
+  37 e2e).
 - 2026-12-30 UX: Listen now shows the sentence script in a compact panel:
   the current sentence is marked with `aria-current` and accent styling,
   tapping a sentence jumps there, Stop cancels and saves the resume point,
