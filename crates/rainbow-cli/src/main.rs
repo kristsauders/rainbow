@@ -4282,6 +4282,131 @@ fn health_backup_issues(now: i64, mtime: Option<std::time::SystemTime>) -> Vec<H
     }
 }
 
+/// G22: one database copy that lives outside the retention scheme
+/// (timestamped `backups/rainbow-*.sqlite3` files and `backup.sqlite3`).
+/// `in_backups` marks manual names that already sit in backups/.
+struct StrayCopy {
+    path: PathBuf,
+    name: String,
+    bytes: u64,
+    age_days: i64,
+    in_backups: bool,
+}
+
+/// G22: true for retention-scheme names inside backups/:
+/// `rainbow-YYYYMMDD-HHMMSS.sqlite3` (the scheduled timer's format,
+/// pruned to the newest 14 by the backup script).
+fn retention_backup_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("rainbow-") else {
+        return false;
+    };
+    let Some(stem) = rest.strip_suffix(".sqlite3") else {
+        return false;
+    };
+    let Some((date, time)) = stem.split_once('-') else {
+        return false;
+    };
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    date.len() == 8 && time.len() == 6 && digits(date) && digits(time)
+}
+
+/// G22: find database copies the retention scheme does not manage:
+/// `*.sqlite3*` siblings of the live DB (`.bak-*`, `.pre-migration`,
+/// `.pre-restore`, manual names) and non-timestamped files inside
+/// backups/. WAL/journal companions of the live DB are not strays.
+/// Reporting only; nothing is deleted here.
+fn stray_db_copies(dir: &Path, now: i64) -> Vec<StrayCopy> {
+    fn record(out: &mut Vec<StrayCopy>, path: PathBuf, now: i64, in_backups: bool) {
+        let Ok(m) = std::fs::metadata(&path) else {
+            return;
+        };
+        let age = m
+            .modified()
+            .ok()
+            .and_then(|mt| backup_age_days(now, mt))
+            .unwrap_or(0);
+        let name = match path.file_name() {
+            Some(n) => n.to_string_lossy().into_owned(),
+            None => String::new(),
+        };
+        out.push(StrayCopy {
+            name,
+            bytes: m.len(),
+            age_days: age,
+            in_backups,
+            path,
+        });
+    }
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let path = e.path();
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            if !path.is_file() || !name.contains(".sqlite3") {
+                continue;
+            }
+            if name == "rainbow.sqlite3" || name == "backup.sqlite3" {
+                continue;
+            }
+            if name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with("-journal") {
+                continue;
+            }
+            record(&mut out, path, now, false);
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(dir.join("backups")) {
+        for e in rd.flatten() {
+            let path = e.path();
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            if !path.is_file() || !name.ends_with(".sqlite3") || retention_backup_name(&name) {
+                continue;
+            }
+            record(&mut out, path, now, true);
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// G22: move root-level strays older than `days` into `backups/` (never
+/// delete; a name collision leaves the copy in place and is reported).
+/// Asset sidecars travel with their database. Returns (moved, kept) name
+/// pairs so the caller can print exactly what happened.
+fn consolidate_strays(copies: &[StrayCopy], days: i64) -> (Vec<String>, Vec<String>) {
+    let mut moved = Vec::new();
+    let mut kept = Vec::new();
+    for c in copies {
+        if c.in_backups || c.age_days < days {
+            continue;
+        }
+        let Some(dir) = c.path.parent() else {
+            continue;
+        };
+        let target = dir.join("backups").join(&c.name);
+        if target.exists() {
+            kept.push(format!("{} (target exists)", c.name));
+            continue;
+        }
+        match std::fs::rename(&c.path, &target) {
+            Ok(()) => {
+                // Asset sidecars follow the backup_assets_dir convention
+                // (`with_extension("assets")`) and travel with the DB.
+                let side = c.path.with_extension("assets");
+                if side.is_dir() {
+                    let _ = std::fs::rename(&side, target.with_extension("assets"));
+                }
+                moved.push(c.name.clone());
+            }
+            Err(e) => kept.push(format!("{} ({e})", c.name)),
+        }
+    }
+    (moved, kept)
+}
+
 /// G18: cheap reachability line for the model endpoint: one TCP connect
 /// with a short timeout to the first configured local provider, no HTTP
 /// round trip. Config-only absence reads "not-configured"; a malformed
@@ -5958,6 +6083,55 @@ fn weekly_quick_check(conn: &Connection, now_ts: i64) -> Option<String> {
     Some(msg)
 }
 
+/// G22: list (and optionally consolidate) database copies outside the
+/// retention scheme. Dry run unless --prune-older-than <days>; nothing is
+/// ever deleted, old copies are moved into backups/.
+fn backups_audit_cmd(args: &[String]) {
+    let dir = data_dir();
+    let prune_after = match args.iter().position(|a| a == "--prune-older-than") {
+        Some(i) => match args.get(i + 1).and_then(|d| d.parse::<i64>().ok()) {
+            Some(d) if d >= 0 => Some(d),
+            _ => {
+                eprintln!("--prune-older-than needs a non-negative integer");
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
+    let copies = stray_db_copies(&dir, now());
+    if copies.is_empty() {
+        println!("no stray database copies (retention scheme covers everything)");
+        return;
+    }
+    println!("stray database copies outside the retention scheme:");
+    for c in &copies {
+        let where_ = if c.in_backups { "backups/" } else { "" };
+        println!(
+            "  {where_}{}  {} KiB  {}d old",
+            c.name,
+            c.bytes.div_ceil(1024),
+            c.age_days
+        );
+    }
+    match prune_after {
+        None => println!(
+            "dry run: pass --prune-older-than <days> to move older copies into backups/ (nothing is deleted)"
+        ),
+        Some(days) => {
+            let (moved, kept) = consolidate_strays(&copies, days);
+            for name in &moved {
+                println!("moved into backups/: {name}");
+            }
+            for name in &kept {
+                println!("left in place: {name}");
+            }
+            if moved.is_empty() {
+                println!("nothing older than {days}d to move");
+            }
+        }
+    }
+}
+
 fn cmd_maintain(args: &[String]) {
     if args.first().map(String::as_str) == Some("health") {
         let conn = open_db();
@@ -5989,6 +6163,10 @@ fn cmd_maintain(args: &[String]) {
         println!("orphaned revisions (story pruned): {orphans}");
         return;
     }
+    if args.first().map(String::as_str) == Some("backups-audit") {
+        backups_audit_cmd(args);
+        return;
+    }
     if args.first().map(String::as_str) == Some("vacuum") {
         // Nightly compaction (architecture §9), after prune/backup.
         let conn = open_db();
@@ -6016,7 +6194,7 @@ fn cmd_maintain(args: &[String]) {
     }
     if args.first().map(String::as_str) != Some("prune") {
         eprintln!(
-            "usage: rainbow maintain prune <days> | revisions | health | disk | audit <days> | vacuum"
+            "usage: rainbow maintain prune <days> | revisions | health | disk | audit <days> | backups-audit [--prune-older-than <days>] | vacuum"
         );
         std::process::exit(2);
     }
@@ -6686,6 +6864,9 @@ fn main() {
 #[cfg(test)]
 #[path = "tests/auth.rs"]
 mod tests_auth;
+#[cfg(test)]
+#[path = "tests/backup.rs"]
+mod tests_backup;
 #[cfg(test)]
 #[path = "tests/common.rs"]
 mod tests_common;

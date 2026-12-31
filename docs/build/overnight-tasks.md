@@ -882,7 +882,7 @@ dated line in the progress log.
   the top of `main.rs` carries blanket allows. Delete the allows, fix the
   resulting warnings by importing only what is used (or moving items with the
   G19 seams). Acceptance: clippy clean with no blanket import allows.
-- [ ] **G22. Backup hygiene.** Add `rainbow maintain backups-audit` that lists
+- [x] **G22. Backup hygiene.** Add `rainbow maintain backups-audit` that lists
   database copies outside the retention scheme (`.bak-*`,
   `.pre-migration`, manual names) with sizes and ages, and a
   `--prune-older-than <days>` action that moves them into `backups/` (dry run
@@ -1322,6 +1322,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   those names explicitly. Acceptance met: zero `allow(unused_imports)`
   left in crates/, clippy -D warnings clean. Full gates green (214 unit +
   51 e2e), suite + check_packet pass.
+- 2026-12-30 G22: backup hygiene. `rainbow maintain backups-audit` lists
+  database copies outside the retention scheme (`.bak-*`, `.pre-migration`,
+  `.pre-restore`, manual names in `backups/`) with size and age;
+  `--prune-older-than <days>` moves older root-level copies into
+  `backups/` (sidecars travel, collisions kept, nothing ever deleted; dry
+  run is the default). Live audit found 6 real strays (~40 MiB) in the
+  owner home, left in place for the owner to decide. New `tests/backup.rs`
+  (4 tests). Full gates green (218 unit + 51 e2e), suite + check_packet
+  pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
