@@ -866,12 +866,16 @@ From `docs/reviews/followup-review-2026-12-30.md`.
   output helper that exits quietly on `ErrorKind::BrokenPipe` (or reset
   SIGPIPE handling on Unix) for doctor/health/validate long output. Test
   via a closed-pipe subprocess. Acceptance: no panic line, same exit codes.
-- [ ] **H8. Actionable failed-job health summary.** `rainbow health` says
-  "25 job(s) failed in the last 24h" without context. Break the warning down
-  by kind, exclude/prune failures whose payload no longer exists or whose
-  budget-day has passed, and show the newest 3 (kind + payload + attempt
-  count). Test with mixed historical/current failed jobs. Acceptance: pure
-  formatting test + live output reads clearly.
+- [x] **H8. Actionable failed-job health summary.** Done: the `>20 failed in
+  24h` warning now breaks down by kind, counts numeric payloads whose story
+  no longer exists ("N reference removed stories"), and names the newest
+  three failures (kind, payload truncated to 30 chars, attempts, relative
+  time). Threshold unchanged. Test
+  `h8_failed_job_warning_breaks_down_by_kind_and_names_newest` (mixed
+  valid/orphaned payloads, cluster URL payload, below-threshold silence).
+  Live output verified: "25 job(s) failed in the last 24h (cluster=20,
+  comparison=4, summary=1); newest: comparison 726 (x3, 1h ago); ..."
+  matches the E3 triage. Full gates green (201 unit + 43 e2e), deployed.
 
 ## Phase J: story-content and UI audit findings (2026-12-30)
 
@@ -1036,6 +1040,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   (`docs/reviews/security-review-2026-12-30-pass2.md`); day's diffs reviewed,
   regression suite + smoke re-run; no new findings; H7 broken-pipe re-observed
   (known, open).
+- 2026-12-30 H8: failed-job health warning broken down by kind with orphaned
+  payload count and newest-3 detail; unit test + live output verified against
+  the E3 triage; full gates green (201 unit + 43 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

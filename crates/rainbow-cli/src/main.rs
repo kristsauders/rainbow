@@ -5840,10 +5840,65 @@ fn health_job_issues(conn: &Connection, now: i64) -> Vec<HealthIssue> {
         });
     }
     if failed_day > 20 {
+        // H8: a bare count told an operator nothing. Break the warning down
+        // by kind, name the newest few failures, and count numeric payloads
+        // whose story no longer exists (historical noise from pruned
+        // stories). The threshold itself is unchanged.
+        let cutoff = now - 86_400;
+        let mut kind_parts = Vec::new();
+        if let Ok(mut st) = conn.prepare(
+            "SELECT kind, COUNT(*) FROM jobs WHERE status='failed' AND COALESCE(done_at,created) > ?1 GROUP BY kind ORDER BY COUNT(*) DESC, kind",
+        ) && let Ok(rows) = st.query_map([cutoff], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            for (kind, n) in rows.flatten() {
+                kind_parts.push(format!("{kind}={n}"));
+            }
+        }
+        let mut newest = Vec::new();
+        if let Ok(mut st) = conn.prepare(
+            "SELECT kind, payload, attempts, COALESCE(done_at,created) FROM jobs WHERE status='failed' AND COALESCE(done_at,created) > ?1 ORDER BY 4 DESC, id DESC LIMIT 3",
+        ) && let Ok(rows) = st.query_map([cutoff], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        }) {
+            for (kind, payload, attempts, when) in rows.flatten() {
+                let shown: String = payload.chars().take(30).collect();
+                let ellipsis = if payload.chars().count() > 30 { "…" } else { "" };
+                newest.push(format!(
+                    "{kind} {shown}{ellipsis} (x{attempts}, {})",
+                    relative_time(when, now)
+                ));
+            }
+        }
+        let missing: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE status='failed' AND COALESCE(done_at,created) > ?1 AND payload GLOB '[0-9]*' AND CAST(payload AS INTEGER) NOT IN (SELECT id FROM stories)",
+                [cutoff],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let mut message = format!(
+            "{failed_day} job(s) failed in the last 24h ({})",
+            kind_parts.join(", ")
+        );
+        {
+            use std::fmt::Write as _;
+            if missing > 0 {
+                let _ = write!(message, "; {missing} reference removed stories");
+            }
+            if !newest.is_empty() {
+                let _ = write!(message, "; newest: {}", newest.join("; "));
+            }
+        }
         issues.push(HealthIssue {
             severity: "warn",
             area: "jobs",
-            message: format!("{failed_day} job(s) failed in the last 24h"),
+            message,
         });
     }
     issues
@@ -9599,6 +9654,84 @@ mod tests {
         assert!(
             !msgs.iter().any(|m| m.contains("good")),
             "healthy source not flagged: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn h8_failed_job_warning_breaks_down_by_kind_and_names_newest() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now: i64 = 1_000_000;
+        // Stories 1 and 2 exist; payloads above that reference removed
+        // stories and are counted as noise, not as live failures.
+        for u in ["https://ok-1", "https://ok-2"] {
+            conn.execute(
+                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'t','world',1,?2)",
+                params![u, now],
+            )
+            .unwrap();
+        }
+        // 20 summary failures: 2 valid, 18 orphaned.
+        for p in ["1", "2"] {
+            conn.execute(
+                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created) VALUES('summary',?1,'failed',3,?2,?2)",
+                params![p, now - 3600],
+            )
+            .unwrap();
+        }
+        for id in 101..119 {
+            conn.execute(
+                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created) VALUES('summary',?1,'failed',3,?2,?2)",
+                params![id.to_string(), now - 3600],
+            )
+            .unwrap();
+        }
+        // 3 comparison failures, the newest of a cluster pair payload.
+        for (p, when) in [
+            ("1", now - 60),
+            ("2", now - 61),
+            ("https://x.example/a|https://y.example/b", now - 62),
+        ] {
+            conn.execute(
+                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created) VALUES('comparison',?1,'failed',3,?2,?2)",
+                params![p, when],
+            )
+            .unwrap();
+        }
+        let issues = health_checks(&conn, now);
+        let msg = issues
+            .iter()
+            .find(|i| i.area == "jobs" && i.message.contains("failed in the last 24h"))
+            .expect("the warning is present")
+            .message
+            .clone();
+        assert!(
+            msg.contains("summary=20") && msg.contains("comparison=3"),
+            "kind breakdown: {msg}"
+        );
+        assert!(
+            msg.contains("18 reference removed stories"),
+            "orphaned payloads counted as noise: {msg}"
+        );
+        assert!(
+            msg.contains("newest:") && msg.contains("comparison") && msg.contains("x3"),
+            "newest failures named with attempts: {msg}"
+        );
+        // Below the threshold, nothing is reported.
+        let conn2 = Connection::open_in_memory().unwrap();
+        conn2.execute_batch(SCHEMA).unwrap();
+        for _ in 0..20 {
+            conn2.execute(
+                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created) VALUES('summary','1','failed',3,?1,?1)",
+                params![now - 60],
+            )
+            .unwrap();
+        }
+        assert!(
+            !health_checks(&conn2, now)
+                .iter()
+                .any(|i| i.message.contains("failed in the last 24h")),
+            "the threshold is unchanged"
         );
     }
 
