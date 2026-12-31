@@ -1681,3 +1681,19 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   bundle (the vacuous E02 pattern is gone); the item was removed from
   improvements.md Open. Gates: fmt OK, clippy clean, 249 unit + 64 e2e +
   rest 0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 improvements follow-up: jobs.last_error diagnosis. The jobs
+  table gains a `last_error` column (SCHEMA + idempotent migration
+  `add_jobs_last_error_column`, wired into both migrate branches); every
+  `fail_job` call site (12) now passes an honest reason, written on both
+  re-queue and final failure. `rainbow health` prints, per kind that
+  failed in the last 24h, the count and the newest recorded reason. Test
+  `fail_job_records_the_reason_and_migrate_adds_the_column` covers
+  requeue-with-reason, exhausted-attempts failure and the migration on an
+  old jobs table; three existing fail_job call sites updated. Read-only
+  live diagnosis: the 27 model-backed failures of 2026-12-30 exhausted
+  attempts, and the recent ones fail fast (~4s per attempt), which points
+  at model eviction returning an immediate error rather than the 120s curl
+  timeout being too short; the new column will confirm the cause on the
+  next failure. Item removed from improvements.md Open. Gates: fmt OK,
+  clippy clean, 250 unit + 64 e2e + rest 0 fail, validate_build ok,
+  check_packet pass.

@@ -349,6 +349,7 @@ pub(crate) fn fail_job(
     owner: &str,
     now: i64,
     max_attempts: i64,
+    reason: &str,
 ) -> bool {
     let attempts: Option<i64> = conn
         .query_row(
@@ -366,8 +367,8 @@ pub(crate) fn fail_job(
         "failed"
     };
     conn.execute(
-        "UPDATE jobs SET status=?1, lease_owner=NULL, lease_until=0, done_at=CASE WHEN ?1='failed' THEN ?4 ELSE done_at END WHERE id=?2 AND status='leased' AND lease_owner=?3",
-        params![target, id, owner, now],
+        "UPDATE jobs SET status=?1, lease_owner=NULL, lease_until=0, last_error=?5, done_at=CASE WHEN ?1='failed' THEN ?4 ELSE done_at END WHERE id=?2 AND status='leased' AND lease_owner=?3",
+        params![target, id, owner, now, reason],
     )
     .is_ok_and(|n| n == 1)
 }
@@ -432,7 +433,14 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
             commit_job(conn, id, owner, now);
         } else {
             // Low disk refused the work: retry later instead of claiming done.
-            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            fail_job(
+                conn,
+                id,
+                owner,
+                now,
+                MAX_JOB_ATTEMPTS,
+                "low disk refused ingest",
+            );
         }
     } else if kind == "research" {
         let payload: String = conn
@@ -445,10 +453,24 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
             if !commit_with_result(conn, id, owner, now, |c| {
                 write_research_result(c, story_id, &ans)
             }) {
-                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+                fail_job(
+                    conn,
+                    id,
+                    owner,
+                    now,
+                    MAX_JOB_ATTEMPTS,
+                    "commit lost the lease",
+                );
             }
         } else {
-            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            fail_job(
+                conn,
+                id,
+                owner,
+                now,
+                MAX_JOB_ATTEMPTS,
+                "story no longer exists",
+            );
         }
     } else if kind == "summary" {
         let payload: String = conn
@@ -469,10 +491,24 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
                     &timeline,
                 )
             }) {
-                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+                fail_job(
+                    conn,
+                    id,
+                    owner,
+                    now,
+                    MAX_JOB_ATTEMPTS,
+                    "commit lost the lease",
+                );
             }
         } else {
-            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            fail_job(
+                conn,
+                id,
+                owner,
+                now,
+                MAX_JOB_ATTEMPTS,
+                "story gone or no grounded summary (thin source, guard or model)",
+            );
         }
     } else if kind == "comparison" {
         let payload: String = conn
@@ -485,10 +521,24 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
             if !commit_with_result(conn, id, owner, now, |c| {
                 write_comparison(c, story_id, story.revision, &body, &model, &citations)
             }) {
-                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+                fail_job(
+                    conn,
+                    id,
+                    owner,
+                    now,
+                    MAX_JOB_ATTEMPTS,
+                    "commit lost the lease",
+                );
             }
         } else {
-            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            fail_job(
+                conn,
+                id,
+                owner,
+                now,
+                MAX_JOB_ATTEMPTS,
+                "story gone or no comparable cluster or grounded passages",
+            );
         }
     } else if kind == "cluster" {
         let payload: String = conn
@@ -505,10 +555,24 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
             if !commit_with_result(conn, id, owner, now, |c| {
                 write_cluster_judgment(c, &au, &bu, same, &model)
             }) {
-                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+                fail_job(
+                    conn,
+                    id,
+                    owner,
+                    now,
+                    MAX_JOB_ATTEMPTS,
+                    "commit lost the lease",
+                );
             }
         } else {
-            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            fail_job(
+                conn,
+                id,
+                owner,
+                now,
+                MAX_JOB_ATTEMPTS,
+                "pair unresolvable, no verdict or model unreachable",
+            );
         }
     } else if kind == "article" {
         // Backlog drain: one guarded fetch attempt per story; the success or
@@ -525,15 +589,29 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
                 Ok(text) => write_article_success(c, story_id, &story.url, text),
                 Err(e) => write_article_failure(c, story_id, &story.url, e),
             }) {
-                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+                fail_job(
+                    conn,
+                    id,
+                    owner,
+                    now,
+                    MAX_JOB_ATTEMPTS,
+                    "commit lost the lease",
+                );
             }
         } else {
-            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            fail_job(
+                conn,
+                id,
+                owner,
+                now,
+                MAX_JOB_ATTEMPTS,
+                "story gone or already fetched",
+            );
         }
     } else if kind == "ping" {
         commit_job(conn, id, owner, now);
     } else {
-        fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+        fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS, "unknown job kind");
     }
     Some(id)
 }

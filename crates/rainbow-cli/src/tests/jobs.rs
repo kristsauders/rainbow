@@ -1764,7 +1764,7 @@ fn c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job() {
     // Lease is 60s; w2 reclaims after expiry.
     assert_eq!(claim_job(&conn, "w2", 161), Some(id));
     assert!(
-        !fail_job(&conn, id, "w1", 165, MAX_JOB_ATTEMPTS),
+        !fail_job(&conn, id, "w1", 165, MAX_JOB_ATTEMPTS, "stale owner"),
         "stale owner cannot requeue/fail a job reclaimed by w2"
     );
     let (status, owner, attempts): (String, String, i64) = conn
@@ -1780,7 +1780,7 @@ fn c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job() {
     );
     // Exhausting attempts sets failed + done_at; the stale owner still
     // cannot touch it.
-    assert!(fail_job(&conn, id, "w2", 170, 2));
+    assert!(fail_job(&conn, id, "w2", 170, 2, "exhausted"));
     let (status, done_at, owner): (String, i64, String) = conn
         .query_row(
             "SELECT status, done_at, COALESCE(lease_owner,'') FROM jobs WHERE id=?1",
@@ -1792,7 +1792,14 @@ fn c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job() {
         (status.as_str(), done_at, owner.as_str()),
         ("failed", 170, "")
     );
-    assert!(!fail_job(&conn, id, "w1", 180, MAX_JOB_ATTEMPTS));
+    assert!(!fail_job(
+        &conn,
+        id,
+        "w1",
+        180,
+        MAX_JOB_ATTEMPTS,
+        "stale owner"
+    ));
 }
 
 #[test]
@@ -2053,4 +2060,68 @@ fn f10_comparison_hides_when_cited_member_revises() {
         "overwritten body at same revision is stale"
     );
     assert!(comparison_for(&conn, a, 1).is_none());
+}
+
+#[test]
+fn fail_job_records_the_reason_and_migrate_adds_the_column() {
+    // Failed jobs used to be countable but not diagnosable; every fail_job
+    // writes its reason, and old databases gain the column via migrate.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO jobs(id,kind,status,lease_owner,lease_until,attempts,created)
+         VALUES(1,'summary','leased','w',999,1,1)",
+        [],
+    )
+    .unwrap();
+    assert!(fail_job(
+        &conn,
+        1,
+        "w",
+        10,
+        MAX_JOB_ATTEMPTS,
+        "no grounded summary"
+    ));
+    let (status, err): (String, String) = conn
+        .query_row("SELECT status, last_error FROM jobs WHERE id=1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(status, "queued", "a retryable failure re-queues");
+    assert_eq!(err, "no grounded summary", "the reason is stored");
+    conn.execute(
+        "UPDATE jobs SET attempts=?1, status='leased', lease_owner='w', lease_until=999 WHERE id=1",
+        [MAX_JOB_ATTEMPTS],
+    )
+    .unwrap();
+    assert!(fail_job(
+        &conn,
+        1,
+        "w",
+        11,
+        MAX_JOB_ATTEMPTS,
+        "no grounded summary"
+    ));
+    let status: String = conn
+        .query_row("SELECT status FROM jobs WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(status, "failed", "exhausted attempts fail the job");
+    // An old jobs table without the column gains it.
+    let old = Connection::open_in_memory().unwrap();
+    old.execute_batch(
+        "CREATE TABLE jobs(id INTEGER PRIMARY KEY, kind TEXT, status TEXT, attempts INTEGER DEFAULT 0);",
+    )
+    .unwrap();
+    rainbow_store::add_jobs_last_error_column(&old).unwrap();
+    let cols: Vec<String> = old
+        .prepare("PRAGMA table_info(jobs)")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert!(
+        cols.contains(&"last_error".to_string()),
+        "migration adds last_error"
+    );
 }

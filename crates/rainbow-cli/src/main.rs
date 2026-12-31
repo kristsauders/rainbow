@@ -5207,6 +5207,34 @@ fn cmd_health() {
             out_line!("source note {name}: {note}");
         }
     }
+    // Failed jobs used to be countable but not diagnosable; each kind that
+    // failed in the last 24h shows its count and the newest recorded reason.
+    let failed_kinds: Vec<(String, i64)> = conn
+        .prepare(
+            "SELECT kind, COUNT(*) FROM jobs WHERE status='failed' AND created > ?1 GROUP BY kind ORDER BY COUNT(*) DESC",
+        )
+        .map_err(|_| ())
+        .and_then(|mut st| {
+            st.query_map([now - 86_400], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .map(|rows| rows.filter_map(Result::ok).collect())
+                .map_err(|_| ())
+        })
+        .unwrap_or_default();
+    for (kind, n) in failed_kinds {
+        let err: String = conn
+            .query_row(
+                "SELECT last_error FROM jobs WHERE kind=?1 AND status='failed' ORDER BY id DESC LIMIT 1",
+                params![kind],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let err = if err.is_empty() {
+            "none".to_string()
+        } else {
+            err
+        };
+        out_line!("job failures 24h: {kind}={n} latest_error={err}");
+    }
     if issues.is_empty() {
         out_line!("issues: none");
         return;

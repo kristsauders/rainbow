@@ -3251,3 +3251,18 @@ the shipped rainbow_ui::JS bundle; item removed from improvements.md Open.
 Gates: fmt OK, clippy clean, 249 unit + 64 e2e + rest 0 fail, validate_build
 ok, check_packet pass. Live service not restarted. Next: jobs.last_error
 diagnosis or a whole-system review pass.
+
+jobs.last_error diagnosis (2026-12-31, improvements.md follow-up). jobs gains
+a `last_error` column (SCHEMA + idempotent migration in both migrate
+branches); every fail_job call site passes an honest reason, written on both
+re-queue and final failure; `rainbow health` prints per-kind 24h failure
+counts with the newest reason. Test covers requeue-with-reason, exhaustion
+and the migration; three existing call sites updated. Read-only live check:
+the 27 model-backed failures of 2026-12-30 all exhausted attempts and the
+recent ones fail in ~4s per attempt, so the cause looks like model eviction
+returning an immediate error, not the 120s curl max-time being too short;
+the column will name the cause on the next failure. Item removed from
+improvements.md Open. Gates: fmt OK, clippy clean, 250 unit + 64 e2e + rest
+0 fail, validate_build ok, check_packet pass. Live service not restarted.
+Next: whole-system review pass or the remaining improvements.md items
+(sentence-level grounding, image alt text, sheet gestures, feed pagination).
