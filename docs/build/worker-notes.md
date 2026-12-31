@@ -45,6 +45,7 @@ This is the shared notebook for small models working through
 | T69 | host-opencode | 2026-12-31 21:33 | see note below | done |
 | T70 | host-opencode | 2026-12-31 21:36 | see note below | done |
 | T71 | host-opencode | 2026-12-31 21:42 | see note below | done |
+| T72 | host-opencode | 2026-12-31 21:46 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -706,6 +707,59 @@ This is the shared notebook for small models working through
   `rainbow pair`, and redeems the code over HTTP, so the CSPRNG path is
   exercised against the live serve process.
 - Follow-ups noticed: none.
+
+### T72 — Prune after ingest; honest ingest counts (done)
+- Files: `crates/rainbow-store/src/lib.rs` (`StoryWrite` enum, `insert_story`
+  return, `story_write_category` helper), `crates/rainbow-cli/src/ingest.rs`
+  (counters, insert loop, prune call), `crates/rainbow-cli/src/main.rs`
+  (`auto_prune_if_due` now `pub(crate)`), `crates/rainbow-cli/src/tests/ingest.rs`,
+  `crates/rainbow-cli/tests/http.rs`.
+- What changed:
+  - `insert_story`/`insert_story_body` now return
+    `Result<StoryWrite, String>` with a `StoryWrite::{New, Revised,
+    Unchanged}` enum: first sight of a URL is New; an existing URL whose
+    body actually changed is Revised (the revision bump); an identical or
+    whitespace-only re-ingest is Unchanged. The F17 stub-degradation case
+    keeps the stored substance and is honestly Unchanged (nothing in the
+    store moved). The category lives in a small `story_write_category`
+    helper to keep `insert_story_body` under the 100-line budget.
+  - `cmd_ingest` counts the three outcomes and prints
+    `Ingest complete: N new, M revised, K unchanged (deduped by URL).`
+    instead of counting every successful write as "stored". An `Err` write
+    skips the item (and its optional article fetch) as before.
+  - A scheduled tick (`cmd_ingest(&[])`, i.e. no URLs — the scheduler job
+    path and the serve-loop ingest) ends with `auto_prune_if_due`, so newly
+    ingested old-dated items respect the 30-day window. A manual
+    `rainbow ingest <url>` does not prune (args non-empty). The scheduler
+    also calls `auto_prune_if_due` in its own pass; the maintenance-table
+    day gate makes the duplicate harmless.
+- Decisions / deviations from card:
+  - The card's test spec ("temp-home ingest with an old-dated feed item";
+    "double-ingest prints 0 new / N unchanged") needs a feed the test can
+    fetch. The SSRF guard refuses loopback/private targets before any
+    network (a security invariant I must not weaken), and no feed-server
+    seam exists, so the end-to-end feed path is not drivable hermetically.
+    Closest faithful coverage instead:
+    1. `t72_insert_story_reports_new_revised_unchanged` (unit) pins the
+       exact count semantics at the `insert_story` seam: New -> Unchanged
+       (identical) -> Unchanged (whitespace-only, I04) -> Revised (real
+       change) -> Unchanged, plus the F17 stub case staying Unchanged with
+       the stored substance intact.
+    2. `t72_scheduled_ingest_prunes_old_story_but_manual_does_not`
+       (temp-home, real binary) runs a scheduled `rainbow ingest` with a
+       60-day-old story and a loopback source the SSRF guard refuses: the
+       tick prints the honest counts line, prunes the old story, and
+       records `last_auto_prune`. A manual `rainbow ingest <url>` on a
+       fresh home leaves the old story and records no prune — pinning the
+       card's "not manual" clause.
+- Tests: 2 new (437 total). Existing `insert_story` callers (seed,
+  concurrency test, router/jobs fixtures) compile unchanged; the seed call
+  ends in `.ok()` and the `.unwrap()` call sites only needed the new return
+  type. No behavior change for callers that ignored the result.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 437 pass;
+  validate_build ok (46 packets); check_packet full suite ok.
+- Follow-ups noticed: the serve-loop's own `cmd_ingest(&[])` (main.rs
+  scheduler thread) now prunes on its tick too — intended, same day gate.
 
 ## Task note template
 

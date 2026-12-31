@@ -4,7 +4,7 @@ use super::*;
 use rainbow_config::ui_defaults_from;
 use rainbow_core::{parse_date, strip_tags};
 use rainbow_extract::parse_feed;
-use rainbow_store::{SCHEMA, backfill_story_tokens};
+use rainbow_store::{SCHEMA, StoryWrite, backfill_story_tokens};
 use std::fmt::Write as _;
 
 #[test]
@@ -1100,5 +1100,92 @@ fn f17_unicode_lead_in_does_not_panic() {
             "submitted by ẞ to c 1 points | 2 comments tail"
         ),
         "tail"
+    );
+}
+
+/// T72: `insert_story` reports an honest write outcome so ingest can count
+/// new/revised/unchanged instead of calling every successful write "stored".
+/// First sight of a URL is New; a changed body is Revised (the revision
+/// bumps); an identical or whitespace-only re-ingest is Unchanged (I04
+/// metadata refresh). F17 stub degradation keeps the stored substance, so
+/// it is honestly Unchanged too.
+#[test]
+fn t72_insert_story_reports_new_revised_unchanged() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let story = |body: &str| Story {
+        id: 0,
+        url: "https://ex.com/t72".into(),
+        title: "T72 counts".into(),
+        summary: String::new(),
+        body: body.into(),
+        source: "Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1_767_139_200,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    // First time the URL is seen.
+    assert_eq!(
+        insert_story(&conn, &story("first body with enough words to matter here")).unwrap(),
+        StoryWrite::New
+    );
+    // Identical re-ingest: nothing changed.
+    assert_eq!(
+        insert_story(&conn, &story("first body with enough words to matter here")).unwrap(),
+        StoryWrite::Unchanged
+    );
+    // Whitespace-only change: same words, the publisher changed nothing.
+    assert_eq!(
+        insert_story(
+            &conn,
+            &story("first body  with enough\nwords to matter here")
+        )
+        .unwrap(),
+        StoryWrite::Unchanged
+    );
+    // A real body change revises.
+    assert_eq!(
+        insert_story(
+            &conn,
+            &story("a corrected body with different words entirely here")
+        )
+        .unwrap(),
+        StoryWrite::Revised
+    );
+    // The revised text is now the stored one: re-ingesting it is Unchanged.
+    assert_eq!(
+        insert_story(
+            &conn,
+            &story("a corrected body with different words entirely here")
+        )
+        .unwrap(),
+        StoryWrite::Unchanged
+    );
+    // F17: a far-thinner incoming body is feed degradation, not a
+    // correction. The stored substance wins and the write is Unchanged.
+    let fat = Story {
+        url: "https://ex.com/t72".into(),
+        body: "substance ".repeat(40),
+        ..story("")
+    };
+    assert_eq!(insert_story(&conn, &fat).unwrap(), StoryWrite::Revised);
+    assert_eq!(
+        insert_story(&conn, &story("thin stub")).unwrap(),
+        StoryWrite::Unchanged
+    );
+    let stored: String = conn
+        .query_row(
+            "SELECT body FROM stories WHERE url='https://ex.com/t72'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        stored.starts_with("substance substance"),
+        "the stored substance survived the stub: {stored:?}"
     );
 }

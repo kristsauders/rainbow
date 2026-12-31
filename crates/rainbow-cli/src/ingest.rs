@@ -1,15 +1,15 @@
 //! ingest seam (G19, moved verbatim out of main.rs).
 
 use crate::{
-    FetchJob, FetchOutcome, OutcomeSlot, SharedResults, article_fetch_config, collapse_feed_items,
-    config_entries, data_dir, disk_writes_ok, err_exit, has_full_article, ingest_limits,
-    is_forum_thread, maybe_fetch_article, now, open_db, record_feed_note, record_source_health,
-    seed,
+    FetchJob, FetchOutcome, OutcomeSlot, SharedResults, article_fetch_config, auto_prune_if_due,
+    collapse_feed_items, config_entries, data_dir, disk_writes_ok, err_exit, has_full_article,
+    ingest_limits, is_forum_thread, maybe_fetch_article, now, open_db, record_feed_note,
+    record_source_health, seed,
 };
 use rainbow_core::strip_tags;
 use rainbow_extract::parse_feed;
 use rainbow_fetch::fetch_conditional;
-use rainbow_store::insert_story;
+use rainbow_store::{StoryWrite, insert_story};
 use rusqlite::{Connection, params};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -247,7 +247,9 @@ pub(crate) fn cmd_ingest(args: &[String]) -> bool {
     }
     let (_timeout_secs, max_per_feed) = ingest_limits();
     let (articles_enabled, mut articles_left) = article_fetch_config(&config_entries());
-    let mut total = 0;
+    let mut new_count = 0;
+    let mut revised_count = 0;
+    let mut unchanged_count = 0;
     let mut outcomes: Vec<OutcomeSlot> = results
         .lock()
         .map_or_default(|mut g| g.iter_mut().map(Option::take).collect());
@@ -285,20 +287,24 @@ pub(crate) fn cmd_ingest(args: &[String]) -> bool {
                 }
                 record_feed_note(&conn, url, &note);
                 for it in items.iter().take(max_per_feed) {
-                    if insert_story(&conn, it).is_ok() {
-                        total += 1;
-                        if articles_enabled && articles_left > 0 {
-                            let sid: Option<i64> = conn
-                                .query_row("SELECT id FROM stories WHERE url=?1", [&it.url], |r| {
-                                    r.get(0)
-                                })
-                                .ok();
-                            if let Some(sid) = sid
-                                && !has_full_article(&conn, sid)
-                            {
-                                let _ = maybe_fetch_article(&conn, sid, &it.url);
-                                articles_left -= 1;
-                            }
+                    match insert_story(&conn, it) {
+                        Ok(StoryWrite::New) => new_count += 1,
+                        Ok(StoryWrite::Revised) => revised_count += 1,
+                        Ok(StoryWrite::Unchanged) => unchanged_count += 1,
+                        // Not stored: skip the article fetch for it.
+                        Err(_) => continue,
+                    }
+                    if articles_enabled && articles_left > 0 {
+                        let sid: Option<i64> = conn
+                            .query_row("SELECT id FROM stories WHERE url=?1", [&it.url], |r| {
+                                r.get(0)
+                            })
+                            .ok();
+                        if let Some(sid) = sid
+                            && !has_full_article(&conn, sid)
+                        {
+                            let _ = maybe_fetch_article(&conn, sid, &it.url);
+                            articles_left -= 1;
                         }
                     }
                 }
@@ -314,6 +320,15 @@ pub(crate) fn cmd_ingest(args: &[String]) -> bool {
             }
         }
     }
-    println!("Ingest complete: {total} stored (deduped by URL, revisions bumped).");
+    println!(
+        "Ingest complete: {new_count} new, {revised_count} revised, {unchanged_count} unchanged (deduped by URL)."
+    );
+    // T72: a scheduled poll can bring in old-dated items; run the retention
+    // prune at the end so they respect the window. A manual `ingest <url>`
+    // does not prune. auto_prune_if_due is idempotent within a tick, so the
+    // scheduler calling both is harmless.
+    if args.is_empty() {
+        auto_prune_if_due(&conn, now_ts);
+    }
     true
 }

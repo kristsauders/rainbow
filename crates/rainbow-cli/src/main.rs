@@ -5786,7 +5786,7 @@ fn auto_prune_due(last_prune: i64, now_ts: i64) -> bool {
 /// S01: prune at most once a day, gated by the maintenance table so restarts
 /// and frequent scheduler ticks cannot churn the DELETEs. Returns the number
 /// of stories removed.
-fn auto_prune_if_due(conn: &Connection, now_ts: i64) -> i64 {
+pub(crate) fn auto_prune_if_due(conn: &Connection, now_ts: i64) -> i64 {
     let pruned = match retention_days(&config_entries()) {
         Some(days) => {
             let last = maintenance_value(conn, "last_auto_prune")

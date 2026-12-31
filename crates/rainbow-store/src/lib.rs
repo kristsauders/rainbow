@@ -471,7 +471,21 @@ CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, 
 CREATE TABLE IF NOT EXISTS story_tokens(token TEXT NOT NULL, story_id INTEGER NOT NULL, PRIMARY KEY(token, story_id));
 ";
 
-pub fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
+/// T72: the outcome of an `insert_story` write, so ingest can report honest
+/// new/revised/unchanged counts instead of counting every successful call as
+/// "stored". A URL that already exists is only a revision when the body
+/// actually changed; an unchanged re-ingest is a metadata refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoryWrite {
+    /// First time this URL was seen.
+    New,
+    /// URL existed and the body changed (a revision was bumped).
+    Revised,
+    /// URL existed and nothing meaningful changed.
+    Unchanged,
+}
+
+pub fn insert_story(conn: &Connection, s: &Story) -> Result<StoryWrite, String> {
     // G28: the read-snapshot-upsert sequence must be serialized. Two
     // concurrent ingests (scheduler tick vs manual) that both read the
     // same stale revision would snapshot it twice and bump the revision
@@ -493,7 +507,7 @@ pub fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
 /// correction from feed degradation.
 const THIN_BODY_CHARS: usize = 160;
 
-fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
+fn insert_story_body(conn: &Connection, s: &Story) -> Result<StoryWrite, String> {
     let summary = if s.summary.is_empty() {
         s.body.chars().take(280).collect::<String>()
     } else {
@@ -640,7 +654,21 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
     if rowid > 0 {
         refresh_story_tokens(conn, rowid, &s.title);
     }
-    Ok(())
+    // T72: report the honest outcome so ingest counts new/revised/unchanged.
+    Ok(story_write_category(existed, body_changed))
+}
+
+/// T72: the honest outcome category for an `insert_story` write. First seen
+/// -> New; an existing URL with a changed body -> Revised (a revision bump);
+/// an existing URL with no meaningful change -> Unchanged (metadata refresh).
+fn story_write_category(existed: bool, body_changed: bool) -> StoryWrite {
+    if !existed {
+        StoryWrite::New
+    } else if body_changed {
+        StoryWrite::Revised
+    } else {
+        StoryWrite::Unchanged
+    }
 }
 
 /// Refresh one story's title tokens (insert/revision path). The

@@ -5855,3 +5855,118 @@ fn search_fallback_keeps_significance_zero_hits() {
         "the significance-0 story survives the lexical fallback"
     );
 }
+
+/// T72: a scheduled ingest tick (no URLs) ends with the retention prune, so
+/// old-dated items respect the window, and it reports honest
+/// new/revised/unchanged counts instead of "all stored". The source points
+/// at loopback, which the SSRF guard refuses before any network, so the
+/// tick runs the full apply+prune path hermetically; a manual
+/// `ingest <url>` must NOT prune. The count semantics themselves are
+/// pinned by the unit test on `insert_story`'s `StoryWrite`.
+#[test]
+fn t72_scheduled_ingest_prunes_old_story_but_manual_does_not() {
+    let home = |tag: &str| {
+        let dir = std::env::temp_dir().join(format!(
+            "rainbow-t72-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // init seeds the schema + fixture corpus and writes the default
+        // config (retention.story_days = 30).
+        run(&dir, &["init"]);
+        dir
+    };
+    let seed_old_story = |dir: &PathBuf, now: i64| {
+        let conn = rusqlite::Connection::open(dir.join("rainbow.sqlite3")).unwrap();
+        // A 60-day-old story: outside the 30-day window.
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) \
+             VALUES('https://old.example/t72','T72 old','old','old story body with enough words to matter','Wire','world','en',?1,5,1,1,0,?1)",
+            rusqlite::params![now - 60 * 86_400],
+        )
+        .unwrap();
+    };
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap_or(i64::MAX);
+
+    // Scheduled tick: source fetch is SSRF-refused (no network), then the
+    // prune runs and the counts are honest zeros.
+    let sched = home("sched");
+    seed_old_story(&sched, now);
+    {
+        let conn = rusqlite::Connection::open(sched.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO sources(name,url,topic) VALUES('T72 blocked','http://127.0.0.1:1/feed.xml','world')",
+            [],
+        )
+        .unwrap();
+    }
+    let out = run(&sched, &["ingest"]);
+    assert!(
+        out.contains("Ingest complete: 0 new, 0 revised, 0 unchanged"),
+        "scheduled tick reports honest counts: {out}"
+    );
+    let conn = rusqlite::Connection::open(sched.join("rainbow.sqlite3")).unwrap();
+    let old: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories WHERE url='https://old.example/t72'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old, 0, "the 60-day-old story is pruned on the due tick");
+    let last: String = conn
+        .query_row(
+            "SELECT value FROM maintenance WHERE key='last_auto_prune'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        last.parse::<i64>().is_ok(),
+        "the tick recorded last_auto_prune: {last:?}"
+    );
+    drop(conn);
+    std::fs::remove_dir_all(&sched).unwrap();
+
+    // Manual tick with a URL: the SSRF guard refuses it too, but no prune
+    // runs, so the old story survives even though a prune would be due.
+    let manual = home("manual");
+    seed_old_story(&manual, now);
+    let out = run(&manual, &["ingest", "http://127.0.0.1:1/feed.xml"]);
+    assert!(
+        out.contains("Ingest complete: 0 new, 0 revised, 0 unchanged"),
+        "manual tick reports counts: {out}"
+    );
+    let conn = rusqlite::Connection::open(manual.join("rainbow.sqlite3")).unwrap();
+    let old: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories WHERE url='https://old.example/t72'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old, 1, "a manual ingest <url> does not prune the old story");
+    let last: Option<String> = conn
+        .query_row(
+            "SELECT value FROM maintenance WHERE key='last_auto_prune'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    assert!(
+        last.is_none(),
+        "a manual tick records no last_auto_prune: {last:?}"
+    );
+    drop(conn);
+    std::fs::remove_dir_all(&manual).unwrap();
+}
