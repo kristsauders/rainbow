@@ -3,14 +3,12 @@
 //! RSS/Atom/JSON-Feed ingest with SSRF guard, deterministic sealed feed,
 //! Reading + Index layouts, System/Light/Dark, search, saved, Why,
 //! extractive Ask/Research, browser read-aloud. No model required.
-use rainbow_config::{
-    config_value, ingest_limits_from, parse_config, scheduler_config, ui_defaults_from,
-};
+use rainbow_config::{config_value, ingest_limits_from, parse_config, scheduler_config};
 use rainbow_core::{
-    Figure, Story, canonical_compare_key, content_keywords, esc, esc_md, fnv, keywords, plain_text,
+    Figure, Story, canonical_compare_key, content_keywords, esc, fnv, keywords, plain_text,
     title_tokens,
 };
-use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
+use rainbow_enrich::{enrich_figures, extract_figures};
 use rainbow_extract::{extract_article, is_comments_placeholder, strip_submitted_by_lead_in};
 use rainbow_fetch::{
     FetchError, FetchOutcome, check_url, fetch_conditional, fetch_url, robots::robots_allows,
@@ -81,9 +79,11 @@ thread_local! {
 /// G19: presentation seam re-exported so router and tests keep
 /// resolving these names from the crate root.
 pub(crate) use render::{
-    card_inner, is_linkable_url, layout_script, open_original_button, page, pager_html, paragraphs,
-    relative_time, render_catchup, render_feed_cards, safe_snippet, topic_feed_html, topic_tiles,
-    unix_day_local,
+    background_html, card_inner, comparison_html, diary_html, figures_html_for_story, gist_html,
+    layout_script, open_original_button, page, pager_html, paragraphs, preferences_html,
+    quotes_html_for, read_next_html, related_html, relative_time, render_catchup,
+    render_feed_cards, safe_snippet, settings_html, sources_html, timeline_list_html,
+    topic_feed_html, topic_tiles, unix_day_local, welcome_panel_html, what_changed_html,
 };
 
 /// G19: jobs seam re-exported so the rest of the crate keeps
@@ -1036,34 +1036,6 @@ fn extract_timeline(text: &str) -> Vec<String> {
     out
 }
 
-#[cfg(test)]
-fn timeline_html(text: &str) -> String {
-    // Clean HTML attribute residue first so a dated sentence carrying junk
-    // (data-...="...") does not render the raw attributes, then drop
-    // trailing feed boilerplate so a credit sentence's year ("...Watch in
-    // 2027 appeared first on ...") is not mined as a timeline entry.
-    let cleaned =
-        strip_trailing_publisher_credit(&strip_trailing_read_more_at(&strip_attr_residue(text)));
-    timeline_list_html(&extract_timeline(&cleaned))
-}
-
-fn timeline_list_html(entries: &[String]) -> String {
-    // One stray date (a year on a book list, an opinion aside) is noise, not
-    // a timeline. Show a timeline only when at least two distinct dated
-    // sentences make an actual sequence (owner feedback 2026-12-30).
-    if entries.len() < 2 {
-        return String::new();
-    }
-    let items: Vec<String> = entries
-        .iter()
-        .map(|e| format!("<li>{}</li>", esc(e)))
-        .collect();
-    format!(
-        "<h2>Timeline</h2><ul class=\"timeline\">{}</ul>",
-        items.join("")
-    )
-}
-
 fn story_timeline_entries(s: &Story) -> Vec<String> {
     if readable_body(&s.body, &s.title).trim().is_empty() {
         return Vec::new();
@@ -1148,22 +1120,6 @@ fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
         }
     }
     out
-}
-
-/// Figures shown on the page/sheet: extraction stays pure, while any figure
-/// whose sentence is already visible in the story timeline is dropped there
-/// so the reader never sees the same sentence twice.
-fn figures_html_for_story(conn: &Connection, s: &Story) -> String {
-    let timeline = story_timeline_entries(s);
-    let figures = figures_for_story(conn, s);
-    let kept: Vec<Figure> = figures
-        .into_iter()
-        .filter(|f| {
-            let sentence = f.sentence.trim();
-            !timeline.iter().any(|t| t.trim() == sentence)
-        })
-        .collect();
-    figures_from(&kept)
 }
 
 // ---- S02: story gists (grounded or absent) ----
@@ -2674,30 +2630,6 @@ fn why_clustered(s: &Story, rel: &[Story]) -> String {
     }
 }
 
-/// G6: the related list is computed once per request by the caller and
-/// shared by every panel, so the lite scan runs a single time.
-fn related_html(rel: &[Story]) -> String {
-    use std::fmt::Write as _;
-    if rel.is_empty() {
-        return String::new();
-    }
-    let mut items = String::new();
-    for o in rel {
-        let _ = write!(
-            items,
-            "<li><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a><span class=\"src\">{source} · revision {rev}{corr}</span></li>",
-            id = o.id,
-            title = esc(&o.title),
-            source = esc(&o.source),
-            rev = o.revision,
-            corr = if o.corrected { " · corrected" } else { "" }
-        );
-    }
-    format!(
-        "<section class=\"panel\"><h2>Other sources</h2><ul class=\"others\">{items}</ul></section>"
-    )
-}
-
 /// F5: earlier stored stories that give background for this one. Same
 /// topic, published before it, different source, significance > 0, and
 /// neither a duplicate nor a related version (not `same_event`, not in
@@ -2759,188 +2691,6 @@ fn background_for(conn: &Connection, s: &Story, same: &HashSet<String>) -> Vec<S
     }
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
     scored.into_iter().take(3).map(|(_, _, o)| o).collect()
-}
-
-/// F5: the compact "Background from your feed" section. Renders when at
-/// least two background stories exist (one link is a footnote, not a
-/// section); otherwise nothing.
-fn background_html(conn: &Connection, s: &Story, same: &HashSet<String>) -> String {
-    use std::fmt::Write as _;
-    let bg = background_for(conn, s, same);
-    if bg.len() < 2 {
-        return String::new();
-    }
-    let mut items = String::new();
-    for o in &bg {
-        let _ = write!(
-            items,
-            "<li><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a><span class=\"src\">{source} · {ago}</span></li>",
-            id = o.id,
-            title = esc(&o.title),
-            source = esc(&o.source),
-            ago = relative_time(o.published, now())
-        );
-    }
-    format!(
-        "<section class=\"panel background\"><h2>Background from your feed</h2><ul class=\"others\">{items}</ul></section>"
-    )
-}
-
-/// S02: the "The gist" panel — a grounded generated summary; the quiet
-/// line and small disclosure (F3) keep the grounding signal, citations
-/// stay stored for audit. Empty when the story's current revision has no
-/// gist (never fabricate, never promise).
-fn gist_html(conn: &Connection, s: &Story) -> String {
-    use std::fmt::Write as _;
-    let Some(sum) = summary_for(conn, s.id, s.revision) else {
-        return String::new();
-    };
-    let body = sum["body"].as_str().unwrap_or("").trim();
-    if body.is_empty() {
-        return String::new();
-    }
-    let model = sum["model"].as_str().unwrap_or("");
-    // Owner feedback 2026-12-30: attribution is a small badge beside the
-    // heading, not a full note line; the honest sentence lives in the
-    // title tooltip so nothing is overstated and nothing eats space.
-    let badge = if model == "extractive" {
-        "<span class=\"badge\" title=\"Selected from the stored text by code, not a model.\">code</span>".to_string()
-    } else {
-        format!(
-            "<span class=\"badge\" title=\"Generated by the local model ({}) from the stored text; numbers and quotes were checked against it.\">LLM</span>",
-            esc(model)
-        )
-    };
-    let mut cites = String::new();
-    if let Some(arr) = sum["citations"].as_array() {
-        let linkable = is_linkable_url(&s.url);
-        for c in arr {
-            let Some(excerpt) = c["excerpt"].as_str() else {
-                continue;
-            };
-            if excerpt.trim().is_empty() {
-                continue;
-            }
-            // Only http(s) story URLs become links; anything else stays an
-            // unlinked quote (is_linkable_url).
-            let inner = if linkable {
-                format!(
-                    "<a href=\"{url}\" target=\"_blank\" rel=\"noopener\">{excerpt}</a>",
-                    url = esc(&s.url),
-                    excerpt = esc(excerpt)
-                )
-            } else {
-                esc(excerpt)
-            };
-            let _ = write!(cites, "<li><blockquote>{inner}</blockquote></li>");
-        }
-    }
-    // F3: the aggregate "Passages it rests on" list confused readers —
-    // on the story page the article it quotes is right below the panel.
-    // The quiet line keeps the grounding signal; the small inline
-    // disclosure keeps the audit trail for anyone who wants it.
-    // Citations stay stored either way (audit).
-    let cites_html = if cites.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<p class=\"checked-line\">Checked against the original text. <details class=\"cites cites-quiet\"><summary>show passages</summary><ul>{cites}</ul></details></p>"
-        )
-    };
-    // F2: the grounded model timeline renders in the gist panel above the
-    // summary prose. Empty (or a NONE verdict) renders nothing; the
-    // extractive timeline on the story page is suppressed whenever a
-    // model summary exists (see story_timeline).
-    let mut timeline_html = String::new();
-    if let Some(arr) = sum["timeline"].as_array() {
-        let items: Vec<String> = arr
-            .iter()
-            .filter_map(|e| e.as_str())
-            .map(|e| format!("<li>{}</li>", esc(e)))
-            .collect();
-        if !items.is_empty() {
-            timeline_html = format!(
-                "<h3>Timeline</h3><ul class=\"timeline\">{}</ul>",
-                items.join("")
-            );
-        }
-    }
-    format!(
-        "<section class=\"panel gist\"><h2>The gist {badge}</h2>{timeline_html}<p class=\"gist-body\">{body}</p>{cites_html}</section>",
-        body = esc_md(body)
-    )
-}
-
-/// S03: the "How coverage differs" panel, rendered under "Other sources".
-/// A stored comparison for the current revision renders with its passages;
-/// related versions that are all wire copies say so and stop (no
-/// manufactured balance); an eligible cluster with no comparison yet, or
-/// no related versions at all, renders nothing (grounded or absent).
-fn comparison_html(conn: &Connection, s: &Story, rel: &[Story]) -> String {
-    use std::fmt::Write as _;
-    if rel.is_empty() {
-        return String::new();
-    }
-    if let Some(cmp) = comparison_for(conn, s.id, s.revision) {
-        let body = cmp["body"].as_str().unwrap_or("").trim();
-        if body.is_empty() {
-            return String::new();
-        }
-        let model = cmp["model"].as_str().unwrap_or("");
-        // Owner feedback 2026-12-30: same small-badge attribution as the
-        // gist panel; the full sentence lives in the title tooltip.
-        let badge = if model == "extractive" {
-            "<span class=\"badge\" title=\"Selected from each source's stored text by code, not a model.\">code</span>".to_string()
-        } else {
-            format!(
-                "<span class=\"badge\" title=\"Generated by the local model ({}) from the stored texts of these sources; numbers and quotes were checked against them.\">LLM</span>",
-                esc(model)
-            )
-        };
-        let mut lines = String::new();
-        for line in body.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let _ = write!(lines, "<li>{}</li>", esc_md(line));
-        }
-        let mut cites = String::new();
-        if let Some(arr) = cmp["citations"].as_array() {
-            for c in arr {
-                let Some(excerpt) = c["excerpt"].as_str() else {
-                    continue;
-                };
-                if excerpt.trim().is_empty() {
-                    continue;
-                }
-                let cid = c["story_id"].as_i64().unwrap_or(0);
-                let _ = write!(
-                    cites,
-                    "<li><blockquote><a href=\"/story/{cid}\">{excerpt}</a></blockquote></li>",
-                    cid = cid,
-                    excerpt = esc(excerpt)
-                );
-            }
-        }
-        // F3: same quiet treatment as the gist panel; the excerpts point
-        // at the other stories in the cluster, which are linked under
-        // "Other sources" anyway.
-        let cites_html = if cites.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "<p class=\"checked-line\">Checked against the sources' stored text. <details class=\"cites cites-quiet\"><summary>show passages</summary><ul>{cites}</ul></details></p>"
-            )
-        };
-        return format!(
-            "<section class=\"panel comparison\"><h2>How coverage differs {badge}</h2><ul class=\"cmp-lines\">{lines}</ul>{cites_html}</section>"
-        );
-    }
-    if rel.iter().all(|o| o.independent != 1) {
-        return "<section class=\"panel comparison\"><h2>How coverage differs</h2><p class=\"note\">Every stored version of this event traces to one origin, so there is no comparison to make. It is counted once, not as independent coverage.</p></section>".to_string();
-    }
-    String::new()
 }
 
 fn why(s: &Story) -> String {
@@ -3078,7 +2828,7 @@ fn ask(conn: &Connection, q: &str) -> Value {
 /// E01: an evidence passage is exact: offsets into the stored body,
 /// the story revision it came from, and the excerpt itself.
 #[derive(Debug, Clone, PartialEq)]
-struct EvidencePassage {
+pub(crate) struct EvidencePassage {
     story_id: i64,
     revision: i64,
     start: usize,
@@ -3175,29 +2925,6 @@ fn quotes_for(conn: &Connection, s: &Story) -> Vec<EvidencePassage> {
     extract_quotes(&body, &exclude, s.id, s.revision)
 }
 
-/// F6: the compact "Quotes" block. Renders only when the stored text
-/// carries strong verbatim quotes; attribution is the source name. The
-/// offsets travel in the API payload so a client can re-verify each
-/// quote against the stored text.
-fn quotes_html_for(quotes: &[EvidencePassage], source: &str) -> String {
-    use std::fmt::Write as _;
-    if quotes.is_empty() {
-        return String::new();
-    }
-    let mut items = String::new();
-    for q in quotes {
-        let _ = write!(
-            items,
-            "<li><blockquote>{text}</blockquote><span class=\"src\">{source}</span></li>",
-            text = esc(q.excerpt.trim()),
-            source = esc(source)
-        );
-    }
-    format!(
-        "<section class=\"panel quotes\"><h2>Quotes</h2><ul class=\"quotes-list\">{items}</ul></section>"
-    )
-}
-
 // ---- HTML ----
 /// F14: "What changed" — deterministic sentence-level diff between the
 /// body the reader last saw (the revision recorded in `reads`) and the
@@ -3247,33 +2974,6 @@ fn what_changed(conn: &Connection, s: &Story) -> Option<(i64, Vec<String>, Vec<S
     Some((seen_rev, added, removed))
 }
 
-/// F14: the compact "What changed" section above the prose. Bounded: at
-/// most three added and three removed lines, then a "+N more" note; the
-/// preserved-versions disclosure above carries the rest.
-fn what_changed_html(conn: &Connection, s: &Story) -> String {
-    use std::fmt::Write as _;
-    let Some((seen_rev, added, removed)) = what_changed(conn, s) else {
-        return String::new();
-    };
-    let mut items = String::new();
-    let cap = 3;
-    for line in added.iter().take(cap) {
-        let _ = write!(items, "<li class=\"add\">+ {}</li>", esc(line));
-    }
-    for line in removed.iter().take(cap) {
-        let _ = write!(items, "<li class=\"del\">− {}</li>", esc(line));
-    }
-    let more = added.len().saturating_sub(cap) + removed.len().saturating_sub(cap);
-    let more_note = if more > 0 {
-        format!("<li class=\"note\">+{more} more lines in the preserved versions.</li>")
-    } else {
-        String::new()
-    };
-    format!(
-        "<section class=\"panel changed\"><h2>What changed</h2><p class=\"note\">Since you read revision {seen_rev}.</p><ul>{items}{more_note}</ul></section>"
-    )
-}
-
 /// F15: "Read next" — the next story in the frozen visit after this one
 /// that the reader has not read at its current revision. Navigation only:
 /// the visit is never recomposed here (S06 rule), and a story read at an
@@ -3292,17 +2992,6 @@ fn read_next(conn: &Connection, s: &Story) -> Option<Story> {
         }
     }
     None
-}
-
-fn read_next_html(conn: &Connection, s: &Story) -> String {
-    let Some(next) = read_next(conn, s) else {
-        return String::new();
-    };
-    format!(
-        "<p class=\"note read-next\">Read next: <a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></p>",
-        id = next.id,
-        title = esc(&next.title)
-    )
 }
 
 /// F16: honest reading-time estimate: ~200 words per minute, whole
@@ -5856,29 +5545,6 @@ const WELCOME_PACKS: [(&str, &str, &str); 5] = [
     ("health", "Health & medicine", "health"),
 ];
 
-/// G26: the welcome panel markup. Pure over the starter OPML.
-fn welcome_panel_html() -> String {
-    use std::fmt::Write as _;
-    let feeds = parse_opml(STARTER_OPML);
-    let mut rows = String::new();
-    for (key, label, topics) in WELCOME_PACKS {
-        let n = feeds
-            .iter()
-            .filter(|(_, _, t)| topics.split(',').any(|w| w == *t))
-            .count();
-        if n == 0 {
-            continue;
-        }
-        let _ = write!(
-            rows,
-            "<label class=\"pack\"><input type=\"checkbox\" name=\"pack\" value=\"{key}\" checked> <strong>{label}</strong> · {n} feeds</label>"
-        );
-    }
-    format!(
-        "<div class=\"panel welcome\"><h2>Welcome to Rainbow</h2><p>A self-hosted reading feed. Pick a few topics and Rainbow will check their feeds from now on; stories appear as they publish. You can add or remove sources any time on <a href=\"/sources\">Sources</a>.</p><form data-action=\"add-pack\">{rows}<button>Add selected</button></form><p class=\"note\">This panel disappears once you have a source. Prefer one feed at a time? Use the Add form on /sources.</p></div>"
-    )
-}
-
 /// G26: add the selected starter packs. Unknown pack names error; feeds
 /// already present are ignored (`INSERT OR IGNORE` in `add_source_row`).
 fn add_source_packs(conn: &Connection, packs: &[String]) -> Result<i64, String> {
@@ -5894,160 +5560,6 @@ fn add_source_packs(conn: &Connection, packs: &[String]) -> Result<i64, String> 
         }
     }
     Ok(added)
-}
-
-fn sources_html(conn: &Connection) -> String {
-    let now_ts = now();
-    let quiet = quiet_source_names(conn, now_ts);
-    let rows: Vec<String> = match conn.prepare(
-        "SELECT id,name,url,topic,enabled,last_status,last_checked,fail_count,next_retry,note FROM sources ORDER BY enabled DESC, name",
-    ) {
-        Ok(mut st) => st
-            .query_map([], |r| {
-                let id: i64 = r.get(0)?;
-                let name: String = r.get(1)?;
-                let url: String = r.get(2)?;
-                let topic: String = r.get(3)?;
-                let enabled: i64 = r.get(4)?;
-                let status: String = r.get::<usize, String>(5).unwrap_or_default();
-                let checked: i64 = r.get::<usize, i64>(6).unwrap_or(0);
-                let fails: i64 = r.get::<usize, i64>(7).unwrap_or(0);
-                let retry_at: i64 = r.get::<usize, i64>(8).unwrap_or(0);
-                // H1: last recorded feed anomaly, cleared on a clean fetch.
-                let note: String = r.get::<usize, String>(9).unwrap_or_default();
-                // G24: show the last error reason, not just a status word.
-                let (state, title) = if enabled == 0 {
-                    ("disabled", String::new())
-                } else if status == "ok" {
-                    ("ok", "Last check".to_string())
-                } else if status == "not-modified" {
-                    ("not modified", "Last check".to_string())
-                } else if status.is_empty() || status == "0" {
-                    ("not checked yet", String::new())
-                } else if let Some(reason) = status.strip_prefix("error:") {
-                    (
-                        reason.trim(),
-                        if reason.trim().len() > 90 {
-                            format!("{}…", &reason.trim()[..90])
-                        } else {
-                            reason.trim().to_string()
-                        },
-                    )
-                } else {
-                    (status.as_str(), status.clone())
-                };
-                let when = if checked > 0 {
-                    relative_time(checked, now_ts)
-                } else {
-                    String::new()
-                };
-                let detail = source_health_detail(
-                    fails,
-                    retry_at,
-                    &when,
-                    enabled != 0 && quiet.contains(&name),
-                    now_ts,
-                );
-                let detail = if note.is_empty() {
-                    detail
-                } else {
-                    format!("{detail} · {note}")
-                };
-                let retry_btn = if enabled != 0 && (fails > 0 || retry_at > 0) {
-                    format!(
-                        "<button class=\"ghost\" data-action=\"retry-source\" data-id=\"{id}\">Retry now</button>"
-                    )
-                } else {
-                    String::new()
-                };
-                Ok(format!(
-                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{name}</strong><span class=\"src-url\">{url}</span></div><div class=\"src-meta\"><span class=\"tag\">{topic}</span><span class=\"health{ok}\" title=\"{title}\">{state}{detail}</span>{retry_btn}<button class=\"ghost\" data-action=\"toggle-source\" data-id=\"{id}\">{toggle}</button><button class=\"ghost danger\" data-action=\"delete-source\" data-id=\"{id}\">Remove</button></div></li>",
-                    name = esc(&name),
-                    url = esc(&url),
-                    topic = esc(&topic),
-                    ok = if state == "ok" || state == "not modified" { " ok" } else { " warn" },
-                    state = esc(state),
-                    title = esc(&title),
-                    retry_btn = retry_btn,
-                    id = id,
-                    toggle = if enabled == 0 { "Enable" } else { "Disable" },
-                ))
-            })
-            .map_or_default(|it| it.filter_map(Result::ok).collect()),
-        Err(_) => Vec::new(),
-    };
-    let count = rows.len();
-    format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Sources</h1><p>{count} configured</p></div><div class=\"panel panel-flush\"><h2>Add a source</h2><form class=\"inline-form\" data-action=\"add-source\"><input id=\"src-name\" placeholder=\"Name\" aria-label=\"Source name\" required><input id=\"src-url\" placeholder=\"https://example.com/feed.xml\" aria-label=\"Feed URL\" required><input id=\"src-topic\" placeholder=\"Topic (world)\" aria-label=\"Topic\"><button>Add source</button><button class=\"btn ghost\" type=\"button\" data-action=\"discover-feeds\">Find feeds</button></form><p class=\"note\">Feeds are checked before saving: only public http(s) URLs are accepted. Paste a site URL and press Find feeds to see the feeds it declares.</p><div id=\"discover-out\" role=\"status\"></div></div><ul class=\"sources-list\">{rows}</ul><div class=\"pager\"><a class=\"btn\" href=\"/sources/export\">Export OPML</a><label class=\"btn\">Import OPML<input type=\"file\" id=\"opml-file\" accept=\".opml,.xml,text/xml\" hidden data-action=\"import-opml\"></label></div>",
-        rows = if rows.is_empty() {
-            "<li class=\"empty\">No sources yet. Add one above or import an OPML file.</li>"
-                .to_string()
-        } else {
-            rows.join("")
-        }
-    )
-}
-
-fn preferences_html(conn: &Connection) -> String {
-    let rows: Vec<String> = match conn
-        .prepare("SELECT topic,weight FROM preferences ORDER BY topic")
-    {
-        Ok(mut st) => st
-            .query_map([], |r| {
-                let topic: String = r.get(0)?;
-                let weight: i64 = r.get(1)?;
-                Ok(format!(
-                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{topic}</strong><span class=\"src-url\">weight {weight} (range -5 to 5)</span></div><div class=\"src-meta\"><button class=\"ghost\" data-action=\"remove-preference\" data-topic=\"{topic_attr}\">Remove</button></div></li>",
-                    topic = esc(&topic),
-                    topic_attr = esc(&topic),
-                    weight = weight
-                ))
-            })
-            .map_or_default(|it| it.filter_map(Result::ok).collect()),
-        Err(_) => Vec::new(),
-    };
-    let mut options = String::new();
-    for w in -5..=5 {
-        let _ = std::fmt::Write::write_fmt(
-            &mut options,
-            format_args!(
-                "<option value=\"{w}\"{}>{w}</option>",
-                if w == 0 { " selected" } else { "" }
-            ),
-        );
-    }
-    format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel panel-flush\"><h2>Set a topic weight</h2><form class=\"inline-form\" data-action=\"add-preference\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" maxlength=\"200\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>. Learned nudges from feedback can be reset without losing explicit weights: <button class=\"ghost\" data-action=\"reset-learning\">Reset learned state</button></p></div><ul class=\"sources-list\">{rows}</ul>{worth}",
-        rows = if rows.is_empty() {
-            "<li class=\"empty\">No explicit preferences yet.</li>".to_string()
-        } else {
-            rows.join("")
-        },
-        worth = worth_it_html(conn, now())
-    )
-}
-
-fn settings_html() -> String {
-    let entries = config_entries();
-    let (theme, layout) = ui_defaults_from(&entries);
-    let (sched_on, iv, rf) = scheduler_config(&entries);
-    let (enabled, max_articles) = article_fetch_config(&entries);
-    format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Settings</h1><p>Everything is local and editable</p></div><ul class=\"sources-list\"><li class=\"src-row\"><div class=\"src-main\"><strong>Appearance</strong><span class=\"src-url\">Default theme {theme}, layout {layout}. Switch anytime in the top bar; changes are stored in this browser.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Sources</strong><span class=\"src-url\">Choose feeds, see health, add by URL, import or export OPML.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/sources\">Open sources</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Preferences</strong><span class=\"src-url\">Topic weights and the diary of changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/preferences\">Open preferences</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Reading memory</strong><span class=\"src-url\">Stories you open are remembered locally so fresh heads do not repeat them.</span></div><div class=\"src-meta\"><button class=\"ghost\" data-action=\"reset-reading\">Reset reading history</button></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Scheduler</strong><span class=\"src-url\">Ingest every {iv} seconds ({mode}); fresh head {fresh}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Article fetch</strong><span class=\"src-url\">Opt-in full text: {articles}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Phone pairing</strong><span class=\"src-url\">Enter a 15-minute pairing code to allow LAN media on this browser for 30 days.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/pair\">Pair device</a></div></li>\
-<li class=\"src-row\"><div class=\"src-main\"><strong>Design study</strong><span class=\"src-url\">Compare the three interface directions.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/design\">Open design study</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>What changed</strong><span class=\"src-url\">Diary of preferences, feedback and learned changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/what-changed\">Open diary</a></div></li></ul>",
-        iv = iv,
-        fresh = if rf == 0 {
-            "recomposes on each clean reload".to_string()
-        } else {
-            format!("window {rf} seconds")
-        },
-        mode = if sched_on { "on" } else { "off" },
-        articles = if enabled {
-            format!("on, up to {max_articles} per ingest")
-        } else {
-            "off".to_string()
-        }
-    )
 }
 
 /// W04: fail closed. A file is only a valid backup if SQLite integrity
@@ -7022,19 +6534,6 @@ fn maintenance_tick(conn: &Connection, now_ts: i64) -> String {
     }
 }
 
-fn worth_it_html(conn: &Connection, now_ts: i64) -> String {
-    let Some(id) = weekly_worth_it(conn, now_ts) else {
-        return String::new();
-    };
-    let Some(s) = get_story(conn, id) else {
-        return String::new();
-    };
-    format!(
-        "<section class=\"panel\"><h2>Was this worth your time?</h2><p class=\"note\">One older story, picked at random. Answering is optional.</p><p><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></p><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"worth-it\">Worth it</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-worth-it\">Not worth it</button></div></section>",
-        title = esc(&s.title)
-    )
-}
-
 /// L01: once a week, one older story asks "was this worth your
 /// time?" Deterministic pick by week number; already-answered
 /// stories are skipped. Optional answer via /api/feedback.
@@ -7218,43 +6717,6 @@ fn research_result(conn: &Connection, story_id: i64) -> Option<Value> {
 
 fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
     conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
-}
-
-fn diary_html(conn: &Connection) -> String {
-    let rows: Vec<String> = match conn
-        .prepare("SELECT id,version,kind,topic,text,undone FROM diary ORDER BY id DESC LIMIT 50")
-    {
-        Ok(mut st) => st
-            .query_map([], |r| {
-                let kind: String = r.get(2)?;
-                let undone: i64 = r.get(5)?;
-                let id: i64 = r.get(0)?;
-                let undo = if kind == "preference" && undone == 0 {
-                    format!(" <button class=\"ghost\" data-action=\"undo-diary\" data-id=\"{id}\">Undo</button>")
-                } else {
-                    String::new()
-                };
-                Ok(format!(
-                    "<li><strong>#{} v{}</strong> {} {} {} {}{}",
-                    id,
-                    r.get::<_, i64>(1)?,
-                    esc(&kind),
-                    esc(&r.get::<_, String>(3)?),
-                    esc(&r.get::<_, String>(4)?),
-                    if undone != 0 { "(undone)" } else { "" },
-                    undo
-                ))
-            })
-            .map_or_default(|it| it.filter_map(Result::ok).collect()),
-        Err(_) => Vec::new(),
-    };
-    if rows.is_empty() {
-        return "<div class=\"page-head\"><h1 class=\"page-title\">What changed</h1></div><p class=\"empty\">No diary entries yet. Preferences and learned changes will appear here, with undo available from the command line.</p>".into();
-    }
-    format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">What changed</h1><p>Every preference and learned change, newest first.</p></div><p class=\"note\">Undo: <code>rainbow diary undo &lt;id&gt;</code></p><ul class=\"diary\">{}</ul>",
-        rows.join("")
-    )
 }
 
 fn main() {

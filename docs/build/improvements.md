@@ -1526,6 +1526,19 @@ decision entry.
   clippy -D warnings, 405 tests 0 fail, validate_build, check_packet,
   temp-home CLI smokes.
 
+- 2026-12-31 T34 step (self-found, "simplify" direction): the page
+  rendering layer moved out of main.rs into the existing render.rs seam:
+  the 16 `*_html` builders (gist, comparison, sources, settings,
+  preferences, diary, welcome, what-changed, worth-it, timelines, ...)
+  plus the cfg(test) timeline_html. Pure moves: set-compare shows 280
+  functions before and 241 + 39 after, none lost or duplicated; the root
+  re-export list grew so router and tests keep resolving the same names,
+  and `EvidencePassage` became pub(crate). main.rs is now ~6800 lines:
+  dispatch, serve loop, scheduler/worker threads, the data/analysis
+  helpers the render layer calls. Gates: fmt, clippy -D warnings, 405
+  tests 0 fail, validate_build, check_packet, temp-home page smoke
+  (/, /feed, /story/1, /sources, /settings, /preferences all 200).
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

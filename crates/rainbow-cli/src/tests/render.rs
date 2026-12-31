@@ -1,7 +1,7 @@
 //! render area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
-use crate::render::{civil_from_days, day_label, unix_day, weekday_name};
+use crate::render::{civil_from_days, day_label, timeline_html, unix_day, weekday_name};
 use rainbow_core::days_from_civil;
 use rainbow_store::SCHEMA;
 

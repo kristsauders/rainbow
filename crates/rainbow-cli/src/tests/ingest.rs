@@ -1,6 +1,7 @@
 //! ingest area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
+use rainbow_config::ui_defaults_from;
 use rainbow_core::{parse_date, strip_tags};
 use rainbow_extract::parse_feed;
 use rainbow_store::{SCHEMA, backfill_story_tokens};

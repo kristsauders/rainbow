@@ -5,8 +5,9 @@ use super::*;
 use crate::ingest::{browser_fetch, browser_policy, log_browser_denials};
 use crate::jobs::{claim_job, commit_with_result};
 use crate::proxy::{BrowserProxy, MAX_DENIALS, browser_request_ok, host_allowed};
-use crate::render::{local_offset_secs, parse_z_offset};
+use crate::render::{local_offset_secs, parse_z_offset, timeline_html, worth_it_html};
 use rainbow_config::redact_secret;
+use rainbow_enrich::figures_from;
 use rainbow_extract::{is_boilerplate_paragraph, score_significance};
 use rainbow_fetch::{
     MAX_REDIRECTS, decide_conditional, fetch_hop_by_hop, is_private_ip, parse_http_target,

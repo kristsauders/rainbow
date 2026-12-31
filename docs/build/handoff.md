@@ -5168,3 +5168,21 @@ entry, the job queue, the render layer) still wants the store/context
 seam described in the 2026-12-30 entry. Gates: fmt, clippy -D warnings,
 405 tests 0 fail, validate_build, check_packet, temp-home smokes
 (init/backup/drill/export/budget/sources/ranking compare).
+
+## T34 continues: the render layer joins render.rs (2026-12-31)
+
+The 16 `*_html` page builders moved from main.rs into the existing
+render.rs presentation seam (feed cards, catch-up, page shell), so all
+HTML building now lives in one module. Pure moves, proven by set-compare:
+280 top-level functions before, 241 (main) + 39 (render) after, none lost,
+duplicated or orphaned. The root `pub(crate) use render::{...}` re-export
+grew with the moved names so router.rs and the tests keep resolving them;
+`EvidencePassage` became pub(crate); the cfg(test)-only timeline_html is
+imported directly by its two test users. Unused root imports
+(ui_defaults_from, esc_md, figures_from) and the now-unneeded
+is_linkable_url/worth_it_html re-exports were removed; the tests that
+need those names import them from where they live. main.rs is ~6800
+lines. Remaining T34 bulk (handle entry, job queue internals,
+maintenance_tick, the data helpers render calls) still wants the
+store/context seam. Gates: fmt, clippy -D warnings, 405 tests 0 fail,
+validate_build, check_packet, temp-home page smoke (six pages 200).
