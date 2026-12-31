@@ -4084,3 +4084,43 @@ SIGTERM, no force needed), temp homes removed. Lesson: ad-hoc servers need
 the drain-wait-then-force pattern perf_scale_check.sh already uses, not a
 fixed short sleep. Live service verified healthy after cleanup. No code
 change; this is session hygiene.
+
+## Live-service degradation audit + deploy verification (2026-12-31)
+
+Read-only pass over the live DB surfaced three degradation symptoms, all the
+same root cause: the running service is the OLD in-memory binary (predates
+schema v7, the token index, and the job-hardening work), so it does not do
+what the current code does.
+
+1. Retention not pruning: 60 stories older than the configured 30-day window
+   (0 of them saved, so all should go), including id 1059 "LMS Elections 2012
+   Slates" at 5,224 days old — a genuinely old item from a recently-added math
+   source. Old-story topics: math 28, health 17, sports 11. The old binary's
+   scheduler does not run the S01 retention prune.
+2. Model jobs failing: 31 failed jobs in the 7-day window (21 cluster,
+   6 comparison, 4 summary), all attempts=3 exhausted, all with EMPTY
+   last_error, all created within the last day — versus 791 done summaries.
+   The old binary predates last_error recording, per-kind leases and retry
+   backoff, so these fail quietly and cannot be diagnosed from the row.
+   (~2.6% of model jobs; the rest succeed, so not an outage.) The model
+   itself is healthy: `strata-qwen4`, the provider every model task pins, was
+   confirmed `loaded` in llama-swap at audit time, so the failures are the old
+   binary's job handling, not model availability or eviction.
+3. Tokens: newly-ingested stories lack story_tokens rows (root-caused above;
+   the old binary neither writes nor backfills them).
+
+Deploy verification on .backup copies of the live DB (throwaway, removed after;
+live never touched):
+- Migration: column drop with live FTS, data intact (earlier entry).
+- Retention: `maintain audit 30` reported the 60 old stories (0 saved);
+  `maintain prune 30` removed exactly 60 (2,384 -> 2,324) and the cascade left
+  0 orphaned article_texts and 0 orphaned story_tokens.
+- Tokens: backfill re-derived the missing rows (earlier entry).
+
+So the deploy fixes all three. I did NOT prune the live DB or restart the
+service: pruning deletes live data and a restart is the deploy, both owner-
+gated per the host rules (confirm before deleting data / restarting the live
+service). Recommendation for the owner: deploy soon (cargo build --release &&
+systemctl --user restart rainbow) — it is de-risked and stops the live
+degradation; `rainbow maintain prune 30` can be run manually first if the old
+stories should go before the deploy, on the owner's word.
