@@ -898,6 +898,248 @@ fn http_preference_remove_round_trip() {
 }
 
 #[test]
+fn http_prefer_and_diary_undo_round_trip() {
+    let srv = start();
+    // /api/prefer sets a weight and journals the change in the diary.
+    let set = req(
+        &srv.base,
+        "POST",
+        "/api/prefer",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"science","weight":2}"#),
+    )
+    .unwrap();
+    assert_eq!(set.status, 200, "{}", set.body);
+    let prefs = req(&srv.base, "GET", "/api/preferences", &[], None).unwrap();
+    let d: serde_json::Value = serde_json::from_str(&prefs.body).unwrap();
+    assert_eq!(pref_weight(&d, "science"), Some(2), "{}", prefs.body);
+
+    // Change it again: the newest diary row must remember prev=2.
+    let set2 = req(
+        &srv.base,
+        "POST",
+        "/api/prefer",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"science","weight":5}"#),
+    )
+    .unwrap();
+    assert_eq!(set2.status, 200, "{}", set2.body);
+
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    // The serve process writes on each POST; wait out any lock instead of
+    // failing the test with SQLITE_BUSY.
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let id: i64 = conn
+        .query_row(
+            "SELECT id FROM diary WHERE kind='preference' AND topic='science' \
+             AND undone=0 ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    // Undo restores the previous weight (2), not the newest (5).
+    let undo = req(
+        &srv.base,
+        "POST",
+        "/api/diary/undo",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"id":{id}}}"#)),
+    )
+    .unwrap();
+    assert_eq!(undo.status, 200, "{}", undo.body);
+    let prefs = req(&srv.base, "GET", "/api/preferences", &[], None).unwrap();
+    let d: serde_json::Value = serde_json::from_str(&prefs.body).unwrap();
+    assert_eq!(
+        pref_weight(&d, "science"),
+        Some(2),
+        "undo restores the previous weight: {}",
+        prefs.body
+    );
+}
+
+#[test]
+fn http_diary_undo_rejects_bad_ids_and_kinds() {
+    let srv = start();
+    // One journal row to undo, so the double-undo check has a target.
+    req(
+        &srv.base,
+        "POST",
+        "/api/prefer",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"science","weight":2}"#),
+    )
+    .unwrap();
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let id: i64 = conn
+        .query_row(
+            "SELECT id FROM diary WHERE kind='preference' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    let undo = req(
+        &srv.base,
+        "POST",
+        "/api/diary/undo",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"id":{id}}}"#)),
+    )
+    .unwrap();
+    assert_eq!(undo.status, 200, "{}", undo.body);
+
+    // Undoing the same row again is a 404.
+    let again = req(
+        &srv.base,
+        "POST",
+        "/api/diary/undo",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"id":{id}}}"#)),
+    )
+    .unwrap();
+    assert_eq!(again.status, 404, "an undone row cannot be undone twice");
+    // An unknown id is a 404.
+    let unknown = req(
+        &srv.base,
+        "POST",
+        "/api/diary/undo",
+        &[("Origin", &srv.base)],
+        Some(r#"{"id":999999}"#),
+    )
+    .unwrap();
+    assert_eq!(unknown.status, 404, "an unknown diary id is a 404");
+    // A missing id is a 404 too.
+    let missing = req(
+        &srv.base,
+        "POST",
+        "/api/diary/undo",
+        &[("Origin", &srv.base)],
+        Some("{}"),
+    )
+    .unwrap();
+    assert_eq!(missing.status, 404, "a missing id is a 404");
+
+    // Diary rows that are not preferences (e.g. feedback kind) never undo.
+    conn.execute(
+        "INSERT INTO diary(version,kind,topic,prev,new,text,created) \
+         VALUES(9001,'feedback','','','', 'noise', 1)",
+        [],
+    )
+    .unwrap();
+    let noise: i64 = conn
+        .query_row("SELECT MAX(id) FROM diary WHERE kind='feedback'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let wrong_kind = req(
+        &srv.base,
+        "POST",
+        "/api/diary/undo",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"id":{noise}}}"#)),
+    )
+    .unwrap();
+    assert_eq!(
+        wrong_kind.status, 404,
+        "only preference diary rows are undoable"
+    );
+
+    // /api/prefer without topic+weight is a 400.
+    let no_fields = req(
+        &srv.base,
+        "POST",
+        "/api/prefer",
+        &[("Origin", &srv.base)],
+        Some("{}"),
+    )
+    .unwrap();
+    assert_eq!(no_fields.status, 400, "topic and weight are required");
+
+    // A cross-site mutation is rejected.
+    let bad = req(
+        &srv.base,
+        "POST",
+        "/api/prefer",
+        &[("Origin", "http://evil.example")],
+        Some(r#"{"topic":"science","weight":1}"#),
+    )
+    .unwrap();
+    assert_eq!(bad.status, 403, "cross-site preference must be rejected");
+}
+
+#[test]
+fn http_learning_reset_keeps_explicit_preferences() {
+    let srv = start();
+    // An explicit preference plus learned noise: feedback rows and a
+    // feedback-kind diary entry.
+    req(
+        &srv.base,
+        "POST",
+        "/api/prefer",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"science","weight":2}"#),
+    )
+    .unwrap();
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO feedback(story_id,kind,created) VALUES(0,'more',1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO diary(version,kind,topic,prev,new,text,created) \
+         VALUES(9001,'feedback','','','', 'noise', 1)",
+        [],
+    )
+    .unwrap();
+
+    let reset = req(
+        &srv.base,
+        "POST",
+        "/api/learning/reset",
+        &[("Origin", &srv.base)],
+        Some("{}"),
+    )
+    .unwrap();
+    assert_eq!(reset.status, 200, "{}", reset.body);
+    let fb_left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM feedback", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fb_left, 0, "feedback is cleared by learning reset");
+    let noise_left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM diary WHERE kind!='preference'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(noise_left, 0, "non-preference diary is cleared");
+    // Explicit preferences and their diary survive.
+    let prefs = req(&srv.base, "GET", "/api/preferences", &[], None).unwrap();
+    let d: serde_json::Value = serde_json::from_str(&prefs.body).unwrap();
+    assert_eq!(
+        pref_weight(&d, "science"),
+        Some(2),
+        "explicit preferences survive learning reset: {}",
+        prefs.body
+    );
+    let diary_left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM diary WHERE kind='preference'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(diary_left, 1, "preference diary survives learning reset");
+}
+
+#[test]
 fn http_saved_and_trends_api() {
     let srv = start();
     let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;

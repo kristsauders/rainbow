@@ -3725,3 +3725,44 @@ the lowercased body. It is panic-safe (`excerpt` is `seg.to_string()`, and
 and for case-changing Unicode the validation simply fails and the citation is
 dropped - fail-closed, which is correct for a grounding path. Changing it would be
 a grounding change needing an evaluation, so it is left as-is.
+
+## E2e coverage for the last uncovered state-changing endpoints (2026-12-31, self-found)
+
+Route-table cross-check (every `/api/*` path in router.rs vs every path
+referenced in tests/http.rs) found three state-changing POST endpoints with
+zero behavioural e2e coverage: `/api/prefer`, `/api/diary/undo` and
+`/api/learning/reset`. All three are wired (CSRF Origin check, JSON body
+parsing) but nothing exercised them end to end; the L01 packet only tested
+the underlying functions in-process.
+
+Added three e2e tests (hermetic: public fixtures only, direct DB seeding
+where a row must exist first - feedback and diary have no FKs):
+- `http_prefer_and_diary_undo_round_trip`: prefer sets weight and journals
+  it; a second prefer journals prev; undo restores the PREVIOUS weight, not
+  the newest.
+- `http_diary_undo_rejects_bad_ids_and_kinds`: double undo 404, unknown id
+  404, missing id 404 (handler maps missing to 0, no row), a feedback-kind
+  diary row is not undoable (404), prefer without topic+weight 400,
+  cross-site prefer 403.
+- `http_learning_reset_keeps_explicit_preferences`: reset clears feedback
+  rows and non-preference diary rows but keeps explicit preferences and
+  their diary (matches `reset_learned_state` exactly).
+
+Test connections set a 5 s busy timeout because the serve process writes on
+each POST; without it the test could flake on SQLITE_BUSY.
+
+Red -> green evidence (mutations, run against the final split tests):
+- `undo_diary` forced to return false: round_trip and rejects tests fail
+  with "nothing to undo" (404 vs 200).
+- `reset_learned_state` forced to a no-op: learning-reset test fails with
+  "feedback is cleared by learning reset" (1 vs 0).
+- Restored: all three pass.
+
+Gates: fmt OK, clippy clean (-D warnings), 362 tests 0 fail (was 359),
+validate_build ok (46 packets), check_packet full suite passed. Test-only
+change; no production code touched; live service untouched. The route table
+is now fully covered: every state-changing endpoint has an e2e test.
+
+Housekeeping: removed 124 stale test-home dirs (40 MB) from yesterday's
+manual e2e runs in /tmp/opencode (rb-*, e2e-*); their evidence is already
+recorded in status.tsv/handoff. No temp leaks from this session's tests.
