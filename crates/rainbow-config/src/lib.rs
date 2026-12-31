@@ -35,6 +35,29 @@ pub fn config_value(entries: &[(String, String)], key: &str) -> Option<String> {
         .map(|(_, v)| v.clone())
 }
 
+/// T63: feature-flag helper. A `feature.<name>` key is on only when its value
+/// is "true", "1", or "on" (case-insensitive); absent, unknown, or invalid
+/// values mean off, so a typo can never enable a speculative feature.
+pub fn feature_enabled(entries: &[(String, String)], name: &str) -> bool {
+    config_value(entries, &format!("feature.{name}"))
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on"))
+}
+
+/// T63: true when `key` is a well-formed `feature.<simple-token>` key. The
+/// token is ASCII alphanumeric, `_`, or `-`, at most 40 chars. Anything else
+/// starting with `feature.` is a typo and lands in the unknown list so
+/// `rainbow validate` surfaces it.
+fn is_feature_key(key: &str) -> bool {
+    let Some(token) = key.strip_prefix("feature.") else {
+        return false;
+    };
+    !token.is_empty()
+        && token.len() <= 40
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 pub fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
     let mut section = String::new();
     let mut entries = Vec::new();
@@ -56,6 +79,7 @@ pub fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             };
             let value = v.trim().trim_matches('"').to_string();
             if KNOWN_KEYS.contains(&key.as_str())
+                || is_feature_key(&key)
                 || (key.starts_with("model.")
                     && ["endpoint", "policy", "daily_limit", "model"]
                         .contains(&key.rsplit('.').next().unwrap_or("")))
@@ -124,4 +148,48 @@ pub fn scheduler_config(entries: &[(String, String)]) -> (bool, u64, u64) {
         .filter(|v| *v >= 0)
         .map_or(0, |v| v as u64);
     (enabled, interval, refresh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{feature_enabled, is_feature_key, parse_config};
+
+    #[test]
+    fn t63_feature_enabled_only_on_true_1_on() {
+        let entries = parse_config(
+            "[feature]\ngravity = \"on\"\nforms = \"1\"\nvoices = \"TRUE\"\nquiet = \"off\"\nbroken = \"maybe\"\n",
+        )
+        .0;
+        assert!(feature_enabled(&entries, "gravity"));
+        assert!(feature_enabled(&entries, "forms"));
+        assert!(feature_enabled(&entries, "voices"));
+        assert!(!feature_enabled(&entries, "quiet"));
+        assert!(!feature_enabled(&entries, "broken"));
+        assert!(!feature_enabled(&entries, "missing"));
+    }
+
+    #[test]
+    fn t63_parse_config_accepts_feature_keys_and_rejects_typos() {
+        let (entries, unknown) = parse_config(
+            "[feature]\ngravity = \"off\"\nask_stream = \"off\"\nask-stream = \"off\"\n\
+             [ui]\ntheme = \"auto\"\nfeature. = \"on\"\nfeature.bad key = \"on\"\n",
+        );
+        assert!(entries.contains(&("feature.gravity".to_string(), "off".to_string())));
+        assert!(entries.contains(&("feature.ask_stream".to_string(), "off".to_string())));
+        assert!(entries.contains(&("feature.ask-stream".to_string(), "off".to_string())));
+        assert!(unknown.contains(&"ui.feature.".to_string()));
+        assert!(unknown.contains(&"ui.feature.bad key".to_string()));
+    }
+
+    #[test]
+    fn t63_feature_key_shape() {
+        assert!(is_feature_key("feature.gravity"));
+        assert!(is_feature_key("feature.a-b_c"));
+        assert!(!is_feature_key("feature."));
+        assert!(!is_feature_key("feature.bad key"));
+        assert!(!is_feature_key("feature.dot.ted"));
+        assert!(!is_feature_key(&format!("feature.{}", "x".repeat(41))));
+        assert!(is_feature_key(&format!("feature.{}", "x".repeat(40))));
+        assert!(!is_feature_key("ui.gravity"));
+    }
 }

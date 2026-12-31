@@ -35,6 +35,25 @@ browser.enabled = "false"
 # browser.allow = "example.com"
 # browser.proxy = "http://127.0.0.1:3128"
 
+# Speculative features ship behind `feature.<name>` switches, default off, so
+# the live feed is unchanged until the owner picks a winner with
+# `scripts/experiment_run.py`. Values "true", "1", or "on" enable a flag;
+# anything else leaves it off. Well-formed keys: `feature.<name>` with ASCII
+# letters/digits/`_`/`-`, at most 40 chars; other `feature.*` shapes are
+# rejected by `rainbow validate`.
+# [feature]
+# gravity = "off"          # grave/serious/neutral/light classification
+# forms = "off"            # Brief / Long read / Lead feed forms
+# quiet_marker = "off"     # "Earlier than this morning" marker
+# voices = "off"           # two-voice metadata (serif/sans split)
+# charts = "off"           # code-drawn SVG bars/timeline from checked specs
+# ask_questions = "off"    # suggested Ask questions from story gaps
+# ask_stream = "off"       # streamed (SSE) Ask answers
+# content_visibility = "off"
+# prefetch = "off"
+# header_autohide = "off"
+# why_view = "off"
+
 # Optional local model providers (loopback/LAN only; remote endpoints are
 # refused by default). Each task falls back to extractive code when the model
 # is absent, unreachable, or its daily budget is spent.

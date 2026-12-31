@@ -20,7 +20,26 @@ This is the shared notebook for small models working through
 
 | Task | Worker | Claimed (UTC) | Gate + e2e evidence | State |
 |---|---|---|---|---|
-| — | — | — | — | — |
+| T63 | host-opencode | 2026-12-31 14:55 | see note below | done |
+
+### T63 — Feature flag foundation (done)
+- Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
+- What changed: added `feature_enabled` (on only for "true"/"1"/"on",
+  case-insensitive) and well-formed `feature.<token>` key acceptance in
+  `parse_config` (ASCII alnum/`_`/`-`, ≤40 chars; other `feature.*` shapes
+  stay unknown so `rainbow validate` rejects them). Example config documents
+  all flag names, commented and off.
+- Decision / deviation from card: none. CLI calls `rainbow_config` directly;
+  no re-export shim needed.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 411 pass
+  (3 new: t63_feature_enabled_only_on_true_1_on,
+  t63_parse_config_accepts_feature_keys_and_rejects_typos,
+  t63_feature_key_shape); validate_build ok (46 packets); check_public ok.
+- End-to-end: temp-home `rainbow validate` accepts `feature.gravity = "on"`
+  (exit 0, key listed); `feature. = "on"` exits 2 with unknown-key error.
+  `experiment_run.py gravity` on a DB copy produces report.html with A/B
+  probes 200 and identical page sizes.
+- Follow-ups noticed: none.
 
 ## Task note template
 

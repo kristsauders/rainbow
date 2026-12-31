@@ -62,7 +62,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 
 | ID | Priority | Phase | Title | Experiment | Depends | Status |
 |---|---|---|---|---|---|---|
-| T63 | P0 | 0 | Feature flag foundation | — | — | queued |
+| T63 | P0 | 0 | Feature flag foundation | — | — | done |
 | T45 | P0 | 1 | Unicode-safe offsets in feed and HTML parsers | — | — | queued |
 | T46 | P0 | 1 | WAL-safe pre-migration backup | — | — | queued |
 | T47 | P0 | 1 | Refresh FTS and significance on re-ingest | — | — | queued |
