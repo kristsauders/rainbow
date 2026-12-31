@@ -3903,3 +3903,31 @@ the error branch (bundle count >= 2). Red -> green: reverting one file
 drops the count to 1 and fails the pin; restored it passes. Gates: fmt
 OK, clippy clean (-D warnings), 363 tests 0 fail, validate_build ok (46
 packets), check_packet full suite passed.
+
+## Research poll treated a terminal "none" as still-running (2026-12-31)
+
+Follow-up to the ask-error audit: every other UI mutation handler checks
+r.ok (or uses postJson, which returns it) and toasts the server error, but
+the research poll loop ignored the job's terminal state. GET /api/research/<id>
+always answers 200 with status done/queued/none; "none" means no result and
+no active job - the research job permanently failed (3 attempts) or was
+never created (story deleted, POST 404). The loop polled "none" 25 times
+and then said "Still researching; check back shortly." while nothing was
+running.
+
+Fix: both research loops (sheet 35-sheet.js, page 50-actions.js) now stop
+on the first "none" and show "No research result for this story." Safe:
+the POST enqueues the job synchronously before responding, so a healthy run
+is always "queued" by the first poll (1 s later) and a retrying job stays
+"queued" (fail_job keeps status queued with retry_after); only a permanent
+failure or a gone story yields "none", both terminal.
+
+Coverage: bundle pin in ui_ask_and_research_are_cancellable_client_side
+(both research loops carry the terminal-none branch, count >= 2). Red ->
+green: reverting one loop drops the count to 1 and fails the pin; restored
+it passes. Gates: fmt OK, clippy clean (-D warnings), 363 tests 0 fail,
+validate_build ok (46 packets), check_packet full suite passed.
+
+With this, the whole UI fetch surface is audited: ask (error shown), save/
+unsave/pair/sources-add/pack/discover/import (r.ok or postJson + toast),
+research (terminal state honoured), story/feed fetches (throw on !r.ok).

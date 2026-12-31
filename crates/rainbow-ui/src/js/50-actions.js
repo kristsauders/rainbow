@@ -145,6 +145,7 @@ async function researchPage(){
       var r=await fetch('/api/research/'+id,{signal:rbResAc.signal});
       var d=await r.json();
       if(d.status==='done'){el.textContent=d.answer;return;}
+      if(d.status==='none'){el.textContent='No research result for this story.';return;}
     }
     el.textContent='Still researching; check back shortly.';
   }catch(e){if(!rbAborted(e))el.textContent='Could not start research.';}

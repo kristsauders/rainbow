@@ -914,6 +914,17 @@ fn ui_ask_and_research_are_cancellable_client_side() {
             >= 2,
         "both ask call sites show the server error on a non-answer response"
     );
+    // A research poll that returns status "none" (job permanently failed or
+    // story gone) must stop and say so, not keep polling and then claim
+    // "Still researching" while nothing is running.
+    assert!(
+        JS.matches(
+            "if(d.status==='none'){el.textContent='No research result for this story.';return;}"
+        )
+        .count()
+            >= 2,
+        "both research poll loops treat a terminal 'none' as finished"
+    );
 }
 
 #[test]
