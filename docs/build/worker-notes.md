@@ -59,6 +59,7 @@ This is the shared notebook for small models working through
 | T84 | host-opencode | 2026-12-31 22:53 | see note below | done |
 | T85 | host-opencode | 2026-12-31 22:58 | see note below | done |
 | T86 | host-opencode | 2026-12-31 23:02 | see note below | done |
+| T87 | host-opencode | 2026-12-31 23:10 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1317,6 +1318,61 @@ This is the shared notebook for small models working through
 - Experiment: `ask_questions` runs clean; B's /story/1 carries a suggested
   button, A none (A/B differ).
 - Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 460 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; reading_flow_check.py passes end-to-end (voices_font_split=yes,
+  console_errors=0).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
+
+### T87 — Streamed Ask answers (SSE) (done)
+- Files: `crates/rainbow-llm/src/lib.rs` (`chat_completion_stream`, plus
+  `chat_url`/`resolve_model` factored out of `chat_completion`),
+  `crates/rainbow-cli/src/main.rs` (`sse_open`, `sse_event`),
+  `crates/rainbow-cli/src/router.rs` (`/api/ask/stream` arm, story-page
+  `data-ask-stream` mark, API `ask_stream` key),
+  `crates/rainbow-ui/src/js/50-actions.js` (`askStreamPost`, wired into
+  `askPage`), `35-sheet.js` (sheet form mark + `askSheet` stream path),
+  `tests/http.rs` (3 tests + a mock SSE endpoint helper),
+  `src/tests/render.rs` (AbortController count 4 -> 5).
+- What changed (all behind `feature.ask_stream`, default off):
+  - `POST /api/ask/stream` answers with `text/event-stream`:
+    `data: {"delta": "..."}` per token, then a final
+    `data: {"citations": [...], "done": true}`. Validation and rate
+    limiting are identical to `/api/ask`; the extractive answer and
+    citations are computed first and never invented. The model only ever
+    sees the validated excerpts; any failure (flag off, no model, no
+    budget, empty evidence, dead stream) emits the extractive answer as
+    the streamed text. The non-streaming `/api/ask` is unchanged.
+  - `chat_completion_stream` calls the local endpoint with `stream: true`
+    via `curl -N --no-buffer`, reads SSE lines incrementally, and forwards
+    each delta as it lands. When the HTTP client goes away, the next
+    forward write fails, the callback returns false, and the curl child is
+    killed (no reading or billing for the rest of the answer).
+  - The story page marks its ask form `data-ask-stream="on"` and the story
+    API carries `ask_stream: true` when the flag is on; the client reads
+    the stream with `ReadableStream` and appends deltas with
+    `textContent` (never innerHTML). CSP unchanged: no inline scripts,
+    SSE responses carry the same security headers.
+- Tests: 3 new (463 total), all over a real socket:
+  `t87_ask_streams_tokens_and_keeps_citations_exact` (mock SSE endpoint:
+  first delta < 1 s, deltas in order, final event's citations exactly
+  equal the live `/api/ask` extractive citations, CSP header present);
+  `t87_abort_closes_stream_and_stops_model_call` (client drops after the
+  first delta; the endpoint sees the connection die before all 20 deltas
+  are sent, proving the curl child was killed);
+  `t87_ask_stream_without_flag_streams_extractive_answer` (flag off: one
+  extractive delta + final event; overlong question refused pre-stream;
+  no stream marks on page or API).
+- Live warm-model check (2026-12-31, strata-qwen4 already loaded, no
+  LoopTroop tickets running): a temp home with the flag on and `model.ask`
+  pinned at llama-swap streamed 127 deltas with first token in 0.323 s
+  (< 1 s acceptance) and a done event carrying 2 exact citations; the
+  grounded model answer declined to invent beyond the thin fixture
+  evidence. Temp instance removed afterwards.
+- Experiment: `ask_stream` runs clean; B's /story/1 carries the
+  `data-ask-stream="on"` mark, A none (A/B differ).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 463 pass;
   validate_build ok (46 packets); check_packet full suite ok; check_public
   clean; reading_flow_check.py passes end-to-end (voices_font_split=yes,
   console_errors=0).

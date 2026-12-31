@@ -58,28 +58,8 @@ pub fn providers_from_config(entries: &[(String, String)]) -> Vec<Provider> {
 /// text, or None on any transport/parse failure so callers fall back.
 pub fn chat_completion(endpoint: &str, model: &str, system: &str, user: &str) -> Option<String> {
     let base = endpoint.trim_end_matches('/');
-    let url = if base.ends_with("/chat/completions") {
-        base.to_string()
-    } else if base.ends_with("/v1") {
-        format!("{base}/chat/completions")
-    } else {
-        format!("{base}/v1/chat/completions")
-    };
-    let model = if model.is_empty() {
-        let out = Command::new("curl")
-            .args(["-sS", "--max-time", "10", &format!("{base}/models")])
-            .output()
-            .ok()?;
-        let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-        v.get("data")?
-            .as_array()?
-            .first()?
-            .get("id")?
-            .as_str()?
-            .to_string()
-    } else {
-        model.to_string()
-    };
+    let url = chat_url(base);
+    let model = resolve_model(base, model)?;
     let payload = json!({
         "model": model,
         "messages": [
@@ -119,6 +99,126 @@ pub fn chat_completion(endpoint: &str, model: &str, system: &str, user: &str) ->
         None
     } else {
         Some(text.trim().to_string())
+    }
+}
+
+/// T87: the chat/completions URL for a base endpoint.
+fn chat_url(base: &str) -> String {
+    if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    }
+}
+
+/// T87: resolve the model name from config, or ask the endpoint's
+/// `/models` for its first loaded model when none is configured.
+fn resolve_model(base: &str, model: &str) -> Option<String> {
+    if !model.is_empty() {
+        return Some(model.to_string());
+    }
+    let out = Command::new("curl")
+        .args(["-sS", "--max-time", "10", &format!("{base}/models")])
+        .output()
+        .ok()?;
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let id = v
+        .get("data")?
+        .as_array()?
+        .first()?
+        .get("id")?
+        .as_str()?
+        .to_string();
+    Some(id)
+}
+
+/// T87: streaming variant of `chat_completion`. Calls the local
+/// OpenAI-compatible endpoint with `stream: true` via `curl -N --no-buffer`,
+/// reads the SSE lines incrementally, and invokes `on_delta` for each
+/// content fragment as it arrives (so the caller can forward tokens as they
+/// land). `on_delta` returns false to stop early (the client went away):
+/// the child curl is killed and None is returned. Otherwise returns the
+/// full accumulated text, or None when nothing usable arrived, so callers
+/// fall back to the extractive answer. Grounding is the caller's job
+/// (validated excerpts only); this never invents text.
+pub fn chat_completion_stream(
+    endpoint: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+    mut on_delta: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    use std::io::BufRead as _;
+    let base = endpoint.trim_end_matches('/');
+    let url = chat_url(base);
+    let model = resolve_model(base, model)?;
+    let payload = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}
+        ],
+        "temperature": 0.2,
+        "max_tokens": 2048,
+        "stream": true
+    });
+    let mut child = Command::new("curl")
+        .args([
+            "-sS",
+            "-N",
+            "--no-buffer",
+            "--max-time",
+            "120",
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            &payload.to_string(),
+            &url,
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let reader = std::io::BufReader::new(child.stdout.take()?);
+    let mut full = String::new();
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        let Some(rest) = line.trim().strip_prefix("data:") else {
+            continue;
+        };
+        let rest = rest.trim();
+        if rest == "[DONE]" {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(rest) else {
+            continue;
+        };
+        let delta = v
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|c| c.get("delta"))
+            .and_then(|d| d.get("content"))
+            .and_then(Value::as_str);
+        if let Some(d) = delta
+            && !d.is_empty()
+        {
+            if !on_delta(d) {
+                // The client is gone: kill the model call instead of
+                // reading (and billing for) the rest of the answer.
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            full.push_str(d);
+        }
+    }
+    let _ = child.wait();
+    if full.trim().is_empty() {
+        None
+    } else {
+        Some(full.trim().to_string())
     }
 }
 /// T50/F6: canonical loopback-only endpoint check. The old string-prefix

@@ -54,7 +54,7 @@ function readerHtml(d){
         '<span class="src">'+esc(o.source)+' · revision '+o.revision+(o.corrected?' · corrected':'')+'</span></li>';
     }).join('')+'</ul></section>':'';
   var sugg=(d.suggested_questions&&d.suggested_questions.length)?d.suggested_questions.map(function(q){return '<button type="button" class="ghost" data-action="ask-suggested" data-q="'+esc(q)+'">'+esc(q)+'</button>';}).join(''):'';
-  var why=(d.why?'<section class="panel"><h2>Ask about this story</h2><form data-action="ask-sheet" data-id="'+d.id+'">'+
+  var why=(d.why?'<section class="panel"><h2>Ask about this story</h2><form data-action="ask-sheet" data-id="'+d.id+'" data-ask-stream="'+(d.ask_stream?'on':'off')+'">'+
     '<input id="sheet-q" aria-label="Question about this story" placeholder="What should I know?" required>'+sugg+'<button>Ask</button></form>'+
     '<div id="sheet-ans"'+dv('answer')+'></div></section><section class="panel"><h2>Go deeper</h2>'+
     '<button class="btn" data-action="research-sheet" data-id="'+d.id+'">Gather related evidence</button>'+
@@ -110,7 +110,10 @@ window.addEventListener('popstate',function(){
 });
 function askSheet(e,id){
   e.preventDefault();
+  var form=e.target.closest('form');
   var q=document.getElementById('sheet-q');var a=document.getElementById('sheet-ans');
+  // T87: the sheet marks its form when feature.ask_stream is on.
+  if(form&&form.getAttribute('data-ask-stream')==='on'){askStreamPost(id,q.value,a);return false;}
   rbAbortAsk();
   rbAskAc=new AbortController();
   fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id,question:q.value}),signal:rbAskAc.signal})

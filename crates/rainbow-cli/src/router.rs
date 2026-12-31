@@ -6,11 +6,11 @@ use crate::{
     PAGE_SIZE, PAIR_RATE, RESEARCH_RATE, RESEARCH_RATE_LIMIT, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP,
     SECURITY_HEADERS, Story, TcpStream, Value, Write, active_visit, add_source_packs,
     add_source_row, anchor_page, ask, assets_html, background_html, card_inner, catchup_stories,
-    changed_since_read, chat_completion, comparison_for, comparison_html, config_entries,
-    consume_pairing, correction_notice, data_dir, deck_summary, delete_source, detect_trends,
-    diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit, esc,
-    exhaustion_state, feature_enabled, figures_html_for_story, get_story, gist_html, gists_for,
-    gravity_move_reason, has_full_article, head_only, host_without_port, install_opml,
+    changed_since_read, chat_completion, chat_completion_stream, comparison_for, comparison_html,
+    config_entries, consume_pairing, correction_notice, data_dir, deck_summary, delete_source,
+    detect_trends, diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit,
+    esc, exhaustion_state, feature_enabled, figures_html_for_story, get_story, gist_html,
+    gists_for, gravity_move_reason, has_full_article, head_only, host_without_port, install_opml,
     is_local_host, iso_day, issue_session, json, keywords, layout_script, listen_cache_key,
     listen_segments, load_stories_by_ids, load_stories_lite, load_stories_sorted, mark_read,
     mark_seen, media_content_type, model_same_set, now, open_db, open_original_button, opml_export,
@@ -22,10 +22,10 @@ use crate::{
     resolve_strategy, respond, respond_not_found, respond_redirect, respond_with_extra,
     route_label, safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config,
     search_article_fts, search_fts, search_ranked, set_api_route, set_preference, settings_html,
-    sources_html, stories_for_ranked_ids, story_timeline, stream_bounded, suggested_questions_for,
-    summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local,
-    unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html,
-    what_changed_html, why_clustered,
+    sources_html, sse_event, sse_open, stories_for_ranked_ids, story_timeline, stream_bounded,
+    suggested_questions_for, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
+    unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
+    welcome_panel_html, what_changed_html, why_clustered,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -482,6 +482,11 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             if feature_enabled(&config_entries(), "ask_questions") {
                 story_json["suggested_questions"] = json!(suggested_questions_for(&conn, &s));
             }
+            // T87: the reader sheet streams answers when the flag is on;
+            // absent when the flag is off, so the shape is unchanged.
+            if feature_enabled(&config_entries(), "ask_stream") {
+                story_json["ask_stream"] = json!(true);
+            }
             respond(stream, 200, "application/json", &story_json.to_string());
             return;
         }
@@ -558,16 +563,24 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             } else {
                 String::new()
             };
+            // T87: mark the ask form when streaming is on, so the client
+            // reads /api/ask/stream instead of the one-shot endpoint.
+            let ask_stream = if feature_enabled(&config_entries(), "ask_stream") {
+                " data-ask-stream=\"on\""
+            } else {
+                ""
+            };
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><section class=\"tool\"><h2>Why this story?</h2><p class=\"why\"{dv_why}>{why}</p></section><section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required>{suggested}<button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><section class=\"tool\"><h2>Why this story?</h2><p class=\"why\"{dv_why}>{why}</p></section><section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"{ask_stream}><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required>{suggested}<button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
                     title = esc(&s.title),
                     dv_h1 = dv("source"),
                     dv_prose = dv("source"),
                     dv_why = dv("system"),
                     dv_ans = dv("system"),
                     suggested = suggested,
+                    ask_stream = ask_stream,
                     source = esc(&s.source),
                     topic = esc(&s.topic),
                     topic_href = url_encode(&s.topic),
@@ -1519,6 +1532,78 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     }
                 }
                 respond(stream, 200, "application/json", &ans.to_string());
+            }
+            "/api/ask/stream" => {
+                // T87: grounded streaming Ask. Validation and rate limiting
+                // are identical to /api/ask; the extractive answer and its
+                // citations are computed first and never invented. The model
+                // only ever sees the validated excerpts, and any failure (no
+                // model, no budget, empty evidence, dead stream) emits the
+                // extractive answer as the streamed text.
+                let q = v.get("question").and_then(Value::as_str).unwrap_or("");
+                if q.chars().count() > MAX_QUESTION_CHARS {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"question too long\"}",
+                    );
+                    return;
+                }
+                let allowed = ASK_RATE
+                    .lock()
+                    .is_ok_and(|mut g| g.allow(peer_ip, now(), ASK_RATE_LIMIT));
+                if !allowed {
+                    respond(
+                        stream,
+                        429,
+                        "application/json",
+                        "{\"error\":\"too many questions; wait a minute\"}",
+                    );
+                    return;
+                }
+                let ans = ask(&conn, q);
+                let entries = config_entries();
+                let citations = ans
+                    .get("citations")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                sse_open(stream);
+                let evidence: Vec<String> = citations
+                    .iter()
+                    .filter_map(|c| c.get("excerpt").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect();
+                let mut streamed = false;
+                if feature_enabled(&entries, "ask_stream") {
+                    let (strategy, _fallback) = resolve_strategy(&entries, &conn, "ask", now());
+                    if strategy == "model"
+                        && !evidence.is_empty()
+                        && let (Some(pr), Some((_, sys))) =
+                            (provider_for(&entries, "ask"), prompt_for("ask"))
+                    {
+                        streamed = chat_completion_stream(
+                            &pr.endpoint,
+                            &pr.model,
+                            sys,
+                            &format!("Question: {q}\nEvidence:\n{}", evidence.join("\n")),
+                            |delta| sse_event(stream, &json!({"delta": delta}).to_string()),
+                        )
+                        .is_some();
+                    }
+                }
+                if !streamed {
+                    let answer = ans.get("answer").and_then(Value::as_str).unwrap_or("");
+                    if !answer.is_empty() {
+                        sse_event(stream, &json!({"delta": answer}).to_string());
+                    }
+                }
+                // Final event: the exact extractive citations, then done.
+                sse_event(
+                    stream,
+                    &json!({"citations": citations, "done": true}).to_string(),
+                );
             }
             "/api/research" => {
                 // Rate limit before any work: each accepted enqueue becomes

@@ -118,9 +118,47 @@ async function addPreference(e){
 async function removePreference(topic){
   if(await postJson('/api/preference/remove',{topic:topic}))location.reload();else toast('Could not remove');
 }
+// T87: streamed Ask. Reads /api/ask/stream with a ReadableStream and
+// appends each delta with textContent (never innerHTML, so the stream can
+// only ever add plain text). Aborting the controller closes the stream.
+function askStreamPost(id,q,a){
+  rbAbortAsk();
+  rbAskAc=new AbortController();
+  fetch('/api/ask/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id,question:q}),signal:rbAskAc.signal})
+    .then(function(r){
+      if(!r.ok||!r.body)throw new Error('stream not available');
+      var reader=r.body.getReader();var dec=new TextDecoder();var buf='';
+      function handle(line){
+        var d;try{d=JSON.parse(line);}catch(e){return;}
+        if(d.delta){a.textContent+=d.delta;}
+        if(d.done&&d.citations&&d.citations.length){
+          a.textContent+='\n\nSources: '+
+            d.citations.map(function(c){return c.title||c.url||'';}).join('; ');
+        }
+      }
+      function pump(){
+        return reader.read().then(function(res){
+          if(res.done)return;
+          buf+=dec.decode(res.value,{stream:true});
+          var parts=buf.split('\n\n');buf=parts.pop();
+          parts.forEach(function(evt){
+            evt.split('\n').forEach(function(l){
+              if(l.indexOf('data:')===0)handle(l.slice(5).trim());
+            });
+          });
+          return pump();
+        });
+      }
+      return pump();
+    })
+    .catch(function(e){if(!rbAborted(e))a.textContent='Could not ask right now.';});
+}
 function askPage(form){
   var id=storyIdFromPath();if(!id)return;
   var q=form.querySelector('#q');var a=document.getElementById('ans');
+  // T87: the server marks the form when feature.ask_stream is on; then
+  // the answer streams token by token instead of arriving in one JSON.
+  if(form.getAttribute('data-ask-stream')==='on'){askStreamPost(id,q.value,a);return;}
   rbAbortAsk();
   rbAskAc=new AbortController();
   fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id,question:q.value}),signal:rbAskAc.signal})

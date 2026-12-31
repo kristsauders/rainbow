@@ -6452,3 +6452,301 @@ fn t86_suggested_questions_from_story_gaps() {
     assert_eq!(sq3.len(), 0, "no figures/quotes/markers: {sq3:?}");
     drop(srv3);
 }
+
+/// T87: minimal OpenAI-compatible streaming endpoint for testing the SSE
+/// ask path without loading a real model. Serves one connection: drains
+/// the request, then emits `n` content deltas spaced `gap_ms` apart, then
+/// `[DONE]`. If a write fails — rainbow killed the curl child because the
+/// HTTP client disconnected — sets `closed_early` and stops.
+fn mock_stream_endpoint(
+    n: usize,
+    gap_ms: u64,
+    closed_early: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> (u16, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let Ok((mut sock, _)) = listener.accept() else {
+            return;
+        };
+        let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+        // Drain the request headers, then the body per Content-Length, so
+        // curl never blocks writing.
+        let mut buf: Vec<u8> = Vec::new();
+        let mut b1 = [0u8; 1];
+        loop {
+            if sock.read(&mut b1).unwrap_or(0) == 0 {
+                return;
+            }
+            buf.push(b1[0]);
+            if buf.len() >= 4 && &buf[buf.len() - 4..] == b"\r\n\r\n" {
+                break;
+            }
+            if buf.len() > 65536 {
+                return;
+            }
+        }
+        let text = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+        let content_len = text
+            .lines()
+            .find(|l| l.starts_with("content-length:"))
+            .and_then(|l| l.split(':').nth(1))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut left = content_len;
+        let mut chunk = [0u8; 4096];
+        while left > 0 {
+            let Ok(nread) = sock.read(&mut chunk) else {
+                break;
+            };
+            if nread == 0 {
+                break;
+            }
+            left -= nread;
+        }
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+        if sock.write_all(head.as_bytes()).is_err() {
+            closed_early.store(true, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+        for i in 0..n {
+            let chunk =
+                format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"tok{i} \"}}}}]}}\n\n");
+            if sock.write_all(chunk.as_bytes()).is_err() {
+                closed_early.store(true, std::sync::atomic::Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(gap_ms));
+        }
+        let _ = sock.write_all(b"data: [DONE]\n\n");
+    });
+    (port, handle)
+}
+
+/// T87: rewrites the test home's config to pin the ask task at the mock
+/// streaming endpoint and turn `feature.ask_stream` on. Top-level keys and
+/// the new sections go BEFORE the template's sections, so they parse as
+/// top level (a bare key after a section would take that section's prefix).
+fn pin_mock_ask(home: &std::path::Path, port: u16) {
+    let path = home.join("config.toml");
+    let cfg = std::fs::read_to_string(&path).unwrap();
+    // The strategy lives under [agent] (key `agent.{task}.strategy`); a
+    // bare top-level `ask.strategy` would parse as an unknown key.
+    let prepend = format!(
+        "[agent]\nask.strategy = \"model\"\n\n[model.ask]\nendpoint = \"http://127.0.0.1:{port}/v1\"\nmodel = \"mock-model\"\ndaily_limit = \"500\"\n\n[feature]\nask_stream = \"on\"\n\n"
+    );
+    std::fs::write(&path, format!("{prepend}{cfg}")).unwrap();
+}
+
+/// T87: splits an SSE body into the JSON payloads of its `data:` events.
+fn sse_payloads(body: &str) -> Vec<serde_json::Value> {
+    body.split("\n\n")
+        .filter_map(|ev| {
+            let line = ev.lines().find(|l| l.starts_with("data: "))?;
+            serde_json::from_str(line.trim_start_matches("data: ").trim()).ok()
+        })
+        .collect()
+}
+
+/// T87 acceptance: the first visible token lands within 1 s, the stream
+/// carries the model's deltas in order, and the final event's citations are
+/// exactly the extractive ones (compared against a live /api/ask answer).
+#[test]
+fn t87_ask_streams_tokens_and_keeps_citations_exact() {
+    let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (port, mock) = mock_stream_endpoint(3, 30, closed.clone());
+    let srv = start();
+    pin_mock_ask(&srv.home, port);
+    let query = r#"{"question":"What did researchers learn about archived lunar material?"}"#;
+    let srv_port: u16 = srv.base.rsplit(':').next().unwrap().parse().unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", srv_port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    let head = format!(
+        "POST /api/ask/stream HTTP/1.1\r\nHost: 127.0.0.1:{srv_port}\r\nOrigin: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        srv.base,
+        query.len()
+    );
+    s.write_all(head.as_bytes()).unwrap();
+    s.write_all(query.as_bytes()).unwrap();
+    let t0 = Instant::now();
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut first_delta: Option<Duration> = None;
+    loop {
+        let n = s.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if first_delta.is_none() {
+            let text = String::from_utf8_lossy(&raw);
+            if text.contains("data: {\"delta\"") {
+                first_delta = Some(t0.elapsed());
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let head_low = head.to_ascii_lowercase();
+    assert!(head_low.starts_with("http/1.1 200"), "stream opens: {head}");
+    assert!(
+        head_low.contains("content-type: text/event-stream"),
+        "SSE content type: {head}"
+    );
+    assert!(
+        head_low.contains("content-security-policy: default-src 'self'"),
+        "CSP unchanged on the stream: {head}"
+    );
+    let elapsed = first_delta.expect("a delta arrived");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "first token within 1 s (warm model): {elapsed:?}"
+    );
+    let payloads = sse_payloads(body);
+    assert!(payloads.len() >= 4, "3 deltas + final event: {payloads:?}");
+    for (i, p) in payloads.iter().take(3).enumerate() {
+        let want = format!("tok{i} ");
+        assert_eq!(
+            p["delta"].as_str(),
+            Some(want.as_str()),
+            "deltas in order: {payloads:?}"
+        );
+    }
+    let last = payloads.last().unwrap();
+    assert_eq!(last["done"], serde_json::json!(true), "final event: {last}");
+    let citations = last["citations"].as_array().expect("citations");
+    assert!(!citations.is_empty(), "citations present: {last}");
+    for c in citations {
+        assert_eq!(
+            c["checked"],
+            serde_json::json!(true),
+            "citations validated at offsets: {c}"
+        );
+    }
+    // The non-streaming endpoint answers the same question with the same
+    // extractive citations (its model call fails against the one-shot mock,
+    // which is exactly the "any failure emits the extractive answer" path).
+    let plain = req(
+        &srv.base,
+        "POST",
+        "/api/ask",
+        &[("Origin", &srv.base)],
+        Some(query),
+    )
+    .unwrap();
+    assert_eq!(plain.status, 200, "{}", plain.body);
+    let pd: serde_json::Value = serde_json::from_str(&plain.body).unwrap();
+    assert_eq!(
+        pd["citations"],
+        serde_json::Value::Array(citations.clone()),
+        "stream citations are exactly the extractive ones"
+    );
+    drop(srv);
+    let _ = mock.join();
+}
+
+/// T87 acceptance: aborting closes the stream and stops the model call —
+/// rainbow's write to the dead socket fails, the curl child is killed, and
+/// the endpoint sees the connection die before it sent every delta.
+#[test]
+fn t87_abort_closes_stream_and_stops_model_call() {
+    let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // 20 deltas at 150 ms: far longer than the test needs, so the only way
+    // the endpoint sees the close is rainbow killing curl.
+    let (port, mock) = mock_stream_endpoint(20, 150, closed.clone());
+    let srv = start();
+    pin_mock_ask(&srv.home, port);
+    let body = r#"{"question":"What did researchers learn about archived lunar material?"}"#;
+    let srv_port: u16 = srv.base.rsplit(':').next().unwrap().parse().unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", srv_port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    let head = format!(
+        "POST /api/ask/stream HTTP/1.1\r\nHost: 127.0.0.1:{srv_port}\r\nOrigin: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        srv.base,
+        body.len()
+    );
+    s.write_all(head.as_bytes()).unwrap();
+    s.write_all(body.as_bytes()).unwrap();
+    // Read until the first delta lands, then abandon the connection.
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = s.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if String::from_utf8_lossy(&raw).contains("data: {\"delta\"") {
+            break;
+        }
+    }
+    drop(s);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !closed.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        closed.load(std::sync::atomic::Ordering::SeqCst),
+        "the abort killed the model call before all deltas were sent"
+    );
+    let _ = mock.join();
+    drop(srv);
+}
+
+/// T87: with the flag off the endpoint still speaks SSE, but the answer is
+/// the extractive one in a single delta; overlong questions are refused
+/// before any stream opens; and neither the story page nor the story API
+/// carries a stream mark.
+#[test]
+fn t87_ask_stream_without_flag_streams_extractive_answer() {
+    let srv = start();
+    let body = r#"{"question":"What did researchers learn about archived lunar material?"}"#;
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/ask/stream",
+        &[("Origin", &srv.base)],
+        Some(body),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    assert!(
+        ok.headers.contains("content-type: text/event-stream"),
+        "still SSE: {}",
+        ok.headers
+    );
+    let payloads = sse_payloads(&ok.body);
+    assert!(payloads.len() >= 2, "delta + final event: {payloads:?}");
+    let last = payloads.last().unwrap();
+    assert_eq!(last["done"], serde_json::json!(true), "final event: {last}");
+    let deltas: Vec<String> = payloads
+        .iter()
+        .filter_map(|p| p["delta"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(deltas.len(), 1, "one extractive delta: {payloads:?}");
+    assert!(
+        deltas[0].contains("From the stored evidence"),
+        "the extractive answer streams verbatim: {deltas:?}"
+    );
+    // Validation parity: overlong questions are refused before streaming.
+    let over = serde_json::to_string(&serde_json::json!({"question": "a".repeat(2001)})).unwrap();
+    let bad = req(
+        &srv.base,
+        "POST",
+        "/api/ask/stream",
+        &[("Origin", &srv.base)],
+        Some(&over),
+    )
+    .unwrap();
+    assert_eq!(bad.status, 400, "overlong question refused: {}", bad.body);
+    // Flag off: no stream marks anywhere.
+    let page = req(&srv.base, "GET", "/story/1", &[], None).unwrap();
+    assert!(
+        !page.body.contains("data-ask-stream"),
+        "page carries no stream mark"
+    );
+    let api = req(&srv.base, "GET", "/api/story/1", &[], None).unwrap();
+    let d: serde_json::Value = serde_json::from_str(&api.body).unwrap();
+    assert!(d.get("ask_stream").is_none(), "API carries no stream mark");
+    drop(srv);
+}

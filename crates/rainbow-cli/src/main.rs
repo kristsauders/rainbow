@@ -17,8 +17,9 @@ use rainbow_fetch::{
 };
 use rainbow_intel::{build_report, compare_reports, detect_trends};
 use rainbow_llm::{
-    chat_completion, effective_strategy, endpoint_host_port, is_local_endpoint, prompt_for,
-    provider_available, provider_for, providers_from_config, strategy_for,
+    chat_completion, chat_completion_stream, effective_strategy, endpoint_host_port,
+    is_local_endpoint, prompt_for, provider_available, provider_for, providers_from_config,
+    strategy_for,
 };
 use rainbow_store::{bound_story_revisions, insert_story, migrate};
 mod auth;
@@ -4287,6 +4288,29 @@ fn respond_with_extra(
 }
 fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
     respond_with_extra(stream, status, ctype, body, "");
+}
+/// T87: open a server-sent-events response: the usual security headers,
+/// `text/event-stream`, no caching, and the /api/ route label. The caller
+/// then writes `data:` events with `sse_event` and simply returns to close
+/// the connection. No Content-Length: the body is unbounded by design.
+pub(crate) fn sse_open(stream: &mut TcpStream) {
+    // T76: /api/ responses identify their (normalized) route for health
+    // scripts and logs, streaming ones included.
+    let route_header = API_ROUTE
+        .with(|r| r.borrow().clone())
+        .map_or_else(String::new, |route| format!("X-Rainbow-Route: {route}\r\n"));
+    let header = format!(
+        "HTTP/1.1 200 OK\r\n{SECURITY_HEADERS}{route_header}Cache-Control: no-cache\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(header.as_bytes());
+}
+/// T87: write one SSE event (`data: <payload>\n\n`). Returns false once
+/// the write fails (the client went away), so the streaming loop can stop
+/// and kill the model call instead of writing into a dead socket.
+pub(crate) fn sse_event(stream: &mut TcpStream, payload: &str) -> bool {
+    stream
+        .write_all(format!("data: {payload}\n\n").as_bytes())
+        .is_ok()
 }
 /// T05: read one line without ever buffering more than `max` bytes.
 /// Returns Ok(None) at EOF, Err if a line exceeds the limit or is not

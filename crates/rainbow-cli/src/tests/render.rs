@@ -978,10 +978,12 @@ fn ui_ask_and_research_are_cancellable_client_side() {
     // sheet. The server's bounded work is unchanged; this only stops the
     // client waiting for or rendering stale responses.
     assert!(JS.contains("function rbAbortAsk") && JS.contains("function rbAbortRes"));
+    // T87 added a third ask call site (the streamed one), so the count is
+    // 5: sheet ask, page ask, streamed ask, and the two research polls.
     assert_eq!(
         JS.matches("new AbortController").count(),
-        4,
-        "sheet+page ask and research each own one controller"
+        5,
+        "sheet+page+streamed ask and research each own one controller"
     );
     assert!(
         JS.matches("signal:rbAskAc.signal").count() >= 2,
