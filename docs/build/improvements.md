@@ -1301,6 +1301,16 @@ decision entry.
   disabling the pairing gate reddens the 403 assertion (the unpaired peer
   gets the image body). Gates: fmt, clippy -D warnings, 383 tests,
   validate_build, check_packet.
+- 2026-12-31 Testing: the proxy's URL/allow-list parsers are fuzz-covered
+  (self-found). `parse_http_target` guards the proxy's security-critical
+  allow-list/SSRF path but was not in the deterministic fuzz suite. New
+  `g27_url_and_proxy_policy_survive_deterministic_fuzz`: 400 hostile targets
+  (brackets, userinfo, bad ports, control bytes, invalid UTF-8) through
+  `parse_http_target`, `host_allowed` and `browser_request_ok` — no panic,
+  parsed host/port invariants hold, and a non-matching target is always
+  refused before any DNS (the allow entry uses letters the fuzz pool cannot
+  spell, so the loop is hermetic). Gates: fmt, clippy -D warnings, 384 tests,
+  validate_build, check_packet.
 
 ## Open
 

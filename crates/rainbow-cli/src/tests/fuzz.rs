@@ -168,3 +168,36 @@ fn g27_unicode_fuzz_stays_panic_free_and_bounded() {
         );
     }
 }
+
+#[test]
+fn g27_url_and_proxy_policy_survive_deterministic_fuzz() {
+    // The proxy's allow-list/SSRF gate is the last line of defence for
+    // browser harvesting, so its parsers get the same hostile treatment as
+    // the feed parsers: nothing may panic, and a target that does not match
+    // the allow-list must be refused before any DNS (hermetic). The allow
+    // entry uses letters the fuzz pool cannot spell, so no target can match
+    // it and no lookup is ever attempted.
+    let mut rng = Rng(0x2026_1231);
+    let pool: Vec<u8> = b"http:///[].:@:?#%0123456789abcdefgABCD:- \t\n\r\x00\x7f\x80\xfe".to_vec();
+    let entries = vec![(
+        "fetch.browser.allow".to_string(),
+        "fuzz.invalid.never.matches".to_string(),
+    )];
+    for _ in 0..400 {
+        let s = fuzz_text(&mut rng, &pool, 240);
+        // The URL parser never panics and its invariants hold.
+        if let Ok((host, port)) = rainbow_fetch::parse_http_target(&s) {
+            assert!(!host.is_empty(), "parsed host is never empty: {s:?}");
+            assert!(port > 0, "parsed port is never zero: {s:?}");
+            assert!(!host.contains('@'), "userinfo never survives: {s:?}");
+        }
+        // The allow-list matcher never panics.
+        let _ = crate::proxy::host_allowed("Example.com, sub.example.org", &s);
+        // A non-matching target is refused before any lookup.
+        let res = crate::proxy::browser_request_ok(&entries, &s);
+        assert!(
+            res.is_err(),
+            "fuzz target must not match the allow-list: {s:?}"
+        );
+    }
+}

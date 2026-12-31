@@ -4761,3 +4761,18 @@ the test under the line limit; `req()` stays loopback-only. Mutation-proven:
 disabling the pairing gate reddens the 403 assertion — the unpaired peer gets
 the image body instead. Gates: fmt, clippy -D warnings, 383 tests 0 fail
 (was 382), validate_build ok, check_packet.
+
+## The proxy's parsers are fuzz-covered (2026-12-31, testing, security)
+
+Self-found gap: `parse_http_target` is the first gate every browser request
+passes (scheme/credentials/userinfo/localhost/host:port, before any DNS), but
+it was not in the deterministic fuzz suite that hammers the feed parsers. New
+`g27_url_and_proxy_policy_survive_deterministic_fuzz` feeds 400 hostile
+targets — brackets, userinfo, bad ports, control bytes, invalid UTF-8 — through
+`parse_http_target`, `host_allowed` and `browser_request_ok`. Asserts: no
+panic; a parsed host is never empty, a parsed port never zero, userinfo never
+survives; and a target that does not match the allow-list is always refused
+before any lookup. The allow entry ("fuzz.invalid.never.matches") uses letters
+the fuzz pool cannot spell, so the loop is hermetic (no DNS). Gates: fmt,
+clippy -D warnings, 384 tests 0 fail (was 383), validate_build ok,
+check_packet.
