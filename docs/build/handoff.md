@@ -4831,3 +4831,18 @@ table), while doctor keeps answering and just flags `config_unknown=`.
 Mutation-proven: dropping validate's exit(2) reddens the test; restored,
 zero residue. Gates: fmt, clippy -D warnings, 387 tests 0 fail (was 386),
 validate_build ok, check_packet.
+
+## Health joins the operator-command coverage (2026-12-31, testing, ops)
+
+Follow-up the same day: `rainbow health` — the telemetry command the
+scheduler tick also logs — was still uncovered, so the doctor/validate test
+was renamed `cli_operator_commands_report_honestly` and extended. On a
+fresh home health reports its lines honestly (stories, sources_healthy,
+jobs queued/backing_off/leased, disk, `newest_backup=never`,
+`model_endpoint=not-configured`, and its issue verdict), and the exit
+convention is pinned by invariant rather than a hardcoded code: an
+`[error]` line means a non-zero exit, warnings alone stay 0. (A fresh home
+does carry a genuine feed error — the synthetic welcome stories are old —
+which is exactly what the invariant catches.) Mutation-proven: swallowing
+health's error exit reddens the test; restored, zero residue. Gates: fmt,
+clippy -D warnings, 387 tests 0 fail, validate_build ok, check_packet.

@@ -1335,15 +1335,19 @@ decision entry.
   top-up each redden a distinct assertion. Gates: fmt, clippy -D warnings,
   386 tests, validate_build, check_packet.
 - 2026-12-31 Testing: the operator commands are covered (self-found).
-  `rainbow doctor` and `rainbow validate` are the first-response commands
-  but had no binary-level coverage. New e2e
-  `cli_doctor_and_validate_report_honestly`: on a temp home, doctor reports
-  the honest shape (stories/sources counts, schema version, default
-  scheduler line, `model_tasks=none (extractive)` with no model, free
-  disk, ok line) and validate accepts the config init writes; an unknown
-  key makes validate exit 2 naming the key while doctor keeps answering
-  and just flags `config_unknown=`. Mutation-proven: dropping validate's
-  exit(2) reddens the test. Gates: fmt, clippy -D warnings, 387 tests,
+  `rainbow doctor`, `rainbow health` and `rainbow validate` are the
+  first-response commands but had no binary-level coverage. New e2e
+  `cli_operator_commands_report_honestly`: on a temp home, doctor reports
+  the honest shape (counts, schema version, default scheduler line,
+  `model_tasks=none (extractive)` with no model, free disk, ok line);
+  health reports its telemetry lines (stories, sources_healthy, jobs,
+  disk, `newest_backup=never`, `model_endpoint=not-configured`, and its
+  issue verdict) and the exit convention is pinned by invariant — an
+  `[error]` line means a non-zero exit; validate accepts the config init
+  writes, and an unknown key makes validate exit 2 naming the key while
+  doctor keeps answering and just flags `config_unknown=`. Mutation-proven
+  twice: dropping validate's exit(2) and swallowing health's error exit
+  each redden the test. Gates: fmt, clippy -D warnings, 387 tests,
   validate_build, check_packet.
 
 ## Open

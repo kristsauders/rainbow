@@ -5266,12 +5266,12 @@ fn http_media_requires_pairing_from_a_non_local_peer() {
 }
 
 #[test]
-fn cli_doctor_and_validate_report_honestly() {
+fn cli_operator_commands_report_honestly() {
     // The operator's first-response commands. On a fresh home, doctor must
-    // report the real shape (no stories, no sources, extractive only) and
-    // validate must accept the config init writes; an unknown key must be
-    // named and exit non-zero from validate while doctor keeps working and
-    // just flags it.
+    // report the real shape (counts, extractive only), health must report
+    // the telemetry lines honestly, and validate must accept the config
+    // init writes; an unknown key must be named and exit non-zero from
+    // validate while doctor keeps working and just flags it.
     let home = std::env::temp_dir().join(format!(
         "rainbow-cli-{}-{}",
         std::process::id(),
@@ -5302,6 +5302,33 @@ fn cli_doctor_and_validate_report_honestly() {
     assert!(doc.contains("ok:"), "{doc}");
     let val = run(&home, &["validate"]);
     assert!(val.contains("config valid"), "{val}");
+    // health: the telemetry the scheduler also logs. A fresh home has no
+    // backups and no model; the exit convention is pinned by invariant -
+    // an [error] line means a non-zero exit, warnings alone stay 0.
+    let hel_out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["health"])
+        .env("RAINBOW_HOME", &home)
+        .output()
+        .expect("run health");
+    let hel = String::from_utf8_lossy(&hel_out.stdout).into_owned();
+    assert!(hel.contains("rainbow health @"), "{hel}");
+    assert!(
+        hel.contains("stories=") && hel.contains("sources_healthy="),
+        "{hel}"
+    );
+    assert!(
+        hel.contains("jobs queued=") && hel.contains("disk_free_mb="),
+        "{hel}"
+    );
+    assert!(hel.contains("newest_backup=never"), "no backup yet: {hel}");
+    assert!(hel.contains("model_endpoint=not-configured"), "{hel}");
+    assert!(
+        hel.contains("issues"),
+        "health ends with its issue verdict: {hel}"
+    );
+    if hel.contains("[error]") {
+        assert!(!hel_out.status.success(), "an error means non-zero exit");
+    }
     // An unknown key: validate refuses with exit 2 and names it; doctor
     // still answers but flags it.
     let cfg = home.join("config.toml");
