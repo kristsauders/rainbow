@@ -2,6 +2,7 @@
 //! main.rs (G19 step 1).
 use super::tests_common::*;
 use super::*;
+use crate::ingest::{browser_fetch, browser_policy};
 use crate::jobs::{claim_job, commit_with_result};
 use crate::render::{local_offset_secs, parse_z_offset};
 

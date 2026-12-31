@@ -866,7 +866,7 @@ dated line in the progress log.
   model_endpoint=reachable"; `rainbow drill` on the live home: "drill ok:
   backup verified, restore round-trip kept 2162 stories". Full gates green
   (215 unit + 51 e2e), deployed.
-- [ ] **G19. Split `main.rs`.** Move the inline test module into
+- [x] **G19. Split `main.rs`.** Move the inline test module into
   `src/tests/*.rs` files (one per area) first, then extract routing
   (`router.rs`), page rendering (`render.rs`), jobs (`jobs.rs`), media
   (`media.rs`), pairing/session (`auth.rs`) and ingest CLI (`ingest.rs`)
@@ -1298,6 +1298,14 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   lints fired on the moved SHA-256 table until the doc+allow block was
   reattached (and the dangling remnant removed from main.rs). Full gates
   green (214 unit + 51 e2e), suite + check_packet pass.
+- 2026-12-30 G19 step 7: ingest seam extracted. browser_policy,
+  browser_binary, browser_fetch, cmd_browse, source_identity, cmd_ingest
+  moved verbatim to `crates/rainbow-cli/src/ingest.rs` (guards unchanged;
+  the opt-in/no-credentials browser policy came along untouched).
+  main.rs 7032 -> 6730 lines. Root re-export trimmed to cmd_browse/cmd_ingest;
+  tests import browser_policy/browser_fetch/source_identity explicitly.
+  Full gates green (214 unit + 51 e2e), suite + check_packet pass. G19 seams
+  done: router, render, jobs, media, auth, ingest.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

@@ -1,6 +1,7 @@
 //! jobs area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
+use crate::ingest::source_identity;
 use crate::jobs::{
     MAX_JOB_ATTEMPTS, claim_job, enqueue_cluster_judgments_with, fail_job,
     job_active_or_failed_today,
