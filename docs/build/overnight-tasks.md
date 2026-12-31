@@ -904,12 +904,13 @@ of live read pages).
   e2e against the real feeds: Lemmy skipped 1 thread, HN skipped 1, 48 forum
   stories stored with zero question-form titles. Full gates green (199 unit +
   41 e2e), deployed.
-- [ ] **J3. Kicker/byline dedupe and feedback-note wording.** Remove the
-  duplicated source between the kicker and the byline (kicker keeps Feed ·
-  topic; byline keeps source · date · revision), and rewrite or drop the
-  cryptic "Topic health: Weight up / Weight down" note under the feedback row
-  (a few plain words, or nothing). Update page-order tests and the sheet if it
-  mirrors the markup. Acceptance: tests + live page check.
+- [x] **J3. Kicker/byline dedupe and feedback-note wording.** Done: the story
+  page kicker is now `← Feed · topic` (the duplicated source span is gone;
+  the byline keeps source · date · revision), the sheet kicker keeps only the
+  topic, and the cryptic "Topic X: Weight up / Weight down" note now reads
+  "Show more or less of X: More / Less" (same `topic-weight` actions). New
+  e2e `http_story_kicker_has_no_source_and_feedback_note_is_plain`; live
+  story 2013 verified. Full gates green (199 unit + 42 e2e), deployed.
 
 ## Blocked / owner decisions (document only; do not silently implement)
 
@@ -1024,6 +1025,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   the real feeds (2 threads skipped, 48 forum stories stored, 0 question
   titles); Lemmy commentary scoring finding added to the owner significance
   brief; full gates green (199 unit + 41 e2e), deployed.
+- 2026-12-30 J3: kicker dedupe (source out of kicker on page and sheet) +
+  plain feedback-note wording ("Show more or less of X: More/Less"); new e2e;
+  live story 2013 verified; full gates green (199 unit + 42 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

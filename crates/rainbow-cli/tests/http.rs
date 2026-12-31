@@ -804,6 +804,36 @@ fn http_thin_fixtures_get_no_gist_panel() {
 }
 
 #[test]
+fn http_story_kicker_has_no_source_and_feedback_note_is_plain() {
+    // J3 audit 2026-12-30: the source was shown twice (kicker and byline);
+    // the kicker now keeps Feed · topic and the byline keeps the source.
+    // The topic-weight note explained nothing ("Topic X: Weight up /
+    // Weight down"); it now says what the buttons do in plain words.
+    let srv = start();
+    let page = req(&srv.base, "GET", "/story/1", &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body
+            .contains("<p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic="),
+        "kicker is Feed · topic with no source span"
+    );
+    assert!(
+        page.body.contains("Show more or less of <strong>"),
+        "feedback note explains the buttons"
+    );
+    assert!(
+        !page.body.contains("Weight up") && !page.body.contains("Weight down"),
+        "cryptic weight wording is gone"
+    );
+    // The byline still carries the source exactly where it belongs.
+    assert!(
+        page.body
+            .contains("<div class=\"byline\"><span class=\"src\">"),
+        "byline keeps the source"
+    );
+}
+
+#[test]
 fn http_single_source_comparison_says_so_and_unrelated_gets_no_panel() {
     let srv = start();
     // Fixture story 1 has a related version (story 2) but it is a wire
