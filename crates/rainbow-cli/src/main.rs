@@ -5157,6 +5157,12 @@ fn cmd_health() {
         "SELECT COUNT(*) FROM sources WHERE enabled=1 AND url NOT LIKE '%fixture.rainbow.local%' AND last_status IN ('ok','not-modified')",
     );
     let jobs_queued = count("SELECT COUNT(*) FROM jobs WHERE status='queued'");
+    // Queued jobs whose retry backoff window has not passed yet: a rising
+    // count here alongside last_error reasons means recent transient faults
+    // (e.g. model eviction) are being spaced out instead of re-run at once.
+    let jobs_backing_off = count(&format!(
+        "SELECT COUNT(*) FROM jobs WHERE status='queued' AND retry_after > {now}"
+    ));
     let jobs_leased = count("SELECT COUNT(*) FROM jobs WHERE status='leased'");
     let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
     let (rev_rows, rev_bytes): (i64, i64) = conn
@@ -5168,7 +5174,7 @@ fn cmd_health() {
         .unwrap_or((0, 0));
     out_line!("rainbow health @ {}", relative_time(now, now));
     out_line!(
-        "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} leased={jobs_leased} disk_free_mb={free_mb} revisions={rev_rows} rev_body_bytes={rev_bytes}"
+        "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} backing_off={jobs_backing_off} leased={jobs_leased} disk_free_mb={free_mb} revisions={rev_rows} rev_body_bytes={rev_bytes}"
     );
     // G18: storage, backup freshness and model reachability lines.
     let db_mb = file_size_bytes(&db_path()).map_or(0, |b| b / 1_048_576);

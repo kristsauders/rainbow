@@ -3358,3 +3358,10 @@ intact, `pragma_integrity_check` ok. The original live DB was not touched.
 This confirms the pending batch (last_error 309c398 + retry backoff 653802f,
 plus F17/F18 already in the binary) migrates the live home safely on the next
 `systemctl --user restart rainbow`.
+
+Health observability (2026-12-31, small ops addition with the backoff):
+`rainbow health` now reports `backing_off=N` alongside `queued=N` — queued
+jobs whose retry_after window has not passed — so a queue spacing out recent
+transient faults is distinguishable from one stuck or ready to run. E2E temp
+home: one future-retry + one ready job -> `queued=2 backing_off=1`. Gates:
+fmt OK, clippy clean, 338 tests 0 fail, validate_build ok, check_packet pass.

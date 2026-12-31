@@ -1770,3 +1770,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   validate_build ok, check_packet pass. Temp-home smoke: fresh schema has
   retry_after, doctor ok. Live service not restarted (release rebuilt); the
   backoff takes effect on the next deploy.
+- 2026-12-31 Ops: `rainbow health` now splits the queued-job count with
+  `backing_off=N` (queued jobs whose retry_after window has not passed), so
+  an operator can tell a queue deliberately spacing out recent transient
+  faults from one stuck or ready to run. E2E temp home: one future-retry job
+  + one ready job -> `queued=2 backing_off=1`. Gates: fmt OK, clippy clean,
+  338 tests 0 fail, validate_build ok, check_packet pass.
