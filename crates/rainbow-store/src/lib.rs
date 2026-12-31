@@ -249,6 +249,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_jobs_last_error_column(conn)?;
         add_jobs_retry_after_column(conn)?;
         add_sentence_citation_columns(conn)?;
+        add_article_fts(conn)?;
         ensure_indexes(conn);
         // Stories that predate the title-token index (or were inserted
         // outside insert_story) get their tokens here; cheap when the
@@ -274,6 +275,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_jobs_last_error_column(conn)?;
         add_jobs_retry_after_column(conn)?;
         add_sentence_citation_columns(conn)?;
+        add_article_fts(conn)?;
         ensure_indexes(conn);
         // Stories that predate the title-token index (or were inserted
         // outside insert_story) get their tokens here; cheap when the
@@ -413,6 +415,18 @@ pub fn add_sentence_citation_columns(conn: &Connection) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// T48/F4: idempotent migration for the article-text search index.
+/// `article_fts` is a contentless FTS5 table keyed by `rowid` = `story_id`,
+/// maintained by `write_article_success` whenever full text is stored. It
+/// is deliberately not external-content over `article_texts`: that would
+/// break the existing external-content delete order (see `insert_story`).
+pub fn add_article_fts(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS article_fts USING fts5(body, content='', contentless_delete=1);",
+    )
+    .map_err(|e| format!("add article_fts: {e}"))
+}
 pub const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0, note TEXT DEFAULT '');
@@ -434,6 +448,7 @@ CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS article_texts(story_id INTEGER PRIMARY KEY, body TEXT DEFAULT '', url TEXT DEFAULT '', fetched INTEGER DEFAULT 0, error TEXT DEFAULT '');
+CREATE VIRTUAL TABLE IF NOT EXISTS article_fts USING fts5(body, content='', contentless_delete=1);
 CREATE TABLE IF NOT EXISTS research_runs(story_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'queued', answer TEXT DEFAULT '', citations TEXT DEFAULT '[]', updated INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS story_summaries(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', timeline TEXT NOT NULL DEFAULT '[]', sentence_citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS story_comparisons(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', sentence_citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);

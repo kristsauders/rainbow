@@ -27,6 +27,7 @@ This is the shared notebook for small models working through
 | T50 | host-opencode | 2026-12-31 16:05 | see note below | done |
 | T53 | host-opencode | 2026-12-31 16:30 | see note below | done |
 | T54 | host-opencode | 2026-12-31 16:50 | see note below | done |
+| T48 | host-opencode | 2026-12-31 17:10 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -162,6 +163,32 @@ This is the shared notebook for small models working through
 - End-to-end: new `http_overload_503_carries_security_headers` holds
   partial connections until the cap sheds a probe, reads the whole 503
   response over a real socket, and asserts all four header families.
+  smoke_clean ok.
+- Follow-ups noticed: none.
+
+### T48 — Search and Ask over fetched article text (done)
+- Files: `crates/rainbow-store/src/lib.rs`, `crates/rainbow-cli/src/main.rs`,
+  `crates/rainbow-cli/src/router.rs`, `crates/rainbow-cli/src/tests/jobs.rs`,
+  `crates/rainbow-cli/tests/http.rs`.
+- What changed: new contentless `article_fts` FTS5 table (SCHEMA +
+  idempotent `add_article_fts` migration, both migrate branches).
+  `write_article_success` maintains the index by rowid; new
+  `search_article_fts` mirrors `search_fts`; `/search` unions feed-text
+  and article hits (dedup, bm25 order kept), falls back to
+  `load_stories_sorted` so significance-0 hits survive, and snippets come
+  from `display_body`. `ask()` scores, quotes, and validates evidence
+  against the display body. `try_prune_old_at` removes orphan
+  `article_fts` rows by rowid.
+- Decision / deviation from card: the significance-0 fallback pin lives in
+  `tests/http.rs` (the /search route only runs end-to-end over a real
+  socket); noted in the test's doc comment.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 419 pass
+  (2 new); validate_build ok; check_public ok; check_packet full suite ok.
+- End-to-end: new `search_and_ask_find_article_only_terms` (thin feed
+  body + long article; article-only term found by the article index,
+  Ask quotes it with a checked verbatim citation) and
+  `search_fallback_keeps_significance_zero_hits` (real server, 6
+  substantive stories, /search finds the significance-0 quokka story).
   smoke_clean ok.
 - Follow-ups noticed: none.
 

@@ -2804,3 +2804,59 @@ fn g28_scheduler_pass_wires_jobs_retention_and_telemetry() {
     assert!(line.contains("auto_pruned=1"), "{line}");
     assert!(line.contains("gist_jobs=1"), "{line}");
 }
+
+/// T48/F4: fetched article text is searchable. A story with a thin feed
+/// body and a long stored article must be findable through the article
+/// index, and Ask must quote an article-only passage with a checked
+/// citation (the story page already displays that text).
+#[test]
+fn search_and_ask_find_article_only_terms() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let s = Story {
+        id: 0,
+        url: "https://ex.com/thin".into(),
+        title: "Local council meets".into(),
+        summary: String::new(),
+        body: "The council met on Tuesday and adjourned.".into(),
+        source: "Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 5,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(&conn, &s).unwrap();
+    let id: i64 = conn
+        .query_row("SELECT id FROM stories", [], |r| r.get(0))
+        .unwrap();
+    // A long fetched article whose only distinctive term never appears in
+    // the feed body or title.
+    let article = "The annex describes the zelphandra protocol in full. The council endorsed it unanimously after a long review of the evidence and the public comments collected during the consultation period that ran through the summer and into the autumn.".to_string()
+        + &" Background notes elaborate on the same review and the consultation.".repeat(60);
+    write_article_success(&conn, id, "https://ex.com/thin", &article).unwrap();
+    // Feed-text search misses the article-only term; the article index finds it.
+    assert_eq!(search_fts(&conn, "zelphandra", 20), Vec::<i64>::new());
+    assert_eq!(search_article_fts(&conn, "zelphandra", 20), vec![id]);
+    // Ask quotes the article-only passage with a checked, verbatim citation.
+    let ans = ask(&conn, "what does the zelphandra protocol say");
+    let cites = ans
+        .get("citations")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(cites.len(), 1, "one citation: {ans}");
+    assert_eq!(cites[0].get("story_id").and_then(Value::as_i64), Some(id));
+    assert_eq!(cites[0].get("checked").and_then(Value::as_bool), Some(true));
+    let excerpt = cites[0]
+        .get("excerpt")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert_ne!(excerpt, "", "the citation quotes a passage");
+    assert!(
+        article.contains(excerpt),
+        "the excerpt is verbatim article text"
+    );
+}

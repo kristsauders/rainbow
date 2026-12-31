@@ -11,20 +11,20 @@ use crate::{
     diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit, esc,
     exhaustion_state, figures_html_for_story, get_story, gist_html, gists_for, has_full_article,
     head_only, host_without_port, install_opml, is_local_host, iso_day, issue_session, json,
-    keywords, layout_script, listen_cache_key, listen_segments, load_stories, load_stories_by_ids,
-    load_stories_lite, mark_read, mark_seen, media_content_type, model_same_set, now, open_db,
-    open_original_button, opml_export, page, pager_html, pair_page_html, pairing_valid, paragraphs,
-    params, parse_byte_range, parse_request, plain_text, preferences_html, prompt_for,
-    provider_for, query_params, quotes_for, quotes_html_for, read_map, read_next_html,
-    readable_body, reading_time, record_feedback, related_html, related_versions_same,
-    relative_time, remove_preference, render_catchup, render_feed_cards, research_result,
-    reset_learned_state, reset_source_backoff, resolve_strategy, respond, respond_not_found,
-    respond_redirect, respond_with_extra, safe_asset_rel, safe_snippet, save_story, saved_ids,
-    scheduler_config, search_fts, search_ranked, set_preference, settings_html, sources_html,
-    stories_for_ranked_ids, story_timeline, stream_bounded, summary_for, toggle_source,
-    topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode,
-    visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html, what_changed_html,
-    why_clustered, window_rate_allowed,
+    keywords, layout_script, listen_cache_key, listen_segments, load_stories_by_ids,
+    load_stories_lite, load_stories_sorted, mark_read, mark_seen, media_content_type,
+    model_same_set, now, open_db, open_original_button, opml_export, page, pager_html,
+    pair_page_html, pairing_valid, paragraphs, params, parse_byte_range, parse_request, plain_text,
+    preferences_html, prompt_for, provider_for, query_params, quotes_for, quotes_html_for,
+    read_map, read_next_html, readable_body, reading_time, record_feedback, related_html,
+    related_versions_same, relative_time, remove_preference, render_catchup, render_feed_cards,
+    research_result, reset_learned_state, reset_source_backoff, resolve_strategy, respond,
+    respond_not_found, respond_redirect, respond_with_extra, safe_asset_rel, safe_snippet,
+    save_story, saved_ids, scheduler_config, search_article_fts, search_fts, search_ranked,
+    set_preference, settings_html, sources_html, stories_for_ranked_ids, story_timeline,
+    stream_bounded, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
+    unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
+    welcome_panel_html, what_changed_html, why_clustered, window_rate_allowed,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -573,7 +573,16 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let ranked: Vec<i64> = if q.trim().is_empty() {
                 vec![]
             } else {
-                let fts = search_fts(&conn, &q, SEARCH_RANK_CAP);
+                let mut fts = search_fts(&conn, &q, SEARCH_RANK_CAP);
+                // T48/F4: fetched article text is searchable too, because
+                // the story page already displays it. Feed-text hits stay
+                // first; article-only hits follow, deduplicated, each
+                // list keeping its bm25 order.
+                for id in search_article_fts(&conn, &q, SEARCH_RANK_CAP) {
+                    if !fts.contains(&id) {
+                        fts.push(id);
+                    }
+                }
                 if fts.is_empty() {
                     let emb: Vec<i64> = search_ranked(&conn, &q, EMBEDDING_MODEL, SEARCH_RANK_CAP)
                         .into_iter()
@@ -590,7 +599,10 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         })
                         .collect();
                     if emb.is_empty() {
-                        load_stories(&conn)
+                        // T48/F4: the lexical fallback ranks the FULL store,
+                        // so significance-0 hits survive (feed_order would
+                        // drop them once substantive stories exist).
+                        load_stories_sorted(&conn)
                             .into_iter()
                             .filter(|s| {
                                 let hay =
@@ -621,7 +633,9 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let reads = read_map(&conn);
             let mut cards = String::new();
             for s in &results {
-                let snip = safe_snippet(&s.body, &terms, 60);
+                // T48: snippets come from the body the story page itself
+                // displays (the full article text when one is stored).
+                let snip = safe_snippet(&display_body(&conn, s), &terms, 60);
                 cards.push_str(
                     &card_inner(
                         s,

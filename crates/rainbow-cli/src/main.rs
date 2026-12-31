@@ -945,6 +945,33 @@ fn search_fts(conn: &Connection, query: &str, limit: usize) -> Vec<i64> {
     rows.filter_map(Result::ok).collect()
 }
 
+/// T48/F4: full-text search over fetched article text, mirroring
+/// `search_fts` (same keyword extraction, quoted terms, bm25 ordering).
+/// Returns story ids whose stored full article matches.
+#[allow(clippy::cast_possible_wrap)]
+fn search_article_fts(conn: &Connection, query: &str, limit: usize) -> Vec<i64> {
+    let terms = keywords(query);
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let match_expr = terms
+        .iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let Ok(mut st) = conn.prepare(
+        "SELECT rowid FROM article_fts WHERE article_fts MATCH ?1 ORDER BY bm25(article_fts) LIMIT ?2",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = st.query_map(params![match_expr, limit as i64], |r| {
+        r.get::<usize, i64>(0)
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
 /// /search maps ranked ids to stories through the FULL store
 /// (`load_stories_sorted`): ranked hits must never be dropped for being
 /// feed-display filler (significance 0), or the truth the ranking just
@@ -2842,13 +2869,17 @@ fn ask(conn: &Connection, q: &str) -> Value {
     // breach stories) can score 0. Rank on content keywords so stopwords
     // ("with" matches nearly everything) cannot drown out the question.
     let terms = content_keywords(q);
-    let mut scored: Vec<(usize, Story)> = load_stories_sorted(conn)
+    // T48/F4: score and quote from the display body (the fetched article
+    // when one is stored), because that is what the story page shows and
+    // what the citation must verify against.
+    let mut scored: Vec<(usize, Story, String)> = load_stories_sorted(conn)
         .into_iter()
         .map(|s| {
-            let hay = format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
-            (terms.iter().filter(|t| hay.contains(*t)).count(), s)
+            let body = display_body(conn, &s);
+            let hay = format!("{} {} {}", s.title, s.summary, body).to_lowercase();
+            (terms.iter().filter(|t| hay.contains(*t)).count(), s, body)
         })
-        .filter(|(sc, _)| *sc > 0)
+        .filter(|(sc, _, _)| *sc > 0)
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.significance.cmp(&a.1.significance)));
     // E02: abstain rather than guess on a single weak term when the
@@ -2856,32 +2887,32 @@ fn ask(conn: &Connection, q: &str) -> Value {
     if scored.is_empty() || (terms.len() >= 2 && scored[0].0 < 2) {
         return json!({"answer": "I could not find that in the stories currently stored. Try a word from a headline, or refresh the feed first.", "citations": []});
     }
-    let best = &scored[0].1;
-    let Some(sentence) = best_sentence(&best.body, &terms) else {
+    let best = &scored[0];
+    let Some(sentence) = best_sentence(&best.2, &terms) else {
         return json!({"answer": "I found a likely story, but no passage in it directly addresses your question, so I am abstaining rather than guessing.", "citations": []});
     };
     // E01: only present a passage that validates at its exact offsets.
-    let ev = find_evidence(&best.body, &sentence)
+    let ev = find_evidence(&best.2, &sentence)
         .map(|(start, end)| EvidencePassage {
-            story_id: best.id,
-            revision: best.revision,
+            story_id: best.1.id,
+            revision: best.1.revision,
             start,
             end,
             excerpt: sentence.clone(),
         })
-        .filter(|e| validate_evidence(&best.body, e));
+        .filter(|e| validate_evidence(&best.2, e));
     match ev {
         Some(e) => {
             let mut citations = vec![
-                json!({"story_id": e.story_id, "revision": e.revision, "start": e.start, "end": e.end, "title": best.title, "url": best.url, "excerpt": e.excerpt, "checked": true}),
+                json!({"story_id": e.story_id, "revision": e.revision, "start": e.start, "end": e.end, "title": best.1.title, "url": best.1.url, "excerpt": e.excerpt, "checked": true}),
             ];
             let min_score = if terms.len() >= 2 { 2 } else { 1 };
-            for (score, s) in scored.iter().skip(1).take(4) {
+            for (score, s, body) in scored.iter().skip(1).take(4) {
                 if *score < min_score {
                     continue;
                 }
-                if let Some(first) = best_sentence(&s.body, &terms)
-                    && let Some((st, en)) = find_evidence(&s.body, &first)
+                if let Some(first) = best_sentence(body, &terms)
+                    && let Some((st, en)) = find_evidence(body, &first)
                 {
                     let ev2 = EvidencePassage {
                         story_id: s.id,
@@ -2890,7 +2921,7 @@ fn ask(conn: &Connection, q: &str) -> Value {
                         end: en,
                         excerpt: first.clone(),
                     };
-                    if validate_evidence(&s.body, &ev2) {
+                    if validate_evidence(body, &ev2) {
                         citations.push(json!({"story_id": s.id, "revision": s.revision, "start": st, "end": en, "title": s.title, "url": s.url, "excerpt": first, "checked": true, "related": true}));
                     }
                 }
@@ -4090,6 +4121,15 @@ fn write_article_success(
     conn.execute(
         "INSERT INTO article_texts(story_id,body,url,fetched,error) VALUES(?1,?2,?3,?4,'') ON CONFLICT(story_id) DO UPDATE SET body=excluded.body,url=excluded.url,fetched=excluded.fetched,error=''",
         params![story_id, body, url, now()],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())?;
+    // T48/F4: keep the article-text search index in step with the stored
+    // text. The contentless delete is safe even when no stale entry exists.
+    let _ = conn.execute("DELETE FROM article_fts WHERE rowid=?1", params![story_id]);
+    conn.execute(
+        "INSERT INTO article_fts(rowid,body) VALUES(?1,?2)",
+        params![story_id, body],
     )
     .map(|_| ())
     .map_err(|e| e.to_string())
@@ -5563,6 +5603,19 @@ fn try_prune_old_at(conn: &Connection, days: i64, at: i64) -> Result<i64, String
             [],
         )
         .map_err(|e| format!("prune {table}: {e}"))?;
+    }
+    // T48: article_fts is contentless, so orphan rows can only be
+    // removed by rowid (a generic DELETE is refused).
+    if let Ok(mut st) =
+        tx.prepare("SELECT rowid FROM article_fts WHERE rowid NOT IN (SELECT id FROM stories)")
+    {
+        let orphans: Vec<i64> = st
+            .query_map([], |r| r.get::<_, i64>(0))
+            .map_or_default(|it| it.filter_map(Result::ok).collect());
+        for id in orphans {
+            tx.execute("DELETE FROM article_fts WHERE rowid=?1", [id])
+                .map_err(|e| format!("prune article_fts: {e}"))?;
+        }
     }
     // R01: browser navigation audit rows are not story-linked, so bound them by
     // the same retention window instead of the story cascade.

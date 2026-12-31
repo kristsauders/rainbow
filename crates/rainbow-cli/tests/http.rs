@@ -5662,3 +5662,45 @@ fn serve_warns_about_unknown_config_keys_at_startup() {
     );
     std::fs::remove_dir_all(&home).ok();
 }
+
+/// T48/F4: the lexical search fallback ranks the FULL store, so a
+/// significance-0 hit survives even when enough substantive stories exist
+/// for `feed_order` to drop it from the display pool. (The card named
+/// tests/router.rs; the /search route only runs end-to-end over a real
+/// socket, so the pin lives in the http harness.)
+#[test]
+fn search_fallback_keeps_significance_zero_hits() {
+    let srv = start();
+    let db = srv.home.join("rainbow.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        // Six substantive stories: the display pool now drops
+        // significance-0 filler, so only the full-store fallback can
+        // surface the quiet hit. Direct SQL inserts stay out of
+        // stories_fts, forcing the lexical fallback path.
+        for i in 0..6 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+                 VALUES(?1,?2,'','substantive body text for the cap','T','world','en',1,40,1,1,0)",
+                rusqlite::params![
+                    format!("https://8.8.8.8/t{i}"),
+                    format!("Substantive {i}")
+                ],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+             VALUES('https://8.8.8.8/zero','Quiet quokka report','','The quokka survey was published and archived','T','world','en',1,0,1,1,0)",
+            [],
+        )
+        .unwrap();
+    }
+    let res = req(&srv.base, "GET", "/search?q=quokka", &[], None).unwrap();
+    assert_eq!(res.status, 200);
+    assert!(
+        res.body.contains("Quiet quokka report"),
+        "the significance-0 story survives the lexical fallback"
+    );
+}
