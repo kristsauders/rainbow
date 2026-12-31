@@ -628,6 +628,66 @@ fn s02_enqueue_head_summaries_skips_summarized_and_pending() {
 }
 
 #[test]
+fn enqueue_visible_summaries_uses_article_only_when_feed_body_thin() {
+    // T69: the thin-floor check inspects the stored feed body first and
+    // only reads the fetched article (display_body) when that body is
+    // thin, so a thick-feed story is gisted without an article_texts
+    // read. Enqueue decisions are unchanged: a thin feed body backed by
+    // a rich article still gists, a thin feed body with no article does
+    // not, and a thick feed body gists on its own.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let thin = "too short to gist on its own";
+    let thick = "x".repeat(200);
+    let rich_article = "y".repeat(400);
+    // Story 1: thin feed body, rich fetched article -> enqueued via article.
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,source,significance,published,body) VALUES('https://ex.com/a','A','world','TestWire',30,100,?1)",
+            params![thin],
+        )
+        .unwrap();
+    let a = conn.last_insert_rowid();
+    conn.execute(
+            "INSERT INTO article_texts(story_id,body,url,fetched,error) VALUES(?1,?2,'https://ex.com/a',1,'')",
+            params![a, rich_article],
+        )
+        .unwrap();
+    // Story 2: thin feed body, no article -> not enqueued.
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,source,significance,published,body) VALUES('https://ex.com/b','B','world','TestWire',30,100,?1)",
+            params![thin],
+        )
+        .unwrap();
+    // Story 3: thick feed body, no article -> enqueued on the feed body alone.
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,source,significance,published,body) VALUES('https://ex.com/c','C','world','TestWire',30,100,?1)",
+            params![thick],
+        )
+        .unwrap();
+
+    let n = enqueue_visible_summaries(&conn, 10);
+    assert_eq!(
+        n, 2,
+        "story 1 (article-backed) and story 3 (thick feed) enqueue; story 2 does not"
+    );
+    let mut queued: Vec<i64> = {
+        let mut st = conn
+            .prepare("SELECT CAST(payload AS INTEGER) FROM jobs WHERE kind='summary' AND status='queued'")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    };
+    queued.sort_unstable();
+    assert_eq!(
+        queued,
+        vec![a, 3],
+        "only the article-backed and thick-feed stories are queued"
+    );
+}
+
+#[test]
 fn g3_revised_story_requeues_summary_and_never_shows_a_stale_gist() {
     // G3: a corrected revision invalidates the pinned summary. The
     // enqueue path must see no current-revision summary and requeue,

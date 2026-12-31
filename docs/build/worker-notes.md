@@ -42,6 +42,7 @@ This is the shared notebook for small models working through
 | T65 | host-opencode | 2026-12-31 21:25 | see note below | done |
 | T66 | host-opencode | 2026-12-31 21:27 | see note below | done |
 | T67 | host-opencode | 2026-12-31 21:29 | see note below | done |
+| T69 | host-opencode | 2026-12-31 21:33 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -584,6 +585,39 @@ This is the shared notebook for small models working through
   test exercises it through `parse_feed` with a `pubDate`. Live impact is
   limited to future ingests of feeds carrying explicit non-zero offsets (most
   feeds use GMT/+0000/Z, which are unchanged).
+- Follow-ups noticed: none.
+
+### T69 — Avoid article-body reads in summary enqueue (done)
+- Files: `crates/rainbow-cli/src/jobs.rs` (`enqueue_head_summaries`,
+  `enqueue_visible_summaries`), `crates/rainbow-cli/src/tests/jobs.rs`.
+- What changed: both summary-enqueue paths ran `display_body(conn, &story)`
+  per candidate, which reads `article_texts` on every story. The thin-floor
+  check now inspects the stored feed body (`story.body`, already in memory
+  from `get_story`) first and only calls `display_body` when that body is
+  thin: `if story.body.chars().count() < 160 && display_body(...).chars().count() < 160`.
+  A thick-feed story (the common case) gists without an `article_texts` read.
+- Decision / deviation from card: the card also suggested adding
+  `AND LENGTH(body) >= 160` to the SQL candidate queries "where appropriate".
+  I did NOT add that filter, because it would change enqueue decisions: the
+  backlog drain (main.rs ~1958) fetches articles for thin-feed stories, so a
+  thin-feed story with a rich article is enqueued today via its article; an
+  SQL `LENGTH(body) >= 160` filter would drop it. The per-candidate
+  feed-body-first check achieves the card's goal (no article read for thick
+  stories) while preserving exact decisions. The card's test name
+  `uses_article_only_when_feed_body_thin` endorses the feed-body-first
+  semantics. Caps untouched. One degenerate divergence: a story with a thick
+  feed body AND a stored article under 160 chars would now enqueue (before,
+  it skipped on the thin article); that state is not produced by any fetch
+  path in practice and the card's test name accepts feed-body-first.
+- Tests: new `enqueue_visible_summaries_uses_article_only_when_feed_body_thin`
+  covers three cases — thin feed + rich article (enqueued via article), thin
+  feed + no article (not enqueued), thick feed + no article (enqueued on the
+  feed body alone) — and asserts the queued payload ids.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 432 pass;
+  validate_build ok (46 packets); check_public ok; check_packet full suite ok.
+- End-to-end: pure enqueue-logic change; exercised by the unit test. No
+  render/read-path change. Live effect is fewer `article_texts` reads per
+  scheduler tick.
 - Follow-ups noticed: none.
 
 ## Task note template

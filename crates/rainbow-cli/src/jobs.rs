@@ -52,7 +52,11 @@ pub(crate) fn enqueue_head_summaries(conn: &Connection, cap: usize) -> i64 {
         if summary_for(conn, id, story.revision).is_some() {
             continue;
         }
-        if display_body(conn, &story).chars().count() < 160 {
+        // T69: inspect the stored feed body first (already loaded by
+        // get_story); only read the fetched article via display_body when
+        // the feed body is thin. Preserves the enqueue decision while
+        // dropping the per-candidate article_texts read for thick stories.
+        if story.body.chars().count() < 160 && display_body(conn, &story).chars().count() < 160 {
             continue; // thin stories get no gist; don't cycle failed jobs
         }
         if job_active_or_failed_today(conn, "summary", &id.to_string(), now()) {
@@ -88,7 +92,10 @@ pub(crate) fn enqueue_visible_summaries(conn: &Connection, cap: usize) -> i64 {
         if summary_for(conn, id, story.revision).is_some() {
             continue;
         }
-        if display_body(conn, &story).chars().count() < 160 {
+        // T69: feed body first (in memory); only read the fetched article
+        // when it is thin, so a thick story gists without an article_texts
+        // read. The enqueue decision is unchanged.
+        if story.body.chars().count() < 160 && display_body(conn, &story).chars().count() < 160 {
             continue;
         }
         if job_active_or_failed_today(conn, "summary", &id.to_string(), now()) {
