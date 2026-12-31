@@ -3285,3 +3285,21 @@ created in improvements.md Open; R1 marked done. Gates for this session so
 far: fmt OK, clippy clean, 250 unit + 64 e2e 0 fail, validate_build ok,
 check_packet pass. Live service not restarted. Next: F18 (quick, measured),
 then F17 (ingest hygiene with tests).
+
+F18 feed latency (2026-12-31, R1 follow-ups). Two measured fixes: (1) the
+G13 accept loop's 25 ms idle poll became 1 ms — requests arriving while the
+listener slept used to wait up to 25 ms (story page 20.9 ms -> 3.3 ms); the
+"latency unchanged" comment is gone. (2) ensure_visit now gates the full
+unseen ranking scan behind a conservative fingerprint of every ordering
+input (feed_visit.fingerprint column, migration included): with
+head_refresh_secs=0 every clean visit used to rescan (feed 13.6 ms on the
+512 fixture, ~40 ms at live scale); the steady state is now O(1) (feed
+2.3 ms, within the 10 ms budget). S06 semantics unchanged — any candidate
+change falls through to the scan, force always recomposes, fingerprint is
+computed before the scan so a mid-scan change can only cost one extra scan;
+known blind spot documented (title-only change with identical body). Unit:
+fingerprint sensitivity across all eight input classes + gate behaviour;
+S06/visit e2e green. Item removed from improvements.md Open. Gates: fmt OK,
+clippy clean, 252 unit + 64 e2e + rest 0 fail, validate_build ok,
+check_packet pass. Live service not restarted (release binary rebuilt).
+Next: F17 ingest hygiene (the R1 weakest link).

@@ -1060,13 +1060,6 @@ decision entry.
   459-char article text vs "Comments"). Acceptance: unit tests for each
   rule + e2e that a volatile-boilerplate re-ingest produces no revision;
   live churn stops after the next deploy.
-- F18 accept-loop latency (from R1 finding 2): G13's non-blocking accept
-  sleeps 25 ms between idle polls, so a connection arriving during a sleep
-  window waits up to 25 ms; perf_check now shows /feed median 21 ms vs the
-  10 ms budget (T37 measured 1.2 ms before G13). Keep the shutdown
-  semantics, cut the idle poll to ~1 ms (idle cost ~1000 EAGAIN syscalls/s,
-  negligible), re-run scripts/perf_check.sh and record the numbers in the
-  handoff. Acceptance: perf_check back within budget, unit/e2e still green.
 - Product/UX audit remaining items (static review 2026-12-30, recorded
   for follow-up; sheet parity/focus/saved-count fixed above):
   - Sentence-level grounding: gist/comparison citations are one aggregate

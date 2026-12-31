@@ -1707,3 +1707,22 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   next failure. Item removed from improvements.md Open. Gates: fmt OK,
   clippy clean, 250 unit + 64 e2e + rest 0 fail, validate_build ok,
   check_packet pass.
+- 2026-12-31 R1 follow-up F18: feed latency back within budget. Two fixes,
+  both measured by scripts/perf_check.sh on the 512-story fixture:
+  (1) G13's non-blocking accept polled every 25 ms while idle, so requests
+  arriving during a sleep window waited up to 25 ms (story page 20.9 ms);
+  the idle poll is now 1 ms (story 3.3 ms). (2) With head_refresh_secs=0
+  every clean page-1 visit paid the full unseen ranking scan (feed 13.6 ms;
+  ~40 ms at live scale); ensure_visit now compares a conservative
+  fingerprint of every ordering input (stories count/id/revision/significance/
+  published, reads, seen, cluster verdicts, preferences, feedback,
+  experiments) against the fingerprint stored with the visit, and only runs
+  the scan when something could have changed (feed 2.3 ms). S06 semantics
+  are unchanged: any candidate change falls through to the scan, force
+  always recomposes, and a mid-scan change can only cost one extra scan.
+  Migration adds feed_visit.fingerprint; unit tests cover fingerprint
+  sensitivity to all eight input classes and the gate behaviour (stable
+  skip, new-story/read recompose, force, legacy empty fingerprint rescan);
+  S06 and visit e2e tests pass. Item removed from improvements.md Open.
+  Gates: fmt OK, clippy clean, 252 unit + 64 e2e + rest 0 fail,
+  validate_build ok, check_packet pass.

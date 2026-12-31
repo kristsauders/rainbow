@@ -3999,3 +3999,172 @@ fn f16_reading_time_is_an_honest_estimate() {
     assert_eq!(reading_time(&"w ".repeat(400)).unwrap_or(0), 2);
     assert_eq!(reading_time(&"w ".repeat(1400)).unwrap_or(0), 7);
 }
+
+#[test]
+fn f18_fingerprint_covers_every_ordering_input() {
+    // F18: the visit fingerprint must change whenever the unseen ordering
+    // could change, so the stability gate never freezes a stale head.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let insert = |c: &Connection, url: &str, title: &str| {
+        c.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES(?1,?2,'s','b','Src','world',1000,10,5000)",
+            params![url, title],
+        )
+        .unwrap();
+    };
+    insert(&conn, "https://ex.com/a", "A");
+    insert(&conn, "https://ex.com/b", "B");
+    let base = input_fingerprint(&conn).expect("computable");
+    assert_eq!(
+        input_fingerprint(&conn).unwrap(),
+        base,
+        "stable while nothing changes"
+    );
+    insert(&conn, "https://ex.com/c", "C");
+    assert_ne!(input_fingerprint(&conn).unwrap(), base, "a new story");
+    let fp = input_fingerprint(&conn).unwrap();
+    conn.execute("UPDATE stories SET revision=2 WHERE id=1", [])
+        .unwrap();
+    assert_ne!(input_fingerprint(&conn).unwrap(), fp, "a revision bump");
+    let fp = input_fingerprint(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO reads(story_id,revision,last_at) VALUES(2,1,6000)",
+        [],
+    )
+    .unwrap();
+    assert_ne!(input_fingerprint(&conn).unwrap(), fp, "read memory");
+    let fp = input_fingerprint(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO seen(story_id,revision,last_at) VALUES(3,1,6000)",
+        [],
+    )
+    .unwrap();
+    assert_ne!(input_fingerprint(&conn).unwrap(), fp, "seen memory");
+    let fp = input_fingerprint(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO cluster_judgments(key,verdict,model,created) VALUES('a|b',0,'m',6000)",
+        [],
+    )
+    .unwrap();
+    assert_ne!(input_fingerprint(&conn).unwrap(), fp, "a new verdict");
+    let fp = input_fingerprint(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO cluster_judgments(key,verdict,model,created) VALUES('a|b',1,'m',6001) ON CONFLICT(key) DO UPDATE SET verdict=1",
+        [],
+    )
+    .unwrap();
+    assert_ne!(
+        input_fingerprint(&conn).unwrap(),
+        fp,
+        "a verdict update under one key"
+    );
+    let fp = input_fingerprint(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO preferences(topic,weight,updated) VALUES('world',2,6000)",
+        [],
+    )
+    .unwrap();
+    assert_ne!(
+        input_fingerprint(&conn).unwrap(),
+        fp,
+        "an explicit preference"
+    );
+    let fp = input_fingerprint(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO feedback(story_id,kind,created) VALUES(1,'useful',6000)",
+        [],
+    )
+    .unwrap();
+    assert_ne!(
+        input_fingerprint(&conn).unwrap(),
+        fp,
+        "learned-delta feedback"
+    );
+    let fp = input_fingerprint(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO experiments(topic,delta,started,created) VALUES('world',1,6000,6000)",
+        [],
+    )
+    .unwrap();
+    assert_ne!(input_fingerprint(&conn).unwrap(), fp, "a live experiment");
+    let fp = input_fingerprint(&conn).unwrap();
+    conn.execute(
+        "UPDATE experiments SET state='undone', evaluated=6100 WHERE topic='world'",
+        [],
+    )
+    .unwrap();
+    assert_ne!(
+        input_fingerprint(&conn).unwrap(),
+        fp,
+        "an experiment transition"
+    );
+}
+
+#[test]
+fn f18_clean_visit_skips_the_scan_but_still_recomposes_on_change() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for i in 0..3 {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES(?1,?2,'s','b','Src','world',?3,10,5000)",
+            params![format!("https://ex.com/{i}"), format!("Story {i}"), 1000 + i],
+        )
+        .unwrap();
+    }
+    assert!(ensure_visit(&conn, 6000, 0, false), "first visit composes");
+    let frozen = active_visit(&conn).unwrap().0.clone();
+    // Nothing changed: the gate keeps the frozen ordering and only
+    // refreshes the visit time.
+    assert!(!ensure_visit(&conn, 6100, 0, false));
+    assert_eq!(active_visit(&conn).unwrap().0, frozen);
+    assert_eq!(
+        active_visit(&conn).unwrap().1,
+        6100,
+        "the visit time advances"
+    );
+    // A new story invalidates the fingerprint: the scan recomposes.
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://ex.com/new','New','s','b','Src','world',2000,99,5000)",
+        [],
+    )
+    .unwrap();
+    assert!(
+        ensure_visit(&conn, 6200, 0, false),
+        "a new story recomposes"
+    );
+    assert!(
+        active_visit(&conn).unwrap().0.contains(&3),
+        "the new story joins"
+    );
+    // Reading the top story recomposes it away.
+    let top = active_visit(&conn).unwrap().0[0];
+    mark_read(&conn, top, 1, 6300);
+    assert!(ensure_visit(&conn, 6400, 0, false));
+    assert!(
+        !active_visit(&conn).unwrap().0.contains(&top),
+        "the read story left the head"
+    );
+    // Force ignores the fingerprint gate entirely.
+    assert!(ensure_visit(&conn, 6500, 0, true));
+    // A legacy visit composed without a fingerprint always rescans: the
+    // empty stored fingerprint never matches, and the rescan stamps it.
+    conn.execute("UPDATE feed_visit SET fingerprint=''", [])
+        .unwrap();
+    assert!(
+        !ensure_visit(&conn, 6600, 0, false),
+        "unchanged, no recompose"
+    );
+    let stored: String = conn
+        .query_row(
+            "SELECT fingerprint FROM feed_visit WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        !stored.is_empty(),
+        "the rescanned visit stamps its fingerprint"
+    );
+    assert_eq!(input_fingerprint(&conn).unwrap(), stored);
+}

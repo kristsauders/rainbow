@@ -32,7 +32,7 @@ use visit::{
     unseen_stories, visit_head_ids, visit_page_ids, visit_since,
 };
 #[cfg(test)]
-use visit::{start_visit, unseen_ids};
+use visit::{input_fingerprint, start_visit, unseen_ids};
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -4222,9 +4222,12 @@ fn serve(bind: &str) {
     spawn_scheduler(Arc::clone(&stop));
     spawn_job_worker(Arc::clone(&stop));
     let active = Arc::new(AtomicUsize::new(0));
-    // G13: non-blocking accept so the stop flag can end the loop; the
-    // short sleep only happens while no connection is pending, so
-    // request latency is unchanged.
+    // G13: non-blocking accept so the stop flag can end the loop. The
+    // poll interval bounds how long an idle-period connection waits for
+    // the next poll: at 1 ms that is negligible (an idle poll costs one
+    // EAGAIN syscall, ~1000/s), while the original 25 ms poll added up to
+    // 25 ms to every request that arrived while the listener slept (R1
+    // finding 2: /feed median 21 ms against the 10 ms budget).
     listener
         .set_nonblocking(true)
         .unwrap_or_else(|e| err_exit(&format!("set_nonblocking: {e}")));
@@ -4234,7 +4237,7 @@ fn serve(bind: &str) {
         }
         let Ok((mut s, _addr)) = listener.accept() else {
             // WouldBlock (nothing pending) or a transient error: retry.
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::thread::sleep(std::time::Duration::from_millis(1));
             continue;
         };
         let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));

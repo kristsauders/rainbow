@@ -129,25 +129,99 @@ pub(crate) fn visit_since(conn: &Connection) -> i64 {
 /// A clean visit after the refresh window recomposes only when the unseen
 /// order changed (new stories, read state, preferences). Explicit refresh
 /// (force) always starts a new visit. Returns true when a new visit started.
+///
+/// F18: the unseen order is only recomputed when a cheap fingerprint of
+/// everything it reads has changed since the visit was composed. With the
+/// default `head_refresh_secs = 0` every clean page-1 visit used to pay
+/// the full ranking scan; the fingerprint gate makes the steady state O(1)
+/// while keeping the exact S06 semantics: any candidate change falls
+/// through to the scan, which still decides whether the order moved.
 pub(crate) fn ensure_visit(conn: &Connection, now_ts: i64, min_secs: i64, force: bool) -> bool {
     let Some((ids, created)) = active_visit(conn) else {
+        let fp = input_fingerprint(conn);
         let fresh = unseen_ids(conn);
         start_visit(conn, &fresh, now_ts);
+        stamp_fingerprint(conn, fp);
         return true;
     };
     if !force && now_ts.saturating_sub(created) < min_secs {
         return false;
     }
-    let fresh = unseen_ids(conn);
-    if force || fresh != ids {
-        start_visit(conn, &fresh, now_ts);
-        true
-    } else {
+    // Fingerprint computed before the scan and stored with the ids it
+    // describes: a change landing mid-scan can never make the visit look
+    // newer than its inputs, so the worst case is one extra scan.
+    let fp = input_fingerprint(conn);
+    if !force && fp.as_deref() == Some(stored_visit_fingerprint(conn).as_str()) {
         let _ = conn.execute(
             "UPDATE feed_visit SET created=?1 WHERE singleton=1",
             [now_ts],
         );
+        return false;
+    }
+    let fresh = unseen_ids(conn);
+    if force || fresh != ids {
+        start_visit(conn, &fresh, now_ts);
+        stamp_fingerprint(conn, fp);
+        true
+    } else {
+        let _ = conn.execute(
+            "UPDATE feed_visit SET created=?1, fingerprint=COALESCE(?2, fingerprint) WHERE singleton=1",
+            params![now_ts, fp],
+        );
         false
+    }
+}
+
+/// F18: a conservative fingerprint of every input the unseen ordering
+/// reads: story rows (count, newest id, revision churn, significance,
+/// publish time), read and seen memory, cached cluster verdicts, explicit
+/// and learned topic deltas (preferences, feedback, experiments). Any
+/// change invalidates the visit's fingerprint; the full scan then decides
+/// whether the order really moved. A title-only change with an identical
+/// body is the known blind spot (it can shift dedupe groupings without
+/// touching any aggregate); the next real change or ?refresh=1 catches up.
+/// Returns None when the fingerprint cannot be computed; callers treat
+/// that as "not stable" and scan anyway.
+pub(crate) fn input_fingerprint(conn: &Connection) -> Option<String> {
+    conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM stories) || '|' ||
+                (SELECT COALESCE(MAX(id),0) FROM stories) || '|' ||
+                (SELECT COALESCE(SUM(revision),0) FROM stories) || '|' ||
+                (SELECT COALESCE(SUM(significance),0) FROM stories) || '|' ||
+                (SELECT COALESCE(MAX(published),0) FROM stories) || '|' ||
+                (SELECT COUNT(*) FROM reads) || '|' ||
+                (SELECT COALESCE(MAX(last_at),0) FROM reads) || '|' ||
+                (SELECT COUNT(*) FROM seen) || '|' ||
+                (SELECT COALESCE(MAX(last_at),0) FROM seen) || '|' ||
+                (SELECT COUNT(*) FROM cluster_judgments) || '|' ||
+                (SELECT COALESCE(SUM(verdict),0) FROM cluster_judgments) || '|' ||
+                (SELECT COUNT(*) FROM preferences) || '|' ||
+                (SELECT COALESCE(SUM(weight),0) FROM preferences) || '|' ||
+                (SELECT COUNT(*) FROM feedback) || '|' ||
+                (SELECT COALESCE(MAX(created),0) FROM feedback) || '|' ||
+                (SELECT COUNT(*) FROM experiments) || '|' ||
+                (SELECT COALESCE(MAX(evaluated),0) FROM experiments)",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+fn stored_visit_fingerprint(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT fingerprint FROM feed_visit WHERE singleton=1",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .unwrap_or_default()
+}
+
+fn stamp_fingerprint(conn: &Connection, fp: Option<String>) {
+    if let Some(fp) = fp {
+        let _ = conn.execute(
+            "UPDATE feed_visit SET fingerprint=?1 WHERE singleton=1",
+            params![fp],
+        );
     }
 }
 

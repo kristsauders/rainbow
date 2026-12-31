@@ -136,6 +136,14 @@ pub fn add_visit_columns(conn: &Connection) -> Result<(), String> {
         conn.execute_batch("ALTER TABLE feed_visit ADD COLUMN since INTEGER NOT NULL DEFAULT 0")
             .map_err(|e| format!("add feed_visit.since: {e}"))?;
     }
+    // F18: the ordering-input fingerprint the visit was composed against,
+    // so a clean visit can skip the full ranking scan when nothing changed.
+    if !cols.iter().any(|c| c == "fingerprint") {
+        conn.execute_batch(
+            "ALTER TABLE feed_visit ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",
+        )
+        .map_err(|e| format!("add feed_visit.fingerprint: {e}"))?;
+    }
     Ok(())
 }
 
@@ -277,7 +285,7 @@ CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER 
 CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, story_id INTEGER, kind TEXT, created INTEGER);
 CREATE TABLE IF NOT EXISTS reads(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, last_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS seen(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, last_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS feed_visit(singleton INTEGER PRIMARY KEY CHECK(singleton=1), ids TEXT NOT NULL, created INTEGER NOT NULL, since INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS feed_visit(singleton INTEGER PRIMARY KEY CHECK(singleton=1), ids TEXT NOT NULL, created INTEGER NOT NULL, since INTEGER NOT NULL DEFAULT 0, fingerprint TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER, last_error TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);
