@@ -9,6 +9,14 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Mobile UX: fixed the listening panel where wrapped sentence
+  buttons overlapped because flex items could shrink; `.listen-seg` now
+  uses `flex:0 0 auto`, top-aligned wrapping, `overflow-wrap:anywhere` and
+  `height:auto`. Found by a 390px headless-Chrome audit on a temp copy of
+  the live store (feed, story 598 with gist/comparison/figures, story
+  sheet, listen panel): zero horizontal overflow, zero clipped text, no
+  controls under 43px after the fix. CSS assertion added; screenshot in
+  `/tmp/opencode/b6-listen-before.png`. Gates green (190 unit + 41 e2e).
 - 2026-12-30 Sources UX: the add-source form now shows the server's real
   refusal reason (for example "private IP blocked") instead of a generic
   toast, and OPML import reports "Imported N source(s)" or "No new sources

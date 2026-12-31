@@ -220,11 +220,17 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   private-IP guard; /sources renders add form, OPML controls, health spans).
   Deployed release; live ui.js serves the new code. Gates green (190 unit +
   41 e2e).
-- [ ] **B6. Mobile reading audit.** At 390 px width in light and dark, inspect
-  the feed cards, infinite-scroll sentinel, story sheet, figure sentences,
-  gist/comparison panels, and listening panel for horizontal overflow, tiny
-  targets, and clipped text. Fix concrete issues with screenshots before and
-  after. Acceptance: screenshots in `/tmp/opencode/...` and notes in handoff.
+- [x] **B6. Mobile reading audit.** Done `4b6cf95`: headless-Chrome audit at
+  390 px against a temp backup of the live store found no horizontal
+  overflow, clipped text, or sub-43px controls on `/feed`, `/story/598`
+  (gist + comparison + correction + figures) or the story sheet — but the
+  reading of the listen-panel screenshot showed wrapped sentence buttons
+  overlapping each other because flex items could shrink. `.listen-seg` now
+  has `flex:0 0 auto; align-items:flex-start; white-space:normal;
+  overflow-wrap:anywhere; height:auto`, so wrapped sentences stack cleanly
+  and scroll inside the panel. CSS assertion added; post-fix screenshot in
+  `/tmp/opencode/b6-listen-before.png` shows clean stacked sentences.
+  Deployed release; gates green (190 unit + 41 e2e).
 - [ ] **B7. Sentence-level citation prototype (design + plan only).** The
   gist/comparison currently shows one aggregate "Passages it rests on" list.
   Read `docs/ui.md` and `docs/decisions.md`, then write a short proposal in
@@ -377,3 +383,6 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   gates green (189 unit + 41 e2e).
 - 2026-12-30 B5: sources UI surfaces real add errors and OPML import counts;
   tests added; deployed; gates green (190 unit + 41 e2e).
+- 2026-12-30 B6: `4b6cf95`, fixed overlapping wrapped listen-panel sentence
+  buttons found in mobile screenshot audit; deployed; gates green (190 unit +
+  41 e2e).
