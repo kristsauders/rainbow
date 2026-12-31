@@ -1222,8 +1222,9 @@ decision entry.
   Prefer the already-loaded
   model; ranking/threshold changes still need an evaluation result plus a
   decision entry.
-- Thin topics: math still carries few sources; the feed roster is 57 real
-  sources (58 with the synthetic fixture) as of 2026-12-30 (added London
+- Thin topics: the feed roster is 63 real sources (64 with the synthetic
+  fixture) as of 2026-12-31; math now carries 5 (Tao, arXiv math.HO, LMS,
+  Gödel's Lost Letter, Math with Bad Drawings). The 2026-12-30 round added London
   Math Society for math; Quanta main feed already covers a lot of math;
   STAT News for health — curl probe 200/53KB RSS, temp-home re-fetch
   stored 20 stories with real excerpts, live add as source 52; BBC Sport
@@ -1255,7 +1256,19 @@ decision entry.
   all-feed is 1.16 MB (over the guard); NASA news-release/feed and Sky &
   Telescope were probed but rejected as duplicates of existing sources 18
   and 19 (same publisher/same URL). Do not retry these without a new
-  reason.
+  reason. Source round 2026-12-31 (thin-topic re-probe, math/ham):
+  Aperiodical is alive (200, 88 KB RSS) and passed the temp-home
+  re-fetch (10 stories, 5 significance>0) but was NOT added: the items
+  are recurring columns ("Double Maths First Thing: Issue N" weekly,
+  Carnival of Maths linkfests, MathsJam talks) - evergreen math
+  communication, not news events, the same content-fit rule that
+  rejected Nautilus and arXiv. RSGB's feed is alive (200 RSS) but a
+  dead archive (newest item 2020, most 2014-2016, empty titles). Also
+  dead/fit-failing: ScienceDaily maths sub-feed 404, Nature mathei 303
+  (bot gate), QST connect-refused, Practical Wireless returns 114 B of
+  HTML not a feed, eHam 404, cnabcnews dead; New Scientist and
+  ScienceDaily are already in the roster. No new source passes; the
+  roster is complete for the news model as it stands.
 - T34 seam: the remaining main.rs bulk (HTTP handler, job queue, maintenance,
   rendering) needs a store/context seam before it can move into
   rainbow-server/rainbow-engine cleanly. Paused at a safe committed state

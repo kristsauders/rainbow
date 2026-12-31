@@ -3798,3 +3798,38 @@ Also updated docs/build/improvements.md: the "More e2e" entry now
 records the second route-table cross-check (prefer/diary-undo/
 learning-reset, suite 64 -> 70 + the casefold robustness test = 71),
 and the lease-contract entry records the shutdown-reason fix.
+
+## Source round 2026-12-31: no new source passes (negative result recorded)
+
+Ran one careful source-expansion round per the sanctioned acceptance in
+improvements.md (curl probe AND temp-home re-fetch through the real
+ingest path; only then add). Targets were the thin topics: ham-radio
+(1 source, ARRL) and math (now 5 sources - the old "math carries few
+sources" note was stale).
+
+Results:
+- Aperiodical (math): alive (200, 88 KB RSS), temp-home re-fetch stored
+  10 stories, 5 with significance>0 and 9 substantive bodies. NOT
+  added: the items are recurring columns ("Double Maths First Thing:
+  Issue 75-79" - the same column weekly, Carnival of Maths linkfests,
+  MathsJam talks), i.e. evergreen math communication, not news events.
+  Same content-fit rule that rejected Nautilus and arXiv.
+- RSGB feed (ham): alive (200 RSS) but a dead archive - newest item
+  2020, most 2014-2016, often empty titles. Not a live news source.
+- Dead/blocked/not-a-feed: ScienceDaily maths sub-feed 404, Nature
+  mathei 303 (bot gate), QST connect-refused, Practical Wireless 114 B
+  HTML, eHam 404, cnabcnews dead. New Scientist/Scientific American
+  already in the roster or 403/404.
+
+No live DB changes (one `sources install` probe ran without
+RAINBOW_HOME and reported "Installed 0 new source(s)" - idempotent,
+live untouched; RAINBOW_HOME is set for every CLI call from here on).
+The temp home /tmp/opencode/rb-aperiodical was used for the re-fetch
+and is cleaned up. improvements.md "Thin topics" entry updated: stale
+math claim fixed (roster 63 real + fixture as of 2026-12-31) and the
+new probes recorded in the rejected list so they are not retried.
+
+Conclusion: the roster is complete for the news model as it stands.
+Further expansion needs either a new verified feed outside the probed
+set or an owner decision on the significance-scorer broadening (the
+open item that would make research/essay content visible).
