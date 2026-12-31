@@ -1,6 +1,7 @@
 //! render area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
+use crate::render::{civil_from_days, day_label, unix_day, weekday_name};
 
 #[test]
 fn s02_sentence_guard_drops_unverifiable_numbers_and_quotes() {

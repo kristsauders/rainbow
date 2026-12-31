@@ -1266,6 +1266,13 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   `router::handle`. main.rs 9624 -> 8417 lines. Import surface made explicit
   (clippy denies wildcards); one unused import (BufRead) dropped. Full gates
   green (214 unit + 51 e2e), suite + check_packet pass.
+- 2026-12-30 G19 step 3: presentation seam extracted. 22 items (feed cards,
+  catch-up digest, day markers, relative time, page shell, topic feed,
+  snippets) moved verbatim to `crates/rainbow-cli/src/render.rs` as
+  `pub(crate)`; main.rs keeps a trimmed `pub(crate) use render::{...}`
+  re-export for root callers and the three test files that need names the
+  root does not get explicit `use crate::render::...`. main.rs 8417 -> 7993
+  lines. Full gates green (214 unit + 51 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

@@ -1,6 +1,7 @@
 //! media area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
+use crate::render::{asset_version, css_version, js_version};
 
 #[test]
 fn s01_prune_failure_rolls_back_and_assets_cascade() {
