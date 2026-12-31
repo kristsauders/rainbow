@@ -5104,6 +5104,77 @@ fn http_concurrent_requests_are_served_and_intake_is_capped() {
     );
 }
 
+/// T54/F22: the overload 503 is not a bare status line; it carries the
+/// full security header set (CSP with frame-ancestors 'none', nosniff,
+/// no-referrer) like every served response. Status and body are unchanged.
+#[test]
+fn http_overload_503_carries_security_headers() {
+    let srv = start();
+    let port: u16 = srv.base.rsplit(':').next().unwrap().parse().unwrap();
+    // Hold partial connections until the intake cap sheds a probe with 503,
+    // then read the whole shed response, headers included.
+    let mut held = Vec::new();
+    let mut saw_cap = false;
+    for _ in 0..120 {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        // Partial request line: no newline yet, the handler blocks on read.
+        s.write_all(b"GET ").unwrap();
+        held.push(s);
+        std::thread::sleep(Duration::from_millis(5));
+        let mut probe = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _ = probe.write_all(
+            format!("GET /feed HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        );
+        probe
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = Vec::new();
+        let mut b = [0u8; 256];
+        loop {
+            match probe.read(&mut b) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&b[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+            }
+        }
+        let resp = String::from_utf8_lossy(&buf).into_owned();
+        if resp.starts_with("HTTP/1.1 503") {
+            assert!(
+                resp.contains("Content-Security-Policy: default-src 'self'"),
+                "CSP on the 503: {resp}"
+            );
+            assert!(
+                resp.contains("frame-ancestors 'none'"),
+                "frame-ancestors: {resp}"
+            );
+            assert!(
+                resp.contains("X-Content-Type-Options: nosniff"),
+                "nosniff: {resp}"
+            );
+            assert!(
+                resp.contains("Referrer-Policy: no-referrer"),
+                "no-referrer: {resp}"
+            );
+            saw_cap = true;
+            break;
+        }
+        assert!(
+            resp.starts_with("HTTP/1.1 2"),
+            "under-cap probe is served, not refused: {resp}"
+        );
+    }
+    assert!(
+        saw_cap,
+        "the connection cap sheds over-cap requests with 503"
+    );
+}
+
 #[test]
 fn http_head_requests_answer_headers_without_a_body() {
     let srv = start();

@@ -26,6 +26,7 @@ This is the shared notebook for small models working through
 | T47 | host-opencode | 2026-12-31 15:40 | see note below | done |
 | T50 | host-opencode | 2026-12-31 16:05 | see note below | done |
 | T53 | host-opencode | 2026-12-31 16:30 | see note below | done |
+| T54 | host-opencode | 2026-12-31 16:50 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -148,6 +149,21 @@ This is the shared notebook for small models working through
   assets, no deletes). smoke_clean ok.
 - Follow-ups noticed: owner should run `rainbow maintain permissions`
   once on the live data folder (card step 3, deliberately not done here).
+
+### T54 — Security headers on 503 overload response (done)
+- Files: `crates/rainbow-cli/src/main.rs`, `crates/rainbow-cli/tests/http.rs`.
+- What changed: the MAX_CONNECTIONS overflow response now emits
+  `SECURITY_HEADERS` (CSP with `frame-ancestors 'none'`, nosniff,
+  no-referrer) alongside the unchanged 503 status and empty body.
+- Decision / deviation from card: none (no respond_status helper needed;
+  one format! site).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 417 pass
+  (1 new); validate_build ok; check_public ok.
+- End-to-end: new `http_overload_503_carries_security_headers` holds
+  partial connections until the cap sheds a probe, reads the whole 503
+  response over a real socket, and asserts all four header families.
+  smoke_clean ok.
+- Follow-ups noticed: none.
 
 ## Task note template
 

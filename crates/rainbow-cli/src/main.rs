@@ -4324,8 +4324,13 @@ fn serve(bind: &str) {
         let _ = s.set_nodelay(true);
         if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             active.fetch_sub(1, Ordering::SeqCst);
+            // T54/F22: the overload response carries the same security
+            // headers as every served response; status and body are unchanged.
             let _ = s.write_all(
-                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                format!(
+                    "HTTP/1.1 503 Service Unavailable\r\n{SECURITY_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
             );
             continue;
         }

@@ -68,7 +68,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T47 | P0 | 1 | Refresh FTS and significance on re-ingest | — | — | done |
 | T50 | P1 | 2 | Canonical loopback-only model endpoint check | — | T63 | done |
 | T53 | P1 | 2 | Private file permissions (0700/0600) + repair | — | — | done |
-| T54 | P1 | 2 | Security headers on 503 overload response | — | — | queued |
+| T54 | P1 | 2 | Security headers on 503 overload response | — | — | done |
 | T55 | P2 | 4 | Fast-path health/assets and once-per-process migrate | — | T54 | queued |
 | T48 | P1 | 3 | Search and Ask over fetched article text | — | T47 | queued |
 | T49 | P1 | 3 | Move figures enrichment off the read path | — | T63 | queued |
