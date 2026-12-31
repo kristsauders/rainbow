@@ -523,7 +523,7 @@ evaluation result plus a `docs/decisions.md` entry.
   recomposed (S06 rule), hidden when the visit is gone or the story is
   absent. Acceptance: unit (next-in-order, skip-read, absent hides) + e2e
   (seeded visit; page order unchanged by the read).
-- [ ] **F16. Reading time in the byline.** Deterministic estimate (~200
+- [x] **F16. Reading time in the byline.** Deterministic estimate (~200
   wpm, whole minutes) from the displayed body's word count; hidden under
   ~40 words. Acceptance: unit (rounding, floor) + both-theme screenshot
   check of the byline.
@@ -1664,3 +1664,11 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   outside-visit and visit-untouched; e2e drives the real server.
   docs/ui.md section 6 gained the link. Gates: fmt OK, clippy clean,
   247 unit + 63 e2e + rest 0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 F16: reading time in the byline. reading_time() estimates
+  ~200 words per minute in whole minutes from the displayed body's word
+  count, hidden under ~40 words so thin pages stay clean; deterministic,
+  an estimate and never a claim about the reader. The byline carries it as
+  one span after the timestamp. Unit (39/30/40/200/240/400/1400 words) +
+  e2e (400 words renders "2 min", thin story carries none). docs/ui.md
+  section 6 mentions it. Gates: fmt OK, clippy clean, 248 unit + 64 e2e +
+  rest 0 fail, validate_build ok, check_packet pass.

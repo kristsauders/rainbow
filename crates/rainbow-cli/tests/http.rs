@@ -3688,3 +3688,39 @@ fn http_story_read_next_link() {
         ids[..3].to_vec()
     );
 }
+
+#[test]
+fn http_story_byline_carries_reading_time() {
+    // F16: the byline carries the honest estimate for real stories and
+    // nothing for thin ones.
+    let srv = start();
+    let (long_id, short_id) = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        let long = "word ".repeat(400);
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f16-long','Long read','s',?1,'Src','world','en',100,10,1,1,0,1)",
+            rusqlite::params![long],
+        )
+        .unwrap();
+        let long_id: i64 = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f16-short','Short note','s','A short publisher description of the item.','Src','world','en',99,9,1,1,0,1)",
+            [],
+        )
+        .unwrap();
+        let short_id: i64 = conn.last_insert_rowid();
+        (long_id, short_id)
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{long_id}"), &[], None).unwrap();
+    assert!(
+        page.body.contains("<span>2 min</span>"),
+        "400 words read as 2 minutes"
+    );
+    let short = req(&srv.base, "GET", &format!("/story/{short_id}"), &[], None).unwrap();
+    assert!(
+        !short.body.contains(" min</span>"),
+        "thin stories carry no estimate"
+    );
+}

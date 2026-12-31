@@ -14,11 +14,11 @@ use crate::{
     now, open_db, opml_export, page, pager_html, pair_page_html, pair_rate_allowed, pairing_valid,
     paragraphs, params, parse_request, plain_text, preferences_html, prompt_for, provider_for,
     query_params, quotes_for, quotes_html_for, read_map, read_next_html, readable_body,
-    record_feedback, related_html, related_versions_same, relative_time, remove_preference,
-    render_catchup, render_feed_cards, research_result, reset_learned_state, reset_source_backoff,
-    resolve_strategy, respond, respond_not_found, respond_redirect, respond_with_extra,
-    safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config, search_fts,
-    search_ranked, set_preference, settings_html, sources_html, stories_for_ranked_ids,
+    reading_time, record_feedback, related_html, related_versions_same, relative_time,
+    remove_preference, render_catchup, render_feed_cards, research_result, reset_learned_state,
+    reset_source_backoff, resolve_strategy, respond, respond_not_found, respond_redirect,
+    respond_with_extra, safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config,
+    search_fts, search_ranked, set_preference, settings_html, sources_html, stories_for_ranked_ids,
     story_timeline, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
     unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
     welcome_panel_html, what_changed_html, why_clustered,
@@ -449,19 +449,22 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let quotes_html = quotes_html_for(&quotes, &s.source);
             let changed = what_changed_html(&conn, &s);
             let read_next = read_next_html(&conn, &s);
+            let read_time = reading_time(&full_body)
+                .map_or_else(String::new, |m| format!("<span>{m} min</span>"));
             let gist = gist_html(&conn, &s);
             let comparison = comparison_html(&conn, &s, &rel);
             let why_text = why_clustered(&s, &rel);
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\">{paras}</div>{figures}{related}{background}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><section class=\"tool\"><h2>Why this story?</h2><p class=\"why\">{why}</p></section><section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\">{paras}</div>{figures}{related}{background}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><section class=\"tool\"><h2>Why this story?</h2><p class=\"why\">{why}</p></section><section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
                     topic_href = url_encode(&s.topic),
                     rev = s.revision,
                     when_html = when_html,
+                    read_time = read_time,
                     badge = badge,
                     deck = deck,
                     url = esc(&s.url),

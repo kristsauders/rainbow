@@ -3119,6 +3119,17 @@ fn read_next_html(conn: &Connection, s: &Story) -> String {
     )
 }
 
+/// F16: honest reading-time estimate: ~200 words per minute, whole
+/// minutes, hidden under ~40 words so thin pages stay clean. Deterministic;
+/// an estimate, never a claim about the reader.
+fn reading_time(body: &str) -> Option<i64> {
+    let words = i64::try_from(body.split_whitespace().count()).unwrap_or(i64::MAX);
+    if words < 40 {
+        return None;
+    }
+    Some(((words + 100) / 200).max(1))
+}
+
 fn correction_notice(conn: &Connection, s: &Story) -> String {
     if !s.corrected && s.revision <= 1 {
         return String::new();

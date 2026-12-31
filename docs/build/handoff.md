@@ -3228,3 +3228,15 @@ visit or when nothing unread follows. Unit + e2e green; docs/ui.md section 6
 updated. Gates: fmt OK, clippy clean, 247 unit + 63 e2e + rest 0 fail,
 validate_build ok, check_packet pass. Live service not restarted. Next:
 F16 (reading time in the byline).
+
+F16: reading time in the byline (2026-12-31). reading_time() gives ~200
+wpm whole-minute estimates from the displayed body, hidden under ~40 words;
+deterministic, no model. Byline carries one span after the timestamp.
+Unit + e2e green; docs/ui.md section 6 updated. With F14-F16 the F queue's
+story-page product work is closed; remaining open: F9 (structured brief
+eval, waits on the F4 owner review), E03 (TTS, deferred on owner decision),
+R03 (phone hardware, blocked) and the improvements.md follow-ups. Gates:
+fmt OK, clippy clean, 248 unit + 64 e2e + rest 0 fail, validate_build ok,
+check_packet pass. Live service not restarted. Next: improvements.md
+follow-ups (jobs.last_error diagnosis, client-side cancellation) or a
+whole-system review pass.

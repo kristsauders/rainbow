@@ -179,7 +179,8 @@ in the order questions occur to people:
 5. **What changed**, when a story he has already read is revised: a bounded,
    verbatim diff against the body he last saw, above the text it explains.
 6. **Read it**: full text when we have it legitimately, figures quoted
-   verbatim, and always the source link.
+   verbatim, and always the source link. The byline carries an honest
+   reading-time estimate (~200 wpm, whole minutes, hidden on thin pages).
 7. **Every source**, with its own headline, so differences in framing are
    visible; then **background from your feed** — older stories on the same
    topic from other sources, at most three.

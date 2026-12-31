@@ -3984,3 +3984,18 @@ fn f15_read_next_follows_the_frozen_visit() {
     let (ids, _) = active_visit(&conn).unwrap();
     assert_eq!(ids, vec![1, 2, 3, 4]);
 }
+
+#[test]
+fn f16_reading_time_is_an_honest_estimate() {
+    // F16: ~200 wpm, whole minutes, hidden under ~40 words.
+    assert_eq!(reading_time("w ".repeat(39).trim_end()), None);
+    assert!(
+        reading_time(&"w ".repeat(30)).is_none(),
+        "thin pages stay clean"
+    );
+    assert_eq!(reading_time(&"w ".repeat(40)).unwrap_or(0), 1);
+    assert_eq!(reading_time(&"w ".repeat(200)).unwrap_or(0), 1);
+    assert_eq!(reading_time(&"w ".repeat(240)).unwrap_or(0), 1);
+    assert_eq!(reading_time(&"w ".repeat(400)).unwrap_or(0), 2);
+    assert_eq!(reading_time(&"w ".repeat(1400)).unwrap_or(0), 7);
+}
