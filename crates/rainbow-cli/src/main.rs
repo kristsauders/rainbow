@@ -1213,6 +1213,7 @@ fn register_local_asset(
     w: i64,
     h: i64,
     credit: &str,
+    alt: &str,
     origin: &str,
 ) -> Result<i64, String> {
     if !valid_dimensions(w, h) {
@@ -1222,8 +1223,8 @@ fn register_local_asset(
         return Err(format!("unknown asset kind {kind}"));
     }
     conn.execute(
-        "INSERT INTO assets(story_id,kind,path,width,height,credit,origin_url,licensed,created) VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8)",
-        params![story_id, kind, path, w, h, credit, origin, now()],
+        "INSERT INTO assets(story_id,kind,path,width,height,credit,alt,origin_url,licensed,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9)",
+        params![story_id, kind, path, w, h, credit, alt, origin, now()],
     ).map_err(|e| format!("store asset: {e}"))?;
     Ok(conn.last_insert_rowid())
 }
@@ -1262,19 +1263,22 @@ fn safe_asset_rel(rel: &str) -> bool {
 }
 
 fn assets_html(conn: &Connection, story_id: i64) -> String {
-    let rows: Vec<(i64, String, i64, i64, String)> = match conn.prepare(
-        "SELECT id,kind,width,height,credit FROM assets WHERE story_id=?1 AND licensed=1 ORDER BY id",
+    let rows: Vec<(i64, String, i64, i64, String, String)> = match conn.prepare(
+        "SELECT id,kind,width,height,credit,alt FROM assets WHERE story_id=?1 AND licensed=1 ORDER BY id",
     ) {
         Ok(mut st) => st.query_map([story_id], |r| {
-            Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?, r.get::<usize, i64>(2)?, r.get::<usize, i64>(3)?, r.get::<usize, String>(4)?))
+            Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?, r.get::<usize, i64>(2)?, r.get::<usize, i64>(3)?, r.get::<usize, String>(4)?, r.get::<usize, String>(5)?))
         }).map_or_default(|it| it.filter_map(Result::ok).collect()),
         Err(_) => Vec::new(),
     };
-    rows.iter().map(|(id, kind, w, h, credit)| {
+    rows.iter().map(|(id, kind, w, h, credit, alt)| {
         let credit_html = if credit.is_empty() { String::new() } else { format!("<p class=\"credit\">{}</p>", esc(credit)) };
         match kind.as_str() {
-            "video" => format!("<figure><video controls preload=\"metadata\" width=\"{w}\" height=\"{h}\"><source src=\"/media/{id}\" type=\"video/mp4\"></video>{credit_html}</figure>"),
-            _ => format!("<figure><img src=\"/media/{id}\" width=\"{w}\" height=\"{h}\" alt=\"Story image\" loading=\"lazy\">{credit_html}</figure>"),
+            "video" => {
+                let label = if alt.is_empty() { String::new() } else { format!(" aria-label=\"{}\"", esc(alt)) };
+                format!("<figure><video controls preload=\"metadata\" width=\"{w}\" height=\"{h}\"{label}><source src=\"/media/{id}\" type=\"video/mp4\"></video>{credit_html}</figure>")
+            }
+            _ => format!("<figure><img src=\"/media/{id}\" width=\"{w}\" height=\"{h}\" alt=\"{}\" loading=\"lazy\">{credit_html}</figure>", esc(alt)),
         }
     }).collect()
 }
@@ -1288,7 +1292,7 @@ fn cmd_media(args: &[String]) {
     }
     if args.first().is_none_or(|a| a != "import") || args.len() < 4 {
         err_exit(
-            "usage: rainbow media import <story_id> <url> [credit]  (authorized media only; re-encoded locally)",
+            "usage: rainbow media import <story_id> <url> [credit] [alt]  (authorized media only; re-encoded locally; omit alt for decorative media)",
         );
     }
     let story_id: i64 = args[1]
@@ -1407,7 +1411,14 @@ fn cmd_media(args: &[String]) {
         err_exit("re-encoded media failed dimension probe; nothing stored");
     };
     let credit = args.get(3).map_or("", String::as_str);
-    match register_local_asset(&conn, story_id, kind, &out_name, w, h, credit, url) {
+    let alt: String = args
+        .get(4)
+        .map_or("", String::as_str)
+        .trim()
+        .chars()
+        .take(300)
+        .collect();
+    match register_local_asset(&conn, story_id, kind, &out_name, w, h, credit, &alt, url) {
         Ok(id) => println!("Asset {id}: local {kind} {w}x{h} for story {story_id}"),
         Err(e) => err_exit(&e),
     }
@@ -13705,6 +13716,34 @@ mod tests {
     }
 
     #[test]
+    fn x02_asset_alt_column_is_added_to_an_old_db() {
+        let dir = std::env::temp_dir().join(format!("rb-x02alt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("old.sqlite3");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);\nINSERT INTO assets(story_id,kind,path,width,height,created) VALUES(1,'still','1-still.jpg',800,450,1);",
+        )
+        .unwrap();
+        migrate(&path, &conn).unwrap();
+        let has_alt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('assets') WHERE name='alt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_alt, 1, "existing assets table gains alt column");
+        let alt: String = conn
+            .query_row("SELECT alt FROM assets LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(alt, "", "old rows default to empty alt");
+        migrate(&path, &conn).unwrap(); // idempotent
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn x02_assets_are_local_encoded_and_dimension_bounded() {
         assert_eq!(
             media_kind_for("https://example.com/a.jpg?x=1"),
@@ -13733,15 +13772,42 @@ mod tests {
             800,
             450,
             "Example Press",
+            "A researcher holds a lunar sample",
             "https://example.com/a.jpg",
         )
         .unwrap();
         assert_eq!(id, 1);
         let html = assets_html(&conn, 7);
-        assert!(html.contains("<img src=\"/media/1\" width=\"800\" height=\"450\""));
+        assert!(
+            html.contains(
+                "<img src=\"/media/1\" width=\"800\" height=\"450\" alt=\"A researcher holds a lunar sample\""
+            ),
+            "{html}"
+        );
         assert!(html.contains("Example Press"));
         assert!(!html.contains("autoplay"));
-        assert!(register_local_asset(&conn, 7, "video", "7-video.mp4", 10, 10, "", "").is_err());
+        let decorative = register_local_asset(
+            &conn,
+            7,
+            "still",
+            "7-deco.jpg",
+            800,
+            450,
+            "",
+            "",
+            "https://example.com/deco.jpg",
+        )
+        .unwrap();
+        assert_eq!(decorative, 2);
+        let html2 = assets_html(&conn, 7);
+        assert!(
+            html2.contains("alt=\"\""),
+            "omitted alt renders decorative empty alt: {html2}"
+        );
+        assert!(!html2.contains("Story image"));
+        assert!(
+            register_local_asset(&conn, 7, "video", "7-video.mp4", 10, 10, "", "", "").is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]

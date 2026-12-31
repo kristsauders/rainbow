@@ -97,6 +97,24 @@ pub fn add_story_columns(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+pub fn add_asset_columns(conn: &Connection) -> Result<(), String> {
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(assets)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    if cols.is_empty() {
+        return Ok(());
+    }
+    if !cols.iter().any(|c| c == "alt") {
+        conn.execute_batch("ALTER TABLE assets ADD COLUMN alt TEXT DEFAULT ''")
+            .map_err(|e| format!("add assets.alt: {e}"))?;
+    }
+    Ok(())
+}
+
 /// W03: versioned migrations. Backs up the existing file before applying a
 /// pending migration so a failure never leaves the only copy damaged.
 pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
@@ -127,6 +145,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         let _ = conn.execute("DROP TABLE IF EXISTS sealed_pages", []);
         add_source_health_columns(conn)?;
         add_story_columns(conn)?;
+        add_asset_columns(conn)?;
         ensure_indexes(conn);
         let _ = cleanup_stored_text(conn);
         conn.execute(
@@ -139,6 +158,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
             .map_err(|e| format!("apply schema: {e}"))?;
         add_source_health_columns(conn)?;
         add_story_columns(conn)?;
+        add_asset_columns(conn)?;
         ensure_indexes(conn);
     }
     Ok(())
@@ -192,7 +212,7 @@ CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payl
 CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS diary(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT DEFAULT '', prev TEXT DEFAULT '', new TEXT DEFAULT '', text TEXT NOT NULL, created INTEGER NOT NULL, undone INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
-CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', alt TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(task, day));
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);

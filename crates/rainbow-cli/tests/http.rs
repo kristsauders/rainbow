@@ -1058,6 +1058,7 @@ fn x02_local_media_fixtures_import_reencode_and_serve() {
             &id.to_string(),
             &fixture("still.png"),
             "Fixture still, project-owned",
+            "Project-owned lunar sample fixture",
         ],
     );
     assert!(
@@ -1081,9 +1082,11 @@ fn x02_local_media_fixtures_import_reencode_and_serve() {
     let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
     assert_eq!(page.status, 200);
     assert!(
+        page.body.contains(
+            "<img src=\"/media/1\" width=\"800\" height=\"450\" alt=\"Project-owned lunar sample fixture\""
+        ),
+        "still figure with fixed dimensions and supplied alt: {}",
         page.body
-            .contains("<img src=\"/media/1\" width=\"800\" height=\"450\""),
-        "still figure with fixed dimensions"
     );
     assert!(
         page.body
