@@ -1315,7 +1315,11 @@ fn split_sentences(text: &str) -> Vec<&str> {
                 None => true,
                 Some(&(_, n)) => n.is_whitespace() || matches!(n, '"' | '\'' | ')' | ']' | '*'),
             };
-            if ends {
+            // F11: a period that is part of an abbreviation (month,
+            // initial, title, "e.g.", "No. 5") is not a sentence end;
+            // splitting there left dangling fragments ("Jan.") that the
+            // grounding guard then dropped.
+            if ends && !(c == '.' && abbreviation_period(&chars, idx)) {
                 // Closing quotes/brackets glued to the terminator belong to
                 // this sentence ("...battleship.'"), not an orphan fragment.
                 let mut last = idx;
@@ -1336,6 +1340,35 @@ fn split_sentences(text: &str) -> Vec<&str> {
         out.push(&text[start..]);
     }
     out
+}
+
+/// F11: is the period at `idx` part of an abbreviation rather than a
+/// sentence terminator? True for initials (single letters), a small
+/// title/month/abbreviation list, and a following digit ("No. 5",
+/// "Jan. 24"). The word before the period is the alnum run ending at it.
+fn abbreviation_period(chars: &[(usize, char)], idx: usize) -> bool {
+    const ABBREV: [&str; 16] = [
+        "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec", "mr", "mrs",
+        "ms", "dr", "etc",
+    ];
+    let mut word = String::new();
+    let mut i = idx;
+    while i > 0 && chars[i - 1].1.is_alphanumeric() {
+        word.insert(0, chars[i - 1].1);
+        i -= 1;
+    }
+    if word.chars().count() <= 1 {
+        return true; // initials: "J.", "U.S."
+    }
+    if ABBREV.contains(&word.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    // "No. 5", "Art. 12": a digit follows the space after the period.
+    let mut j = idx + 1;
+    while j < chars.len() && chars[j].1.is_whitespace() {
+        j += 1;
+    }
+    j < chars.len() && chars[j].1.is_ascii_digit()
 }
 
 fn guard_summary_sentences(reply: &str, source: &str) -> Vec<String> {

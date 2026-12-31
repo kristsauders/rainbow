@@ -810,3 +810,39 @@ fn g31_page_has_skip_link_and_labelled_landmarks() {
     let header_pos = html.find("<header>").unwrap();
     assert!(skip_pos < header_pos, "skip link precedes the header");
 }
+
+#[test]
+fn f11_abbreviations_do_not_split_sentences() {
+    // F11: month abbreviations, initials, titles and "No. 5" stay inside
+    // the sentence; splitting there left dangling fragments the grounding
+    // guard dropped (comparison 812's "(Jan." line).
+    let parts =
+        split_sentences("On Jan. 24, 2026 the council voted. On Dec. 9, 2026 the budget passed.");
+    assert_eq!(parts.len(), 2, "month abbrevs stay put: {parts:?}");
+    assert!(parts[0].contains("Jan. 24"));
+    assert!(parts[1].contains("Dec. 9"));
+    let parts = split_sentences("U.S. officials said the bill passed on Friday.");
+    assert_eq!(parts.len(), 1, "initials stay put: {parts:?}");
+    assert!(parts[0].contains("U.S. officials"));
+    let parts = split_sentences("$1.2 million was spent on the bridge.");
+    assert_eq!(parts.len(), 1, "decimal points never split: {parts:?}");
+    let parts = split_sentences("Dr. Smith arrived at noon. The vote followed.");
+    assert_eq!(
+        parts.len(),
+        2,
+        "titles stay put, real ends split: {parts:?}"
+    );
+    let parts = split_sentences("e.g. the budget passed.");
+    assert_eq!(parts.len(), 1, "e.g. stays put: {parts:?}");
+    let parts = split_sentences("The project is scheduled for No. 5 lane.");
+    assert_eq!(
+        parts.len(),
+        1,
+        "digit after the period is not an end: {parts:?}"
+    );
+    // Regression: the dangling "(Jan." fragment is gone; the sentence
+    // survives whole and stays guard-eligible.
+    let parts = split_sentences("The plan was filed (Jan. 24, 2026) and approved.");
+    assert_eq!(parts.len(), 1, "no dangling fragment: {parts:?}");
+    assert!(parts[0].contains("(Jan. 24, 2026)"));
+}

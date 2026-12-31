@@ -3158,3 +3158,16 @@ hides after a cited member's revision bump. Gates: fmt OK, clippy clean,
 245 unit + 60 e2e + rest 0 fail, validate_build ok, check_packet pass.
 Live service not restarted. Next: F11 (abbreviation-safe sentence
 splitting) or F12 (regression + screenshot pack).
+
+F11: abbreviation-safe sentence splitting (2026-12-30). split_sentences
+consults a new abbreviation_period(): a period does not end a sentence
+when the preceding word is an initial (single letter, "J.", "U.S."), a
+month/title/abbreviation (jan..dec, mr/mrs/ms/dr/etc), or a digit
+follows the space after it ("No. 5", "Jan. 24"). Decimals and URLs were
+already safe. sentence_grounded untouched; the summary-guard tests pass
+unchanged as the re-check. Unit cases cover Jan. 24 / Dec. 9, U.S.
+officials, $1.2 million, Dr. Smith, e.g., No. 5 and the dangling "(Jan."
+regression from comparison 812. Gates: fmt OK, clippy clean, 246 unit +
+60 e2e + rest 0 fail, validate_build ok, check_packet pass. Live service
+not restarted. Next: F12 (story-page regression + screenshot pack) or
+F13 (idea backlog exploration).
