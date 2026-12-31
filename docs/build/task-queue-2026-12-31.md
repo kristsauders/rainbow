@@ -96,7 +96,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T76 | P3 | 5 | Structured scheduler metrics / request IDs | — | — | done |
 | T77 | P1 | 6 | Gravity classifier (grave/serious/neutral/light) | `gravity` | T63 | done |
 | T78 | P1 | 6 | Adjacency ordering pass and Why reason | `gravity` | T77 | done |
-| T79 | P2 | 6 | Feed form selection (Brief/Long read/Lead) | `forms` | T63 | queued |
+| T79 | P2 | 6 | Feed form selection (Brief/Long read/Lead) | `forms` | T63 | done |
 | T80 | P2 | 6 | Form CSS and two-picture rhythm | `forms` | T79 | queued |
 | T81 | P2 | 6 | "Earlier than this morning" quiet marker | `quiet_marker` | T63 | queued |
 | T82 | P2 | 6 | Two-voices metadata in API and HTML | `voices` | T63 | queued |

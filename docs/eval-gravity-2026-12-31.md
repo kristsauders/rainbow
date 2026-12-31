@@ -230,6 +230,18 @@ recorded:
   invisible until the head actually holds a grave-light adjacency or a
   three-grave run.
 
+Update (T79, same day): a second harness bug was found while wiring
+`forms` — `parse_config` prefixes a key with the section header it sits
+under, and the generated base config ends inside `[scheduler]`, so the
+appended bare `feature.gravity = "on"` became `scheduler.feature.gravity`
+and was dropped as unknown. The flag never reached the server, so the run
+above (and the earlier forms run) compared two flag-off servers. The
+harness now groups bare `feature.*` lines under an explicit `[feature]`
+section (`render_variant_config`). Gravity was re-run with the corrected
+harness — B's config verifiably carries `gravity = "on"` — and A/B are
+still identical on /feed, /feed?page=2 and /topics, confirming the
+zero-violations finding above under real flag delivery.
+
 ## What would change this decision
 
 - The owner rejects a pinned fixture (the corpus table is the taste record;

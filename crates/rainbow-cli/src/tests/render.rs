@@ -2,8 +2,8 @@
 //! main.rs (G19 step 1).
 use super::*;
 use crate::render::{
-    civil_from_days, day_label, iso_day, iso_day_offset, local_offset_secs, timeline_html,
-    unix_day, weekday_name,
+    card_form, card_inner, civil_from_days, day_label, iso_day, iso_day_offset, local_offset_secs,
+    timeline_html, unix_day, weekday_name,
 };
 use rainbow_core::days_from_civil;
 use rainbow_store::SCHEMA;
@@ -1117,4 +1117,132 @@ fn sources_html_renders_multibyte_error_reason_without_panic() {
         html.contains(&"a".repeat(31)),
         "the leading ASCII chars survive the truncation"
     );
+}
+
+/// T79: a card builder for the feed-form unit tests.
+fn t79_card_story(id: i64, body: &str, significance: i64) -> Story {
+    Story {
+        id,
+        url: format!("https://t79.example/{id}"),
+        title: format!("T79 story {id}"),
+        summary: "A stored summary for the lede.".into(),
+        body: body.to_string(),
+        source: "Fixture Wire (synthetic)".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1_735_600_000,
+        significance,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    }
+}
+
+/// T79: the four feed forms, each deterministic from stored fields only.
+/// Lead wins at i == 0; a thin low-significance story is Brief (no lede);
+/// a story whose reading time reaches 8 minutes is Long (a quiet "N min"
+/// meta item); everything else is Standard.
+#[test]
+fn t79_card_form_all_four_branches() {
+    // Lead: position decides, not the fields.
+    let lead_story = t79_card_story(1, &"x".repeat(500), 50);
+    assert_eq!(card_form(&lead_story, true, true), Some("lead"));
+    let lead = card_inner(
+        &lead_story,
+        0,
+        true,
+        false,
+        None,
+        false,
+        card_form(&lead_story, true, true),
+    );
+    assert!(lead.contains("data-form=\"lead\""), "{lead}");
+    assert!(lead.contains("class=\"card lead\""), "{lead}");
+    // Brief: body under 160 chars and significance under 20, no lede.
+    let brief_story = t79_card_story(2, &"x".repeat(159), 19);
+    assert_eq!(card_form(&brief_story, false, true), Some("brief"));
+    let brief = card_inner(
+        &brief_story,
+        0,
+        false,
+        false,
+        None,
+        false,
+        card_form(&brief_story, false, true),
+    );
+    assert!(brief.contains("data-form=\"brief\""), "{brief}");
+    assert!(
+        !brief.contains("<p class=\"lede\">"),
+        "a brief card carries no lede: {brief}"
+    );
+    assert!(brief.contains("Save</button>"), "actions survive: {brief}");
+    // Long: reading_time(body) >= 8 (1600 words -> 8 min), quiet "N min".
+    let long_story = t79_card_story(3, &"word ".repeat(1600), 50);
+    assert_eq!(card_form(&long_story, false, true), Some("long"));
+    let long = card_inner(
+        &long_story,
+        0,
+        false,
+        false,
+        None,
+        false,
+        card_form(&long_story, false, true),
+    );
+    assert!(long.contains("data-form=\"long\""), "{long}");
+    assert!(long.contains("8 min"), "the quiet reading pace: {long}");
+    assert!(
+        long.contains("<p class=\"lede\">"),
+        "a long card keeps its lede: {long}"
+    );
+    // Standard: everything else, lede intact, no reading pace.
+    let std_story = t79_card_story(4, &"x".repeat(500), 50);
+    assert_eq!(card_form(&std_story, false, true), Some("standard"));
+    let standard = card_inner(
+        &std_story,
+        0,
+        false,
+        false,
+        None,
+        false,
+        card_form(&std_story, false, true),
+    );
+    assert!(standard.contains("data-form=\"standard\""), "{standard}");
+    assert!(standard.contains("<p class=\"lede\">"), "{standard}");
+    assert!(!standard.contains(" min"), "no reading pace: {standard}");
+}
+
+/// T79: the boundaries the card pins: 160 chars and significance 20 stop
+/// the Brief branch, 1500 words (8 min) start the Long branch, and the
+/// flag-off rendering carries no data-form attribute at all.
+#[test]
+fn t79_card_form_boundaries_and_flag_off() {
+    // 160 chars: not Brief. 10 chars but significance 20: not Brief
+    // either (both conditions required).
+    let not_brief_chars = t79_card_story(1, &"x".repeat(160), 19);
+    assert_eq!(card_form(&not_brief_chars, false, true), Some("standard"));
+    let not_brief_sig = t79_card_story(2, &"x".repeat(10), 20);
+    assert_eq!(card_form(&not_brief_sig, false, true), Some("standard"));
+    // 1499 words -> 7 min: not Long. 1500 words -> 8 min: Long.
+    let not_long = t79_card_story(3, &"word ".repeat(1499), 50);
+    assert_eq!(card_form(&not_long, false, true), Some("standard"));
+    let long = t79_card_story(4, &"word ".repeat(1500), 50);
+    assert_eq!(card_form(&long, false, true), Some("long"));
+    // Flag off: no form at all, even for a thin story that would be
+    // Brief with the flag on.
+    let thin = t79_card_story(5, &"x".repeat(10), 1);
+    assert_eq!(card_form(&thin, false, false), None);
+    let off = card_inner(&thin, 0, false, false, None, false, None);
+    assert!(
+        !off.contains("data-form"),
+        "flag off adds no attribute: {off}"
+    );
+    assert!(
+        off.contains("<p class=\"lede\">"),
+        "flag off keeps the lede: {off}"
+    );
+    // Determinism: the same stored fields always render the same form.
+    let again = card_form(&thin, false, true);
+    let twice = card_form(&thin, false, true);
+    assert_eq!(again, twice, "the form is deterministic");
+    assert_eq!(again, Some("brief"));
 }

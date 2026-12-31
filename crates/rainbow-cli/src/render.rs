@@ -6,7 +6,7 @@ use crate::{
     background_for, changed_since_read, clean_summary, comparison_for, config_entries,
     dedupe_versions, feature_enabled, feed_order_with, figures_for_story, get_story, gists_for,
     gravity_adjacent, linkify_urls, load_stories_lite, meta_line, now, parse_opml,
-    quiet_source_names, read_map, read_next, scheduler_config, source_health_detail,
+    quiet_source_names, read_map, read_next, reading_time, scheduler_config, source_health_detail,
     story_timeline_entries, summary_for, topic_deltas, url_encode, weekly_worth_it, what_changed,
 };
 use rainbow_config::ui_defaults_from;
@@ -65,6 +65,7 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
     let ids: Vec<i64> = ordered.iter().map(|s| s.id).collect();
     let gists = gists_for(conn, &ids);
     let reads = read_map(conn);
+    let forms = feature_enabled(&config_entries(), "forms");
     let mut cards = String::new();
     for (i, s) in ordered
         .iter()
@@ -79,6 +80,7 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
             false,
             gists.get(&s.id).map(String::as_str),
             changed_since_read(&reads, s),
+            card_form(s, i == 0 && pg == 1, forms),
         ));
     }
     if total == 0 {
@@ -115,6 +117,7 @@ pub(crate) fn render_feed_cards(
     let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
     let gists = gists_for(conn, &ids);
     let reads = read_map(conn);
+    let forms = feature_enabled(&config_entries(), "forms");
     let mut out = String::new();
     let mut prev = prev_day;
     for (i, s) in stories.iter().enumerate() {
@@ -138,6 +141,7 @@ pub(crate) fn render_feed_cards(
             false,
             gists.get(&s.id).map(String::as_str),
             changed_since_read(&reads, s),
+            card_form(s, i == 0, forms),
         ));
     }
     out
@@ -441,12 +445,39 @@ pub(crate) fn paragraphs(body: &str) -> String {
         .collect()
 }
 
+/// T79: the feed form of a card, deterministic from stored fields only
+/// (task card T79). Lead wins at i == 0; a thin, low-significance story
+/// is a Brief (headline + meta + actions, no lede); a story whose
+/// reading time reaches 8 minutes is a Long read (a quiet "N min" meta
+/// item); everything else is Standard. With `forms` off (the default)
+/// this is None: no data-form attribute and the rendering stays
+/// byte-identical to the pre-forms feed. Picture/Conversation/Plate/Figure
+/// forms stay skipped: they need automatic licensed media or structured
+/// figures (T85).
+pub(crate) fn card_form(s: &Story, lead: bool, forms: bool) -> Option<&'static str> {
+    if !forms {
+        return None;
+    }
+    if lead {
+        return Some("lead");
+    }
+    if s.body.chars().count() < 160 && s.significance < 20 {
+        return Some("brief");
+    }
+    if reading_time(&s.body).is_some_and(|m| m >= 8) {
+        return Some("long");
+    }
+    Some("standard")
+}
+
 /// Compact card: headline, one quiet meta line (source and time only),
 /// summary in Reading, and quiet Save/Listen actions. Topic, revision,
 /// significance and the Why sentence stay in the story view where they
 /// answer a question instead of repeating on every row. When a story has a
 /// stored gist for its current revision, that grounded line leads the card
-/// (truncated tighter); the publisher's summary is the fallback.
+/// (truncated tighter); the publisher's summary is the fallback. `form`
+/// comes from `card_form` and drives the T79 data-form attribute, the
+/// Brief lede suppression and the Long reading pace.
 pub(crate) fn card_inner(
     s: &Story,
     now_ts: i64,
@@ -454,8 +485,12 @@ pub(crate) fn card_inner(
     saved: bool,
     gist: Option<&str>,
     changed: bool,
+    form: Option<&'static str>,
 ) -> String {
-    let lede = if let Some(g) = gist.filter(|g| !g.trim().is_empty()) {
+    // T79: a Brief carries headline + meta + actions, no lede.
+    let lede = if form == Some("brief") {
+        String::new()
+    } else if let Some(g) = gist.filter(|g| !g.trim().is_empty()) {
         // Sentence-aware: the card shows whole thoughts, not a clipped
         // phrase with an ellipsis (owner feedback 2026-12-30).
         format!("<p class=\"lede\">{}</p>", esc(&truncate_lead(g, 320)))
@@ -466,6 +501,12 @@ pub(crate) fn card_inner(
         } else {
             format!("<p class=\"lede\">{}</p>", esc(&summary))
         }
+    };
+    // T79: a Long read carries the quiet "N min" meta item.
+    let reading_min = if form == Some("long") {
+        reading_time(&s.body)
+    } else {
+        None
     };
     let save_btn = if saved {
         format!(
@@ -479,11 +520,12 @@ pub(crate) fn card_inner(
         )
     };
     format!(
-        "<article class=\"card{lead_cls}\" id=\"story-{id}\" data-action=\"open-sheet\" data-id=\"{id}\"><h2><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" data-action=\"listen\" data-id=\"{id}\">Listen</button><button class=\"ghost\" data-action=\"hide\" data-id=\"{id}\" title=\"Mark as read without opening\">Read</button></div></article>",
+        "<article class=\"card{lead_cls}\" id=\"story-{id}\"{data_form} data-action=\"open-sheet\" data-id=\"{id}\"><h2><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" data-action=\"listen\" data-id=\"{id}\">Listen</button><button class=\"ghost\" data-action=\"hide\" data-id=\"{id}\" title=\"Mark as read without opening\">Read</button></div></article>",
         lead_cls = if lead { " lead" } else { "" },
         id = s.id,
+        data_form = form.map_or_else(String::new, |f| format!(" data-form=\"{f}\"")),
         title = esc(&s.title),
-        meta = meta_line(s, now_ts, changed),
+        meta = meta_line(s, now_ts, changed, reading_min),
         lede = lede,
         save_btn = save_btn,
     )

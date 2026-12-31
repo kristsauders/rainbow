@@ -661,6 +661,9 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         false,
                         gists.get(&s.id).map(String::as_str),
                         changed_since_read(&reads, s),
+                        // T79: forms are a feed feature; search results
+                        // keep the plain card.
+                        None,
                     )
                     .replace(
                         "</article>",
@@ -747,6 +750,9 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         true,
                         saved_gists.get(&s.id).map(String::as_str),
                         changed_since_read(&reads, s),
+                        // T79: forms are a feed feature; the saved list
+                        // keeps the plain card.
+                        None,
                     ));
                 }
                 out

@@ -2301,8 +2301,16 @@ fn t11_save_validates_story_and_unsave_removes() {
     assert!(save_story(&conn, id), "save is idempotent");
     assert_eq!(saved_ids(&conn), vec![id]);
     assert!(
-        card_inner(&get_story(&conn, id).unwrap(), 0, false, true, None, false)
-            .contains("data-action=\"unsave\"")
+        card_inner(
+            &get_story(&conn, id).unwrap(),
+            0,
+            false,
+            true,
+            None,
+            false,
+            None
+        )
+        .contains("data-action=\"unsave\"")
     );
     unsave_story(&conn, id);
     assert_eq!(saved_ids(&conn), Vec::<i64>::new());
@@ -2405,8 +2413,13 @@ fn s06_read_memory_excludes_stories_and_seen_ranks_down() {
     );
     let story = get_story(&conn, first).unwrap();
     assert!(
-        meta_line(&story, 0, changed_since_read(&read_map(&conn), &story))
-            .contains("Changed since you read it"),
+        meta_line(
+            &story,
+            0,
+            changed_since_read(&read_map(&conn), &story),
+            None
+        )
+        .contains("Changed since you read it"),
         "the card marks a revised story the reader had opened"
     );
     assert!(

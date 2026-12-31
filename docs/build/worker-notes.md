@@ -51,6 +51,7 @@ This is the shared notebook for small models working through
 | T76 | host-opencode | 2026-12-31 22:08 | see note below | done |
 | T77 | host-opencode | 2026-12-31 22:13 | see note below | done |
 | T78 | host-opencode | 2026-12-31 22:26 | see note below | done |
+| T79 | host-opencode | 2026-12-31 22:33 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -991,6 +992,62 @@ This is the shared notebook for small models working through
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed
   200.
 - Follow-ups noticed: none.
+
+### T79 — Feed form selection (done)
+- Files: `crates/rainbow-cli/src/render.rs` (`card_form`, `card_inner`,
+  `render_feed_cards`, `topic_feed_html`), `crates/rainbow-cli/src/main.rs`
+  (`meta_line` reading-pace item), `crates/rainbow-cli/src/router.rs`
+  (search/saved call sites pass `None`), `src/tests/render.rs` +
+  `src/tests/misc.rs` (tests), `scripts/experiment_run.py` (harness config
+  fix), `docs/eval-gravity-2026-12-31.md` (corrected re-run note).
+- What changed:
+  - `card_form(s, lead, forms)` picks the feed form deterministically from
+    stored fields only: Lead at i == 0; Brief when `body.chars().count() <
+    160` and `significance < 20`; Long when `reading_time(body) >= 8`;
+    Standard otherwise. With `feature.forms` off (default) it returns None,
+    so the feed stays byte-identical to the pre-forms rendering.
+  - `card_inner` emits `data-form="<form>"` on the `<article class="card">`,
+    suppresses the lede for a Brief, and `meta_line` appends the quiet
+    "N min" reading-pace item for a Long. Picture/Conversation/Plate/Figure
+    stay skipped (they need licensed media or structured figures, T85).
+  - Applied on the two feed surfaces only: `render_feed_cards` (main feed)
+    and `topic_feed_html` (topic browse). Search results and the saved list
+    keep the plain card (`None`), per the card's feed scope.
+- Harness bug found and fixed (this is why the card lists
+  `experiment_run.py`): `parse_config` prefixes a key with the section
+  header it sits under, and the generated base config ends inside
+  `[scheduler]`. The harness appended the bare `feature.<name> = "on"` line
+  after that, so it became `scheduler.feature.<name>` and was dropped as
+  unknown — the flag never reached the server. This had silently disabled
+  every feature A/B experiment (gravity included). `render_variant_config`
+  now groups bare `feature.*` lines under an explicit `[feature]` section;
+  section headers, comments and custom configs pass through unchanged.
+- Tests: 2 new (450 total). `t79_card_form_all_four_branches` proves each of
+  the four forms end to end (attribute, lede suppression, reading pace,
+  actions intact). `t79_card_form_boundaries_and_flag_off` pins the edges:
+  160 chars and significance 20 stop Brief, 1500 words (8 min) start Long,
+  flag off adds no attribute and keeps the lede, and the form is
+  deterministic.
+- Experiment: `experiment_run.py forms --seed-db <live> --no-screenshots`.
+  With the corrected harness, A and B now differ: B's /feed carries
+  `data-form="lead"` (1) and `data-form="standard"` (19); A carries none.
+  The live head holds no Brief/Long stories (all >=160 chars, >=20
+  significance, <8 min read), so those two branches rest on the unit tests.
+  Topic feed with the flag on verified separately (200, lead + standard, no
+  server errors). Re-ran `gravity` with the corrected harness: B verifiably
+  carries `gravity = "on"` and A/B are still identical, confirming T78's
+  zero-violations finding under real flag delivery (noted in the eval doc).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 450 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; reading_flow_check.py passes end-to-end (flag off default, zero
+  console errors).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: the harness config bug means any earlier experiment
+  result read as "A/B identical" was comparing two flag-off servers; only
+  gravity and forms have been re-run since the fix. Other pending
+  experiments (quiet_marker, voices, charts, ...) should be re-run before
+  their decisions are made.
 
 ## Task note template
 

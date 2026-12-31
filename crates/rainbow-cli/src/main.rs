@@ -3885,7 +3885,7 @@ fn linkify_urls(escaped: &str) -> String {
     out
 }
 
-fn meta_line(s: &Story, now_ts: i64, changed: bool) -> String {
+fn meta_line(s: &Story, now_ts: i64, changed: bool, reading_min: Option<i64>) -> String {
     let mut parts = vec![esc(&s.source)];
     if changed {
         parts.push("Changed since you read it".to_string());
@@ -3903,6 +3903,11 @@ fn meta_line(s: &Story, now_ts: i64, changed: bool) -> String {
             format!("<time datetime=\"{iso}\">{}</time>", esc(&when))
         });
     }
+    // T79: the quiet "N min" item of a Long read card, last so the
+    // reading pace never competes with the date.
+    if let Some(min) = reading_min {
+        parts.push(format!("{min} min"));
+    }
     format!(
         "<p class=\"meta\">{}</p>",
         parts
@@ -3915,11 +3920,11 @@ fn meta_line(s: &Story, now_ts: i64, changed: bool) -> String {
 
 #[cfg(test)]
 fn card_with(s: &Story, now_ts: i64, lead: bool) -> String {
-    card_inner(s, now_ts, lead, false, None, false)
+    card_inner(s, now_ts, lead, false, None, false, None)
 }
 #[cfg(test)]
 fn card_with_gist(s: &Story, now_ts: i64, lead: bool, gist: Option<&str>) -> String {
-    card_inner(s, now_ts, lead, false, gist, false)
+    card_inner(s, now_ts, lead, false, gist, false, None)
 }
 
 /// Stored gists for the given stories at their current revision, for the

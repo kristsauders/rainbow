@@ -135,6 +135,45 @@ enabled = "false"
 """
 
 
+def render_variant_config(base: str, extra: str) -> str:
+    """base config plus one experiment variant.
+
+    parse_config prefixes every key with the section header it appears
+    under, and BASE_CONFIG ends inside [scheduler]. Appending a bare
+    `feature.<name> = <value>` line after that would silently become
+    `scheduler.feature.<name>` and be dropped as unknown, so the flag
+    never reaches the server (this quietly disabled every feature A/B
+    experiment). Bare `feature.<name>` assignments are therefore grouped
+    under an explicit [feature] header; section headers, comments and any
+    other lines (custom --a-config/--b-config files) pass through
+    unchanged.
+    """
+    feats: list[str] = []
+    passthrough: list[str] = []
+    for line in (extra or "").splitlines():
+        s = line.strip()
+        key, sep, val = s.partition("=")
+        key = key.strip()
+        bare_feature = (
+            sep
+            and s
+            and not s.startswith(("#", "["))
+            and key.startswith("feature.")
+            and key.count(".") == 1
+        )
+        if bare_feature:
+            feats.append(f"{key[len('feature.'):]} = {val.strip()}")
+        else:
+            passthrough.append(line)
+    out = base.rstrip() + "\n"
+    body = "\n".join(passthrough).strip("\n")
+    if body:
+        out += "\n# Experiment variant\n" + body + "\n"
+    if feats:
+        out += "\n[feature]\n" + "\n".join(feats) + "\n"
+    return out
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -314,7 +353,7 @@ def main() -> int:
     for tag, extra in (("A", a_extra or ""), ("B", b_extra or "")):
         home = out / tag.lower()
         home.mkdir()
-        cfg = base.rstrip() + "\n\n# Experiment variant\n" + extra.strip() + "\n"
+        cfg = render_variant_config(base, extra)
         (home / "config.toml").write_text(cfg)
         port = free_port()
         if seed:
