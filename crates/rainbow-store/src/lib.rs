@@ -92,12 +92,34 @@ pub fn add_story_columns(conn: &Connection) -> Result<(), String> {
         ("revision", "INTEGER DEFAULT 1"),
         ("corrected", "INTEGER DEFAULT 0"),
         ("created", "INTEGER DEFAULT 0"),
-        ("full_text", "INTEGER DEFAULT 0"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(&format!("ALTER TABLE stories ADD COLUMN {col} {ty}"))
                 .map_err(|e| format!("add stories.{col}: {e}"))?;
         }
+    }
+    Ok(())
+}
+
+/// Schema-cleanup pass (2026-12-31): `stories.full_text` was dead — nothing
+/// ever read or wrote it (full-text presence is reported through the
+/// `article_texts` lookup, fetched text displays via `display_body`), yet
+/// `add_story_columns` kept re-adding it to every database. It is dropped
+/// here and no longer in the add list. Runs on every migrate like the
+/// add_*_columns helpers, so a database whose column was re-added by an
+/// older binary (rollback) converges back to the clean schema on the next
+/// open; a failed DROP leaves the file untouched (atomic DDL).
+pub fn drop_dead_story_columns(conn: &Connection) -> Result<(), String> {
+    let has: bool = conn
+        .prepare("PRAGMA table_info(stories)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .any(|c| c == "full_text");
+    if has {
+        conn.execute_batch("ALTER TABLE stories DROP COLUMN full_text")
+            .map_err(|e| format!("drop stories.full_text: {e}"))?;
     }
     Ok(())
 }
@@ -179,6 +201,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         let _ = conn.execute("DROP TABLE IF EXISTS sealed_pages", []);
         add_source_health_columns(conn)?;
         add_story_columns(conn)?;
+        drop_dead_story_columns(conn)?;
         add_asset_columns(conn)?;
         add_visit_columns(conn)?;
         add_summary_timeline_column(conn)?;
@@ -201,6 +224,9 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
             .map_err(|e| format!("apply schema: {e}"))?;
         add_source_health_columns(conn)?;
         add_story_columns(conn)?;
+        // Also on the steady-state path: an older binary (rollback) may
+        // have re-added the dead column, and this converges it away.
+        drop_dead_story_columns(conn)?;
         add_asset_columns(conn)?;
         add_visit_columns(conn)?;
         add_summary_timeline_column(conn)?;
@@ -251,7 +277,10 @@ pub fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-pub const SCHEMA_VERSION: i64 = 6;
+/// v7 drops the dead `stories.full_text` column (schema-cleanup pass;
+/// nothing ever read or wrote it). The drop runs on every migrate, so old
+/// and new databases converge to the same schema.
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// F2: idempotent `story_summaries.timeline` column for older databases
 /// (new databases get it from SCHEMA). JSON array of grounded model

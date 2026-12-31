@@ -3587,3 +3587,36 @@ the 544 MB backlog and 18 stale temp homes. Gates: fmt OK, clippy clean
 (-D warnings), 353 tests 0 fail, validate_build ok (46 packets), check_packet
 full suite passed. No production code changed; live service untouched; release
 binary not rebuilt (deploy remains owner-gated).
+
+## Schema-cleanup pass (2026-12-31, self-found): dead `stories.full_text` column removed
+
+The Open-list item "Dead `stories.full_text` column" said clean removal
+awaits a schema-cleanup pass. This is that pass (SCHEMA_VERSION 6 -> 7).
+
+The column was inert: `Story` has no such field, nothing in the codebase
+reads or writes it (full-text presence is reported through the
+`article_texts` lookup, fetched text displays via `display_body`), yet
+`add_story_columns` re-added it to every database on every open. Live DB
+confirmed dead: 2,341 stories, `SUM(full_text)=0`, `MAX=0`.
+
+Change: the column is out of the `add_story_columns` list, and a new
+`drop_dead_story_columns` (same every-migrate pattern as the add_*_columns
+helpers) drops it when present, on both migrate branches. Running it on the
+steady-state branch too means a database whose column was re-added by an
+older binary after a rollback converges back to the clean schema on the
+next open. The version bump puts the drop under the standard pre-migration
+backup. SQLite `DROP COLUMN` needs >= 3.35; rusqlite 0.32.1 bundles a much
+newer version. Verified no index, view, trigger or `SELECT *` touches the
+column, and no script references it.
+
+Evidence: new test `migrate_drops_the_dead_full_text_column` (old DB with
+the column -> migrated -> column gone, story data intact, idempotent,
+`insert_story` write path works after the drop; fresh DB never grows the
+column). End-to-end on real data: a `sqlite3 .backup` snapshot of the live
+2,341-story DB (taken read-only while the service runs) migrated to v7 with
+the column dropped, all stories intact, `.pre-migration` backup created, and
+`/feed` + `/story/1` serving 200 from the migrated copy via the debug
+binary. The live service and its DB were not touched; the migration applies
+on the next owner-gated deploy. Gates: fmt OK, clippy clean (-D warnings),
+354 tests 0 fail, validate_build ok (46 packets), check_packet full suite
+passed. Release binary not rebuilt (deploy remains owner-gated).

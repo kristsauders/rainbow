@@ -4070,6 +4070,68 @@ fn w03_migrate_backfills_story_tokens_for_old_stories() {
 }
 
 #[test]
+fn migrate_drops_the_dead_full_text_column() {
+    // Schema-cleanup pass (v7): `stories.full_text` was never read or
+    // written (full-text presence rides the `article_texts` lookup), yet
+    // old databases carried it. Migrate drops it, keeps the story data,
+    // converges on a re-run, and the production write path still works
+    // afterwards. A fresh database never grows the column.
+    let db = TempDb::new("w03-deadcol");
+    {
+        let conn = Connection::open(db.path()).unwrap();
+        conn.execute_batch(
+                "CREATE TABLE stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0, full_text INTEGER DEFAULT 0);
+                 INSERT INTO stories(url,title,full_text) VALUES('https://ex.com/a','Bridge opens after long debate',1);",
+            )
+            .unwrap();
+    }
+    let conn = Connection::open(db.path()).unwrap();
+    migrate(db.path(), &conn).unwrap();
+    let has_dead_col = |conn: &Connection| -> bool {
+        conn.prepare("PRAGMA table_info(stories)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|c| c == "full_text")
+    };
+    assert!(!has_dead_col(&conn), "migrate drops the dead column");
+    let title: String = conn
+        .query_row("SELECT title FROM stories WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        title, "Bridge opens after long debate",
+        "story data survives the drop"
+    );
+    migrate(db.path(), &conn).unwrap(); // idempotent
+    assert!(!has_dead_col(&conn));
+    let s = Story {
+        id: 0,
+        url: "https://ex.com/b".into(),
+        title: "Second story".into(),
+        summary: String::new(),
+        body: String::new(),
+        source: "S".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: now(),
+        significance: 0,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(&conn, &s).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 2, "insert_story works after the drop");
+    let fresh = TempDb::new("w03-fresh");
+    let fconn = Connection::open(fresh.path()).unwrap();
+    migrate(fresh.path(), &fconn).unwrap();
+    assert!(!has_dead_col(&fconn), "fresh DB never grows the column");
+}
+
+#[test]
 fn token_index_pruned_with_their_stories() {
     // Retention cascade: pruning old stories removes their token rows
     // (story_tokens rides the S01 cascade list).

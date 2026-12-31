@@ -1044,6 +1044,21 @@ decision entry.
   .rss is 404/blocked and Atlas Obscura 403s, so neither is included. Starter
   pack is now 34 sources; opml_roundtrip asserts the count and the culture
   topic.
+- 2026-12-31 Schema-cleanup pass: the dead `stories.full_text` column is
+  gone (SCHEMA_VERSION 7). Nothing ever read or wrote it — `Story` has no
+  such field, full-text presence rides the `article_texts` lookup
+  (`has_full_article`), fetched text displays via `display_body` — yet
+  `add_story_columns` re-added it to every database on every open. It is
+  dropped from that list and a new `drop_dead_story_columns` runs on every
+  migrate (both branches), so old databases converge and a column
+  re-added by an older binary after a rollback converges away too; the
+  version bump gives the drop the standard pre-migration backup. Live copy
+  proven end-to-end: a `.backup` snapshot of the live 2,341-story DB
+  migrated to v7 with the column dropped, data intact, backup created, and
+  `/feed` + `/story/1` serving 200 from the migrated copy; a fresh DB never
+  grows the column (new test `migrate_drops_the_dead_full_text_column`,
+  including the post-drop `insert_story` write path). Gates: fmt, clippy
+  -D warnings, 354 tests 0 fail, validate_build ok.
 
 ## Open
 
@@ -1249,10 +1264,3 @@ decision entry.
   dedupes metadata and the design study ships (fixed 2026-12-30, Index given
   its own cool wire direction). Any further change needs light/dark screenshots
   and owner taste feedback before it is called an improvement.
-- Dead `stories.full_text` column (found 2026-12-31, low priority): nothing
-  reads or writes it — `Story` never loads it, the API reports full-text
-  presence via `has_full_article` (an `article_texts` lookup), and fetched
-  text displays through `display_body`. It is only added by `add_story_columns`.
-  Clean removal needs both dropping it from that list AND a `DROP COLUMN`
-  migration so old and new DBs stay uniform; left as-is until a schema-cleanup
-  pass, since the column is inert and a partial removal would diverge the schema.
