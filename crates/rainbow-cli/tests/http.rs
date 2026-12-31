@@ -2620,3 +2620,125 @@ fn g13_sigterm_requeues_own_leases_and_exits_cleanly() {
     assert_eq!(status, "queued", "lease not requeued on graceful shutdown");
     assert_eq!(owner, None, "lease owner not cleared on requeue");
 }
+
+/// G14 fixture: 45 stories carrying a unique token, with FTS rows
+/// maintained the same way `insert_story` does (external-content table).
+fn seed_pagination_stories(db: &std::path::Path) {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    for i in 0..45 {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+             VALUES(?1,?2,'a summary','zephyrfish pagination probe','Probe Wire','world','en',0,0,1,1,0)",
+            rusqlite::params![
+                format!("https://8.8.8.8/g14/{i}"),
+                format!("Pagination probe {i:03}")
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO stories_fts(rowid,title,summary,body) \
+         SELECT id,title,summary,body FROM stories WHERE url LIKE 'https://8.8.8.8/g14/%'",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn g14_search_paginates_with_honest_counts_and_pager() {
+    let srv = start();
+    let db = srv.home.join("rainbow.sqlite3");
+    seed_pagination_stories(&db);
+    // Story ids rendered on a page, in rank order.
+    let story_ids = |body: &str| -> Vec<i64> {
+        let mut out = Vec::new();
+        let mut rest = body;
+        while let Some(i) = rest.find("id=\"story-") {
+            let tail = &rest[i + 10..];
+            let num: String = tail.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n) = num.parse() {
+                out.push(n);
+            }
+            rest = tail;
+        }
+        out
+    };
+    let p1 = req(&srv.base, "GET", "/search?q=pagination", &[], None).unwrap();
+    assert_eq!(p1.status, 200);
+    assert_eq!(
+        p1.body.matches("class=\"card").count(),
+        20,
+        "page 1 shows 20 cards"
+    );
+    assert!(
+        p1.body.contains("45 result(s), page 1 of 3"),
+        "count line is the honest total with the page indicator"
+    );
+    assert!(
+        p1.body.contains("/search?q=pagination&page=2"),
+        "Next control on page 1"
+    );
+    assert!(!p1.body.contains(">Previous<"), "no Previous on page 1");
+    let p2 = req(&srv.base, "GET", "/search?q=pagination&page=2", &[], None).unwrap();
+    assert_eq!(
+        p2.body.matches("class=\"card").count(),
+        20,
+        "page 2 shows 20 cards"
+    );
+    assert!(p2.body.contains("45 result(s), page 2 of 3"));
+    assert!(p2.body.contains(">Previous<"), "Previous control on page 2");
+    assert!(p2.body.contains("/search?q=pagination&page=3"));
+    let p3 = req(&srv.base, "GET", "/search?q=pagination&page=3", &[], None).unwrap();
+    assert_eq!(
+        p3.body.matches("class=\"card").count(),
+        5,
+        "last page shows the remainder"
+    );
+    assert!(p3.body.contains("45 result(s), page 3 of 3"));
+    assert!(!p3.body.contains(">Next<"), "no Next on the last page");
+    // Pages do not overlap and together cover every match.
+    let mut seen: Vec<i64> = Vec::new();
+    for body in [&p1.body, &p2.body, &p3.body] {
+        for id in story_ids(body) {
+            assert!(!seen.contains(&id), "story {id} rendered on two pages");
+            seen.push(id);
+        }
+    }
+    assert_eq!(seen.len(), 45, "the three pages cover all 45 matches");
+    // Beyond the last page: an honest empty page, Previous only.
+    let p4 = req(&srv.base, "GET", "/search?q=pagination&page=4", &[], None).unwrap();
+    assert_eq!(
+        p4.body.matches("class=\"card").count(),
+        0,
+        "beyond-end page has no cards"
+    );
+    assert!(p4.body.contains(">Previous<") && !p4.body.contains(">Next<"));
+    // Garbage and zero page numbers fall back to page 1.
+    for bad in ["page=0", "page=abc", "page="] {
+        let r = req(
+            &srv.base,
+            "GET",
+            &format!("/search?q=pagination&{bad}"),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            r.body.matches("class=\"card").count(),
+            20,
+            "{bad} falls back to page 1"
+        );
+    }
+    // No-match query: honest zero, no pager.
+    let none = req(&srv.base, "GET", "/search?q=zzznope", &[], None).unwrap();
+    assert_eq!(none.status, 200);
+    assert!(
+        none.body.contains("0 result(s)"),
+        "no-match page says 0 results"
+    );
+    assert!(
+        !none.body.contains("class=\"pager\""),
+        "no pager for a single empty page"
+    );
+}

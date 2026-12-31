@@ -1324,6 +1324,10 @@ const EMBEDDING_DIM: usize = 64;
 // with retention disabled over a long period; if it ever trips, the
 // newest story_ids win (a sensible bias for a news feed).
 const EMBEDDING_SCAN_CAP: i64 = 20_000;
+// G14: /search ranks the whole match set (capped for safety) and serves
+// it 20 ids per page.
+const SEARCH_RANK_CAP: usize = 200;
+const SEARCH_PAGE_SIZE: usize = 20;
 /// Deterministic in-process CPU embedding: hashed keyword buckets.
 /// No network, no model files; replaced by a real provider behind the
 /// same partition/reindex contract when one is configured.
@@ -4601,14 +4605,24 @@ fn handle(stream: &mut TcpStream) {
             return;
         }
         if path == "/search" {
-            let q = query_params(&target).get("q").cloned().unwrap_or_default();
+            let params = query_params(&target);
+            let q = params.get("q").cloned().unwrap_or_default();
             let terms = keywords(&q);
-            let results: Vec<Story> = if q.trim().is_empty() {
+            // G14: 1-based page number; saturating math keeps a huge
+            // page= value from overflowing.
+            let page_num = params
+                .get("page")
+                .and_then(|p| p.parse::<usize>().ok())
+                .unwrap_or(1)
+                .max(1);
+            // Rank the whole match set (capped), then paginate the id
+            // list so only one page of rows is ever loaded.
+            let ranked: Vec<i64> = if q.trim().is_empty() {
                 vec![]
             } else {
-                let ranked = match search_fts(&conn, &q, 20) {
-                    fts if !fts.is_empty() => fts,
-                    _ => search_ranked(&conn, &q, EMBEDDING_MODEL, 20)
+                let fts = search_fts(&conn, &q, SEARCH_RANK_CAP);
+                if fts.is_empty() {
+                    let emb: Vec<i64> = search_ranked(&conn, &q, EMBEDDING_MODEL, SEARCH_RANK_CAP)
                         .into_iter()
                         .filter(|id| {
                             // Hashed embeddings can share a random bucket with
@@ -4621,21 +4635,33 @@ fn handle(stream: &mut TcpStream) {
                                 terms.iter().any(|t| hay.contains(t))
                             })
                         })
-                        .collect(),
-                };
-                if ranked.is_empty() {
-                    load_stories(&conn)
-                        .into_iter()
-                        .filter(|s| {
-                            let hay =
-                                format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
-                            terms.iter().any(|t| hay.contains(t))
-                        })
-                        .collect()
+                        .collect();
+                    if emb.is_empty() {
+                        load_stories(&conn)
+                            .into_iter()
+                            .filter(|s| {
+                                let hay =
+                                    format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
+                                terms.iter().any(|t| hay.contains(t))
+                            })
+                            .map(|s| s.id)
+                            .collect()
+                    } else {
+                        emb
+                    }
                 } else {
-                    stories_for_ranked_ids(&conn, &ranked)
+                    fts
                 }
             };
+            let total = ranked.len();
+            let total_pages = total.div_ceil(SEARCH_PAGE_SIZE);
+            let start = (page_num - 1).saturating_mul(SEARCH_PAGE_SIZE);
+            let page_ids: &[i64] = if start < total {
+                &ranked[start.min(total)..total.min(start + SEARCH_PAGE_SIZE)]
+            } else {
+                &[]
+            };
+            let results = stories_for_ranked_ids(&conn, page_ids);
             let now_ts = now();
             let result_ids: Vec<i64> = results.iter().map(|s| s.id).collect();
             let gists = gists_for(&conn, &result_ids);
@@ -4658,15 +4684,55 @@ fn handle(stream: &mut TcpStream) {
                     ),
                 );
             }
+            // G14: honest count line (total matches, not just this page)
+            // and a page indicator when there is more than one page.
             let summary_line = if q.trim().is_empty() {
                 "Search titles, summaries and full text.".to_string()
             } else {
-                format!("{} result(s)", results.len())
+                let base = if total >= SEARCH_RANK_CAP {
+                    format!("{SEARCH_RANK_CAP}+ result(s)")
+                } else {
+                    format!("{total} result(s)")
+                };
+                if total_pages > 1 {
+                    format!("{base}, page {page_num} of {total_pages}")
+                } else {
+                    base
+                }
+            };
+            // G14: Next/Previous controls, only when they go somewhere.
+            let mut pager = String::new();
+            if total_pages > 1 {
+                if page_num > 1 {
+                    let _ = std::fmt::Write::write_fmt(
+                        &mut pager,
+                        format_args!(
+                            "<a class=\"btn\" href=\"/search?q={}&page={}\">Previous</a> ",
+                            esc(&q),
+                            page_num - 1
+                        ),
+                    );
+                }
+                if page_num < total_pages {
+                    let _ = std::fmt::Write::write_fmt(
+                        &mut pager,
+                        format_args!(
+                            "<a class=\"btn\" href=\"/search?q={}&page={}\">Next</a>",
+                            esc(&q),
+                            page_num + 1
+                        ),
+                    );
+                }
+            }
+            let pager_html = if pager.is_empty() {
+                String::new()
+            } else {
+                format!("<div class=\"pager\">{pager}</div>")
             };
             let html = page(
                 "Search",
                 &format!(
-                    "<div class=\"page-head\"><h1 class=\"page-title\">Search</h1><p>{summary_line}</p></div><form class=\"search-form\" method=\"get\"><input name=\"q\" value=\"{q}\" placeholder=\"Search stored stories\" aria-label=\"Search\"><button>Search</button></form>{cards}",
+                    "<div class=\"page-head\"><h1 class=\"page-title\">Search</h1><p>{summary_line}</p></div><form class=\"search-form\" method=\"get\"><input name=\"q\" value=\"{q}\" placeholder=\"Search stored stories\" aria-label=\"Search\"><button>Search</button></form>{cards}{pager_html}",
                     q = esc(&q),
                 ),
             );

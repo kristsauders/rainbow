@@ -777,10 +777,19 @@ dated line in the progress log.
   owner cleared). README documents the signal behavior. Live: restart logs
   "shutdown: drained and exited", 0 leased jobs after, no stuck-lease
   warnings, feed 200. Full gates green (206 unit + 47 e2e), deployed.
-- [ ] **G14. Search "more results".** Add `page` to `/search` (20 per page,
-  offset on the ranked id list), a Next/Previous control, and keep the count
-  line honest. Tests for page 2, last page and a no-match page. Acceptance:
-  e2e tests.
+- [x] **G14. Search "more results".** Done: `/search` now ranks the whole
+  match set (`SEARCH_RANK_CAP` 200, safety valve) and serves it 20 ids per
+  page (`page` query param, 1-based, saturating math so a huge value can't
+  overflow; garbage/zero fall back to page 1). Only one page of rows is
+  loaded per request (`stories_for_ranked_ids` on the page slice). The count
+  line is honest: total matches plus "page X of Y" when there is more than
+  one page, and "200+" when the cap is hit. Next/Previous buttons appear
+  only when they go somewhere; beyond-the-last-page renders an honest empty
+  page with Previous only. E2e `g14_search_paginates_with_honest_counts_and_pager`
+  (45 inserted stories: page sizes 20/20/5, no overlap and full coverage,
+  pager placement, garbage page values, zero-match page). Live: "climate"
+  shows "29 result(s), page 1 of 2" with a Next link; no-match shows
+  "0 result(s)". Full gates green (206 unit + 48 e2e), deployed.
 - [ ] **G15. Day markers in the feed.** In the reading layout insert small
   "Today", "Yesterday", "Monday, Dec 28" dividers between cards based on
   `published`; keep sealed pages byte-identical (derive from the same frozen
@@ -1147,6 +1156,11 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   own leases requeued on exit (exhausted ones failed); unit + e2e tests;
   live restart logs "shutdown: drained and exited", 0 stuck leases; full
   gates green (206 unit + 47 e2e), deployed.
+- 2026-12-30 G14: /search paginated (20/page over a 200-cap ranked id
+  list), honest total + "page X of Y" count line, Next/Previous only when
+  they go somewhere, garbage page falls back to 1; e2e covers page sizes,
+  no-overlap coverage, beyond-end, zero state; live "climate" 29 results
+  page 1 of 2; full gates green (206 unit + 48 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
