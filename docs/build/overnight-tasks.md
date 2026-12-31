@@ -500,7 +500,7 @@ evaluation result plus a `docs/decisions.md` entry.
   background section renders in the intended order; save light/dark desktop +
   390px mobile screenshots. Update `docs/ui.md` and README if page structure
   changes. Acceptance: script + screenshots + docs updated.
-- [ ] **F13. Story-page idea backlog (explore, then split into tasks).**
+- [x] **F13. Story-page idea backlog (explore, then split into tasks).**
   Investigate with small prototypes or notes: a one-line TL;DR above the
   title; "what changed since you last read"; "what we still don't know"
   (questions left open); "read next" from the feed; reading time; source tone
@@ -509,6 +509,24 @@ evaluation result plus a `docs/decisions.md` entry.
   from verified figure sentences; keeping the original link as a secondary
   action. For each, note value, risk, grounding rules and an eval or test
   plan; promote the best 2–3 into concrete tasks.
+- [ ] **F14. "What changed since you last read".** When `reads` holds an
+  older revision than the story and `story_revisions` has the prior body,
+  show a compact "What changed" section above the prose: deterministic
+  sentence-level diff (added/removed sentences, each verbatim from stored
+  text), capped, linking to the preserved-versions disclosure. No model.
+  Hidden when unread, unrevised or prior body missing. Acceptance: unit
+  (diff boundaries, hide cases) + e2e (revised-after-read shows, unrevised
+  hides). See docs/story-page-backlog-2026-12-31.md.
+- [ ] **F15. "Read next" from the frozen visit.** On the story page, if the
+  story is in the current `feed_visit`, link the next id in that frozen
+  order that is not read at its current revision; one link, nothing
+  recomposed (S06 rule), hidden when the visit is gone or the story is
+  absent. Acceptance: unit (next-in-order, skip-read, absent hides) + e2e
+  (seeded visit; page order unchanged by the read).
+- [ ] **F16. Reading time in the byline.** Deterministic estimate (~200
+  wpm, whole minutes) from the displayed body's word count; hidden under
+  ~40 words. Acceptance: unit (rounding, floor) + both-theme screenshot
+  check of the byline.
 
 ## Phase R: standing review passes (run regularly, do not skip)
 
@@ -1613,3 +1631,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   shipped order, section 8 gained the correction contract; README story
   bullet rewritten. Gates: fmt OK, clippy clean, 245 unit + 61 e2e +
   rest 0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 F13: story-page idea backlog explored against the shipped page
+  and the stored data (reads/feed_visit/story_revisions/figures). Wrote
+  docs/story-page-backlog-2026-12-31.md: nine ideas with value, risk,
+  grounding rule and eval/test plan each. Rejected TL;DR (deck already
+  covers it), tone labels (pretends certainty without an eval), entity
+  chips (no NER), key-numbers strip (duplicates figures), demoting the
+  original link (trust contract), "what we still don't know" (deferred: no
+  grounded signal yet). Promoted three into packets F14 (what changed since
+  you last read, deterministic sentence diff), F15 (read next from the
+  frozen visit) and F16 (reading time in the byline). Gates: fmt OK,
+  clippy clean, 245 unit + 61 e2e + rest 0 fail, validate_build ok,
+  check_packet pass.

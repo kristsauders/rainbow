@@ -3191,3 +3191,16 @@ visually checked light/dark desktop + full + mobile. Gates: fmt OK,
 clippy clean, 245 unit + 61 e2e + rest 0 fail, validate_build ok,
 check_packet pass. Live service not restarted. Next: F13 (story-page idea
 backlog) or the improvements.md follow-ups.
+
+F13: story-page idea backlog (2026-12-31). Explored nine ideas against the
+shipped page and stored data; wrote
+docs/story-page-backlog-2026-12-31.md with value/risk/grounding/eval for
+each. Rejected: TL;DR above title (deck covers it), tone labels (no eval,
+pretends certainty), entity chips (no NER), key-numbers strip (duplicates
+figures panel), original link demoted (trust), "what we still don't know"
+(deferred, no grounded signal). Promoted to packets F14 (what changed since
+you last read: deterministic sentence diff over reads+story_revisions),
+F15 (read next from the frozen feed_visit, never recomposes), F16 (reading
+time byline estimate, word floor). Gates: fmt OK, clippy clean, 245 unit +
+61 e2e, validate_build ok, check_packet pass. Live service not restarted.
+Next: F14.
