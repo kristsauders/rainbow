@@ -127,6 +127,35 @@ pub fn is_local_endpoint(ep: &str) -> bool {
         || ep.starts_with("http://192.168.")
         || ep.starts_with("http://10.")
 }
+/// G18: (host, port) from an http endpoint URL; port 80 when omitted.
+/// Bracketed IPv6 hosts are accepted; anything unparseable is None so
+/// callers report "unknown" instead of guessing.
+pub fn endpoint_host_port(ep: &str) -> Option<(String, u16)> {
+    let rest = ep.strip_prefix("http://")?;
+    let hostport = rest.split('/').next()?.trim_end_matches('/');
+    let (host, port) = match hostport.strip_prefix('[') {
+        Some(without_bracket) => {
+            let (h, tail) = without_bracket.split_once(']')?;
+            let tail = tail.strip_prefix(':').unwrap_or("");
+            (
+                format!("[{h}]"),
+                if tail.is_empty() {
+                    80
+                } else {
+                    tail.parse().ok()?
+                },
+            )
+        }
+        None => match hostport.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), p.parse().ok()?),
+            None => (hostport.to_string(), 80),
+        },
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port))
+}
 pub fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
     match task {
         "ask" => Some((
@@ -207,4 +236,33 @@ pub fn provider_available(entries: &[(String, String)], task: &str) -> bool {
     providers_from_config(entries)
         .iter()
         .any(|pr| pr.task == task && is_local_endpoint(&pr.endpoint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g18_endpoint_host_port_parses_hosts_and_ports() {
+        assert_eq!(
+            endpoint_host_port("http://127.0.0.1:9292/v1"),
+            Some(("127.0.0.1".into(), 9292))
+        );
+        assert_eq!(
+            endpoint_host_port("http://localhost/v1"),
+            Some(("localhost".into(), 80))
+        );
+        assert_eq!(
+            endpoint_host_port("http://[::1]:9292/v1"),
+            Some(("[::1]".into(), 9292))
+        );
+        assert_eq!(
+            endpoint_host_port("http://[::1]"),
+            Some(("[::1]".into(), 80))
+        );
+        // Non-http schemes and malformed ports are not guessable.
+        assert_eq!(endpoint_host_port("https://127.0.0.1:9292/v1"), None);
+        assert_eq!(endpoint_host_port("http://127.0.0.1:port/v1"), None);
+        assert_eq!(endpoint_host_port("not a url"), None);
+    }
 }

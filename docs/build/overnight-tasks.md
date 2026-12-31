@@ -844,11 +844,28 @@ dated line in the progress log.
   deep story, reloads, asserts the same story is visible) and wired as the G17
   case of `scripts/check_packet.sh`. Screenshot desktop-position-restored
   shows the feed mid-list after reload. Full gates green.
-- [ ] **G18. Health and drill additions.** Add database size, WAL size,
-  revision churn (G5), days since the newest backup (warn after 2), and a
-  cheap model-endpoint reachability line to `rainbow health`; run
-  `PRAGMA quick_check` in the weekly drill path. Tests for each line.
-  Acceptance: tests + live output in handoff.
+- [x] **G18. Health and drill additions.** Done: `rainbow health` gains a
+  second line `db_mb=… wal_mb=… newest_backup=… model_endpoint=…`
+  (file sizes of the DB and its WAL; age of the newest backup file across
+  `backup.sqlite3` and `backups/rainbow-*.sqlite3`; one 500 ms TCP probe of
+  the first configured local model endpoint — `not-configured` when none,
+  `unknown` when unparseable, never an HTTP round trip). Revision churn was
+  already shipped by G5 and stays. A missing or >2-day-old backup now warns
+  in `health_checks` (area `backup`), so the scheduler journal and the health
+  command agree; a fresh home honestly warns until its first backup. Drill
+  path: `run_drill` fail-closes on `PRAGMA quick_check` of the live DB before
+  backing it up, and the scheduler runs `weekly_quick_check` (maintenance-key
+  gated, 7 days) so the live DB gets a periodic integrity pass between the
+  daily timer's archive drills. Tests: `g18_backup_age_warning_and_storage_helpers`,
+  `g18_quick_check_gates_healthy_and_rejects_garbage`,
+  `g18_weekly_quick_check_runs_and_gates_on_maintenance_key`,
+  `g18_endpoint_host_port_parses_hosts_and_ports` (rainbow-llm); the
+  clean-home health test updated to the new contract (backup warning is the
+  only issue on a fresh home). `check_packet.sh` gains a G18 case (temp-home
+  health lines + drill). Live: "db_mb=15 wal_mb=0 newest_backup=0d ago
+  model_endpoint=reachable"; `rainbow drill` on the live home: "drill ok:
+  backup verified, restore round-trip kept 2162 stories". Full gates green
+  (215 unit + 51 e2e), deployed.
 - [ ] **G19. Split `main.rs`.** Move the inline test module into
   `src/tests/*.rs` files (one per area) first, then extract routing
   (`router.rs`), page rendering (`render.rs`), jobs (`jobs.rs`), media
@@ -1222,6 +1239,17 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   reading_flow_check.py extended + wired as the G17 case of check_packet.sh;
   browser check asserts the same deep story visible after reload; screenshot
   shows the feed mid-list. Full gates green (212 unit + 51 e2e), deployed.
+- 2026-12-30 G18: health/drill additions. `rainbow health` line 2: db_mb,
+  wal_mb, newest_backup age (scan of backup.sqlite3 + backups/rainbow-*),
+  model_endpoint reachability (one 500ms TCP probe, config-only honesty).
+  Backup absent or >2d old warns in health_checks (fresh home warns until
+  first backup; clean-home test updated to the new contract). Drill path:
+  run_drill fail-closes on PRAGMA quick_check of the live DB; scheduler runs
+  weekly_quick_check (maintenance-key gated 7d) between the daily timer's
+  archive drills. 4 tests; check_packet.sh G18 case (temp-home health +
+  drill). Live: "db_mb=15 wal_mb=0 newest_backup=0d ago
+  model_endpoint=reachable"; live drill kept 2162 stories. Full gates green
+  (215 unit + 51 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

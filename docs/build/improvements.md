@@ -1047,6 +1047,13 @@ decision entry.
 
 ## Open
 
+- Job failure diagnosis: the jobs table has no error column, so failed jobs
+  (live health showed 20 cluster + 4 comparison failures in 24h on
+  2026-12-30, all model-backed) can be counted but not diagnosed. Add
+  `last_error` to jobs (written by `fail_job`), surface the newest failure
+  reasons in `rainbow health`, then check whether cluster/comparison model
+  calls time out under model eviction. Needs a schema migration plus a
+  `fail_job` signature change.
 - Product/UX audit remaining items (static review 2026-12-30, recorded
   for follow-up; sheet parity/focus/saved-count fixed above):
   - Sentence-level grounding: gist/comparison citations are one aggregate

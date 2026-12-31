@@ -32,8 +32,8 @@ use rainbow_intel::{
 };
 #[allow(unused_imports)]
 use rainbow_llm::{
-    call_with_retries, chat_completion, effective_strategy, is_local_endpoint, prompt_for,
-    provider_available, provider_for, providers_from_config, strategy_for,
+    call_with_retries, chat_completion, effective_strategy, endpoint_host_port, is_local_endpoint,
+    prompt_for, provider_available, provider_for, providers_from_config, strategy_for,
 };
 #[allow(unused_imports)]
 use rainbow_store::{
@@ -53,7 +53,7 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -5754,6 +5754,10 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
                 0
             };
             let jobs_pruned = prune_finished_jobs(&conn, now());
+            // G18: weekly live-DB integrity pass between drills.
+            if let Some(msg) = weekly_quick_check(&conn, now()) {
+                println!("scheduler: {msg}");
+            }
             // Regular maintenance telemetry: run the same detection pass the
             // `rainbow health` command uses and log anything it finds, so a
             // stalled source, stuck lease or exhausted budget shows up in the
@@ -6193,6 +6197,7 @@ fn health_checks(conn: &Connection, now: i64) -> Vec<HealthIssue> {
     issues.extend(health_revision_churn_issues(conn, now));
     issues.extend(health_budget_issues(conn, now, &entries));
     issues.extend(health_disk_issues());
+    issues.extend(health_backup_issues(now, newest_backup_mtime(&data_dir())));
     issues
 }
 
@@ -6508,6 +6513,90 @@ fn health_disk_issues() -> Vec<HealthIssue> {
     issues
 }
 
+/// G18: file size in bytes for the health lines; None when the file is absent.
+fn file_size_bytes(path: &std::path::Path) -> Option<u64> {
+    std::fs::metadata(path).ok().map(|m| m.len())
+}
+
+/// G18: newest mtime across the scheduled backup files (`backup.sqlite3`
+/// and `backups/rainbow-*.sqlite3`) so health can warn on a stale backup.
+fn newest_backup_mtime(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+    let mut candidates = vec![dir.join("backup.sqlite3")];
+    if let Ok(rd) = std::fs::read_dir(dir.join("backups")) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("rainbow-") && name.ends_with(".sqlite3") {
+                candidates.push(entry.path());
+            }
+        }
+    }
+    let mut newest: Option<std::time::SystemTime> = None;
+    for path in candidates {
+        let mt = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let Some(mt) = mt else { continue };
+        match newest {
+            Some(prev) if prev > mt => {}
+            _ => newest = Some(mt),
+        }
+    }
+    newest
+}
+
+/// G18: whole days between the newest backup mtime and `now`; None when no
+/// backup exists. Pure over the mtime so tests do not need to set file times.
+fn backup_age_days(now: i64, mtime: std::time::SystemTime) -> Option<i64> {
+    let secs = i64::try_from(mtime.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    Some((now - secs).max(0) / 86_400)
+}
+
+/// G18: warn when the newest backup is absent or more than two days old.
+fn health_backup_issues(now: i64, mtime: Option<std::time::SystemTime>) -> Vec<HealthIssue> {
+    match mtime.and_then(|mt| backup_age_days(now, mt)) {
+        None => vec![HealthIssue {
+            severity: "warn",
+            area: "backup",
+            message: "no backup yet (rainbow backup or the scheduled timer)".to_string(),
+        }],
+        Some(age) if age > 2 => vec![HealthIssue {
+            severity: "warn",
+            area: "backup",
+            message: format!("newest backup is {age}d old (warns after 2)"),
+        }],
+        _ => vec![],
+    }
+}
+
+/// G18: cheap reachability line for the model endpoint: one TCP connect
+/// with a short timeout to the first configured local provider, no HTTP
+/// round trip. Config-only absence reads "not-configured"; a malformed
+/// endpoint reads "unknown".
+fn model_reachability(entries: &[(String, String)]) -> String {
+    let Some(pr) = providers_from_config(entries)
+        .into_iter()
+        .find(|pr| is_local_endpoint(&pr.endpoint))
+    else {
+        return "not-configured".to_string();
+    };
+    let Some((host, port)) = endpoint_host_port(&pr.endpoint) else {
+        return "unknown".to_string();
+    };
+    let reachable = (host.as_str(), port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut addrs| addrs.next())
+        .and_then(|addr| {
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500)).ok()
+        })
+        .is_some();
+    if reachable {
+        "reachable".to_string()
+    } else {
+        "unreachable".to_string()
+    }
+}
+
 fn cmd_health() {
     let conn = open_db();
     let now = now();
@@ -6543,6 +6632,20 @@ fn cmd_health() {
     out_line!("rainbow health @ {}", relative_time(now, now));
     out_line!(
         "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} leased={jobs_leased} disk_free_mb={free_mb} revisions={rev_rows} rev_body_bytes={rev_bytes}"
+    );
+    // G18: storage, backup freshness and model reachability lines.
+    let db_mb = file_size_bytes(&db_path()).map_or(0, |b| b / 1_048_576);
+    let wal_mb =
+        file_size_bytes(&db_path().with_extension("sqlite3-wal")).map_or(0, |b| b / 1_048_576);
+    let backup_txt = match newest_backup_mtime(&data_dir()).and_then(|mt| backup_age_days(now, mt))
+    {
+        Some(age) => format!("{age}d ago"),
+        None => "never".to_string(),
+    };
+    let entries = config_entries();
+    out_line!(
+        "db_mb={db_mb} wal_mb={wal_mb} newest_backup={backup_txt} model_endpoint={}",
+        model_reachability(&entries)
     );
     if issues.is_empty() {
         out_line!("issues: none");
@@ -7289,6 +7392,19 @@ fn verify_db(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// G18: cheap fail-closed integrity gate (`quick_check` is the fast variant
+/// of `integrity_check`). Used to prove a live DB is worth backing up before
+/// the drill copies it.
+fn quick_check_db(conn: &Connection) -> Result<(), String> {
+    let ok: String = conn
+        .query_row("PRAGMA quick_check", [], |r| r.get::<usize, String>(0))
+        .map_err(|e| format!("quick_check: {e}"))?;
+    if ok != "ok" {
+        return Err(format!("quick_check failed: {ok}"));
+    }
+    Ok(())
+}
+
 // Backup/restore copy in modest chunks and yield briefly between them so
 // the source keeps serving. The earlier 10 s pause between 100-page chunks
 // made a 12 MB backup (2942 pages) take ~5 minutes of pure sleeping; WAL
@@ -7469,6 +7585,9 @@ fn cmd_restore(args: &[String]) {
 /// it, restore it into a second scratch DB and confirm the story
 /// count survives. Returns the restored story count.
 fn run_drill(conn: &Connection) -> Result<i64, String> {
+    // G18: prove the source passes a cheap integrity gate before a
+    // drill backs it up; the scheduled drill path runs this daily.
+    quick_check_db(conn)?;
     let dir = std::env::temp_dir().join(format!("rb-drill-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -8482,6 +8601,25 @@ const MIN_FREE_KB: i64 = 10_000; // 10 MiB floor for writes
 fn disk_writes_ok(path: &std::path::Path) -> bool {
     // Fail closed: if disk headroom cannot be determined, do not write.
     available_kb(path).is_some_and(|kb| kb >= MIN_FREE_KB)
+}
+
+/// G18: weekly cheap integrity pass on the live DB, gated by a maintenance
+/// key so the per-tick scheduler does not repeat it. The scheduled drill
+/// verifies backups with the full `integrity_check`; this checks the live DB
+/// between drills and lands in the journal each week.
+fn weekly_quick_check(conn: &Connection, now_ts: i64) -> Option<String> {
+    if let Some(v) = maintenance_value(conn, "last_quick_check")
+        && let Ok(ts) = v.parse::<i64>()
+        && now_ts - ts < 7 * 86_400
+    {
+        return None;
+    }
+    let msg = match quick_check_db(conn) {
+        Ok(()) => format!("weekly quick_check ok at {now_ts}"),
+        Err(e) => format!("weekly quick_check FAILED: {e}"),
+    };
+    let _ = set_maintenance_value(conn, "last_quick_check", &now_ts.to_string());
+    Some(msg)
 }
 
 fn cmd_maintain(args: &[String]) {
@@ -10490,6 +10628,76 @@ mod tests {
     }
 
     #[test]
+    fn g18_backup_age_warning_and_storage_helpers() {
+        let now: i64 = 1_760_000_000;
+        let at = |secs: i64| {
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(u64::try_from(secs).unwrap())
+        };
+        // Pure mtime math: 0 when fresh, warns beyond two days.
+        assert_eq!(backup_age_days(now, at(now)), Some(0));
+        assert_eq!(backup_age_days(now, at(now - 2 * 86_400)), Some(2));
+        assert_eq!(backup_age_days(now, at(now - 3 * 86_400)), Some(3));
+        // No backup warns; two days old does not; three days does.
+        assert!(
+            health_backup_issues(now, None)
+                .iter()
+                .any(|i| i.area == "backup" && i.severity == "warn")
+        );
+        assert!(health_backup_issues(now, Some(at(now - 2 * 86_400))).is_empty());
+        let stale = health_backup_issues(now, Some(at(now - 3 * 86_400)));
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0].message.contains("3d"), "{}", stale[0].message);
+        // The scan finds the newest of backup.sqlite3 and backups/rainbow-*.
+        let dir = std::env::temp_dir().join(format!("rb-g18-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("backups")).unwrap();
+        assert!(newest_backup_mtime(&dir).is_none());
+        std::fs::write(dir.join("backup.sqlite3"), b"x").unwrap();
+        std::fs::write(dir.join("backups/rainbow-20261230-000000.sqlite3"), b"y").unwrap();
+        std::fs::write(dir.join("backups/notes.txt"), b"z").unwrap();
+        let mt = newest_backup_mtime(&dir).expect("scan finds backups");
+        assert_eq!(backup_age_days(now, mt), Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Sizes: known byte count; absent file reads None.
+        let dir = std::env::temp_dir().join(format!("rb-g18-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(file_size_bytes(&dir.join("gone")), None);
+        std::fs::write(dir.join("db"), b"12345").unwrap();
+        assert_eq!(file_size_bytes(&dir.join("db")), Some(5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g18_quick_check_gates_healthy_and_rejects_garbage() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        assert!(quick_check_db(&conn).is_ok());
+        let dir = std::env::temp_dir().join(format!("rb-g18-qc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let garbage = dir.join("garbage.sqlite3");
+        std::fs::write(&garbage, b"definitely not a sqlite database").unwrap();
+        let conn = Connection::open(&garbage).unwrap();
+        assert!(quick_check_db(&conn).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g18_weekly_quick_check_runs_and_gates_on_maintenance_key() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now: i64 = 1_760_000_000;
+        // First pass runs and records the gate.
+        let first = weekly_quick_check(&conn, now).expect("first pass runs");
+        assert!(first.contains("ok"), "{first}");
+        // Immediately after: gated out for the week.
+        assert!(weekly_quick_check(&conn, now + 60).is_none());
+        // A week later: runs again.
+        assert!(weekly_quick_check(&conn, now + 7 * 86_400 + 1).is_some());
+    }
+
+    #[test]
     fn health_checks_clean_database_reports_no_issues() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
@@ -10509,13 +10717,23 @@ mod tests {
             params![now - 60],
         ).unwrap();
         let issues = health_checks(&conn, now);
+        // G18 changed the fresh-home contract: the only acceptable issue on
+        // a brand-new home is the missing-backup warning (a new install
+        // should warn until its first backup). Everything else stays clean.
+        let non_backup: Vec<_> = issues.iter().filter(|i| i.area != "backup").collect();
         assert!(
-            issues.is_empty(),
-            "fresh healthy state has no issues (fixture excluded): {:?}",
-            issues
+            non_backup.is_empty(),
+            "fresh healthy state has no non-backup issues (fixture excluded): {:?}",
+            non_backup
                 .iter()
                 .map(|i| (&i.area, &i.message))
                 .collect::<Vec<_>>()
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.area == "backup" && i.severity == "warn"),
+            "fresh home warns about the missing backup"
         );
     }
     #[test]

@@ -142,6 +142,21 @@ case "${1:-}" in
     # Skips cleanly (exit 0) when Chrome or websockets is absent.
     python3 scripts/reading_flow_check.py
     ;;
+  G18)
+    # Live health lines and the drill quick_check gate on a temp home.
+    # health exits 1 on a fresh fixture home (feed-error issue), so the
+    # output is captured first and grepped separately.
+    BIN=target/release/rainbow
+    [ -x "$BIN" ] || BIN=target/debug/rainbow
+    TMP="$(mktemp -d)"
+    RAINBOW_HOME="$TMP" "$BIN" init >/dev/null
+    OUT="$(RAINBOW_HOME="$TMP" "$BIN" health || true)"
+    echo "$OUT" | grep -q "db_mb="
+    echo "$OUT" | grep -q "model_endpoint="
+    echo "$OUT" | grep -q "newest_backup=never"
+    RAINBOW_HOME="$TMP" "$BIN" drill | grep -q "drill ok"
+    rm -rf "$TMP"
+    ;;
   *)
     echo "check_packet: no packet-specific live check for '${1:-none}' yet; full suite passed"
     ;;
