@@ -2642,6 +2642,14 @@ and local LLM use. Findings for the next session:
   article extraction/cleanup, hash embeddings (T43), significance markers,
   learned preferences, Scout transitions; TTS deferred.
 
+Deploy 2026-12-30 (commits 5413e6c, 905e9f4, 818ad4a, 044d511): built
+release binary and restarted rainbow user service. Verified active,
+`/feed` 200, and `Host: 127.attacker.example` now returns 403. Live
+server now has sheet parity/focus, atomic job claim, fail-closed disk
+guard, transactional retention with asset cascade, exact host/origin
+validation, streamed media, and fixed backup script. Full gates: 181
+unit + 31 e2e, fmt/clippy/validate_build/check_packet clean.
+
 Backup script and example config fixed (2026-12-30): ops audit found
 `set -e` skipped retention after a failed step and `ls -1t` sorted by
 mtime. The script now prunes on an EXIT trap and sorts by timestamp
