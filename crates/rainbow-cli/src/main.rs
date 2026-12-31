@@ -694,6 +694,7 @@ fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts: i64) -> St
     let total = ordered.len();
     let ids: Vec<i64> = ordered.iter().map(|s| s.id).collect();
     let gists = gists_for(conn, &ids);
+    let reads = read_map(conn);
     let mut cards = String::new();
     for (i, s) in ordered
         .iter()
@@ -701,11 +702,13 @@ fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts: i64) -> St
         .take(PAGE_SIZE)
         .enumerate()
     {
-        cards.push_str(&card_with_gist(
+        cards.push_str(&card_inner(
             s,
             now_ts,
             i == 0 && pg == 1,
+            false,
             gists.get(&s.id).map(String::as_str),
+            changed_since_read(&reads, s),
         ));
     }
     if total == 0 {
@@ -847,6 +850,10 @@ fn mark_read(conn: &Connection, story_id: i64, revision: i64, at: i64) -> bool {
 
 fn is_read(reads: &HashMap<i64, i64>, s: &Story) -> bool {
     reads.get(&s.id).is_some_and(|r| *r >= s.revision)
+}
+
+fn changed_since_read(reads: &HashMap<i64, i64>, s: &Story) -> bool {
+    reads.get(&s.id).is_some_and(|r| *r < s.revision)
 }
 
 /// Ranked unseen stories for a fresh visit (read current revisions excluded,
@@ -2907,8 +2914,20 @@ fn correction_notice(conn: &Connection, s: &Story) -> String {
             priors.join("")
         )
     };
+    let changed_line = if conn
+        .query_row(
+            "SELECT revision FROM reads WHERE story_id=?1",
+            [s.id],
+            |r| r.get::<_, i64>(0),
+        )
+        .is_ok_and(|r| r < s.revision)
+    {
+        "<p class=\"note\">Changed since you read it.</p>"
+    } else {
+        ""
+    };
     format!(
-        "<p class=\"correction\"><strong>Correction:</strong> this story has been updated to revision {rev}. Earlier text may no longer be accurate; previous versions are preserved below and are not the current version.</p>{prior}",
+        "{changed_line}<p class=\"correction\"><strong>Correction:</strong> this story has been updated to revision {rev}. Earlier text may no longer be accurate; previous versions are preserved below and are not the current version.</p>{prior}",
         rev = s.revision
     )
 }
@@ -3530,9 +3549,11 @@ fn paragraphs(body: &str) -> String {
         .collect()
 }
 
-fn meta_line(s: &Story, now_ts: i64) -> String {
+fn meta_line(s: &Story, now_ts: i64, changed: bool) -> String {
     let mut parts = vec![esc(&s.source)];
-    if s.corrected {
+    if changed {
+        parts.push("Changed since you read it".to_string());
+    } else if s.corrected {
         parts.push("corrected".to_string());
     }
     let when = relative_time(s.published, now_ts);
@@ -3555,7 +3576,14 @@ fn meta_line(s: &Story, now_ts: i64) -> String {
 /// answer a question instead of repeating on every row. When a story has a
 /// stored gist for its current revision, that grounded line leads the card
 /// (truncated tighter); the publisher's summary is the fallback.
-fn card_inner(s: &Story, now_ts: i64, lead: bool, saved: bool, gist: Option<&str>) -> String {
+fn card_inner(
+    s: &Story,
+    now_ts: i64,
+    lead: bool,
+    saved: bool,
+    gist: Option<&str>,
+    changed: bool,
+) -> String {
     let lede = if let Some(g) = gist.filter(|g| !g.trim().is_empty()) {
         // Sentence-aware: the card shows whole thoughts, not a clipped
         // phrase with an ellipsis (owner feedback 2026-12-30).
@@ -3584,17 +3612,18 @@ fn card_inner(s: &Story, now_ts: i64, lead: bool, saved: bool, gist: Option<&str
         lead_cls = if lead { " lead" } else { "" },
         id = s.id,
         title = esc(&s.title),
-        meta = meta_line(s, now_ts),
+        meta = meta_line(s, now_ts, changed),
         lede = lede,
         save_btn = save_btn,
     )
 }
 #[cfg(test)]
 fn card_with(s: &Story, now_ts: i64, lead: bool) -> String {
-    card_inner(s, now_ts, lead, false, None)
+    card_inner(s, now_ts, lead, false, None, false)
 }
+#[cfg(test)]
 fn card_with_gist(s: &Story, now_ts: i64, lead: bool, gist: Option<&str>) -> String {
-    card_inner(s, now_ts, lead, false, gist)
+    card_inner(s, now_ts, lead, false, gist, false)
 }
 
 /// Stored gists for the given stories at their current revision, for the
@@ -3701,13 +3730,16 @@ fn pager_html(pg: usize, has_next: bool) -> String {
 fn render_cards(conn: &Connection, stories: &[Story], now_ts: i64) -> String {
     let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
     let gists = gists_for(conn, &ids);
+    let reads = read_map(conn);
     let mut out = String::new();
     for (i, s) in stories.iter().enumerate() {
-        out.push_str(&card_with_gist(
+        out.push_str(&card_inner(
             s,
             now_ts,
             i == 0,
+            false,
             gists.get(&s.id).map(String::as_str),
+            changed_since_read(&reads, s),
         ));
     }
     out
@@ -4393,15 +4425,23 @@ fn handle(stream: &mut TcpStream) {
             let now_ts = now();
             let result_ids: Vec<i64> = results.iter().map(|s| s.id).collect();
             let gists = gists_for(&conn, &result_ids);
+            let reads = read_map(&conn);
             let mut cards = String::new();
             for s in &results {
                 let snip = safe_snippet(&s.body, &terms, 60);
                 cards.push_str(
-                    &card_with_gist(s, now_ts, false, gists.get(&s.id).map(String::as_str))
-                        .replace(
-                            "</article>",
-                            &format!("<p class=\"snippet\">{snip}</p></article>"),
-                        ),
+                    &card_inner(
+                        s,
+                        now_ts,
+                        false,
+                        false,
+                        gists.get(&s.id).map(String::as_str),
+                        changed_since_read(&reads, s),
+                    )
+                    .replace(
+                        "</article>",
+                        &format!("<p class=\"snippet\">{snip}</p></article>"),
+                    ),
                 );
             }
             let summary_line = if q.trim().is_empty() {
@@ -4435,6 +4475,7 @@ fn handle(stream: &mut TcpStream) {
                     &conn,
                     &saved_stories.iter().map(|s| s.id).collect::<Vec<i64>>(),
                 );
+                let reads = read_map(&conn);
                 let mut out = String::new();
                 for (i, s) in saved_stories.iter().enumerate() {
                     out.push_str(&card_inner(
@@ -4443,6 +4484,7 @@ fn handle(stream: &mut TcpStream) {
                         i == 0,
                         true,
                         saved_gists.get(&s.id).map(String::as_str),
+                        changed_since_read(&reads, s),
                     ));
                 }
                 out
@@ -12205,7 +12247,7 @@ mod tests {
         assert!(save_story(&conn, id), "save is idempotent");
         assert_eq!(saved_ids(&conn), vec![id]);
         assert!(
-            card_inner(&get_story(&conn, id).unwrap(), 0, false, true, None)
+            card_inner(&get_story(&conn, id).unwrap(), 0, false, true, None, false)
                 .contains("data-action=\"unsave\"")
         );
         unsave_story(&conn, id);
@@ -12441,6 +12483,16 @@ mod tests {
         assert!(
             revised.contains(&first),
             "a corrected revision re-enters the fresh head"
+        );
+        let story = get_story(&conn, first).unwrap();
+        assert!(
+            meta_line(&story, 0, changed_since_read(&read_map(&conn), &story))
+                .contains("Changed since you read it"),
+            "the card marks a revised story the reader had opened"
+        );
+        assert!(
+            correction_notice(&conn, &story).contains("Changed since you read it"),
+            "the story page says it changed since the last read"
         );
         // Reading the new revision marks it seen again; retention prunes old
         // reads with the story cascade.

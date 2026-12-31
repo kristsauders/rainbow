@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Product/UX: corrected stories a reader had opened now show
+  "Changed since you read it" on the card meta line and story page (reads
+  revision < current revision), while unread corrected stories keep the
+  corrected marker; feeds, topics, search and saved pages pass the read
+  state through `card_inner`. Touch targets raised to the documented 44 px
+  minimum for inputs/selects/header selects, nav links, Index ghost actions,
+  sheet close, citation/details summaries, other-source links and mobile
+  controls. Tests: s06 read-memory assertions plus full gates; contrast
+  script still passes.
 - 2026-12-30 Security/ops: pairing codes are now one-time (redeeming
   revokes the code; reuse returns 403, e2e covered), session cookie is
   `SameSite=Strict`, and the urandom-failure token fallback hashes clock,
@@ -785,8 +794,6 @@ decision entry.
     change (store per-sentence citation ids) before rendering.
   - Image alt text is generic (`alt="Story image"`); carry publisher alt/caption
     through asset metadata. Needs schema/import path.
-  - Touch targets below 44 px in header selects, inputs, index actions, sheet
-    close and citation summaries.
   - Listen has no sentence progress marker or tap-to-jump; sheet gestures
     (swipe down, outside tap, left/right story) are specified but absent.
   - Feed uses Previous/Next links while ui.md says one endless feed; decide

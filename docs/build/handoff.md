@@ -2618,6 +2618,12 @@ determinism holds (byte-identical repeat /feed on the 1754+ story store);
 health warnings all known/expected (historical failed jobs, daily model
 budget -> extractive).
 
+UX polish (2026-12-30): "Changed since you read it" now appears on card
+meta and story page for a revised story whose prior revision is in reads
+(feed, topics, search and saved all carry read state). Touch targets raised
+to the 44 px rule across inputs/selects, nav, Index actions, sheet close,
+summaries, other-source links and mobile controls.
+
 Deploy 2026-12-30 (S06 + budget + follow-ups): release rebuilt and
 rainbow restarted. Verified active, `/feed` 200, schema_version 5, `reads`
 and `feed_visit` present, old `sealed_pages` dropped, feed_visit holds 578
