@@ -1085,7 +1085,13 @@ decision entry.
     budget runs out late in the day, affected stories keep extractive gists
     (2026-12-31 live data: 193 of 657 gists that day). An upgrade path is
     an owner decision; recorded as item 6 in
-    `docs/owner-decisions-2026-12-30.md`.
+    `docs/owner-decisions-2026-12-30.md`. The follow-up eval
+    (`docs/eval-gist-budget-2026-12-31.md`, read-only) shows the
+    exhaustion was expansion-driven: eligible intake is ~60-150/day vs the
+    500 cap, significance ordering put 95% of the casualties on
+    low-significance stories, and eligible coverage is 99.5%; its
+    recommendation is to keep the cap (option A) unless intake sustainably
+    passes ~400/day.
 - Security audit remaining items (fixed above: exact host parsing, full
   authority Origin check, media download cap and streaming, one-time pairing
   codes, SameSite=Strict cookie, stronger token fallback, endpoint redaction):

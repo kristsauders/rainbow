@@ -3441,3 +3441,15 @@ restore; the links are the no-JS fallback. Verified the server renders
 the `a.next` hook on a 25-story temp home and pinned pager class + JS
 selector in the t31 test. Item closed. Gates: fmt OK, clippy clean,
 344 tests 0 fail, validate_build ok, check_packet pass.
+
+Gist-budget eval (2026-12-31): `docs/eval-gist-budget-2026-12-31.md`
+answers owner-decision item 6 with live read-only data. The summary
+budget exhaustion was expansion-driven (12-30 roster expansion: 1010
+stories ingested, 715 summary jobs), not steady-state (~60-150 eligible
+intake/day vs the 500 cap). Significance-ordered enqueue protected the
+big stories: 95% of today's extractive gists were low-significance; the
+one high story that landed extractive ran after exhaustion (1 s, no
+model call). Eligible coverage is 99.5%; the 2 gaps are model-eviction
+fast-fails that re-queue the next day. Eval recommendation: option A
+(keep 500, skip the upgrade path) unless intake sustainably passes
+~400/day. Owner decision remains open; no config or code changed.

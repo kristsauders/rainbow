@@ -1860,3 +1860,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   class and the JS selector) so the wiring cannot silently break.
   Gates: fmt OK, clippy clean, 344 tests 0 fail, validate_build ok,
   check_packet pass.
+- 2026-12-31 Eval: gist budget vs. real demand
+  (`docs/eval-gist-budget-2026-12-31.md`, read-only live DB). Feeds
+  owner-decision item 6: the 500/day exhaustion was expansion-driven
+  (12-30 roster expansion, 1010 stories ingested), not steady-state
+  (eligible intake ~60-150/day vs cap 500). Significance-ordered
+  enqueue put 95% of today's 195 extractive casualties on
+  low-significance stories; eligible coverage is 99.5% (the 2 gaps are
+  eviction fast-fails that re-queue tomorrow). Eval recommendation:
+  option A (keep 500, no upgrade path) unless intake sustainably passes
+  ~400/day. Owner-decision item 6 and improvements.md updated with the
+  pointer; no code changed, so the cargo gates stand from the previous
+  packet (344 tests 0 fail); validate_build ok, check_packet pass.

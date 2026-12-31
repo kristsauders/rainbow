@@ -115,6 +115,13 @@ under the documented defaults.
   for that revision (`enqueue_head_summaries` skips any story that has a
   summary), so late-day budget exhaustion keeps those gists extractive
   until a revision or retention drops them. R1 review risk 5.
+- **Follow-up eval (2026-12-31, `docs/eval-gist-budget-2026-12-31.md`):**
+  the exhaustion was expansion-driven, not steady-state. Eligible intake
+  is ~60-150/day vs the 500 cap; significance-ordered enqueue put 95% of
+  today's extractive casualties on low-significance stories; eligible
+  coverage is 99.5% (the 2 gaps are eviction fast-fails that re-queue).
+  The eval's recommendation on this evidence is option A (keep 500, no
+  upgrade path) unless a future expansion pushes intake past ~400/day.
 - **Options:**
   - A. Status quo: extractive is terminal for the revision; the owner can
     raise `model.summary.daily_limit` in the live config (the documented
