@@ -2458,3 +2458,108 @@ fn h7_broken_pipe_exits_quietly() {
     let _ = saw_quiet_death; // the race may or may not bite; the invariant is no panic
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// G9: send raw bytes and return the status line's code (0 if none read).
+fn raw_status(port: u16, raw: &[u8], read_timeout: Duration) -> u16 {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else {
+        return 0;
+    };
+    let _ = s.set_read_timeout(Some(read_timeout));
+    let _ = s.write_all(raw); // server may close early; ignore write errors
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+    text.split_whitespace()
+        .nth(1)
+        .and_then(|w| w.parse().ok())
+        .unwrap_or(0)
+}
+
+#[test]
+fn g9_request_caps_refuse_oversize_body_chunked_and_big_headers() {
+    let srv = start();
+    let port: u16 = srv.base.rsplit(':').next().unwrap().parse().unwrap();
+    // A 1 MB+ body is refused on the Content-Length header, before it is read.
+    let oversize = format!(
+        "POST /api/save HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 1100000\r\nConnection: close\r\n\r\n"
+    );
+    assert_eq!(
+        raw_status(port, oversize.as_bytes(), Duration::from_secs(5)),
+        400,
+        "oversize body refused"
+    );
+    // Transfer-Encoding: chunked is refused explicitly (never parsed).
+    let chunked = format!(
+        "POST /api/save HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n"
+    );
+    assert_eq!(
+        raw_status(port, chunked.as_bytes(), Duration::from_secs(5)),
+        400,
+        "chunked refused"
+    );
+    // A 9 KB header line exceeds MAX_LINE_BYTES (8192) and is refused.
+    let big = "x".repeat(9216);
+    let big_line = format!(
+        "GET /feed HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Big: {big}\r\nConnection: close\r\n\r\n"
+    );
+    assert_eq!(
+        raw_status(port, big_line.as_bytes(), Duration::from_secs(5)),
+        400,
+        "9 KB header line refused"
+    );
+    // 101 headers exceed MAX_HEADERS (100) and are refused.
+    let mut many = format!("GET /feed HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    for i in 0..101 {
+        let _ = write!(many, "X-H{i}: v\r\n");
+    }
+    many.push_str("Connection: close\r\n\r\n");
+    assert_eq!(
+        raw_status(port, many.as_bytes(), Duration::from_secs(5)),
+        400,
+        "101 headers refused"
+    );
+    // A normal request still succeeds (the caps did not break happy path).
+    assert_eq!(
+        req(&srv.base, "GET", "/healthz", &[], None).unwrap().status,
+        200
+    );
+}
+
+#[test]
+fn g9_slow_partial_request_times_out_without_blocking_others() {
+    let srv = start();
+    let port: u16 = srv.base.rsplit(':').next().unwrap().parse().unwrap();
+    // Connection A: a partial request (request line only), then stall. The
+    // server's 5 s read timeout must drop it, not hold it forever.
+    let mut a = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    a.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
+    a.set_nodelay(true).unwrap();
+    a.write_all(b"GET /feed HTTP/1.1\r\n").unwrap();
+    let start_a = Instant::now();
+    // While A is stalled, a complete request on its own thread must be served
+    // promptly (proves the stalled connection does not block others).
+    let start_b = Instant::now();
+    let resp_b = req(&srv.base, "GET", "/healthz", &[], None).unwrap();
+    let elapsed_b = start_b.elapsed();
+    assert_eq!(
+        resp_b.status, 200,
+        "healthy request served during the stall"
+    );
+    assert!(
+        elapsed_b < Duration::from_secs(2),
+        "stalled connection blocked a healthy request: {elapsed_b:?}"
+    );
+    // A must be dropped by the server's 5 s timeout: read completes well under
+    // the client's 9 s timeout, proving the server closed it, not the client.
+    let mut buf = Vec::new();
+    let _ = a.read_to_end(&mut buf);
+    let elapsed_a = start_a.elapsed();
+    assert!(
+        elapsed_a < Duration::from_secs(8),
+        "slow request was not dropped by the server timeout: {elapsed_a:?}"
+    );
+    assert!(
+        elapsed_a >= Duration::from_secs(4),
+        "server timeout fired early (not the 5 s read timeout): {elapsed_a:?}"
+    );
+}

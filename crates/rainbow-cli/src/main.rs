@@ -4058,6 +4058,12 @@ fn parse_request(stream: &mut TcpStream) -> Result<Option<ParsedRequest>, ()> {
             return Err(());
         }
     }
+    // G9: chunked bodies are never parsed (only Content-Length is read), so
+    // refuse them explicitly rather than ignoring the framing. This also
+    // removes the Content-Length/Transfer-Encoding smuggling ambiguity.
+    if headers.contains_key("transfer-encoding") {
+        return Err(());
+    }
     let mut body = String::new();
     if let Some(n) = headers
         .get("content-length")

@@ -716,11 +716,18 @@ dated line in the progress log.
   only written at init, so no in-process write-then-read path can go stale.
   No behavior change: all 203 unit + 44 e2e green, live feed/story 200,
   health unchanged. Full gates green, deployed.
-- [ ] **G9. Request cap tests.** In `crates/rainbow-cli/tests/http.rs`: a
-  1 MB+ body is refused (400/413), `Transfer-Encoding: chunked` is refused
-  explicitly (400), a 9 KB header line and 101 headers are refused, and a
-  slow partial request is dropped by the 5 s timeout without blocking other
-  requests. Acceptance: tests green (fix the parser only if a gap is found).
+- [x] **G9. Request cap tests.** Done. One real gap found and fixed:
+  `Transfer-Encoding: chunked` was silently ignored (only Content-Length is
+  read), so it is now refused explicitly with 400 (also removes the
+  Content-Length/Transfer-Encoding smuggling ambiguity). The other caps were
+  already correct and are now covered: 1 MB+ body refused on the header before
+  it is read (400), 9 KB header line refused (MAX_LINE_BYTES 8192), 101 headers
+  refused (MAX_HEADERS 100), and a slow partial request is dropped by the 5 s
+  read timeout without blocking a concurrent healthy request (verified B served
+  < 2 s during A's stall, A dropped at ~5 s). Tests
+  `g9_request_caps_refuse_oversize_body_chunked_and_big_headers` and
+  `g9_slow_partial_request_times_out_without_blocking_others`. Live: chunked
+  -> 400, feed -> 200. Full gates green (203 unit + 46 e2e), deployed.
 - [ ] **G10. Fail closed on missing randomness.** `random_session_token`
   falls back to clock+pid hashing when `/dev/urandom` is unavailable. Return
   `Option`, refuse pairing with 503 "random source unavailable", and test the
@@ -1089,6 +1096,10 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 G8: config_entries cached by (path,mtime,len); counting-loader
   test proves unchanged file read once + change picked up; no behavior
   change; full gates green (203 unit + 44 e2e), deployed.
+- 2026-12-30 G9: chunked Transfer-Encoding now refused (400) instead of
+  silently ignored; oversize-body/big-header/many-header caps + 5s slow-request
+  timeout covered by e2e; live chunked->400, feed->200; full gates green
+  (203 unit + 46 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
