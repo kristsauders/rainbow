@@ -506,6 +506,128 @@ evaluation result plus a `docs/decisions.md` entry.
   action. For each, note value, risk, grounding rules and an eval or test
   plan; promote the best 2–3 into concrete tasks.
 
+## Phase R: standing review passes (run regularly, do not skip)
+
+Reviews are tasks too. Run at least one review pass after every major feature
+and at the start of each work session when the queue is quiet; each pass must
+leave a dated note under `docs/reviews/` (create the folder), update
+`docs/build/handoff.md`, and add three to five concrete follow-up tasks here
+(with file pointers and acceptance checks). A review with findings is not
+done until the findings are recorded and split into tasks or fixed with
+tests. If a pass finds no issues, record what was checked and why it is
+clean. Never use a review to weaken a guard or change ranking/prompts without
+the eval + `docs/decisions.md` entry.
+
+- [ ] **R1. Whole-system review.** Trace one story end to end: source fetch
+  -> parse/cleanup -> store/revision -> clustering -> job enqueue/worker ->
+  gist/comparison/timeline/figures -> feed/visit/seen/read memory -> story
+  page/sheet/API -> saved/search/topics/sources/settings -> retention/prune/
+  backup/drill. Run `rainbow health`, `rainbow doctor`, `scripts/perf_check.sh`
+  and inspect live job/source/story counts read-only. Find the weakest link
+  (broken flow, stale state, missing error path, misleading UI, silent
+  failure, stale docs) and create concrete tasks for each. Write
+  `docs/reviews/system-review-YYYY-MM-DD.md` with a simple diagram, pass/fail
+  per stage, and top five risks. Acceptance: review doc + follow-up tasks.
+- [ ] **R2. Security review.** Think like an attacker with feed input, URL
+  input, browser/phone access, and local files. Check: SSRF/redirect/media
+  fetch guards and caps; Host/Origin authority checks; CSRF on state-changing
+  GETs/POSTs; pairing code expiry/one-time/cookie flags; asset auth and path
+  traversal; XSS/escaping/CSP in pages, JSON, JS, OPML import/export, search
+  snippets; secret/endpoint redaction in validate/health/logs/errors; privacy
+  of reads/seen/preferences/backups/exports; rate limiting/DoS bounds
+  (body size, job count, media, model budget); SQL injection and FTS query
+  handling. Re-run `scripts/smoke_clean.sh` and security tests; add a
+  regression test for every real finding before fixing. Do not break LAN
+  phone read/write behavior; T06 remains an owner decision. Write
+  `docs/reviews/security-review-YYYY-MM-DD.md` with severity, evidence,
+  tests, and remaining owner decisions. Acceptance: doc + tests/fixes.
+- [ ] **R3. UI/UX review.** Open every page (`/feed`, `/feed?page=2`,
+  `/story/<id>`, `/topics`, `/topic/<t>`, `/saved`, `/search`, `/sources`,
+  `/preferences`, `/settings`, `/what-changed`, `/pair`, `/design`) in a temp
+  home at desktop and 390px mobile, light and dark, plus 200% zoom and
+  keyboard-only tab order. Check reading flow, visual hierarchy, redundant
+  notices, empty/error/loading states, focus restore, escape/back gestures,
+  tap targets >=44px, contrast (`python3 scripts/contrast_check.py`), and
+  `scripts/reading_flow_check.py`. Follow `docs/ui.md` philosophy: calm,
+  efficient, no gimmicks, no aggregator wall. Record before/after screenshots
+  in `/tmp/opencode/ui-review-.../`; write `docs/reviews/ui-review-YYYY-MM-DD.md`
+  and open tasks for taste-sensitive items instead of unilateral restyling.
+  Acceptance: doc + screenshots + tasks/fixes.
+- [ ] **R4. Code quality review.** Run fmt/clippy/test, then read main.rs and
+  crates for: `.unwrap`/`.expect`/`panic!` in production, oversized functions
+  (`#[allow(clippy::too_many_lines)]`), duplicated logic, dead code, unclear
+  names, stringly-typed seams, missing error context, and tests that assert
+  old accidents. Look for a simplification that removes code rather than adds
+  it (e.g. more seams out of `main.rs`, a helper with tests, clearer config).
+  Prefer small refactors with behavior tests, record before/after line counts,
+  and keep single-binary routes unchanged. Write
+  `docs/reviews/code-quality-review-YYYY-MM-DD.md` with the top five
+  simplifications/risks and create tasks. Acceptance: doc + any safe refactor
+  with full gates.
+- [ ] **R5. Story-page product review (owner direction).** After any F-phase
+  story-page change, review 10 representative live stories (event,
+  multi-source, opinion/essay, science, sports, corrected, thin, photo/media,
+  non-English, long) at desktop + mobile, light + dark. Judge against the
+  owner's goal: less aggregator, more Rainbow's own cleaned efficient brief
+  with useful background/quotes/timeline; no redundant notices; timeline only
+  when it helps; grounding honest. Check for stale gists/comparisons, broken
+  or noisy figures, bad timelines, confusing citation UI, empty sections.
+  Write `docs/reviews/story-page-review-YYYY-MM-DD.md` with screenshots and
+  ranked follow-up tasks. Acceptance: doc + tasks/fixes.
+- [ ] **R6. Operations, performance and reliability review.** Inspect live or
+  temp-home operations: scheduler ticks/logs, job queue/failed/stuck leases,
+  daily model budget accounting, disk guard, backup/vacuum/drill script and
+  14-pair retention, retention cascade and saved preservation, SQLite WAL
+  integrity, index usage with `EXPLAIN QUERY PLAN`, and scale via
+  `scripts/perf_scale_check.sh`. Try restart, low-disk refusal, corrupt input,
+  and a killed worker (stale lease). Check no personal data leaks into
+  logs/backups/repo. Write `docs/reviews/ops-review-YYYY-MM-DD.md` with
+  numbers and tasks. Acceptance: doc + evidence.
+- [ ] **R7. Test coverage review.** Map critical user flows to tests: ingest +
+  conditional fetch, revision/correction, clustering merge, gist/comparison
+  jobs, seen/read visit rotation, infinite scroll/seen browser check,
+  search/saved, backup/restore/drill, pairing/auth headers, retention prune,
+  UI keyboard/gestures. Find untested flows and add real HTTP e2e tests in
+  `crates/rainbow-cli/tests/http.rs` (temp home, deterministic, offline) or
+  browser checks. Flag flaky/skipped tests with reasons; never claim skipped
+  tests as passed. Write `docs/reviews/test-review-YYYY-MM-DD.md` with gaps
+  and new tests. Acceptance: doc + passing tests/gates.
+- [ ] **R8. Privacy and trust review.** Audit what is stored and leaves the
+  machine: reads/seen/navigation, saved, feedback, preferences, search, diary,
+  model prompts (what text is sent to local model), article fetch (what is
+  downloaded), backups/export-data/OPML, logs, and the public repo. Verify
+  export sanitization, retention cascade, reset controls, local-only model
+  refusal, no credentials in output, no personal details in commits, and that
+  docs are honest about limits. Write `docs/reviews/privacy-review-YYYY-MM-DD.md`
+  and add concrete tasks/fixes with tests. Acceptance: doc + verification.
+- [ ] **R9. Product/content quality review.** Sample 20 current live stories
+  across topics and judge the reader experience: gist faithfulness/length,
+  comparison precision (no false balance, no over-merge), timeline/figures
+  noise, duplicate/wire-copy handling, title/body garbage, thin or stale
+  items, source diversity. Record counts and examples in
+  `docs/reviews/content-review-YYYY-MM-DD.md`. Propose safe plumbing fixes;
+  any ranking/threshold/prompt change needs an evaluation + decision entry.
+  Acceptance: doc + tasks/fixes.
+- [ ] **R10. Release, docs and tooling review.** Check README/docs truth
+  against code (schema v6, refresh 0, seen ranking, 500/day budget, example
+  config, counts), `config/rainbow.example.toml` vs `DEFAULT_CONFIG_TEMPLATE`
+  vs `validate`, release smoke/package/receipt scripts, and dependency/build
+  warnings. Fix stale docs or broken tooling; do not invent evidence or
+  re-open closed packets unless a gate actually fails. Write
+  `docs/reviews/release-review-YYYY-MM-DD.md`. Acceptance: doc + fixes +
+  fresh receipt/smoke output.
+- [ ] **R11. Anything-else idea sweep (owner invitation).** Spend a short
+  pass deliberately outside the checklist: ask what would make Rainbow feel
+  distinctly ours, not just a clean RSS reader (e.g. background briefs,
+  "what changed since last read", "what we still don't know", one-line TL;DR,
+  source tone labels, entity/topic chips, reading time, quotes, "read next",
+  follow-up questions, weekly worth-it view, offline phone behavior, keyboard
+  shortcuts, source discovery, better onboarding). Pick the three highest
+  value/lowest risk ideas, write one-paragraph proposals with grounding,
+  privacy, performance and test notes in `docs/proposals-...`, add concrete
+  tasks, and prototype only the smallest safe piece. Acceptance: proposals +
+  tasks (or a small tested prototype).
+
 ## Blocked / owner decisions (document only; do not silently implement)
 
 - **Significance scorer direction**: existing evaluation in
@@ -583,3 +705,8 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   20/20 comparisons citations valid; 2 follow-ups -> F10/F11).
 - 2026-12-30 F1: removed correction explanation card + description-only
   notice from page/sheet/API/CSS; tests updated; deployed.
+- 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
+  (whole-system, security, UI/UX, code quality, story-page product,
+  ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
+  Run at least one pass per session and record dated docs under
+  `docs/reviews/` plus follow-up tasks.

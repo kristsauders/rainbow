@@ -9,6 +9,12 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Process: added Phase R (R1-R11) standing review tasks to
+  `docs/build/overnight-tasks.md`: whole-system, security, UI/UX, code
+  quality, story-page product, operations/performance, test coverage,
+  privacy/trust, content quality, release/docs, and an idea sweep. Each
+  review leaves a dated note under `docs/reviews/` and opens concrete
+  follow-up tasks.
 - 2026-12-30 Owner story-page cleanup: removed the redundant
   "Correction: this story has been updated..." explanation card (the
   minimal `Corrected` badge, changed-since-read hint and collapsed
