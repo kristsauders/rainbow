@@ -14587,7 +14587,12 @@ mod tests {
                 && JS.contains("data-action=\"listen-jump\"")
                 && JS.contains("data-action=\"listen-stop\"")
         );
-        assert!(CSS.contains("#listen-panel") && CSS.contains(".listen-seg.current"));
+        assert!(
+            CSS.contains("#listen-panel")
+                && CSS.contains(".listen-seg.current")
+                && CSS.contains("flex:0 0 auto"),
+            "listen segments must not shrink and overlap when sentences wrap"
+        );
         let s = Story {
             id: 7,
             url: "https://ex.com".into(),
