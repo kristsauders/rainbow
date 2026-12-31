@@ -411,7 +411,7 @@ evaluation result plus a `docs/decisions.md` entry.
   migration), render it in the gist panel above prose; (4) unit + e2e tests
   including a corrected revision and an essay that gets no timeline. Never
   call the model on the read path. Acceptance: eval + decision + tests.
-- [ ] **F3. Rethink "Passages it rests on" (direct quotes or quiet
+- [x] **F3. Rethink "Passages it rests on" (direct quotes or quiet
   verification).** The owner finds the aggregate citations list confusing and
   often just opens the original. Prototype options on 10 live stories:
   (A) remove the aggregate `<details>` from gist and comparison and show
@@ -1531,6 +1531,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   Tests: grounding/parse/storage-suppression units + e2e (single timeline,
   NONE suppression, correction hides stale). Full gates green (237 unit +
   57 e2e + 5 + 6), suite + check_packet pass.
+- 2026-12-30 F3: "Passages it rests on" replaced by a quiet grounding
+  line + small inline disclosure (option B). Prototyped A/B/C on live
+  stories 906/680/1925/405 and one comparison, light+dark screenshots:
+  A redundant and surfaces URL fragments from mined excerpts; C's
+  quoted-span detection false-positived; B keeps the grounding signal and
+  the audit trail without the noise. Citations stay stored for audit.
+  gist_html/comparison_html render `.checked-line` + `cites-quiet`;
+  corrupt/old rows degrade quietly; unit test + temp-home e2e. Full gates
+  green (238 unit + 57 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

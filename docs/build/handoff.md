@@ -3058,3 +3058,24 @@ ok (46 packets), check_packet.sh pass. Live service not restarted; it
 picks this up on the next deploy. Next open: F3 (rethink "Passages it
 rests on") or the improvements.md follow-ups (jobs.last_error diagnosis,
 client-side ask/research cancellation).
+
+F3: quiet grounding line replaces the aggregate "Passages it rests on"
+list (2026-12-30). Owner said the aggregate citations list confused
+readers and they often just open the original. Prototyped options A
+(prominent direct quotes), B (quiet line + small disclosure), C (hybrid
+quoted spans) on live stories 906/680/1925/405 and one comparison with
+light+dark screenshots (/tmp/opencode/f3_proto.py). A rejected: redundant
+on the story page (the quoted article is right below the panel) and mined
+excerpts can carry URL fragments (906). C rejected: quoted-span detection
+false-positived. B chosen: "Checked against the original text." /
+"Checked against the sources' stored text." with an inline "show
+passages" disclosure holding the same escaped excerpts; citations stay
+stored for audit; no prompt change. Code: gist_html + comparison_html
+quiet line + cites-quiet details; CSS .checked-line/.cites-quiet; no
+citations render no line; corrupt rows degrade quietly. Tests:
+f3_quiet_grounding_line_replaces_aggregate_passages_list + temp-home e2e
+(fixture served on :8199, quiet line + disclosure present, aggregate gone).
+Gates: fmt OK, clippy clean, 238 unit + 57 e2e + 5 + 6 0 fail,
+validate_build ok (46 packets), check_packet pass. Live service not
+restarted; picks this up on the next deploy. Next open: F4 (story brief
+structure proposal) or the improvements.md follow-ups.

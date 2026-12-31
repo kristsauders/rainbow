@@ -1090,3 +1090,34 @@ answer. The first four change what he will experience or something he decided.
 - **Status:** accepted (prompt change evaluated first per the
   ranking/prompt/threshold rule; `summary@2` registered below in the
   prompt-version registry entry's spirit — see the G29 registry test).
+
+## 2026-12-30 — Rethink "Passages it rests on" (F3)
+
+- **What (F3, 2026-12-30):** the aggregate `<details>` "Passages it
+  rests on" in the gist and comparison panels is replaced by a quiet line
+  ("Checked against the original text." / "Checked against the sources'
+  stored text.") with a small inline "show passages" disclosure holding
+  the same escaped, validated excerpts. Citations stay stored in
+  `story_summaries.citations` / `story_comparisons.citations` for audit.
+  No prompt change.
+- **Why:** owner feedback: the aggregate list confused readers and the
+  owner often just opens the original anyway. On the story page the
+  article the gist quotes sits right below the panel, so the list restated
+  visible text. Prototyped on live stories 906/680/1925/405 plus one
+  comparison, light and dark screenshots (`/tmp/opencode/f3_proto.py`):
+  option A ("Direct quotes from the original", prominent) rejected —
+  same redundant excerpts shown louder, and mined excerpts can carry URL
+  fragments or boilerplate (906's first quote opened with a URL slug).
+  Option C (hybrid with quoted spans) rejected — quoted-span detection on
+  model prose false-positived in the prototype (a shown "quote" was not a
+  quote). Option B keeps the grounding signal, keeps the audit trail
+  behind a less prominent disclosure, and removes the noise.
+- **How:** `gist_html` and `comparison_html` emit a `.checked-line`
+  paragraph with `<details class="cites cites-quiet">`; CSS adds the quiet
+  styles; no citations render no line; old or corrupt citations rows
+  degrade quietly (`summary_for` parse default). Tests:
+  `f3_quiet_grounding_line_replaces_aggregate_passages_list` (quiet line,
+  disclosure, escaping, corrupt rows, comparison parity) plus a temp-home
+  e2e (fixture served; page shows the quiet line and disclosure, no
+  aggregate list).
+- **Status:** accepted.

@@ -1849,3 +1849,112 @@ fn e04_budget_claims_are_atomic_and_per_task() {
         Some(1)
     );
 }
+
+#[test]
+fn f3_quiet_grounding_line_replaces_aggregate_passages_list() {
+    // F3: the aggregate "Passages it rests on" details confused readers
+    // (the article is right below the gist panel). The quiet line keeps
+    // the grounding signal; a small inline disclosure keeps the audit
+    // trail; citations stay stored either way.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,topic,significance,published,revision) VALUES('https://ex.com/f3','F3','world',5,1,1)",
+        [],
+    )
+    .unwrap();
+    let id = conn.last_insert_rowid();
+    let s = get_story(&conn, id).unwrap();
+    // No citations: no quiet line, no list.
+    store_summary(
+        &conn,
+        id,
+        1,
+        "A grounded gist sentence.",
+        "strata-test",
+        "[]",
+    );
+    let html = gist_html(&conn, &s);
+    assert!(
+        !html.contains("checked-line"),
+        "no grounding line when nothing was checked: {html}"
+    );
+    assert!(!html.contains("Passages it rests on"));
+    // With citations: quiet line + small disclosure, aggregate gone.
+    store_summary(
+        &conn,
+        id,
+        1,
+        "A grounded gist sentence.",
+        "strata-test",
+        r#"[{"story_id":1,"revision":1,"start":0,"end":11,"excerpt":"A grounded","checked":true}]"#,
+    );
+    let html = gist_html(&conn, &s);
+    assert!(
+        html.contains("Checked against the original text."),
+        "quiet line: {html}"
+    );
+    assert!(html.contains("show passages"), "quiet disclosure: {html}");
+    assert!(
+        !html.contains("Passages it rests on"),
+        "aggregate list removed: {html}"
+    );
+    assert!(
+        html.contains("<blockquote><a href=\"https://ex.com/f3\""),
+        "the passage still links to the publisher inside the disclosure: {html}"
+    );
+    // Markup in an excerpt is escaped, never injected.
+    store_summary(
+        &conn,
+        id,
+        1,
+        "Gist.",
+        "strata-test",
+        r#"[{"story_id":1,"revision":1,"start":0,"end":5,"excerpt":"<script>alert(1)</script>","checked":true}]"#,
+    );
+    let html = gist_html(&conn, &s);
+    assert!(html.contains("&lt;script&gt;"), "excerpt escaped: {html}");
+    assert!(!html.contains("<script>"), "no raw script tag: {html}");
+    // An old or corrupt citations row degrades to no line, no panic.
+    store_summary(&conn, id, 1, "Gist.", "strata-test", "not json");
+    let html = gist_html(&conn, &s);
+    assert!(
+        !html.contains("checked-line"),
+        "corrupt citations degrade quietly: {html}"
+    );
+    assert!(
+        html.contains("Gist."),
+        "the gist body still renders: {html}"
+    );
+    // The comparison panel gets the same quiet treatment.
+    conn.execute(
+        "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/f3b','F3','Beta','Different wording of the same event, long enough to ground a passage against.','world',1,5,1)",
+        [],
+    )
+    .unwrap();
+    let b = get_story(&conn, conn.last_insert_rowid()).unwrap();
+    store_comparison(
+        &conn,
+        id,
+        1,
+        "Alpha: one framing. Beta: another.",
+        "extractive",
+        r#"[{"story_id":1,"revision":1,"start":0,"end":3,"excerpt":"F3","checked":true}]"#,
+    );
+    let html = comparison_html(&conn, &s, &[s.clone(), b.clone()]);
+    assert!(
+        html.contains("Checked against the sources' stored text."),
+        "comparison quiet line: {html}"
+    );
+    assert!(
+        !html.contains("Passages it rests on"),
+        "comparison aggregate removed: {html}"
+    );
+    // A comparison without citations gets no line.
+    store_comparison(&conn, id, 1, "Alpha: one framing.", "extractive", "[]");
+    let html = comparison_html(&conn, &s, &[s.clone(), b.clone()]);
+    assert!(
+        !html.contains("checked-line"),
+        "no line without citations: {html}"
+    );
+}

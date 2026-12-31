@@ -2478,11 +2478,16 @@ fn gist_html(conn: &Connection, s: &Story) -> String {
             );
         }
     }
+    // F3: the aggregate "Passages it rests on" list confused readers —
+    // on the story page the article it quotes is right below the panel.
+    // The quiet line keeps the grounding signal; the small inline
+    // disclosure keeps the audit trail for anyone who wants it.
+    // Citations stay stored either way (audit).
     let cites_html = if cites.is_empty() {
         String::new()
     } else {
         format!(
-            "<details class=\"cites\"><summary>Passages it rests on</summary><ul>{cites}</ul></details>"
+            "<p class=\"checked-line\">Checked against the original text. <details class=\"cites cites-quiet\"><summary>show passages</summary><ul>{cites}</ul></details></p>"
         )
     };
     // F2: the grounded model timeline renders in the gist panel above the
@@ -2561,11 +2566,14 @@ fn comparison_html(conn: &Connection, s: &Story, rel: &[Story]) -> String {
                 );
             }
         }
+        // F3: same quiet treatment as the gist panel; the excerpts point
+        // at the other stories in the cluster, which are linked under
+        // "Other sources" anyway.
         let cites_html = if cites.is_empty() {
             String::new()
         } else {
             format!(
-                "<details class=\"cites\"><summary>Passages it rests on</summary><ul>{cites}</ul></details>"
+                "<p class=\"checked-line\">Checked against the sources' stored text. <details class=\"cites cites-quiet\"><summary>show passages</summary><ul>{cites}</ul></details></p>"
             )
         };
         return format!(

@@ -224,6 +224,11 @@ figure{margin:1.5rem 0}
 .cites summary{cursor:pointer;color:var(--mut);font-size:.85rem;min-height:44px;display:flex;align-items:center}
 .panel summary{min-height:44px;display:flex;align-items:center}
 .cites ul{list-style:none;padding:0;margin:.4rem 0}
+/* F3: quiet grounding line with a small inline disclosure (replaces the
+   aggregate "Passages it rests on" details, which confused readers). */
+.checked-line{color:var(--mut);font-size:.85rem;margin:.5rem 0 0}
+.cites-quiet{display:inline}
+.cites-quiet summary{display:inline;min-height:0;padding:.4rem 0;color:var(--accent)}
 
 /* S03: the how-coverage-differs panel. */
 .comparison .cmp-lines{list-style:none;padding:0;margin:.5rem 0}
