@@ -264,6 +264,25 @@ stories are fetched early. `content-visibility` skips
 drawing what is off screen. Pages far behind him are released but keep their exact
 height, so memory stays flat and going back is exact. No spinners in the feed, ever.
 
+### Measured (2026-12-31)
+
+`scripts/reading_flow_check.py` measures one fresh `/feed` load per viewport
+(sample size 1 each; headless Chrome, loopback server, no throttling, warm
+cache) and writes `metrics.json` beside its screenshots:
+
+| Profile | First paint | DOMContentLoaded | JS bundle | CLS | Heap |
+|---|---|---|---|---|---|
+| Desktop 1280x900 | 92 ms | 78.5 ms | 38.6 KB | 0 | 0.9 MB |
+| Mobile 390x844 emulation | 36 ms | 14.1 ms | 38.6 KB | 0 | 1.8 MB |
+
+The JS figure is the uncompressed transfer size (the server does not gzip);
+compression only shrinks it further, so both profiles sit inside the budgets
+above (first paint 100/300 ms, JS 60 KB, CLS 0). Single-sample numbers are
+noisy and this machine is not a mid-range phone: they are order-of-magnitude
+check-ins from the check script, not release gates — the budgets above remain
+the gate, and a real mid-range phone over Wi-Fi still replaces the mobile row
+when one is available.
+
 ## 10. Motion
 
 Motion explains where something came from or went. It lasts 120 to 240 ms, can be

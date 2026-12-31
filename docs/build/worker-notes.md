@@ -61,6 +61,7 @@ This is the shared notebook for small models working through
 | T86 | host-opencode | 2026-12-31 23:02 | see note below | done |
 | T87 | host-opencode | 2026-12-31 23:10 | see note below | done |
 | T88 | host-opencode | 2026-12-31 23:12 | see note below | done |
+| T89 | host-opencode | 2026-12-31 23:15 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1404,6 +1405,36 @@ This is the shared notebook for small models working through
   tick after deploy.
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed
   200.
+- Follow-ups noticed: none.
+
+### T89 — Client-side speed measurement (done)
+- Files: `scripts/reading_flow_check.py` (CLS injection, `collect_speed_metrics`,
+  `fmt_speed`, metrics.json, extended ok: line, docstring), `docs/ui.md` §9.
+- What changed: the reading-flow check now records client-side speed on a
+  fresh `/feed` load per viewport: `firstPaintMs` (paint entries),
+  `domContentLoadedMs` (navigation entry), `jsBundleBytes` (sum of
+  `.js` resource entries), `layoutShift` (cumulative CLS from a
+  `PerformanceObserver` injected via
+  `Page.addScriptToEvaluateOnNewDocument` before load, excluding
+  recent-input shifts) and approximate heap (`performance.memory` with a
+  CDP `Performance.getMetrics` fallback). Every field tolerates a missing
+  browser API and prints `n/a` instead of failing. Values go in the `ok:`
+  line and in `metrics.json` in the check output dir, with sample size and
+  conditions.
+- Measured (2026-12-31, sample size 1 per viewport, headless Chrome,
+  loopback, no throttling): desktop firstPaint 92 ms, dcl 78.5 ms, js
+  38.6 KB, cls 0, heap 0.9 MB; mobile (390x844 emulation) firstPaint 36 ms,
+  dcl 14.1 ms, js 38.6 KB, cls 0, heap 1.8 MB. Both inside the §9 budgets;
+  the JS figure is uncompressed transfer size. `docs/ui.md` §9 records the
+  numbers, sample size, conditions and the caveat that these are
+  order-of-magnitude check-ins, not release gates.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 464 pass
+  (no Rust change); validate_build ok (46 packets); check_packet full suite
+  ok; check_public clean. The check itself ran end-to-end:
+  `console_errors=0, voices_font_split=yes` plus the new
+  `speed_desktop[...]`/`speed_mobile[...]` fields, and metrics.json was
+  written with all five fields for both viewports.
+- Deploy: none needed (no binary change).
 - Follow-ups noticed: none.
 
 ## Task note template

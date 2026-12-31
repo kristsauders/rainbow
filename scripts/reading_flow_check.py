@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Browser check for the reading flow: infinite scroll, seen tracking, fresh
-head ranking, light/dark desktop/mobile screenshots, and (T74) the browser
+head ranking, light/dark desktop/mobile screenshots, (T74) the browser
 JS layer: sheet open/close with Escape and focus return, the j/k/s/l/x///?
 shortcuts, Ask abort on sheet close, Listen panel render/stop, theme and
-layout switches preserving scroll position, and zero console errors.
+layout switches preserving scroll position, and zero console errors, and
+(T89) client-side speed metrics (first paint, DOMContentLoaded, JS bundle
+bytes, cumulative layout shift, approximate heap) written to metrics.json.
 
 Usage: python3 scripts/reading_flow_check.py
 Env: RAINBOW_BIN (default target/release/rainbow then target/debug/rainbow),
@@ -134,6 +136,57 @@ async def press(cdp, key, settle=0.12):
     await asyncio.sleep(settle)
 
 
+# T89: cumulative-layout-shift collector, injected before every document
+# loads (Page.addScriptToEvaluateOnNewDocument) so shifts during load and
+# scroll are counted from the start. __rbClsObs says the observer actually
+# registered; __rbCls is the CLS sum excluding recent-input shifts.
+CLS_INJECT = """
+window.__rbCls=0;window.__rbClsObs=false;
+try{var po=new PerformanceObserver(function(list){var es=list.getEntries();for(var i=0;i<es.length;i++){if(!es[i].hadRecentInput){window.__rbCls+=es[i].value;}}});po.observe({type:'layout-shift',buffered:true});window.__rbClsObs=true;}catch(err){}
+"""
+
+
+async def collect_speed_metrics(cdp):
+    """T89: client-side speed metrics for the current document: first
+    paint, DOMContentLoaded, JS bundle bytes, cumulative layout shift, and
+    approximate heap. Every field tolerates a missing browser API and comes
+    back None (printed as n/a) instead of failing the check; memory falls
+    back to CDP Performance.getMetrics when performance.memory is absent."""
+    raw = await cdp.ev(
+        "(function(){var m={firstPaint:null,domContentLoaded:null,jsBytes:0,layoutShift:null,memory:null};"
+        "try{var p=performance.getEntriesByType('paint');for(var i=0;i<p.length;i++){if(p[i].name==='first-paint'){m.firstPaint=p[i].startTime;}}}catch(e){}"
+        "try{var n=performance.getEntriesByType('navigation');if(n.length&&n[0].domContentLoadedEventEnd!=null){m.domContentLoaded=n[0].domContentLoadedEventEnd;}}catch(e){}"
+        "try{var r=performance.getEntriesByType('resource');for(var j=0;j<r.length;j++){if(/\\.js(\\?|$)/.test(r[j].name)){m.jsBytes+=(r[j].encodedBodySize||r[j].decodedBodySize||0);}}}catch(e){}"
+        "if(typeof window.__rbCls==='number'&&window.__rbClsObs===true){m.layoutShift=window.__rbCls;}"
+        "try{if(performance.memory&&performance.memory.usedJSHeapSize){m.memory=performance.memory.usedJSHeapSize;}}catch(e){}"
+        "return JSON.stringify(m);})()"
+    )
+    m = json.loads(raw)
+    if m.get("memory") is None:
+        try:
+            pm = await cdp.send("Performance.getMetrics")
+            for met in pm.get("metrics", []):
+                if met.get("name") in ("JsUsedHeapSize", "JSUsedHeapSize"):
+                    m["memory"] = met.get("value")
+        except RuntimeError:
+            pass
+    return m
+
+
+def fmt_speed(m):
+    """T89: one compact human line for the ok: output; n/a per missing API."""
+    def f(v, scale=1, digits=1, unit=""):
+        return "n/a" if v is None else f"{round(v * scale, digits)}{unit}"
+
+    return (
+        f"firstPaint {f(m.get('firstPaint'), unit='ms')}"
+        f", dcl {f(m.get('domContentLoaded'), unit='ms')}"
+        f", js {f(m.get('jsBytes'), scale=1/1024, unit='KB')}"
+        f", cls {f(m.get('layoutShift'), digits=4)}"
+        f", mem {f(m.get('memory'), scale=1/(1024*1024), unit='MB')}"
+    )
+
+
 async def main():
     os.makedirs(OUT, exist_ok=True)
     home = tempfile.mkdtemp(prefix="rainbow-reading-check-")
@@ -191,9 +244,15 @@ async def main():
             await cdp.send("Runtime.enable")
             await cdp.send("Log.enable")  # T74: console + network log entries
             await cdp.send("Emulation.setDeviceMetricsOverride", {"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+            # T89: the CLS collector must exist before the first document
+            # paints, so it is injected for every new document up front.
+            await cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": CLS_INJECT})
             await cdp.send("Page.navigate", {"url": f"http://127.0.0.1:{port}/feed"})
             await cdp.wait_load()
             await poll(cdp, "document.querySelectorAll('main .card').length", pred=lambda n: n >= 20)
+            # T89: desktop speed metrics for this fresh load (before any
+            # scrolling or further navigation disturbs them).
+            metrics_desktop = await collect_speed_metrics(cdp)
             first_ids = await cdp.ev("JSON.stringify([].slice.call(document.querySelectorAll('main .card')).map(function(c){return parseInt(c.getAttribute('data-id')||c.id.replace('story-',''),10);}))")
             first_ids = json.loads(first_ids)
             initial_count = len(first_ids)
@@ -270,6 +329,9 @@ async def main():
             await cdp.wait_load()
             await poll(cdp, "document.querySelectorAll('main .card').length", pred=lambda n: n >= 20)
             shots.append(await shot("mobile-light"))
+            # T89: mobile speed metrics for this fresh load under the
+            # 390x844 emulation (the reload reset the CLS collector too).
+            metrics_mobile = await collect_speed_metrics(cdp)
 
             # G17: reading position restore. Load deep pages, put a known
             # story at the top of the viewport, reload, and assert the same
@@ -589,7 +651,21 @@ async def main():
                 elif meth == "Log.entryAdded" and m.get("params", {}).get("entry", {}).get("level") == "error":
                     bad.append("log-entry:" + str(m["params"]["entry"].get("url", "")))
             assert not bad, f"console errors during the check: {bad[:5]}"
-        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, day_markers {markers_before} -> {markers_after}, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes, sheet_open_escape+focus_return=yes, ask_abort_on_close=yes, help_question+escape=yes, jk_selection+focus=yes, s_save_row+button=yes, l_listen_panel+stop+resume=yes, x_hide_read_row=yes, slash_search_nav=yes, theme_switch_scroll_preserved=yes, layout_switch_scroll_preserved=yes, console_errors=0, voices_font_split={voices_font_split}")
+            # T89: metrics.json beside the screenshots; sample size is one
+            # fresh /feed load per viewport (desktop first load, mobile
+            # reload), loopback server, no throttling, warm cache.
+            with open(os.path.join(OUT, "metrics.json"), "w") as f:
+                json.dump(
+                    {
+                        "desktop": metrics_desktop,
+                        "mobile": metrics_mobile,
+                        "sampleSize": {"desktop": 1, "mobile": 1},
+                        "conditions": "headless Chrome, loopback server, no throttling, fresh load per viewport",
+                    },
+                    f,
+                    indent=2,
+                )
+        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, day_markers {markers_before} -> {markers_after}, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes, sheet_open_escape+focus_return=yes, ask_abort_on_close=yes, help_question+escape=yes, jk_selection+focus=yes, s_save_row+button=yes, l_listen_panel+stop+resume=yes, x_hide_read_row=yes, slash_search_nav=yes, theme_switch_scroll_preserved=yes, layout_switch_scroll_preserved=yes, console_errors=0, voices_font_split={voices_font_split}, speed_desktop[{fmt_speed(metrics_desktop)}], speed_mobile[{fmt_speed(metrics_mobile)}]")
         print("screenshots: " + ", ".join(shots))
     finally:
         if chrome:

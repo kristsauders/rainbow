@@ -106,7 +106,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T86 | P2 | 6 | Suggested Ask questions from story gaps | `ask_questions` | T63 | done |
 | T87 | P3 | 6 | Streamed Ask answers (SSE) | `ask_stream` | T86 | done |
 | T88 | P3 | 6 | Seasonal publisher support list in private report | — | — | done |
-| T89 | P2 | 6 | Client-side speed measurement in reading_flow_check | — | T60 | queued |
+| T89 | P2 | 6 | Client-side speed measurement in reading_flow_check | — | T60 | done |
 | T90 | P2 | 6 | `content-visibility: auto` on offscreen cards | `content_visibility` | T89 | queued |
 | T91 | P2 | 6 | Next-page prefetch | `prefetch` | T89 | queued |
 | T92 | P3 | 6 | Header auto-hide on scroll | `header_autohide` | T63 | queued |
