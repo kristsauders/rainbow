@@ -43,7 +43,7 @@ use rainbow_store::{
 mod visit;
 use visit::{
     active_visit, anchor_page, changed_since_read, ensure_visit, mark_read, mark_seen, read_map,
-    unseen_stories, visit_head_ids, visit_page_ids,
+    unseen_stories, visit_head_ids, visit_page_ids, visit_since,
 };
 #[cfg(test)]
 use visit::{start_visit, unseen_ids};
@@ -2818,6 +2818,78 @@ fn render_feed_cards(
     out
 }
 
+/// G16: the "since you were last here" digest. The top stories published
+/// in `(since, until]` that the reader has neither read nor seen, ranked by
+/// significance. `until` is the frozen visit time, so the digest is sealed
+/// for the visit: stories arriving mid-visit join the next digest, not this
+/// one. Body-less (the strip shows title and source only). Deterministic,
+/// no model, no preferences — a catch-up summary, not the learned head.
+fn catchup_stories(conn: &Connection, since: i64, until: i64) -> Vec<Story> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id,url,title,summary,source,topic,lang,published,significance,independent,revision,corrected
+         FROM stories
+         WHERE published > ?1 AND published <= ?2
+           AND NOT EXISTS (SELECT 1 FROM reads r WHERE r.story_id = stories.id AND r.revision >= stories.revision)
+           AND NOT EXISTS (SELECT 1 FROM seen v WHERE v.story_id = stories.id AND v.revision >= stories.revision)
+         ORDER BY significance DESC, published DESC, id DESC
+         LIMIT 10",
+    ) else {
+        return vec![];
+    };
+    let rows = stmt
+        .query_map(params![since, until], |r| {
+            Ok(Story {
+                id: r.get(0)?,
+                url: r.get(1)?,
+                title: r.get(2)?,
+                summary: r.get(3)?,
+                body: String::new(),
+                source: r.get(4)?,
+                topic: r.get(5)?,
+                lang: r.get(6)?,
+                published: r.get(7)?,
+                significance: r.get(8)?,
+                independent: r.get(9)?,
+                revision: r.get(10)?,
+                corrected: r.get::<_, i64>(11).unwrap_or(0) != 0,
+            })
+        })
+        .ok();
+    rows.map_or_default(|it| it.filter_map(Result::ok).collect())
+}
+
+/// G16: the digest strip shown above the feed on page 1 for a returning
+/// reader. Quiet by design (a labelled compact list, not full cards) with
+/// one catch-up action that marks the listed stories seen via `/api/seen`.
+fn render_catchup(stories: &[Story], now_ts: i64) -> String {
+    if stories.is_empty() {
+        return String::new();
+    }
+    let ids: Vec<String> = stories.iter().map(|s| s.id.to_string()).collect();
+    let items: Vec<String> = stories
+        .iter()
+        .map(|s| {
+            let when = relative_time(s.published, now_ts);
+            let meta = if when.is_empty() {
+                esc(&s.source)
+            } else {
+                format!("{} · {}", esc(&s.source), esc(&when))
+            };
+            format!(
+                "<li><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a><span class=\"catchup-meta\">{meta}</span></li>",
+                id = s.id,
+                title = esc(&s.title),
+                meta = meta,
+            )
+        })
+        .collect();
+    format!(
+        "<section class=\"catchup\" aria-label=\"Since you were last here\"><div class=\"catchup-head\"><h2>Since you were last here</h2><button class=\"ghost\" data-action=\"catchup-seen\" data-ids=\"{ids}\">Mark all as seen</button></div><ul class=\"catchup-list\">{items}</ul></section>",
+        ids = ids.join(","),
+        items = items.join(""),
+    )
+}
+
 fn why_clustered(s: &Story, rel: &[Story]) -> String {
     let base = why(s);
     if rel.is_empty() {
@@ -4471,6 +4543,20 @@ fn handle(stream: &mut TcpStream) {
                 None
             };
             let cards = render_feed_cards(&conn, &stories, now(), ref_day, prev_day);
+            // G16: "Since you were last here" digest. Page 1 only, and only
+            // for a returning reader (a prior visit anchored `since`). It is
+            // bounded by the frozen visit time so the page stays sealed;
+            // stories arriving mid-visit join the next digest, not this one.
+            let catchup = if pg == 1 {
+                let since = visit_since(&conn);
+                if since > 0 {
+                    render_catchup(&catchup_stories(&conn, since, visit_created), now())
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
             let db_stories: i64 = conn
                 .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
                 .unwrap_or(0);
@@ -4494,7 +4580,7 @@ fn handle(stream: &mut TcpStream) {
                 pg,
                 ids.len() == PAGE_SIZE && pg * PAGE_SIZE < visit_ids.len(),
             );
-            let html = page("Feed", &format!("{empty}{exhausted}{cards}{next}"));
+            let html = page("Feed", &format!("{catchup}{empty}{exhausted}{cards}{next}"));
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
         }
@@ -13470,6 +13556,98 @@ mod tests {
         let html = render_feed_cards(&conn, &same_day, 0, ref_day, Some(ref_day - 1));
         assert_eq!(html.matches("class=\"day-marker\"").count(), 1);
         assert!(html.contains(">Today<"));
+    }
+    #[test]
+    fn g16_visit_since_anchored_to_previous_visit() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        // First visit: no previous visit, so the digest anchor is 0 (hidden).
+        start_visit(&conn, &[1, 2], 1000);
+        assert_eq!(visit_since(&conn), 0);
+        // Recomposing later anchors the digest to the previous visit's
+        // created time — "since you were last here".
+        start_visit(&conn, &[2, 3], 5000);
+        assert_eq!(visit_since(&conn), 1000);
+        // The anchor tracks the immediately previous visit only.
+        start_visit(&conn, &[3], 9000);
+        assert_eq!(visit_since(&conn), 5000);
+        // A plain created bump (no recomposition) leaves the anchor alone.
+        conn.execute("UPDATE feed_visit SET created=9500 WHERE singleton=1", [])
+            .unwrap();
+        assert_eq!(visit_since(&conn), 5000);
+    }
+    #[test]
+    fn g16_catchup_digest_window_rank_and_exclusions() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let add = |id: i64, published: i64, sig: i64| {
+            conn.execute(
+                "INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) VALUES(?1,?2,?3,'s','b','G16 Wire','world','en',?4,?5,1,1,0)",
+                params![id, format!("https://8.8.8.8/g16/{id}"), format!("Story {id}"), published, sig],
+            )
+            .unwrap();
+        };
+        // Window (1000, 5000]: in-window unseen stories rank by
+        // significance; out-of-window, read and seen stories stay out.
+        add(1, 2000, 50); // in window, unseen
+        add(2, 6000, 90); // after the visit: next digest, not this one
+        add(3, 500, 80); // before the anchor: already covered
+        add(4, 3000, 90); // in window but read
+        add(5, 4000, 90); // in window but seen
+        add(6, 3500, 10); // in window, lower rank
+        mark_read(&conn, 4, 1, 9999);
+        mark_seen(&conn, 5, 1, 9999);
+        let ids: Vec<i64> = catchup_stories(&conn, 1000, 5000)
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, vec![1, 6], "only in-window unseen, significance order");
+        // The cap holds at 10 and keeps the highest significance.
+        for i in 10..22i64 {
+            add(i, 2500 + i, 100 + i);
+        }
+        let got = catchup_stories(&conn, 1000, 5000);
+        assert_eq!(got.len(), 10, "the digest caps at 10");
+        let ids: Vec<i64> = got.iter().map(|s| s.id).collect();
+        assert_eq!(ids.first(), Some(&21), "highest significance leads");
+        assert!(
+            !ids.contains(&1) && !ids.contains(&6),
+            "low-significance in-window stories drop at the cap"
+        );
+    }
+    #[test]
+    fn g16_render_catchup_markup_and_empty() {
+        assert_eq!(
+            render_catchup(&[], 12_345),
+            "",
+            "empty digest renders nothing"
+        );
+        let mk = |id: i64, title: &str| Story {
+            id,
+            url: format!("https://8.8.8.8/g16/{id}"),
+            title: title.to_string(),
+            summary: "s".into(),
+            body: "b".into(),
+            source: "G16 Wire".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 12_000,
+            significance: 50,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        let html = render_catchup(&[mk(7, "Big story")], 12_345);
+        assert!(html.contains("class=\"catchup\""));
+        assert!(html.contains("Since you were last here"));
+        assert!(html.contains("data-action=\"catchup-seen\""));
+        assert!(html.contains("data-ids=\"7\""));
+        assert!(html.contains("href=\"/story/7\""));
+        assert!(html.contains("G16 Wire"));
+        // A title carrying markup must not inject.
+        let html = render_catchup(&[mk(8, "<script>alert(1)</script>")], 12_345);
+        assert!(!html.contains("<script>"), "title is escaped");
+        assert!(html.contains("&lt;script&gt;"));
     }
     #[test]
     fn t10_feedback_from_ui_save_topic_adjust_undo_and_reset() {

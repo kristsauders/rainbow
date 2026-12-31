@@ -932,3 +932,29 @@ answer. The first four change what he will experience or something he decided.
 - **Status:** accepted (agent-decidable: presentation only, no
   ranking/prompt/threshold change; e2e + unit tests and four screenshots
   in /tmp/opencode/g15-shots record the evidence).
+
+## 2026-12-30 — "Since you were last here" catch-up digest (G16)
+
+- **What (G16, 2026-12-30):** the feed promises a returning reader a
+  "since you were last here" recap (docs/ui.md "Away two weeks"). A page-1
+  digest now lists the top stories that arrived since the previous visit,
+  with one "Mark all as seen" action. Deterministic, no model.
+- **How:** `feed_visit.since` stores the previous visit's `created`, carried
+  over by `start_visit` on every recomposition (0 on a first visit, so the
+  digest is hidden until the reader has actually been away). The digest is
+  the top 10 stories published in `(since, visit.created]` that are neither
+  read nor seen, ranked `significance DESC, published DESC, id DESC`.
+  Bounding by the frozen `visit.created` keeps the page sealed: stories
+  arriving mid-visit join the next digest, not this one. Read+seen exclusion
+  makes the "Mark all as seen" button (POST `/api/seen`, the existing
+  endpoint) clear the digest consistently. No time-gap gate: the digest only
+  appears when there is genuinely something new since the last visit, so a
+  quick return with no new stories shows nothing. The digest is a compact
+  labelled list, not full cards, so it reads as a recap and the feed's own
+  seen-on-scroll behaviour does not auto-clear it (its items are not
+  `.card`s); the explicit button is the catch-up action.
+- **Status:** accepted (agent-decidable: additive presentation feature; the
+  digest ranking is a new, inspectable query, not a change to the feed head
+  ranking, prompts or thresholds; 3 unit + 1 e2e tests and four
+  light/dark x desktop/mobile screenshots in /tmp/opencode/g16-shots record
+  the evidence).

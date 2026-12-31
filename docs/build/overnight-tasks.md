@@ -811,12 +811,26 @@ dated line in the progress log.
   #f7f4ee by pixel sample. Live: "Today / Yesterday / Monday, Dec 28 /
   Sunday, Dec 27 / Thursday, Dec 24". Full gates green (209 unit + 50 e2e),
   deployed.
-- [ ] **G16. "Since you were last here" (spec item).** `docs/ui.md` promises
-  it for a returning reader. Design (one page or a top-of-feed section):
-  stories published since the last visit's `created`, ranked, capped at 10,
-  with a "mark all as seen" action. Deterministic, no model. Proposal with a
-  screenshot, then implement with tests if it reads well. Acceptance:
-  proposal + tests or a recorded reason to defer.
+- [x] **G16. "Since you were last here" (spec item).** Done: page-1 digest
+  for a returning reader. `feed_visit.since` stores the previous visit's
+  `created` (carried over by `start_visit`; 0 on a first visit so the digest
+  is hidden until the reader has actually been away). The digest is the top
+  10 stories published in `(since, visit.created]` that are neither read nor
+  seen, ranked `significance DESC, published DESC, id DESC`; bounding by the
+  frozen `visit.created` keeps the page sealed (mid-visit arrivals join the
+  next digest). Read+seen exclusion makes the "Mark all as seen" button (the
+  existing `/api/seen`) clear it consistently. No time-gap gate: it only
+  appears when there is genuinely something new. Compact labelled list, not
+  full cards, so feed seen-on-scroll does not auto-clear it. Tests: unit
+  `g16_visit_since_anchored_to_previous_visit`,
+  `g16_catchup_digest_window_rank_and_exclusions`,
+  `g16_render_catchup_markup_and_empty`; e2e
+  `g16_catchup_digest_shows_since_last_visit_and_marks_seen` (first visit has
+  no digest; backdated visit + inserted stories show it; byte-identical
+  repeat; mark-all-seen clears it). Four light/dark x desktop/mobile shots in
+  /tmp/opencode/g16-shots, both modes verified by eye. decisions.md entry.
+  Live: migrated (`since` column), feed 200, digest correctly empty until a
+  story arrives. Full gates green (212 unit + 51 e2e), deployed.
 - [ ] **G17. Reading position restore.** `docs/ui.md` promises that a reload
   restores position. Store the first visible story id in `sessionStorage`
   and pass it as `?anchor=<id>` on reload (or restore scroll after load with
@@ -1183,6 +1197,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   the owner's evening "Yesterday"; decisions.md entry; 3 unit + 2 e2e
   tests; 4 screenshots; live "Today / Yesterday / Monday, Dec 28...";
   full gates green (209 unit + 50 e2e), deployed.
+- 2026-12-30 G16: "Since you were last here" catch-up digest. `feed_visit.since`
+  anchors to the previous visit's `created` (carried over by `start_visit`);
+  page 1 lists the top 10 read/seen-free stories published in
+  `(since, visit.created]`, ranked by significance, sealed by the frozen
+  visit time; "Mark all as seen" reuses `/api/seen` and clears it. No
+  time-gap gate (only shows when there is genuinely something new). 3 unit +
+  1 e2e tests; 4 light/dark x desktop/mobile screenshots; decisions.md
+  entry; live migrated, feed 200, digest correctly empty until a story
+  arrives; full gates green (212 unit + 51 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

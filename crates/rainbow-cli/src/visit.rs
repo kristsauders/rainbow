@@ -100,10 +100,30 @@ pub(crate) fn visit_page_ids(visit: &[i64], pg: usize) -> Vec<i64> {
 }
 
 pub(crate) fn start_visit(conn: &Connection, ids: &[i64], now_ts: i64) {
+    // G16: the previous visit's composition time becomes the "since you
+    // were last here" anchor for the new visit; the first visit anchors at
+    // 0 (no digest). Carried over here so every recomposition path keeps
+    // the invariant without each caller threading it.
+    let since: i64 = conn
+        .query_row(
+            "SELECT created FROM feed_visit WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
     let _ = conn.execute(
-        "INSERT INTO feed_visit(singleton,ids,created) VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET ids=excluded.ids,created=excluded.created",
-        params![serde_json::to_string(ids).unwrap_or_default(), now_ts],
+        "INSERT INTO feed_visit(singleton,ids,created,since) VALUES(1,?1,?2,?3) ON CONFLICT(singleton) DO UPDATE SET ids=excluded.ids,created=excluded.created,since=excluded.since",
+        params![serde_json::to_string(ids).unwrap_or_default(), now_ts, since],
     );
+}
+
+/// G16: the "since you were last here" anchor (the previous visit's
+/// composition time), or 0 on a first visit.
+pub(crate) fn visit_since(conn: &Connection) -> i64 {
+    conn.query_row("SELECT since FROM feed_visit WHERE singleton=1", [], |r| {
+        r.get(0)
+    })
+    .unwrap_or(0)
 }
 
 /// A clean visit after the refresh window recomposes only when the unseen

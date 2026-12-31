@@ -45,6 +45,7 @@ async function topicWeight(topic,delta){if(await postJson('/api/topic/adjust',{t
 async function undoDiary(id){if(await postJson('/api/diary/undo',{id:id}))location.reload();else toast('Nothing to undo');}
 async function resetLearning(){if(!confirm('Reset learned feedback state? Explicit topic weights stay.'))return;if(await postJson('/api/learning/reset',{})){toast('Learned state reset');location.reload();}else toast('Could not reset');}
 async function resetReading(){if(!confirm('Clear reading history? Stories you opened will appear in fresh heads again.'))return;if(await postJson('/api/reading/reset',{})){toast('Reading history cleared');location.href='/feed';}else toast('Could not reset');}
+async function catchupSeen(btn){var ids=(btn.getAttribute('data-ids')||'').split(',').map(function(s){return parseInt(s,10);}).filter(function(n){return n>0;});if(!ids.length)return;if(await postJson('/api/seen',{ids:ids})){var sec=btn.closest('.catchup');if(sec)sec.remove();toast('Marked as seen');}else toast('Could not mark as seen');}
 async function pairDevice(e){e.preventDefault();var r=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:document.getElementById('pair-code').value.trim()})});var el=document.getElementById('pair-ans');if(r.ok){el.textContent='Paired. This browser can load media on the LAN for 30 days.';toast('Paired');}else{el.textContent='That code is expired or revoked. Generate a new one with: rainbow pair phone';}}
 async function addSource(e){e.preventDefault();try{var r=await fetch('/api/sources/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:document.getElementById('src-name').value,url:document.getElementById('src-url').value,topic:document.getElementById('src-topic').value})});var d=await r.json().catch(function(){return {};});if(!r.ok){toast(d.error||'Could not add source');return false;}location.reload();return false;}catch(err){toast('Could not add source');return false;}}
 async function toggleSource(id){if(await postJson('/api/sources/toggle',{id:id}))location.reload();else toast('Could not update');}
@@ -130,6 +131,7 @@ document.addEventListener('click',function(ev){
   else if(a==='remove-preference'){removePreference(el.getAttribute('data-topic'));}
   else if(a==='reset-learning'){resetLearning();}
   else if(a==='reset-reading'){resetReading();}
+  else if(a==='catchup-seen'){catchupSeen(el);}
   else if(a==='undo-diary'){undoDiary(id);}
   else if(a==='research'){researchPage();}
   else if(a==='research-sheet'){researchSheet(id);}

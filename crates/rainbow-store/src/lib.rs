@@ -118,6 +118,27 @@ pub fn add_asset_columns(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// G16: `feed_visit.since` anchors the "since you were last here" digest
+/// to the previous visit's composition time. Old feeds gain the column
+/// without a version bump (same pattern as the other add_*_columns).
+pub fn add_visit_columns(conn: &Connection) -> Result<(), String> {
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(feed_visit)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    if cols.is_empty() {
+        return Ok(());
+    }
+    if !cols.iter().any(|c| c == "since") {
+        conn.execute_batch("ALTER TABLE feed_visit ADD COLUMN since INTEGER NOT NULL DEFAULT 0")
+            .map_err(|e| format!("add feed_visit.since: {e}"))?;
+    }
+    Ok(())
+}
+
 /// W03: versioned migrations. Backs up the existing file before applying a
 /// pending migration so a failure never leaves the only copy damaged.
 pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
@@ -149,6 +170,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_source_health_columns(conn)?;
         add_story_columns(conn)?;
         add_asset_columns(conn)?;
+        add_visit_columns(conn)?;
         ensure_indexes(conn);
         let _ = cleanup_stored_text(conn);
         conn.execute(
@@ -162,6 +184,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_source_health_columns(conn)?;
         add_story_columns(conn)?;
         add_asset_columns(conn)?;
+        add_visit_columns(conn)?;
         ensure_indexes(conn);
     }
     Ok(())
@@ -209,7 +232,7 @@ CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER 
 CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, story_id INTEGER, kind TEXT, created INTEGER);
 CREATE TABLE IF NOT EXISTS reads(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, last_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS seen(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, last_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS feed_visit(singleton INTEGER PRIMARY KEY CHECK(singleton=1), ids TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS feed_visit(singleton INTEGER PRIMARY KEY CHECK(singleton=1), ids TEXT NOT NULL, created INTEGER NOT NULL, since INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER);
 CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);
