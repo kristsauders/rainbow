@@ -1561,6 +1561,17 @@ decision entry.
   rather than a latency fix. Gates: fmt, clippy -D warnings, 405 tests 0
   fail, validate_build, check_packet.
 
+- T34 optional follow-up (low priority, 2026-12-31): the pure text-
+  analysis helpers still in main.rs (extract_quotes, extract_timeline,
+  timeline_entry_grounded, collapse_feed_items, readable_body,
+  strip_trailing_publisher_credit, dedupe_versions,
+  related_versions_same, model_same_set, figures_for_story,
+  cluster_candidates; ~700 lines) could move to the rainbow-extract /
+  rainbow-intel library crates, which the architecture doc says hold the
+  library parts. Deliberately NOT started: the 2026-12-31 seam judgment
+  keeps the coupled core in rainbow-cli, and these helpers are called
+  from exactly one place each, so the move is churn unless a second
+  consumer appears. Revisit only with a concrete need.
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation
