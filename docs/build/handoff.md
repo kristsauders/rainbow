@@ -3266,3 +3266,22 @@ improvements.md Open. Gates: fmt OK, clippy clean, 250 unit + 64 e2e + rest
 0 fail, validate_build ok, check_packet pass. Live service not restarted.
 Next: whole-system review pass or the remaining improvements.md items
 (sentence-level grounding, image alt text, sheet gestures, feed pagination).
+
+R1 whole-system review (2026-12-31). docs/reviews/system-review-2026-12-31.md:
+stage verdicts from a read-only live trace plus health/doctor/perf_check.
+Two fails: (1) ingest churn — HN duplicate submissions of one URL flip
+title/body (story 1741: 25 revisions, 459-char article text vs "Comments"),
+131 stories carry body "Comments" (HN description stripped to the link
+label), Lemmy stores raw "submitted by ... N points | M comments" whose vote
+counts change every fetch (45 stories revision > 5, still churning);
+readable_body cleans at render only. (2) G13's non-blocking accept sleeps
+25 ms between idle polls, so idle-period requests wait up to 25 ms:
+perf_check /feed median 21 ms vs the 10 ms budget (T37 measured 1.2 ms
+before G13; the "latency unchanged" comment is wrong). Also noted: 27
+model-backed job failures/24h with fast-fail eviction pattern (last_error
+now records reasons, live rows predate it), summary budget exhausted 500/500
+by design. Follow-ups F17 (ingest hygiene) and F18 (accept-loop latency)
+created in improvements.md Open; R1 marked done. Gates for this session so
+far: fmt OK, clippy clean, 250 unit + 64 e2e 0 fail, validate_build ok,
+check_packet pass. Live service not restarted. Next: F18 (quick, measured),
+then F17 (ingest hygiene with tests).

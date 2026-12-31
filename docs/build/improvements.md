@@ -1047,6 +1047,26 @@ decision entry.
 
 ## Open
 
+- F17 ingest hygiene (from R1 system review 2026-12-31,
+  docs/reviews/system-review-2026-12-31.md finding 1): volatile feed text
+  is stored raw and URL-keyed revisions storm. (a) Strip the Reddit/Lemmy
+  "submitted by <user> to <c> N points | M comments" lead-in at ingest
+  (readable_body already strips it at render, so display is unchanged;
+  stops the Lemmy vote-count churn: 45 stories revision > 5). (b) Treat a
+  bare "Comments" description (HN link-only items) as empty instead of
+  storing/rendering it as the article (131 stories carry body "Comments").
+  (c) Add a revision regression guard so a far-thinner body does not
+  silently overwrite a substantive one (story 1741: 25 revisions flipping
+  459-char article text vs "Comments"). Acceptance: unit tests for each
+  rule + e2e that a volatile-boilerplate re-ingest produces no revision;
+  live churn stops after the next deploy.
+- F18 accept-loop latency (from R1 finding 2): G13's non-blocking accept
+  sleeps 25 ms between idle polls, so a connection arriving during a sleep
+  window waits up to 25 ms; perf_check now shows /feed median 21 ms vs the
+  10 ms budget (T37 measured 1.2 ms before G13). Keep the shutdown
+  semantics, cut the idle poll to ~1 ms (idle cost ~1000 EAGAIN syscalls/s,
+  negligible), re-run scripts/perf_check.sh and record the numbers in the
+  handoff. Acceptance: perf_check back within budget, unit/e2e still green.
 - Product/UX audit remaining items (static review 2026-12-30, recorded
   for follow-up; sheet parity/focus/saved-count fixed above):
   - Sentence-level grounding: gist/comparison citations are one aggregate

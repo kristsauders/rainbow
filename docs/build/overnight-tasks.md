@@ -540,7 +540,7 @@ tests. If a pass finds no issues, record what was checked and why it is
 clean. Never use a review to weaken a guard or change ranking/prompts without
 the eval + `docs/decisions.md` entry.
 
-- [ ] **R1. Whole-system review.** Trace one story end to end: source fetch
+- [x] **R1. Whole-system review.** Trace one story end to end: source fetch
   -> parse/cleanup -> store/revision -> clustering -> job enqueue/worker ->
   gist/comparison/timeline/figures -> feed/visit/seen/read memory -> story
   page/sheet/API -> saved/search/topics/sources/settings -> retention/prune/
@@ -550,6 +550,16 @@ the eval + `docs/decisions.md` entry.
   failure, stale docs) and create concrete tasks for each. Write
   `docs/reviews/system-review-YYYY-MM-DD.md` with a simple diagram, pass/fail
   per stage, and top five risks. Acceptance: review doc + follow-up tasks.
+  Done 2026-12-31: `docs/reviews/system-review-2026-12-31.md` (read-only
+  live trace of one story end to end; health/doctor/perf_check run; stage
+  verdicts; top five risks). Weakest link: ingest churn — HN duplicate
+  submissions of one URL flip title/body (story 1741: 25 revisions between
+  459-char article text and "Comments"), 131 stories carry body "Comments",
+  Lemmy vote-count boilerplate churns 45 stories (readable_body cleans at
+  render only). Second: G13 accept-loop regression took /feed from 1.2 ms
+  (T37) to 21 ms median, breaching the 10 ms budget. Follow-ups created:
+  F17 ingest hygiene, F18 accept-loop latency (improvements.md Open). No
+  guard weakened, no ranking/prompt/threshold changed.
 - [x] **R2. Security review.** Done 2026-12-30 (second pass):
   `docs/reviews/security-review-2026-12-30-pass2.md`. Fresh-eyes review of
   the day's diffs (badge escaping, G1 static SQL, J1 text filters, J2 host
