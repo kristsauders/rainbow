@@ -1411,6 +1411,45 @@ fn g13_requeue_leases_returns_own_and_fails_exhausted() {
 }
 
 #[test]
+fn token_index_finds_exactly_three_shared_tokens_but_not_two() {
+    // The candidate query uses HAVING COUNT >= 3, the same-event rule's
+    // ">= 3 shared tokens" floor. Pin the exact boundary: a story sharing
+    // exactly 3 title tokens (Jaccard 3/5 = 0.6, different sources) is
+    // related; one sharing 2 stays separate. An under-inclusive index
+    // (>= 4) would silently drop the 3-token pair, so this fails if the
+    // floor drifts in either direction.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let seed = |url: &str, title: &str, source: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,?2,?3,?4,'world',1,10,1)",
+            params![url, title, source, "A stored body long enough to clear the thin-source guards for unrelated stories. "],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let a = seed("https://ex.com/a", "alpha beta gamma delta", "Alpha");
+    // Shares exactly alpha beta gamma (3 tokens); Jaccard 3/5 = 0.6.
+    let three = seed("https://ex.com/three", "alpha beta gamma epsilon", "Beta");
+    // Shares only alpha beta (2 tokens): below the floor.
+    let two = seed("https://ex.com/two", "alpha beta zeta eta", "Gamma");
+    backfill_story_tokens(&conn).unwrap();
+    let sa = get_story(&conn, a).unwrap();
+    let found: Vec<i64> = related_versions_same(&conn, &sa, &model_same_set(&conn))
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(
+        found.contains(&three),
+        "exactly-3 shared tokens are related: {found:?}"
+    );
+    assert!(
+        !found.contains(&two),
+        "2 shared tokens stay separate: {found:?}"
+    );
+}
+
+#[test]
 fn t08_clusters_same_event_keeps_different_events_apart_and_counts_independent() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();

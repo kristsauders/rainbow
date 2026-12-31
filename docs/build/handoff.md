@@ -3499,3 +3499,15 @@ server-produced-feed budget ui.md §9 names). Verified: fresh runs leave
 no temp dir, 5k medians /feed 5.9 /story 4.0 /api/story 3.5 ms, 500
 medians all < 2.5 ms, no breach. Gates: fmt OK, clippy clean, 349 tests
 0 fail, validate_build ok. Live service untouched.
+
+Token-index boundary test (2026-12-31, self-found, test-only): the
+same-event floor is ">= 3 shared title tokens" and the new candidate
+query mirrors it with HAVING COUNT(*) >= 3. Nothing pinned the exact
+boundary: s03 uses near-identical titles (~5 shared) and the near-miss
+test covers 2-shared-does-not-match, but an under-inclusive index (>= 4)
+would silently drop real 3-token matches with no failing test. Added
+`token_index_finds_exactly_three_shared_tokens_but_not_two`: three
+stories seeded + backfilled like migrate, asserting the exactly-3-shared
+pair (Jaccard 3/5 = 0.6, different sources) is related and the 2-shared
+pair stays separate. Fails if the floor drifts either way. Gates: fmt
+OK, clippy clean, 350 tests 0 fail, validate_build ok.
