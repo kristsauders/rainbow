@@ -191,7 +191,8 @@ pub fn call_with_retries<T, E>(
             Err(_) => {}
         }
     }
-    unreachable!()
+    // Attempt 2 (the third and last) always returns from the match above.
+    unreachable!("retry loop always returns by the third attempt")
 }
 
 pub fn effective_strategy(entries: &[(String, String)], task: &str) -> &'static str {

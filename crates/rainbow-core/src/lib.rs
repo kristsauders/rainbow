@@ -285,8 +285,8 @@ pub fn parse_date(s: &str) -> Option<i64> {
     } else {
         (
             tokens[0],
-            tokens[1].trim_end_matches(','),
-            tokens[2],
+            tokens.get(1)?.trim_end_matches(','),
+            *tokens.get(2)?,
             tokens.get(3).copied().unwrap_or(""),
         )
     };
@@ -418,6 +418,18 @@ mod tests {
         assert!(cut.ends_with('…') && cut.chars().count() <= 41, "{cut}");
         // Short enough: unchanged.
         assert_eq!(truncate_lead("all of it", 100), "all of it");
+    }
+
+    #[test]
+    fn parse_date_short_month_inputs_return_none_without_panicking() {
+        // A malformed feed date that starts with a month name used to index
+        // tokens[1]/tokens[2] and panic the ingest thread.
+        for bad in ["May", "Dec 2026", "Mar,", "Jan 2", "   "] {
+            assert_eq!(parse_date(bad), None, "bad date {bad:?}");
+        }
+        assert!(parse_date("Dec 2, 2026").is_some());
+        assert!(parse_date("Mon, 02 Dec 2026 10:30:00 GMT").is_some());
+        assert!(parse_date("2026-12-02T10:30:00Z").is_some());
     }
 
     #[test]

@@ -304,12 +304,15 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   checks example/template parse cleanly, reload default 0 matches
   `scheduler_config`, retention 30, all six strategies, 500 budget mention,
   and figures key in the template. Gates green (194 unit + 41 e2e).
-- [ ] **C6. Error-path sweep in non-test code.** Find `unwrap`/`expect`/
-  `panic!` in request, ingest, job, and storage paths that can be triggered by
-  bad input or missing files; replace with bounded errors or safe fallbacks
-  where appropriate and add tests. Keep truly impossible invariants if
-  justified with a comment. Acceptance: list of findings and fixes in handoff;
-  no behavior regression.
+- [x] **C6. Error-path sweep in non-test code.** Scanned all non-test
+  production code: no `.unwrap()`/`.expect()`/`panic!` in request, ingest,
+  job, storage or render paths. Found one real panic in
+  `rainbow-core::parse_date`: a malformed date starting with a month and fewer
+  than 3 tokens (`May`, `Dec 2026`, `Mar,`) indexed `tokens[1]`/`tokens[2]`
+  and would crash the ingest thread; now returns `None`, with regression test
+  `parse_date_short_month_inputs_return_none_without_panicking`. Justified
+  invariant `rainbow-llm` retry `unreachable!` now carries an explanatory
+  message. Gates green (195 unit + 41 e2e); Phase C complete.
 
 ## Phase D: analysis, evaluations, read-only research
 
@@ -431,3 +434,6 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   unit + 41 e2e).
 - 2026-12-30 C5: example/init template config truth pass (refresh 0, figures
   task, 500/day note, defaults test); gates green (194 unit + 41 e2e).
+- 2026-12-30 C6: fixed parse_date panic on short month-leading dates; sweep
+  found no other panic/unwrap in production paths; gates green (195 unit +
+  41 e2e). Phase C complete (C1-C6).

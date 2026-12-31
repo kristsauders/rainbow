@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Reliability: non-test production code sweep found no
+  unwrap/expect/panic in request, ingest, job, storage or render paths, but
+  fixed a real panic in `rainbow-core::parse_date` for month-leading dates
+  with fewer than 3 tokens (`May`, `Dec 2026`, `Mar,`), which could crash
+  ingest on a malformed feed date. Regression test added; the retry-loop
+  unreachable invariant now explains itself. Gates green (195 unit + 41
+  e2e). Phase C queue complete.
 - 2026-12-30 Config/docs: example and init template told new users
   `head_refresh_secs = 600` after the default changed to 0, omitted the
   figures model task, and didn't explain the local 500/day budget. Example
