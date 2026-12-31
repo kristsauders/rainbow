@@ -752,6 +752,52 @@ fn http_feedback_api_records_and_validates_kind() {
     )
     .unwrap();
     assert_eq!(bad.status, 400, "unknown feedback kind must be rejected");
+    // T64: a non-positive or missing story_id is refused, and a positive
+    // but absent one is a 404 — none of them write a diary row.
+    let neg = req(
+        &srv.base,
+        "POST",
+        "/api/feedback",
+        &[("Origin", &srv.base)],
+        Some(r#"{"story_id":-1,"kind":"useful"}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        neg.status, 400,
+        "negative story_id must be rejected: {}",
+        neg.body
+    );
+    let absent = req(
+        &srv.base,
+        "POST",
+        "/api/feedback",
+        &[("Origin", &srv.base)],
+        Some(r#"{"story_id":999999,"kind":"useful"}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        absent.status, 404,
+        "absent story must be a 404: {}",
+        absent.body
+    );
+    assert!(
+        absent.body.contains("story not found"),
+        "404 names the reason: {}",
+        absent.body
+    );
+    let missing = req(
+        &srv.base,
+        "POST",
+        "/api/feedback",
+        &[("Origin", &srv.base)],
+        Some(r#"{"kind":"useful"}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        missing.status, 400,
+        "missing story_id must be rejected: {}",
+        missing.body
+    );
 }
 
 #[test]

@@ -38,6 +38,7 @@ This is the shared notebook for small models working through
 | T59 | host-opencode | 2026-12-31 21:14 | see note below | done |
 | T60 | host-opencode | 2026-12-31 21:18 | see note below | done |
 | T61 | host-opencode | 2026-12-31 21:20 | see note below | done |
+| T64 | host-opencode | 2026-12-31 21:23 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -480,6 +481,28 @@ This is the shared notebook for small models working through
 - End-to-end: temp home with one failed job (attempts=3, last_error set) —
   `rainbow health` prints `failed_attempts_24h=3` and
   `job failures 24h: summary=1 latest_error=llama-swap returned 429: model busy`.
+- Follow-ups noticed: none.
+
+### T64 — Validate `story_id` in `/api/feedback` (done)
+- Files: `crates/rainbow-cli/src/router.rs` (`/api/feedback`), `tests/http.rs`.
+- What changed: `/api/feedback` now requires a present, positive `story_id`
+  (else 400 `story_id required`, matching `/api/save`), and a positive id
+  that is absent from `stories` gets 404 `{"error":"story not found"}`. The
+  valid-kind check is unchanged and still runs first. `record_feedback` (which
+  writes both a `feedback` row and a `diary` row) is only reached once the
+  story exists, so no diary row is ever written for an invalid id — the early
+  returns make that structural, not incidental.
+- Decision: missing/non-positive id is a 400 "story_id required" (consistent
+  with `/api/save`), while a positive-but-absent id is a 404 "story not found"
+  (the card's wording). The card allowed 404 or 400 for the absent case; 404
+  is the more precise status.
+- Tests: `http_feedback_api_records_and_validates_kind` extended with
+  `story_id: -1` (400), `999999` (404 + "story not found"), and missing
+  `story_id` (400); the valid-id and bad-kind cases are unchanged.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 428 pass;
+  validate_build ok (46 packets); check_public ok; check_packet full suite ok.
+- End-to-end: temp-home server — absent id 999999 → `404 {"error":"story not
+  found"}`, negative id → 400, missing id → 400.
 - Follow-ups noticed: none.
 
 ## Task note template

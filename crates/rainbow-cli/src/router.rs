@@ -1186,7 +1186,36 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     );
                     return;
                 }
-                let sid = v.get("story_id").and_then(Value::as_i64).unwrap_or(-1);
+                let sid = match v.get("story_id").and_then(Value::as_i64) {
+                    Some(id) if id > 0 => id,
+                    // T64: a missing or non-positive story_id is not a valid
+                    // target; refuse before writing any feedback or diary row.
+                    _ => {
+                        respond(
+                            stream,
+                            400,
+                            "application/json",
+                            "{\"error\":\"story_id required\"}",
+                        );
+                        return;
+                    }
+                };
+                // T64: the story must exist, so a positive-but-absent id is a
+                // 404 and never writes a diary row for a story that is not there.
+                let exists: bool = conn
+                    .query_row("SELECT COUNT(*) FROM stories WHERE id=?1", [sid], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .is_ok_and(|n| n > 0);
+                if !exists {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"story not found\"}",
+                    );
+                    return;
+                }
                 let _ = record_feedback(&conn, sid, kind);
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
