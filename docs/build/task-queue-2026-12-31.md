@@ -75,7 +75,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T51 | P1 | 3 | Job leases cover composite worst cases | — | — | done |
 | T52 | P1 | 3 | Diversity loop guarantees three topics | — | — | done |
 | T61 | P2 | 3 | Budget retry telemetry and honest health wording | — | — | queued |
-| T56 | P2 | 4 | Semantic `<time>` matches local day dividers | — | — | queued |
+| T56 | P2 | 4 | Semantic `<time>` matches local day dividers | — | — | done |
 | T57 | P2 | 4 | Infinite-scroll day markers, research errors, popstate abort | — | — | queued |
 | T58 | P2 | 4 | Content-version `boot.js` | — | — | queued |
 | T59 | P2 | 4 | Reject duplicate Host/Origin and bad HTTP version | — | — | queued |

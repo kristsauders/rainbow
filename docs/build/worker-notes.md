@@ -32,6 +32,7 @@ This is the shared notebook for small models working through
 | T51 | host-opencode | 2026-12-31 17:55 | see note below | done |
 | T52 | host-opencode | 2026-12-31 18:15 | see note below | done |
 | T55 | host-opencode | 2026-12-31 18:40 | see note below | done |
+| T56 | host-opencode | 2026-12-31 19:05 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -306,6 +307,32 @@ This is the shared notebook for small models working through
   `insert_story` would also miss the FTS index. Same production guarantee
   applies (all writes go through `insert_story`), so no action, noted for
   awareness.
+
+### T56 — Semantic `<time>` matches local day dividers (done)
+- Files: `crates/rainbow-cli/src/render.rs` (`iso_day`, new `iso_day_offset`,
+  `relative_time`), `src/tests/render.rs`.
+- What changed: `iso_day` now returns the LOCAL calendar day (via
+  `unix_day_local` semantics), so the `<time datetime>` value is the same day
+  the feed's day dividers use instead of drifting off UTC midnight. Added a
+  pure `iso_day_offset(ts, offset_secs)` core (the card's "pure helper taking
+  offset_secs") and `iso_day` delegates to it with `local_offset_secs()`.
+  `relative_time`'s plain-date branch now uses the local day for both the
+  published date and `this_year`.
+- Decision / deviation from card: the card names `this_year` for
+  `relative_time`; I also localized the published day in that branch, because
+  leaving it on the UTC day would let the visible date contradict the local
+  `<time datetime>` for stories published within a few hours of local
+  midnight — exactly the mismatch F24 is closing. Empty-string-for-`ts<=0`
+  kept.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 425 pass (1 new);
+  validate_build ok; check_public ok; check_packet full suite ok.
+- End-to-end: `iso_day_matches_local_divider_day` pins the acceptance case via
+  the pure helper (04:00Z in EST -> "2026-12-30", UTC day would be
+  "2026-12-31", divider day agrees); the existing `iso_day` formatting test
+  moved to the pure helper at offset 0 so it stays host-independent. Live
+  temp-home check on this America/New_York host: a story published
+  2026-12-31T04:00:00Z renders `<time datetime="2026-12-30">`. smoke_clean ok.
+- Follow-ups noticed: none.
 
 ## Task note template
 

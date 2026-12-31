@@ -340,8 +340,11 @@ pub(crate) fn relative_time(published: i64, now_ts: i64) -> String {
     if diff < 7 * 86_400 {
         return format!("{}d ago", diff / 86_400);
     }
-    let (y, m, d) = civil_from_days(unix_day(published));
-    let this_year = civil_from_days(unix_day(now_ts)).0;
+    // T56/F24: the plain-date branch uses the LOCAL day for both the
+    // published date and "this year", so the visible date agrees with the
+    // <time datetime> (also local) and the day dividers near midnight.
+    let (y, m, d) = civil_from_days(unix_day_local(published));
+    let this_year = civil_from_days(unix_day_local(now_ts)).0;
     let mon = MONTHS[usize::try_from((m - 1).clamp(0, 11)).unwrap_or(0)];
     if y == this_year {
         format!("{mon} {d}")
@@ -351,13 +354,23 @@ pub(crate) fn relative_time(published: i64, now_ts: i64) -> String {
 }
 
 /// Machine-readable date for `<time datetime>`: the published timestamp's
-/// calendar day as YYYY-MM-DD. Empty for a non-positive timestamp, so
-/// callers fall back to a plain span.
+/// LOCAL calendar day as YYYY-MM-DD. T56/F24: this is the same day the
+/// feed's day dividers use (`unix_day_local`), so the machine-readable
+/// date matches the reader's lived day instead of drifting a day off UTC
+/// midnight. Empty for a non-positive timestamp, so callers fall back to a
+/// plain span.
 pub(crate) fn iso_day(ts: i64) -> String {
+    iso_day_offset(ts, local_offset_secs())
+}
+
+/// T56/F24: the pure core of `iso_day` at a fixed UTC offset, so tests can
+/// pin the local-day behaviour without depending on the host timezone.
+/// `iso_day` is this with the host's `local_offset_secs()`.
+pub(crate) fn iso_day_offset(ts: i64, offset_secs: i64) -> String {
     if ts <= 0 {
         return String::new();
     }
-    let (y, m, d) = civil_from_days(unix_day(ts));
+    let (y, m, d) = civil_from_days(unix_day(ts + offset_secs));
     format!("{y:04}-{m:02}-{d:02}")
 }
 

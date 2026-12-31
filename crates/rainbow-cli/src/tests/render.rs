@@ -1,7 +1,10 @@
 //! render area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
-use crate::render::{civil_from_days, day_label, iso_day, timeline_html, unix_day, weekday_name};
+use crate::render::{
+    civil_from_days, day_label, iso_day, iso_day_offset, local_offset_secs, timeline_html,
+    unix_day, weekday_name,
+};
 use rainbow_core::days_from_civil;
 use rainbow_store::SCHEMA;
 
@@ -274,21 +277,58 @@ fn g15_day_labels_and_weekdays() {
 
 #[test]
 fn iso_day_renders_calendar_days_and_empty_for_no_date() {
-    // The byline/card <time datetime> value: exact UTC calendar day,
-    // zero-padded; non-positive timestamps stay empty so callers can
-    // fall back to a plain span.
-    assert_eq!(iso_day(days_from_civil(2025, 10, 9) * 86_400), "2025-10-09");
+    // The <time datetime> formatting: zero-padded calendar day for the
+    // given UTC offset (offset 0 is the UTC day), and non-positive
+    // timestamps stay empty so callers can fall back to a plain span.
+    // The local-offset behaviour of `iso_day` itself is pinned by
+    // `iso_day_matches_local_divider_day`.
     assert_eq!(
-        iso_day(days_from_civil(2026, 12, 30) * 86_400),
+        iso_day_offset(days_from_civil(2025, 10, 9) * 86_400, 0),
+        "2025-10-09"
+    );
+    assert_eq!(
+        iso_day_offset(days_from_civil(2026, 12, 30) * 86_400, 0),
         "2026-12-30"
     );
     // Any time within the day rounds to that day, regardless of clock.
     assert_eq!(
-        iso_day(days_from_civil(2026, 12, 30) * 86_400 + 86_399),
+        iso_day_offset(days_from_civil(2026, 12, 30) * 86_400 + 86_399, 0),
         "2026-12-30"
     );
     assert_eq!(iso_day(0), "");
     assert_eq!(iso_day(-1), "");
+}
+
+#[test]
+fn iso_day_matches_local_divider_day() {
+    // T56/F24: the <time datetime> value is the story's LOCAL calendar
+    // day — the same day the feed's day dividers use — so the
+    // machine-readable date matches what the reader sees. A story
+    // published 2026-12-31T04:00:00Z is still 2026-12-30 23:00 in
+    // America/New_York (EST, UTC-5), so its local day and <time> are
+    // 2026-12-30, while the plain UTC day would be 2026-12-31.
+    let est = -5 * 3_600; // America/New_York in December (EST).
+    let published = days_from_civil(2026, 12, 31) * 86_400 + 4 * 3_600; // 04:00Z.
+    // The <time datetime> value: the local day, not the UTC day.
+    assert_eq!(iso_day_offset(published, est), "2026-12-30");
+    assert_eq!(
+        iso_day_offset(published, 0),
+        "2026-12-31",
+        "the UTC day would disagree with the local divider"
+    );
+    // The day number the feed dividers compute for this timestamp is the
+    // same Dec 30, so <time> and the divider agree on the day.
+    let divider_day = unix_day(published + est);
+    assert_eq!(civil_from_days(divider_day), (2026, 12, 30));
+    // `iso_day` is the pure core at the host's own offset (wiring check,
+    // independent of which timezone the test runs in).
+    assert_eq!(
+        iso_day(published),
+        iso_day_offset(published, local_offset_secs())
+    );
+    // Empty stays empty at any offset.
+    assert_eq!(iso_day_offset(0, est), "");
+    assert_eq!(iso_day_offset(-1, est), "");
 }
 
 #[test]
