@@ -437,7 +437,7 @@ evaluation result plus a `docs/decisions.md` entry.
   since you last read", questions the story leaves open, and links to earlier
   stories in the feed. Do not implement until the proposal is reviewed; keep
   it concrete enough for small agents to split into follow-up tasks.
-- [ ] **F5. Earlier coverage / background from the stored feed (deterministic,
+- [x] **F5. Earlier coverage / background from the stored feed (deterministic,
   low risk).** Beyond "Other sources" (same-event duplicates), suggest up to 3
   older stored stories that give background: same topic, significance > 0,
   published before the story, different source, not a duplicate/related
@@ -1547,6 +1547,14 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   into one Reader-tools details), with per-section grounding rules, ranked
   small ideas (reading time, updated-since chip, TL;DR), and a mechanical
   F4a-F4f split. Proposal-only; implementation waits on owner review.
+- 2026-12-30 F5: "Background from your feed" section. Deterministic: up
+  to 3 older stored stories, same topic, different source, significance >
+  0, not a duplicate/related version (same_event + model cluster excluded),
+  ranked by title content-keyword overlap then significance; renders at >=
+  2. Page section after Other sources; sheet + API payload carry
+  background_html. No model call, no ranking change. Unit tests (ranking,
+  all six exclusion classes, two-or-more rule) + e2e on /story and
+  /api/story + temp-home check. Full gates green (240 unit + 58 e2e).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
