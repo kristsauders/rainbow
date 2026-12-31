@@ -1409,3 +1409,43 @@ fn t81_quiet_marker_fires_once_on_non_monotonic_order() {
         "the later crossing stays bare"
     );
 }
+
+/// T83: the gist paragraph carries the two-voice marker. With the flag
+/// on, the generated body is tagged data-voice="system" (the sans voice);
+/// with the flag off the markup is byte-identical, so the computed-font
+/// split has exactly one source of difference and nothing else moves.
+#[test]
+fn t83_gist_paragraph_carries_system_voice() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+         VALUES(9201,'https://8.8.8.8/t83/1','T83 harvest story','A stored summary.','Body text.','Fixture Wire (synthetic)','world','en',1735600000,50,1,1,0)",
+        [],
+    )
+    .unwrap();
+    let s = get_story(&conn, 9201).unwrap();
+    store_summary(
+        &conn,
+        9201,
+        1,
+        "A grounded gist sentence.",
+        "strata-test",
+        "[]",
+    );
+    let on = gist_html(&conn, &s, true);
+    assert!(
+        on.contains("<p class=\"gist-body\" data-voice=\"system\">"),
+        "the gist paragraph is marked system: {on}"
+    );
+    let off = gist_html(&conn, &s, false);
+    assert!(
+        !off.contains("data-voice"),
+        "flag off leaves the markup unchanged: {off}"
+    );
+    assert_eq!(
+        on.replace(" data-voice=\"system\"", ""),
+        off,
+        "the flag only adds the attribute"
+    );
+}

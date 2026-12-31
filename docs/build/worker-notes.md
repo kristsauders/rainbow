@@ -55,6 +55,7 @@ This is the shared notebook for small models working through
 | T80 | host-opencode | 2026-12-31 22:37 | see note below | done |
 | T81 | host-opencode | 2026-12-31 22:42 | see note below | done |
 | T82 | host-opencode | 2026-12-31 22:46 | see note below | done |
+| T83 | host-opencode | 2026-12-31 22:49 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1163,6 +1164,38 @@ This is the shared notebook for small models working through
 - Follow-ups noticed: T83 (computed-font e2e check for two voices) depends
   on this; the font split is now measurable via getComputedStyle on
   [data-voice] containers.
+
+### T83 — Computed-font e2e check for two voices (done)
+- Files: `crates/rainbow-cli/src/render.rs` (`gist_html`),
+  `crates/rainbow-cli/src/router.rs` (passes the flag), `src/tests/render.rs`
+  (1 test), `src/tests/jobs.rs` + `src/tests/misc.rs` (call sites),
+  `scripts/reading_flow_check.py`.
+- What changed: `gist_html` takes a `voices: bool`. With the flag on the
+  generated gist body paragraph carries `data-voice="system"`; with the flag
+  off the markup is byte-identical (the flag only adds the attribute). The
+  router passes the flag at both call sites (the story page and the API's
+  `gist_html`), so the reader sheet's gist also picks up the marker.
+- `reading_flow_check.py`: the temp-home config now sets
+  `feature.voices = "on"` (appended `[feature]` section), story 1 gets a
+  stored gist row, and after the keyboard check the script navigates to
+  `/story/1` and compares `getComputedStyle(...).fontFamily` for the
+  publisher headline (`h1[data-voice=source]`) and the gist paragraph
+  (`.gist-body[data-voice=system]`), asserting they differ. The final line
+  prints `voices_font_split=yes`. Skip-when-Chrome-absent is unchanged.
+- Tests: 1 new (455 total). `t83_gist_paragraph_carries_system_voice`:
+  flag-on marks the gist paragraph `data-voice="system"`, flag-off leaves
+  the markup unchanged, and the flag only adds the attribute (the
+  attribute-stripped markup equals the flag-off markup).
+- Experiment: none new; T83 reuses the `voices` flag registry entry. The
+  computed-font split is verified by the CDP check instead.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 455 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; reading_flow_check.py passes end-to-end and prints
+  `voices_font_split=yes` with `console_errors=0` (the whole run now
+  exercises the voices flag on).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
 
 ## Task note template
 

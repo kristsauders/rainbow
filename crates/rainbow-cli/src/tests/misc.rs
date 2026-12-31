@@ -4250,7 +4250,7 @@ fn f2_model_timeline_renders_and_suppresses_extractive() {
         "[]",
     )
     .unwrap();
-    let g = gist_html(&conn, &s);
+    let g = gist_html(&conn, &s, false);
     assert!(
         g.contains("Timeline"),
         "gist panel shows the model timeline"
@@ -4280,7 +4280,7 @@ fn f2_model_timeline_renders_and_suppresses_extractive() {
     )
     .unwrap();
     assert_eq!(story_timeline(&conn, &s), "");
-    assert!(!gist_html(&conn, &s).contains("class=\"timeline\""));
+    assert!(!gist_html(&conn, &s, false).contains("class=\"timeline\""));
     // Extractive summary (honest degradation): the extractive path stays.
     write_summary(
         &conn,
@@ -4314,7 +4314,7 @@ fn f2_model_timeline_renders_and_suppresses_extractive() {
     conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [s.id])
         .unwrap();
     let s2 = story_by_url(&conn, "https://ex.com/tl").unwrap();
-    assert!(gist_html(&conn, &s2).is_empty(), "stale gist hidden");
+    assert!(gist_html(&conn, &s2, false).is_empty(), "stale gist hidden");
     assert!(
         story_timeline(&conn, &s2).contains("class=\"timeline\""),
         "extractive timeline takes over after a correction"

@@ -405,6 +405,8 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             && let Some(s) = get_story(&conn, id)
         {
             let full_body = display_body(&conn, &s);
+            // T82: two-voices metadata, computed once for this request.
+            let voices = feature_enabled(&config_entries(), "voices");
             // G6: one cached SAME set and one related-list scan for the
             // whole request instead of a full-body store reload per panel.
             let same = model_same_set(&conn);
@@ -453,14 +455,14 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     "assets": assets_html(&conn, s.id),
                     "gist": summary_for(&conn, s.id, s.revision),
                     "comparison": comparison_for(&conn, s.id, s.revision),
-                    "gist_html": gist_html(&conn, &s),
+                    "gist_html": gist_html(&conn, &s, voices),
                     "comparison_html": comparison_html(&conn, &s, &rel)
             });
             // T82: two-voices metadata. With the flag on, add a structured
             // voices map and a top-level mixed voice so clients can tell
             // publisher text from generated text without a badge; with the
             // flag off the shape is unchanged (backward compatible).
-            if feature_enabled(&config_entries(), "voices") {
+            if voices {
                 story_json["voice"] = json!("mixed");
                 story_json["voices"] = json!({
                     "title": "source",
@@ -531,7 +533,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let read_next = read_next_html(&conn, &s);
             let read_time = reading_time(&full_body)
                 .map_or_else(String::new, |m| format!("<span>{m} min</span>"));
-            let gist = gist_html(&conn, &s);
+            let gist = gist_html(&conn, &s, voices);
             let comparison = comparison_html(&conn, &s, &rel);
             let why_text = why_clustered(&s, &rel, gravity_move_reason(&conn, s.id).as_deref());
             let html = page(

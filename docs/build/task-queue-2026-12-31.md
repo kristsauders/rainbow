@@ -100,7 +100,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T80 | P2 | 6 | Form CSS and two-picture rhythm | `forms` | T79 | done |
 | T81 | P2 | 6 | "Earlier than this morning" quiet marker | `quiet_marker` | T63 | done |
 | T82 | P2 | 6 | Two-voices metadata in API and HTML | `voices` | T63 | done |
-| T83 | P2 | 6 | Computed-font e2e check for two voices | `voices` | T82, T74 | queued |
+| T83 | P2 | 6 | Computed-font e2e check for two voices | `voices` | T82, T74 | done |
 | T84 | P2 | 6 | Structured figure_spec extraction + verbatim check | `charts` | T49 | queued |
 | T85 | P2 | 6 | Code-drawn SVG bars and timeline | `charts` | T84 | queued |
 | T86 | P2 | 6 | Suggested Ask questions from story gaps | `ask_questions` | T63 | queued |

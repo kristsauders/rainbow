@@ -722,7 +722,11 @@ fn g3_revised_story_requeues_summary_and_never_shows_a_stale_gist() {
         .unwrap();
     let s = get_story(&conn, id).unwrap();
     assert_eq!(s.revision, 2);
-    assert_eq!(gist_html(&conn, &s), "", "the stale gist is not shown");
+    assert_eq!(
+        gist_html(&conn, &s, false),
+        "",
+        "the stale gist is not shown"
+    );
     // The enqueue path requeues the story for its new revision.
     assert_eq!(
         enqueue_head_summaries(&conn, 10),
@@ -934,7 +938,7 @@ fn s02_gist_panel_renders_grounded_summary_or_nothing() {
     let id = conn.last_insert_rowid();
     let s = get_story(&conn, id).unwrap();
     // No summary yet: the panel is empty, never a promise.
-    assert_eq!(gist_html(&conn, &s), "");
+    assert_eq!(gist_html(&conn, &s, false), "");
     // A summary at the current revision renders with its passages.
     store_summary(
         &conn,
@@ -944,7 +948,7 @@ fn s02_gist_panel_renders_grounded_summary_or_nothing() {
         "strata-test",
         r#"[{"story_id":1,"revision":1,"start":0,"end":11,"excerpt":"A grounded","checked":true}]"#,
     );
-    let html = gist_html(&conn, &s);
+    let html = gist_html(&conn, &s, false);
     assert!(html.contains("The gist"), "panel renders: {html}");
     assert!(html.contains("A grounded gist sentence."), "body renders");
     assert!(html.contains("strata-test"), "the model is named");
@@ -966,7 +970,7 @@ fn s02_gist_panel_renders_grounded_summary_or_nothing() {
     conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [id])
         .unwrap();
     let s2 = get_story(&conn, id).unwrap();
-    assert_eq!(gist_html(&conn, &s2), "", "stale gist is not shown");
+    assert_eq!(gist_html(&conn, &s2, false), "", "stale gist is not shown");
 }
 
 #[test]
@@ -2535,7 +2539,7 @@ fn f3_quiet_grounding_line_replaces_aggregate_passages_list() {
         "strata-test",
         "[]",
     );
-    let html = gist_html(&conn, &s);
+    let html = gist_html(&conn, &s, false);
     assert!(
         !html.contains("checked-line"),
         "no grounding line when nothing was checked: {html}"
@@ -2550,7 +2554,7 @@ fn f3_quiet_grounding_line_replaces_aggregate_passages_list() {
         "strata-test",
         r#"[{"story_id":1,"revision":1,"start":0,"end":11,"excerpt":"A grounded","checked":true}]"#,
     );
-    let html = gist_html(&conn, &s);
+    let html = gist_html(&conn, &s, false);
     assert!(
         html.contains("Checked against the original text."),
         "quiet line: {html}"
@@ -2573,12 +2577,12 @@ fn f3_quiet_grounding_line_replaces_aggregate_passages_list() {
         "strata-test",
         r#"[{"story_id":1,"revision":1,"start":0,"end":5,"excerpt":"<script>alert(1)</script>","checked":true}]"#,
     );
-    let html = gist_html(&conn, &s);
+    let html = gist_html(&conn, &s, false);
     assert!(html.contains("&lt;script&gt;"), "excerpt escaped: {html}");
     assert!(!html.contains("<script>"), "no raw script tag: {html}");
     // An old or corrupt citations row degrades to no line, no panic.
     store_summary(&conn, id, 1, "Gist.", "strata-test", "not json");
-    let html = gist_html(&conn, &s);
+    let html = gist_html(&conn, &s, false);
     assert!(
         !html.contains("checked-line"),
         "corrupt citations degrade quietly: {html}"

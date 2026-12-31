@@ -788,7 +788,10 @@ pub(crate) fn figures_html_for_story(conn: &Connection, s: &Story) -> String {
 /// line and small disclosure (F3) keep the grounding signal, citations
 /// stay stored for audit. Empty when the story's current revision has no
 /// gist (never fabricate, never promise).
-pub(crate) fn gist_html(conn: &Connection, s: &Story) -> String {
+/// Renders the gist panel, or nothing when no summary is stored for the
+/// current revision. `voices` (T82) tags the generated body with
+/// `data-voice="system"` so clients can tell it from publisher text.
+pub(crate) fn gist_html(conn: &Connection, s: &Story, voices: bool) -> String {
     use std::fmt::Write as _;
     let Some(sum) = summary_for(conn, s.id, s.revision) else {
         return String::new();
@@ -864,8 +867,12 @@ pub(crate) fn gist_html(conn: &Connection, s: &Story) -> String {
         }
     }
     format!(
-        "<section class=\"panel gist\"><h2>The gist {badge}</h2>{timeline_html}<p class=\"gist-body\">{body}</p>{cites_html}</section>",
-        body = esc_md(body)
+        "<section class=\"panel gist\"><h2>The gist {badge}</h2>{timeline_html}<p class=\"gist-body\"{dv}>{body}</p>{cites_html}</section>",
+        body = esc_md(body),
+        // T82/T83: the gist is generated text, so with the voices flag on
+        // it carries data-voice="system" (sans); with the flag off the
+        // markup is unchanged.
+        dv = if voices { " data-voice=\"system\"" } else { "" }
     )
 }
 

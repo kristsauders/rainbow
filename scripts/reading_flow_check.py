@@ -140,6 +140,10 @@ async def main():
     ud = tempfile.mkdtemp(prefix="rainbow-reading-chrome-")
     env = dict(os.environ, RAINBOW_HOME=home, RAINBOW_SCHEDULER_ENABLED="false")
     subprocess.run([BIN, "init"], env=env, check=True, capture_output=True)
+    # T83: run the check with the two-voices feature on so the computed
+    # font split (serif publisher vs sans generated) can be measured.
+    with open(os.path.join(home, "config.toml"), "a") as f:
+        f.write('\n[feature]\nvoices = "on"\n')
     db = os.path.join(home, "rainbow.sqlite3")
     conn = sqlite3.connect(db)
     # T57: spread stories across local days (published ~1 day apart) so the
@@ -159,12 +163,19 @@ async def main():
                 20,
             ),
         )
+    # T83: give story 1 a stored gist so the story page renders a
+    # system-voice paragraph to compare against the publisher headline.
+    conn.execute(
+        "INSERT INTO story_summaries(story_id,revision,body,model,citations,timeline,sentence_citations,created) "
+        "VALUES(1,1,'A grounded gist sentence for the reading flow check.','check-extractive','[]','[]','[]',0)"
+    )
     conn.commit()
     conn.close()
     port, dport = free_port(), free_port()
     srv = subprocess.Popen([BIN, "serve", f"127.0.0.1:{port}"], env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     chrome = None
+    voices_font_split = "no"
     try:
         wait_http(f"http://127.0.0.1:{port}/healthz")
         chrome = subprocess.Popen([
@@ -538,6 +549,32 @@ async def main():
             assert await cdp.ev("location.hash") == "#main", "skip link navigates to #main"
             assert await cdp.ev("(document.activeElement||{}).id") == "main", "focus moves to main"
 
+            # T83: two-voices computed-font split. On the story page the
+            # publisher headline (data-voice=source) reads the serif token
+            # and the gist paragraph (data-voice=system) reads the sans
+            # token; the computed font families must differ, and the flag
+            # is the only difference. Runs after the keyboard check so the
+            # full navigation does not disturb the fragment-navigation
+            # history assertions above.
+            await cdp.send("Page.navigate", {"url": f"http://127.0.0.1:{port}/story/1"})
+            await cdp.wait_load()
+            src_font = await cdp.ev(
+                "(function(){var e=document.querySelector('h1[data-voice=source]');"
+                "return e?getComputedStyle(e).fontFamily:'';})()"
+            )
+            sys_font = await cdp.ev(
+                "(function(){var e=document.querySelector('.gist-body[data-voice=system]');"
+                "return e?getComputedStyle(e).fontFamily:'';})()"
+            )
+            assert src_font and sys_font, (
+                f"story page lacks a voice-marked headline or gist paragraph: "
+                f"source={src_font!r} system={sys_font!r}"
+            )
+            assert src_font != sys_font, (
+                f"two-voice font split missing: source={src_font!r} system={sys_font!r}"
+            )
+            voices_font_split = "yes"
+
             # T74: zero console errors across the whole run (uncaught
             # exceptions, console.error, and error-level log entries
             # including failed resource loads).
@@ -552,7 +589,7 @@ async def main():
                 elif meth == "Log.entryAdded" and m.get("params", {}).get("entry", {}).get("level") == "error":
                     bad.append("log-entry:" + str(m["params"]["entry"].get("url", "")))
             assert not bad, f"console errors during the check: {bad[:5]}"
-        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, day_markers {markers_before} -> {markers_after}, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes, sheet_open_escape+focus_return=yes, ask_abort_on_close=yes, help_question+escape=yes, jk_selection+focus=yes, s_save_row+button=yes, l_listen_panel+stop+resume=yes, x_hide_read_row=yes, slash_search_nav=yes, theme_switch_scroll_preserved=yes, layout_switch_scroll_preserved=yes, console_errors=0")
+        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, day_markers {markers_before} -> {markers_after}, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes, sheet_open_escape+focus_return=yes, ask_abort_on_close=yes, help_question+escape=yes, jk_selection+focus=yes, s_save_row+button=yes, l_listen_panel+stop+resume=yes, x_hide_read_row=yes, slash_search_nav=yes, theme_switch_scroll_preserved=yes, layout_switch_scroll_preserved=yes, console_errors=0, voices_font_split={voices_font_split}")
         print("screenshots: " + ", ".join(shots))
     finally:
         if chrome:
