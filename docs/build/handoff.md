@@ -2618,6 +2618,9 @@ determinism holds (byte-identical repeat /feed on the 1754+ story store);
 health warnings all known/expected (historical failed jobs, daily model
 budget -> extractive).
 
+Deploy 2026-12-30 (f5a7d31): release rebuilt and rainbow restarted;
+service active, /feed 200, reading-reset control live.
+
 Reading memory reset (2026-12-30): Settings gains Reset reading history and
 the caught-up feed offers Show all stories again; POST /api/reading/reset
 clears reads and the active visit (owner control over the S06 memory). E2E
