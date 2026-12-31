@@ -2621,6 +2621,11 @@ budget -> extractive).
 Deploy 2026-12-30 (f5a7d31): release rebuilt and rainbow restarted;
 service active, /feed 200, reading-reset control live.
 
+Security follow-up 2 (2026-12-30): /api/listen/<id> moved from GET to
+POST (client updated; Same-Origin enforced; GET 404) and GET /feed?refresh=1
+now rejects Sec-Fetch-Site: cross-site browsers with 403; normal refresh
+still 302. E2E case added (183 unit + 36 e2e).
+
 Deploy 2026-12-30 (3fa3a0e): release rebuilt and rainbow restarted;
 service active, /feed 200, health 1872 stories / 57 healthy sources,
 3 queued worker jobs picked up by the new binary.

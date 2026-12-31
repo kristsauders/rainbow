@@ -9,6 +9,12 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Security: Listen cache is POST-only now (GET /api/listen/<id>
+  is 404; the client posts JSON with Origin enforcement and the cache write
+  uses the same handler), and explicit GET /feed?refresh=1 rejects browsers
+  sending Sec-Fetch-Site: cross-site while ordinary/missing headers still
+  work. E2E covers same-origin POST, GET 404, cross-site POST, cross-site
+  refresh 403 and normal refresh 302. Full gates green (183 unit + 36 e2e).
 - 2026-12-30 Operations/jobs: job result writes and lease-checked
   completion are now one transaction per job kind (research, summary,
   comparison, cluster, article). A stale owner cannot overwrite results
@@ -828,8 +834,8 @@ decision entry.
   - High when bound to LAN: state-changing APIs (`/api/save`, `/api/feedback`,
     `/api/prefer`, `/api/pair`, ...) require no auth; only `/media/` checks
     pairing. T06 owner decision still open (live bind is 0.0.0.0 for phone).
-  - Medium: GET routes mutate state without CSRF checks (`/feed?refresh=1`,
-    clean-visit head refresh, `/api/listen/<id>` cache write).
+  - Medium: clean-visit head refresh is a normal GET navigation by design
+    (a visit); visited pages stay frozen inside the window.
   - Hardening: session cookie still lacks Secure for plain HTTP (HTTPS is
     via an optional local TLS proxy).
 - Operations/retention audit remaining items (fixed above: atomic claim,

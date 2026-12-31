@@ -1700,6 +1700,43 @@ fn cli_restore_pre_restore_copy_includes_wal_commits() {
 }
 
 #[test]
+fn http_listen_cache_is_post_only_and_refresh_rejects_cross_site() {
+    let srv = start();
+    let post = req(
+        &srv.base,
+        "POST",
+        "/api/listen/1",
+        &[("Origin", &srv.base)],
+        Some("{}"),
+    )
+    .unwrap();
+    assert_eq!(post.status, 200, "{}", post.body);
+    assert!(post.body.contains("\"segments\""));
+    let get = req(&srv.base, "GET", "/api/listen/1", &[], None).unwrap();
+    assert_eq!(get.status, 404, "listen cache is POST-only now");
+    let cross = req(
+        &srv.base,
+        "POST",
+        "/api/listen/1",
+        &[("Origin", "http://evil.example")],
+        Some("{}"),
+    )
+    .unwrap();
+    assert_eq!(cross.status, 403, "cross-site listen cache write refused");
+    let cross_refresh = req(
+        &srv.base,
+        "GET",
+        "/feed?refresh=1",
+        &[("Sec-Fetch-Site", "cross-site")],
+        None,
+    )
+    .unwrap();
+    assert_eq!(cross_refresh.status, 403);
+    let refresh = req(&srv.base, "GET", "/feed?refresh=1", &[], None).unwrap();
+    assert_eq!(refresh.status, 302);
+}
+
+#[test]
 fn http_reading_reset_clears_memory_and_restarts_fresh_head() {
     let srv = start();
     let first = req(&srv.base, "GET", "/feed", &[], None).unwrap();

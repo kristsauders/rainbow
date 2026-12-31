@@ -4120,7 +4120,15 @@ fn handle(stream: &mut TcpStream) {
                 }
             }
             // Explicit refresh starts a new visit immediately (read-aware).
+            // Reject cross-site browser fetches; this GET mutates the visit.
             if params.contains_key("refresh") && params.get("page").is_none_or(|p| p == "1") {
+                if headers
+                    .get("sec-fetch-site")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
+                {
+                    respond(stream, 403, "text/plain", "forbidden cross-site refresh");
+                    return;
+                }
                 let _ = ensure_visit(&conn, now(), 0, true);
                 warm_head_jobs(&conn);
                 respond_redirect(stream, "/feed");
@@ -4189,42 +4197,6 @@ fn handle(stream: &mut TcpStream) {
                     &json!({"status": if queued > 0 { "queued" } else { "none" }}).to_string(),
                 );
             }
-            return;
-        }
-        if let Some(rest) = path.strip_prefix("/api/listen/")
-            && let Ok(id) = rest.parse::<i64>()
-            && let Some(s) = get_story(&conn, id)
-        {
-            let _ = conn.execute_batch("CREATE TABLE IF NOT EXISTS listen_cache(key TEXT PRIMARY KEY, segments TEXT NOT NULL);");
-            // Cache partitioned by story, revision, voice and rate.
-            let key = listen_cache_key(s.id, s.revision, "default", 1.0);
-            let cached: Option<String> = conn
-                .query_row(
-                    "SELECT segments FROM listen_cache WHERE key=?1",
-                    params![key],
-                    |r| r.get(0),
-                )
-                .ok();
-            let segments = if let Some(v) = cached {
-                v
-            } else {
-                let segs = listen_segments(&format!("{} {}", s.title, s.body));
-                let v = serde_json::to_string(&segs).unwrap_or_else(|_| "[]".into());
-                let _ = conn.execute(
-                    "INSERT OR REPLACE INTO listen_cache(key,segments) VALUES(?1,?2)",
-                    params![key, v],
-                );
-                v
-            };
-            respond(
-                stream,
-                200,
-                "application/json",
-                &format!(
-                    "{{\"story_id\":{},\"revision\":{},\"segments\":{}}}",
-                    s.id, s.revision, segments
-                ),
-            );
             return;
         }
 
@@ -4683,6 +4655,45 @@ fn handle(stream: &mut TcpStream) {
             );
             return;
         };
+        if let Some(rest) = path.strip_prefix("/api/listen/")
+            && let Ok(id) = rest.parse::<i64>()
+        {
+            let Some(s) = get_story(&conn, id) else {
+                respond_not_found(stream, &path);
+                return;
+            };
+            let _ = conn.execute_batch("CREATE TABLE IF NOT EXISTS listen_cache(key TEXT PRIMARY KEY, segments TEXT NOT NULL);");
+            // Cache partitioned by story, revision, voice and rate.
+            let key = listen_cache_key(s.id, s.revision, "default", 1.0);
+            let cached: Option<String> = conn
+                .query_row(
+                    "SELECT segments FROM listen_cache WHERE key=?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .ok();
+            let segments = if let Some(v) = cached {
+                v
+            } else {
+                let segs = listen_segments(&format!("{} {}", s.title, s.body));
+                let v = serde_json::to_string(&segs).unwrap_or_else(|_| "[]".into());
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO listen_cache(key,segments) VALUES(?1,?2)",
+                    params![key, v],
+                );
+                v
+            };
+            respond(
+                stream,
+                200,
+                "application/json",
+                &format!(
+                    "{{\"story_id\":{},\"revision\":{},\"segments\":{}}}",
+                    s.id, s.revision, segments
+                ),
+            );
+            return;
+        }
         match path.as_str() {
             "/api/sources/add" => {
                 let name = v.get("name").and_then(Value::as_str).unwrap_or("");
@@ -14116,7 +14127,7 @@ mod tests {
     fn e03_feed_cards_have_per_story_listen_with_resume() {
         assert!(JS.contains("function speakStory(id)"));
         assert!(JS.contains("'rb-listen-'+id"));
-        assert!(JS.contains("fetch('/api/listen/'+id)"));
+        assert!(JS.contains("fetch('/api/listen/'+id,{method:'POST'"));
         let s = Story {
             id: 7,
             url: "https://ex.com".into(),
