@@ -9,6 +9,12 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Performance: added `rainbow bench [n]` and
+  `scripts/perf_scale_check.sh` for a repeatable 5,000-story scale check.
+  Baseline (5,012 stories, 10% same-event pairs): load_stories_learned_lite
+  16.3 ms, unseen_stories+dedupe 24.0 ms, visit page-2 load 0.32 ms, first
+  clean /feed 100.0 ms, steady /feed 29.8 ms, /feed?page=2 1.3 ms, /story/1
+  43.5 ms. No optimization claimed. Gates green (191 unit + 41 e2e).
 - 2026-12-30 Code health: visit/read/seen composition (read/seen maps,
   unseen ranking, active visit, page slicing, ensure_visit, anchor
   resolution) moved out of `main.rs` into `crates/rainbow-cli/src/visit.rs`

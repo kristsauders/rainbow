@@ -42,7 +42,7 @@ use rainbow_store::{
 mod visit;
 use visit::{
     active_visit, anchor_page, changed_since_read, ensure_visit, mark_read, mark_seen, read_map,
-    visit_head_ids, visit_page_ids,
+    unseen_stories, visit_head_ids, visit_page_ids,
 };
 #[cfg(test)]
 use visit::{start_visit, unseen_ids};
@@ -5481,6 +5481,43 @@ fn task_budget_remaining(
     (limit - used).max(0)
 }
 
+/// Read-only timing of the feed's hot in-memory functions on the current
+/// store. Used by `scripts/perf_scale_check.sh`; prints median milliseconds.
+fn cmd_bench(args: &[String]) {
+    let n: usize = args
+        .first()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10)
+        .clamp(1, 100);
+    let conn = open_db();
+    let median = |mut v: Vec<f64>| -> f64 {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        v[v.len() / 2]
+    };
+    let mut lite = Vec::new();
+    let mut unseen = Vec::new();
+    let mut page2 = Vec::new();
+    for _ in 0..n {
+        let t = std::time::Instant::now();
+        let rows = load_stories_learned_lite(&conn);
+        lite.push(t.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(rows.len());
+        let t = std::time::Instant::now();
+        let rows = unseen_stories(&conn);
+        unseen.push(t.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(rows.len());
+        let t = std::time::Instant::now();
+        let ids = active_visit(&conn).map_or_else(Vec::new, |(ids, _)| visit_page_ids(&ids, 2));
+        let rows = load_stories_by_ids(&conn, &ids);
+        page2.push(t.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(rows.len());
+    }
+    println!("bench ({n} iterations, median ms)");
+    println!("  load_stories_learned_lite: {:.2}", median(lite));
+    println!("  unseen_stories+dedupe:     {:.2}", median(unseen));
+    println!("  visit page-2 load:         {:.2}", median(page2));
+}
+
 fn cmd_budget(args: &[String]) {
     let Some(task) = args.first() else {
         eprintln!("usage: rainbow budget <task> <limit>");
@@ -8574,6 +8611,7 @@ fn main() {
         Some("experiment") => cmd_experiment(&args[1..]),
         Some("browse") => cmd_browse(&args[1..]),
         Some("reindex") => cmd_reindex(&args[1..]),
+        Some("bench") => cmd_bench(&args[1..]),
         Some("budget") => cmd_budget(&args[1..]),
         Some("prefer") => cmd_prefer(&args[1..]),
         Some("worth-it") => cmd_worth_it(),

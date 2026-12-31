@@ -262,13 +262,15 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   crate, imported explicitly; no behavior change). `main.rs` 14889 -> 14760
   lines (-129); `visit.rs` 143 lines. All existing S06/T03/I06/anchor tests
   pass unchanged; full gates green (191 unit + 41 e2e).
-- [ ] **C2. 5,000-story performance benchmark.** Build a repeatable fixture
-  generator (do not commit large fixtures) and measure first clean feed
-  composition, `load_stories_learned_lite`, unseen+dedupe, and page-2 fetch;
-  extend `scripts/perf_check.sh` or add a bench script. Only optimize with
-  before/after numbers. If a ranked-id cache is added, invalidate it on
-  ingest/read/seen/preference changes and test invalidation. Acceptance:
-  before/after table in handoff.
+- [x] **C2. 5,000-story performance benchmark.** Added `rainbow bench [n]`
+  (read-only timings of `load_stories_learned_lite`, `unseen_stories`+dedupe,
+  active-visit page-2 load) and `scripts/perf_scale_check.sh` (temp-home
+  5,012-story fixture with 10% same-event pairs, HTTP first clean /feed,
+  steady page 1, page 2, story, API story). Baseline at 5,012 stories:
+  `load_stories_learned_lite 16.3 ms`, `unseen_stories+dedupe 24.0 ms`,
+  `visit page-2 load 0.32 ms`, `first clean /feed 100.0 ms`, `/feed 29.8 ms`,
+  `/feed?page=2 1.3 ms`, `/story/1 43.5 ms`. No regression; no cache added.
+  Gates green (191 unit + 41 e2e).
 - [ ] **C3. Query-plan and index audit.** Run `EXPLAIN QUERY PLAN` on the hot
   queries (feed load, unseen/seen/reads joins, FTS search, story load, job
   claim/enqueue, retention prune). Add indexes only where a measured slow
@@ -402,3 +404,6 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   (191 unit + 41 e2e). Phase B complete (B1-B8).
 - 2026-12-30 C1: visit/read/seen composition moved to `src/visit.rs`;
   main.rs -129 lines; behavior tests unchanged; gates green.
+- 2026-12-30 C2: `rainbow bench` + `scripts/perf_scale_check.sh`; baseline
+  at 5,012 stories recorded (16ms lite, 24ms unseen+dedupe, 0.32ms page-2
+  load, 100ms first clean /feed, 29.8ms steady /feed, 1.3ms page 2).
