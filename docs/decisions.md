@@ -1030,3 +1030,26 @@ answer. The first four change what he will experience or something he decided.
   falls back to direct pairs while an 8-member chain closes.
 - **Status:** accepted (behaviour change, evaluated first per the
   ranking/prompt/threshold rule).
+
+## 2026-12-30 — URL canonicalization for dedupe comparison (H6)
+
+- **What (H6, 2026-12-30):** adopted the proposal in
+  `docs/proposals-url-canonicalization-2026-12-30.md`: a pure
+  `canonical_compare_key` (lowercase scheme/host, strip fragment and
+  trailing slash, drop a fixed tracking-param list, keep content params)
+  used for dedupe **comparison only** — `collapse_feed_items` keys,
+  `dedupe_versions` kept-URL lookups, and `model_same_set` judgment-key
+  loading. Stored URLs and `insert_story` identity are never rewritten;
+  merging variant rows stays an owner decision.
+- **Why:** the same article arrives with `utm_*`/`fbclid`/trailing-slash
+  variants from different feeds, creating extra rows and duplicate feed
+  cards. Live check 2026-12-30: 48 of 2,193 stories carry tracking
+  params, but canonical regrouping finds zero collisions today, so
+  comparison-only canonicalization is safe now and the param list can
+  shrink later without a migration.
+- **Risks recorded:** two real URLs could collide if they differ only by
+  a stripped param or slash (tracking-only list + tests mitigate);
+  cached verdicts on variant pairs widen to canonical pairs (H2 guards
+  still apply); reads on a hidden variant do not transfer (documented).
+- **Status:** accepted as a proposal; implementation is a follow-up
+  packet, not part of H6.

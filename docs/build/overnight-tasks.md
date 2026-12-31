@@ -977,13 +977,11 @@ From `docs/reviews/followup-review-2026-12-30.md`.
 - [x] **H5. Trim feed item URLs.** Done `cc220f2`: whitespace trimmed around
   URLs in `parse_feed` for RSS `<link>`, Atom `href` and JSON Feed `url`, plus
   a whitespace-feed regression test and an extract trim test. Gates green.
-- [ ] **H6. URL canonicalization proposal (identity-adjacent, evaluate
-  first).** Same article sometimes appears with `utm_*`, `fbclid`, or a
-  trailing slash, creating extra rows/revisions. Write a proposal evaluating
-  stripping tracking parameters and normalizing trailing slashes for *dedupe
-  comparison only* (never rewrite stored URLs), risks (two real URLs
-  colliding) and tests; only implement after a decision entry. Acceptance:
-  proposal + decision.
+- [x] **H6. URL canonicalization proposal (identity-adjacent, evaluate
+  first).** Done: `docs/proposals-url-canonicalization-2026-12-30.md` +
+  decision entry (adopted, comparison-only). Live evidence: 48 of 2,193
+  stories carry tracking params, canonical regrouping finds zero
+  collisions today. Implementation filed as H9.
 - [x] **H7. Broken-pipe-safe CLI output.** Done: `out_line!` macro (same
   syntax as `println!`) exits quietly on `ErrorKind::BrokenPipe` and reports
   any other write error; `cmd_doctor`, `cmd_health` and `cmd_validate` write
@@ -1004,6 +1002,17 @@ From `docs/reviews/followup-review-2026-12-30.md`.
   Live output verified: "25 job(s) failed in the last 24h (cluster=20,
   comparison=4, summary=1); newest: comparison 726 (x3, 1h ago); ..."
   matches the E3 triage. Full gates green (201 unit + 43 e2e), deployed.
+- [ ] **H9. URL canonicalization for dedupe comparison (adopted H6).**
+  Implement `docs/proposals-url-canonicalization-2026-12-30.md` as
+  approved in `docs/decisions.md`: pure `canonical_compare_key` in
+  rainbow-core (lowercase scheme/host, strip fragment + trailing slash,
+  drop the fixed tracking-param list, keep content params); apply to
+  `collapse_feed_items` keys, `dedupe_versions` kept-URL lookups and
+  `model_same_set` judgment-key loading only. Never rewrite stored URLs
+  or `insert_story` identity. Tests per the proposal's test list
+  (pure table, collapse variant, dedupe variant, judgment canonical
+  load). Acceptance: proposal tests green, full gates, no stored-URL
+  writes anywhere in the diff.
 
 ## Phase J: story-content and UI audit findings (2026-12-30)
 
@@ -1474,6 +1483,17 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   collected during the union pass split components across roots); fixed
   with a two-pass union-then-collect. Full gates green (232 unit + 56
   e2e), suite + check_packet pass.
+- 2026-12-30 H6: URL canonicalization proposal (identity-adjacent).
+  Evaluated live first: 48 of 2,193 stories carry tracking params, but
+  canonical regrouping (strip tracking params + trailing slash, fold
+  scheme/host case) finds zero near-duplicate groups today, so the
+  exposure is real but no collision has happened. Proposal
+  (`docs/proposals-url-canonicalization-2026-12-30.md`) adopts a pure
+  `canonical_compare_key` for dedupe **comparison only** (collapse
+  keys, dedupe lookups, judgment-key loading), never rewriting stored
+  URLs or insert identity; risks (param collisions, trailing slash,
+  verdict reuse, reads not transferring) and the test list are recorded.
+  Decision entry added; implementation filed as H9.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

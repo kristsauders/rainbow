@@ -2998,3 +2998,17 @@ closes). First implementation had a stale-root bug (members collected
 during the union pass); fixed two-pass. Gates: fmt OK, clippy
 -D warnings clean (fixed explicit_iter_loop), 232 unit + 56 e2e 0 fail,
 validate_build ok (46 packets), check_packet.sh pass. Next open: H6 (URL canonicalization proposal; H3-H5, H7, H8 already done).
+
+H6: URL canonicalization proposal (2026-12-30). Evaluated live first:
+48 of 2,193 stories carry tracking params (utm_*, fbclid, ...), but
+canonical regrouping finds zero near-duplicate groups today, so no
+collision has happened yet. Proposal docs/proposals-url-canonicalization-
+2026-12-30.md: pure canonical_compare_key (lowercase scheme/host, strip
+fragment + trailing slash, drop fixed tracking-param list, keep content
+params) applied to dedupe comparison only (collapse_feed_items keys,
+dedupe_versions lookups, model_same_set judgment-key load); stored URLs
+and insert_story identity never change; merging variant rows stays an
+owner decision. Risks and tests recorded. Decision entry added
+(accepted as proposal); implementation filed as H9 in
+overnight-tasks.md. Docs-only packet; suite + check_packet green.
+Next: H9 (implement the adopted canonicalization).
