@@ -130,6 +130,16 @@ const WEAK_UNITS: &[&str] = &[
     "nd",
     "rd",
     "th",
+    "their",
+    "they",
+    "while",
+    "both",
+    "said",
+    "he'll",
+    "she'll",
+    "moves",
+    "bid",
+    "list",
 ];
 
 fn is_weak_unit(unit: &str) -> bool {
@@ -258,6 +268,32 @@ mod tests {
         assert_eq!(figs.len(), 1, "{figs:?}");
         assert_eq!(figs[0].value, "40");
         assert_eq!(figs[0].unit, "days");
+    }
+
+    #[test]
+    fn sweeping_stored_figure_sentences_filters_common_junk_units() {
+        // Real sentences observed in a 2026-12-30 live sweep of story pages.
+        let text = "From 2024 to 2025, their reported climate pollution jumped 18% and 25%, respectively. \
+                    Ron DeSantis (49%) both jumped above Trump Jr. \
+                    Next up was politicians, 41% said yes. \
+                    Since his 2020 bid, Buttigieg has been campaigning. \
+                    The 11-track set made the best Latin albums of 2026 list. \
+                    Greg Abbott lost by 7 points.";
+        let figs = extract_figures(text);
+        let pairs: Vec<(&str, &str)> = figs
+            .iter()
+            .map(|f| (f.value.as_str(), f.unit.as_str()))
+            .collect();
+        assert!(
+            pairs.contains(&("7", "points")),
+            "real figure survives: {pairs:?}"
+        );
+        assert!(
+            !pairs
+                .iter()
+                .any(|(_, u)| ["their", "both", "said", "bid", "list"].contains(u)),
+            "common junk units filtered: {pairs:?}"
+        );
     }
 
     #[test]
