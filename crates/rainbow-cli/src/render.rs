@@ -344,6 +344,17 @@ pub(crate) fn relative_time(published: i64, now_ts: i64) -> String {
     }
 }
 
+/// Machine-readable date for `<time datetime>`: the published timestamp's
+/// calendar day as YYYY-MM-DD. Empty for a non-positive timestamp, so
+/// callers fall back to a plain span.
+pub(crate) fn iso_day(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    let (y, m, d) = civil_from_days(unix_day(ts));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// U02: escaped snippet around the first term match. Markup is
 /// added only around already-escaped text, so story content can
 /// never inject HTML.

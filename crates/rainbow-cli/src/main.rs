@@ -81,7 +81,7 @@ thread_local! {
 /// resolving these names from the crate root.
 pub(crate) use render::{
     background_html, card_inner, comparison_html, diary_html, figures_html_for_story, gist_html,
-    layout_script, open_original_button, page, pager_html, paragraphs, preferences_html,
+    iso_day, layout_script, open_original_button, page, pager_html, paragraphs, preferences_html,
     quotes_html_for, read_next_html, related_html, relative_time, render_catchup,
     render_feed_cards, safe_snippet, settings_html, sources_html, timeline_list_html,
     topic_feed_html, topic_tiles, unix_day_local, welcome_panel_html, what_changed_html,
@@ -3565,13 +3565,20 @@ fn meta_line(s: &Story, now_ts: i64, changed: bool) -> String {
     }
     let when = relative_time(s.published, now_ts);
     if !when.is_empty() {
-        parts.push(when);
+        // Semantic date inside the card too: friendly visible text, an
+        // exact machine-readable day.
+        let iso = iso_day(s.published);
+        parts.push(if iso.is_empty() {
+            esc(&when)
+        } else {
+            format!("<time datetime=\"{iso}\">{}</time>", esc(&when))
+        });
     }
     format!(
         "<p class=\"meta\">{}</p>",
         parts
             .iter()
-            .map(|p| esc(p))
+            .map(String::as_str)
             .collect::<Vec<_>>()
             .join("<span class=\"dot\">·</span>")
     )

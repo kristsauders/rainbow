@@ -1,7 +1,7 @@
 //! render area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
-use crate::render::{civil_from_days, day_label, timeline_html, unix_day, weekday_name};
+use crate::render::{civil_from_days, day_label, iso_day, timeline_html, unix_day, weekday_name};
 use rainbow_core::days_from_civil;
 use rainbow_store::SCHEMA;
 
@@ -270,6 +270,25 @@ fn g15_day_labels_and_weekdays() {
         day_label(old, wed),
         format!("{}, Oct 9, 2025", weekday_name(old))
     );
+}
+
+#[test]
+fn iso_day_renders_calendar_days_and_empty_for_no_date() {
+    // The byline/card <time datetime> value: exact UTC calendar day,
+    // zero-padded; non-positive timestamps stay empty so callers can
+    // fall back to a plain span.
+    assert_eq!(iso_day(days_from_civil(2025, 10, 9) * 86_400), "2025-10-09");
+    assert_eq!(
+        iso_day(days_from_civil(2026, 12, 30) * 86_400),
+        "2026-12-30"
+    );
+    // Any time within the day rounds to that day, regardless of clock.
+    assert_eq!(
+        iso_day(days_from_civil(2026, 12, 30) * 86_400 + 86_399),
+        "2026-12-30"
+    );
+    assert_eq!(iso_day(0), "");
+    assert_eq!(iso_day(-1), "");
 }
 
 #[test]

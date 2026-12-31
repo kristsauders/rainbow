@@ -5239,3 +5239,14 @@ the lite loader. The remaining full-body loads (ask haystack, reindex
 embeddings, search fallback) genuinely need bodies. Live bodies total
 2.2 MB across 2546 stories, so this is tidy-up, not a latency fix. Gates:
 fmt, clippy -D warnings, 405 tests 0 fail, validate_build, check_packet.
+
+## Semantic dates on story bylines and feed cards (2026-12-31, UI/a11y)
+
+Design pass on the rendered pages found the byline date and card meta
+dates were plain text. Both now wrap the friendly visible date in
+`<time datetime="YYYY-MM-DD">` (new `iso_day` in render.rs; UTC day,
+matching `relative_time`; empty timestamp keeps the plain span).
+Story pages and feed cards both pinned: one unit test on `iso_day`, one
+HTTP integration test on both surfaces. Zero visual change; CSS targets
+byline children generically. Gates: fmt, clippy -D warnings, 407 tests
+0 fail, validate_build, check_packet, check_public, temp-home smoke.

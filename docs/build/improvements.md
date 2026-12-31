@@ -1572,6 +1572,18 @@ decision entry.
   keeps the coupled core in rainbow-cli, and these helpers are called
   from exactly one place each, so the move is churn unless a second
   consumer appears. Revisit only with a concrete need.
+- 2026-12-31 UI/a11y (self-found, design pass on rendered pages):
+  story bylines and feed card dates were plain text; machines (and
+  screen readers with date access) could not tell when a story was
+  published. Both now render `<time datetime="YYYY-MM-DD">` with the
+  friendly visible text unchanged (new `iso_day` helper in render.rs,
+  UTC calendar day consistent with `relative_time`; empty for a
+  non-positive timestamp so the plain span fallback stays). No visual
+  change. Pinned by a unit test on `iso_day` and an HTTP integration
+  test that checks both surfaces and the ISO shape. Gates: fmt, clippy
+  -D warnings, 407 tests 0 fail, validate_build, check_packet,
+  check_public, temp-home serve smoke.
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

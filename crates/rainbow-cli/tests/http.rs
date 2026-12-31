@@ -394,6 +394,34 @@ fn http_story_view_renders_and_missing_404s() {
 }
 
 #[test]
+fn http_dates_carry_semantic_time_elements() {
+    // The byline and card dates read as friendly text, but machines get
+    // an exact day: every rendered date sits in a <time datetime>.
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    assert!(
+        feed.contains("<time datetime=\""),
+        "feed card dates are semantic"
+    );
+    let id = first_story_id(&feed);
+    let story = req(&srv.base, "GET", &format!("/story/{id}"), &[], None)
+        .unwrap()
+        .body;
+    assert!(
+        story.contains("<time datetime=\""),
+        "story byline date is semantic"
+    );
+    // The datetime value is a real ISO day, YYYY-MM-DD.
+    let at = story.find("<time datetime=\"").expect("time element");
+    let day: String = story[at + 16..].chars().take(10).collect();
+    let ok = day.chars().enumerate().all(|(i, c)| match i {
+        4 | 7 => c == '-',
+        _ => c.is_ascii_digit(),
+    });
+    assert!(ok, "datetime is YYYY-MM-DD: {day:?}");
+}
+
+#[test]
 fn http_search_returns_matches_and_zero_state() {
     let srv = start();
     let hit = req(&srv.base, "GET", "/search?q=lunar", &[], None).unwrap();

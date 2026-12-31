@@ -10,8 +10,8 @@ use crate::{
     consume_pairing, correction_notice, data_dir, deck_summary, delete_source, detect_trends,
     diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit, esc,
     exhaustion_state, figures_html_for_story, get_story, gist_html, gists_for, has_full_article,
-    head_only, host_without_port, install_opml, is_local_host, issue_session, json, keywords,
-    layout_script, listen_cache_key, listen_segments, load_stories, load_stories_by_ids,
+    head_only, host_without_port, install_opml, is_local_host, iso_day, issue_session, json,
+    keywords, layout_script, listen_cache_key, listen_segments, load_stories, load_stories_by_ids,
     load_stories_lite, mark_read, mark_seen, media_content_type, model_same_set, now, open_db,
     open_original_button, opml_export, page, pager_html, pair_page_html, pairing_valid, paragraphs,
     params, parse_byte_range, parse_request, plain_text, preferences_html, prompt_for,
@@ -459,7 +459,14 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let when_html = if when.is_empty() {
                 String::new()
             } else {
-                format!("<span>{}</span>", esc(&when))
+                let iso = iso_day(s.published);
+                if iso.is_empty() {
+                    format!("<span>{}</span>", esc(&when))
+                } else {
+                    // Semantic date: the visible text stays the friendly
+                    // relative/short form, machines get the exact day.
+                    format!("<time datetime=\"{iso}\">{}</time>", esc(&when))
+                }
             };
             let badge = if s.corrected {
                 "<span class=\"badge\">Corrected</span>"
