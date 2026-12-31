@@ -231,18 +231,26 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   and scroll inside the panel. CSS assertion added; post-fix screenshot in
   `/tmp/opencode/b6-listen-before.png` shows clean stacked sentences.
   Deployed release; gates green (190 unit + 41 e2e).
-- [ ] **B7. Sentence-level citation prototype (design + plan only).** The
-  gist/comparison currently shows one aggregate "Passages it rests on" list.
-  Read `docs/ui.md` and `docs/decisions.md`, then write a short proposal in
-  `docs/proposals-...md` for storing per-sentence citation spans without
-  breaking old rows, including migration and fallback rendering. Do not wire
-  a schema change until the proposal is reviewed. Acceptance: proposal with
-  concrete schema/JSON/render steps and risks.
-- [ ] **B8. Reader JS resilience.** Audit `ui.js` for failed fetches and slow
-  loads: infinite-scroll retry/no-duplicate behavior, failed `/api/seen` POSTs
-  (must not break reading), failed sheet load fallback to `/story`, Escape
-  and focus behavior when the socket is slow. Fix real bugs with tests or
-  scripted assertions. Acceptance: notes and tests in handoff.
+- [x] **B7. Sentence-level citation prototype (design + plan only).** Wrote
+  `docs/proposals-sentence-citations-2026-12-30.md`: additive
+  `sentence_citations TEXT DEFAULT '[]'` columns on summaries/comparisons,
+  parallel `{sentence, citation_ids}` JSON, conservative write-path mapping
+  (extractive exact; model only with quote/number/term overlap else `[]`),
+  server-side rendering for page + sheet with old-row aggregate fallback,
+  migration/test plan, rollout steps and open interaction questions. Not
+  implemented (docs only, awaiting review).
+- [x] **B8. Reader JS resilience.** Fixed three real gaps in `ui.js`:
+  (1) infinite scroll stopped permanently after a failed page fetch and could
+  append duplicates on a replayed page — it now guards by story id, retries
+  twice with 1.5s/3s backoff, then shows a keyboard-focusable "Retry loading
+  more" button and clears it on success; (2) failed `/api/seen` POSTs were
+  never retried — failed cards now reset their sent flag and are re-observed
+  after 2s, up to 2 tries, without breaking reading; (3) `speechSynthesis`
+  utterance errors left the listen panel stuck — `onerror` now stops the
+  panel. Existing sheet fetch fallback to `/story/<id>` verified. Unit test
+  `b8_reader_resilience_handles_scroll_seen_and_speech_failures`; headless
+  Chrome test with page 2 blocked then unblocked recovered 20 -> 40 cards
+  with 0 duplicates. Deployed release; gates green (191 unit + 41 e2e).
 
 ## Phase C: engineering, performance, code health (medium)
 
@@ -386,3 +394,8 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 B6: `4b6cf95`, fixed overlapping wrapped listen-panel sentence
   buttons found in mobile screenshot audit; deployed; gates green (190 unit +
   41 e2e).
+- 2026-12-30 B7: wrote `docs/proposals-sentence-citations-2026-12-30.md`
+  (design only, no schema change).
+- 2026-12-30 B8: reader resilience — scroll retry/duplicate guard, seen
+  retry, speech error stop; browser failure test 20->40 cards; gates green
+  (191 unit + 41 e2e). Phase B complete (B1-B8).

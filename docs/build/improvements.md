@@ -9,6 +9,17 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Reader resilience: infinite scroll now dedupes by story id,
+  retries failed page fetches twice with backoff, then shows a focusable
+  "Retry loading more" control; failed `/api/seen` posts are retried up to
+  twice without blocking reading; `speechSynthesis` errors stop the listen
+  panel. Test `b8_reader_resilience_handles_scroll_seen_and_speech_failures`;
+  headless-Chrome fetch-block test recovered 20 -> 40 cards with 0
+  duplicates. Gates green (191 unit + 41 e2e).
+- 2026-12-30 Docs: sentence-level citation proposal written in
+  `docs/proposals-sentence-citations-2026-12-30.md` (additive columns,
+  parallel JSON mapping, conservative write mapping, fallback rendering,
+  migration/test/rollout plan; not implemented). Phase B queue complete.
 - 2026-12-30 Mobile UX: fixed the listening panel where wrapped sentence
   buttons overlapped because flex items could shrink; `.listen-seg` now
   uses `flex:0 0 auto`, top-aligned wrapping, `overflow-wrap:anywhere` and

@@ -14526,6 +14526,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn b8_reader_resilience_handles_scroll_seen_and_speech_failures() {
+        assert!(
+            JS.contains("Retry loading more")
+                && JS.contains("if(seen[k])return;")
+                && JS.contains("failures<=2"),
+            "infinite scroll retries, guards duplicates, and offers a retry control"
+        );
+        assert!(
+            JS.contains("card.__seenTries") && JS.contains("setTimeout(observeSeenCards,2000)"),
+            "failed seen marks are retried with a bounded attempt count"
+        );
+        assert!(
+            JS.contains("u.onerror=function()"),
+            "speech errors stop the listen panel instead of leaving it stuck"
+        );
+    }
+
+    #[test]
     fn b5_source_forms_surface_server_errors_and_import_counts() {
         assert!(
             JS.contains("toast(d.error||'Could not add source')"),
