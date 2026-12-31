@@ -292,3 +292,13 @@ figure{margin:1.5rem 0}
    offscreen cards skip drawing while the intrinsic-size estimate keeps
    scroll height (and position restore) stable. */
 .rb-cv .card{content-visibility:auto;contain-intrinsic-size:auto 180px}
+
+/* T92: header auto-hide (feature.header_autohide). The sticky header
+   slides away while scrolling down past the top zone and returns on
+   scroll up or at the top; keyboard focus inside the header forces it
+   back (:focus-within beats .rb-hidden by source order); reduced motion
+   removes the transition. Transform only: no layout shift. */
+.rb-autohide header{transition:transform .18s ease}
+.rb-autohide header.rb-hidden{transform:translateY(-100%)}
+.rb-autohide header:focus-within{transform:translateY(0)}
+@media (prefers-reduced-motion:reduce){.rb-autohide header{transition:none}}

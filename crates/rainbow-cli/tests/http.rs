@@ -6825,3 +6825,28 @@ fn t91_feed_prefetch_link() {
     );
     drop(srv);
 }
+
+/// T92: with `feature.header_autohide` on the server-rendered body
+/// carries the `rb-autohide` hook (combined with `rb-cv` when both
+/// features are on); off, the body markup is unchanged.
+#[test]
+fn t92_header_autohide_body_hook() {
+    let srv = start();
+    let off = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(off.status, 200, "{}", off.body);
+    assert!(!off.body.contains("rb-autohide"), "flag off adds nothing");
+    let cfg = std::fs::read_to_string(srv.home.join("config.toml")).unwrap();
+    std::fs::write(
+        srv.home.join("config.toml"),
+        format!("{cfg}\n[feature]\nheader_autohide = \"on\"\ncontent_visibility = \"on\"\n"),
+    )
+    .unwrap();
+    let on = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert!(
+        on.body.contains("<body class=\"rb-cv rb-autohide\">"),
+        "both hooks combine in order: {}",
+        &on.body[..on.body.len().min(400)]
+    );
+    drop(srv);
+}

@@ -199,8 +199,10 @@ async def main():
     # infinite scroll, screenshots) exercises the offscreen-draw skip.
     # T91: prefetch on, so the head prefetch link and its loadMore update
     # are exercised by the scroll and position-restore steps.
+    # T92: header_autohide on, so the scroll hide/show behavior is
+    # exercised by the infinite-scroll and screenshot steps.
     with open(os.path.join(home, "config.toml"), "a") as f:
-        f.write('\n[feature]\nvoices = "on"\ncontent_visibility = "on"\nprefetch = "on"\n')
+        f.write('\n[feature]\nvoices = "on"\ncontent_visibility = "on"\nprefetch = "on"\nheader_autohide = "on"\n')
     db = os.path.join(home, "rainbow.sqlite3")
     conn = sqlite3.connect(db)
     # T57: spread stories across local days (published ~1 day apart) so the
@@ -276,6 +278,19 @@ async def main():
 
             await cdp.ev("window.scrollTo(0,0)")
             await asyncio.sleep(0.2)
+            # T92: back at the top the header is restored on its own.
+            ah_up = await cdp.ev(
+                "(function(){var h=document.querySelector('header');return h?h.classList.contains('rb-hidden'):null;})()"
+            )
+            assert ah_up is False, f"header not restored at top: {ah_up!r}"
+            # T92: the shipped CSS carries the autohide rules and drops the
+            # transition under prefers-reduced-motion.
+            css = urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/assets/ui.css", timeout=5
+            ).read().decode()
+            assert ".rb-autohide header" in css and "prefers-reduced-motion:reduce" in css, (
+                "autohide CSS or reduced-motion rule missing from the bundle"
+            )
             shots = [await shot("desktop-light")]
             markers_before = await cdp.ev("document.querySelectorAll('main .day-marker').length")
 
@@ -303,6 +318,24 @@ async def main():
             pf_page = None if pf1 is None else int(pf1.split("=")[-1])
             assert pf_page is None or pf_page >= 3, (
                 f"prefetch link stale after loadMore: {pf1!r}"
+            )
+            # T92: at the bottom after scrolling down the sticky header is
+            # hidden; keyboard focus inside it forces it back (no focus
+            # trap), and scrolling up brings it back on its own.
+            ah = await cdp.ev(
+                "(function(){var h=document.querySelector('header');return h?h.classList.contains('rb-hidden'):null;})()"
+            )
+            assert ah is True, f"header not hidden while scrolled down: {ah!r}"
+            await cdp.ev(
+                "(function(){var h=document.querySelector('header');var a=h.querySelector('a');a.focus();return 1;})()"
+            )
+            # let the .18s transition settle before reading the transform
+            await asyncio.sleep(0.35)
+            ah_focus = await cdp.ev(
+                "(function(){var h=document.querySelector('header');var t=getComputedStyle(h).transform;var a=h.querySelector('a');a.blur();return t;})()"
+            )
+            assert ah_focus in ("none", "matrix(1, 0, 0, 1, 0, 0)"), (
+                f"focused header not forced visible: {ah_focus!r}"
             )
             loc = await cdp.ev("location.pathname")
             assert loc == "/feed", f"infinite scroll navigated away: {loc}"

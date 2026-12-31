@@ -62,6 +62,35 @@ function initInfiniteFeed(){
     });
   }
 }
+// T92: header auto-hide. On feed paths the sticky header slides away while
+// scrolling down past the top zone and returns when scrolling up or back at
+// the top; story pages keep it fixed (the listener never installs there).
+// Opening a sheet resets it. Keyboard focus inside the header forces it back
+// via CSS :focus-within; reduced motion drops the transition (CSS). The
+// listener is passive and only toggles a class: transform-only, no layout
+// shift, no focus trap.
+function initAutoHide(){
+  if(!document.body.classList.contains('rb-autohide'))return;
+  var header=document.querySelector('header');if(!header)return;
+  if(location.pathname!=='/'&&location.pathname!=='/feed')return;
+  function reset(){header.classList.remove('rb-hidden');}
+  var last=window.scrollY;
+  function apply(y){
+    if(y<=120||y<last){reset();}
+    else if(y>last){header.classList.add('rb-hidden');}
+    last=y;
+  }
+  window.addEventListener('scroll',function(){apply(window.scrollY);},{passive:true});
+  // When focus leaves the header, re-evaluate so a header shown only by
+  // :focus-within hides again on the next state change.
+  header.addEventListener('focusout',function(){apply(window.scrollY);});
+  // A sheet (modal) opening puts the header back; it must never stay hidden
+  // while a modal is open.
+  var mo=new MutationObserver(function(){
+    if(document.getElementById('sheet'))reset();
+  });
+  mo.observe(document.body,{childList:true});
+}
 var __seenObs=null,__seenSent={};
 function observeSeenCards(){
   if(!('IntersectionObserver' in window))return;

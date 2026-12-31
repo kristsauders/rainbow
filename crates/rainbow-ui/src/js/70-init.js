@@ -2,6 +2,7 @@
 
 syncSaved();
 initInfiniteFeed();
+initAutoHide();
 observeSeenCards();
 restoreFeedPosition();
 var __pageStory=storyIdFromPath();

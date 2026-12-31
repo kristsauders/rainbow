@@ -64,6 +64,7 @@ This is the shared notebook for small models working through
 | T89 | host-opencode | 2026-12-31 23:15 | see note below | done |
 | T90 | host-opencode | 2026-12-31 23:18 | see note below | done |
 | T91 | host-opencode | 2026-12-31 23:21 | see note below | done |
+| T92 | host-opencode | 2026-12-31 23:24 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1503,6 +1504,39 @@ This is the shared notebook for small models working through
 - Experiment: `prefetch` runs clean; B's /feed carries the prefetch link,
   A none (A/B differ).
 - Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 466 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean.
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
+
+### T92 — Header auto-hide on scroll (done)
+- Files: `crates/rainbow-cli/src/render.rs` (body class list combines
+  `rb-cv` and `rb-autohide`), `crates/rainbow-ui/src/ui.css` (autohide
+  rules), `crates/rainbow-ui/src/js/40-feed.js` (`initAutoHide`),
+  `70-init.js` (call), `scripts/reading_flow_check.py` (flag on +
+  assertions), `tests/http.rs` (1 test).
+- What changed (all behind `feature.header_autohide`, default off): the
+  body carries `rb-autohide` when the flag is on; a passive scroll
+  listener on feed paths adds `rb-hidden` to the sticky header while
+  scrolling down past 120 px and removes it on scroll up or at the top.
+  Story pages never install the listener (header stays fixed). Opening a
+  sheet resets it via a body MutationObserver. Keyboard focus inside the
+  header forces it visible (`:focus-within` beats `.rb-hidden` by source
+  order), so there is no focus trap; the listener only toggles a class and
+  the CSS only transforms, so there is no layout shift. Under
+  `prefers-reduced-motion: reduce` the transition is removed.
+- Tests: 1 new (467 total). `t92_header_autohide_body_hook`: flag off
+  adds nothing; flag on (with content_visibility) renders
+  `<body class="rb-cv rb-autohide">`.
+- reading_flow_check with the flag on: header hidden while scrolled down,
+  forced visible when focused (computed transform identity after the
+  transition settles), restored at the top, autohide + reduced-motion
+  rules present in the shipped CSS; position restore, prefetch, voices and
+  zero console errors all still pass.
+- Experiment: `header_autohide` runs clean; B's /feed carries the body
+  hook, A none (A/B differ).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 467 pass;
   validate_build ok (46 packets); check_packet full suite ok; check_public
   clean.
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed
