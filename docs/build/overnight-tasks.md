@@ -517,7 +517,7 @@ evaluation result plus a `docs/decisions.md` entry.
   Hidden when unread, unrevised or prior body missing. Acceptance: unit
   (diff boundaries, hide cases) + e2e (revised-after-read shows, unrevised
   hides). See docs/story-page-backlog-2026-12-31.md.
-- [ ] **F15. "Read next" from the frozen visit.** On the story page, if the
+- [x] **F15. "Read next" from the frozen visit.** On the story page, if the
   story is in the current `feed_visit`, link the next id in that frozen
   order that is not read at its current revision; one link, nothing
   recomposed (S06 rule), hidden when the visit is gone or the story is
@@ -1654,3 +1654,13 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   e2e drives the real server (section above prose, verbatim line, unread
   hides). Temp-home screenshot checked light. Gates: fmt OK, clippy clean,
   246 unit + 62 e2e + rest 0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 F15: "Read next" from the frozen visit. read_next() walks the
+  active feed_visit past the current story to the next story not read at
+  its current revision (unread or read-at-older both count); navigation
+  only, the visit is never recomposed (the e2e asserts the frozen ids are
+  untouched after opening stories). One labelled "Read next:" link after
+  the actions, escaped title, hidden outside the visit or when nothing
+  unread follows. Unit covers no-visit, skip-read, last-in-visit,
+  outside-visit and visit-untouched; e2e drives the real server.
+  docs/ui.md section 6 gained the link. Gates: fmt OK, clippy clean,
+  247 unit + 63 e2e + rest 0 fail, validate_build ok, check_packet pass.
