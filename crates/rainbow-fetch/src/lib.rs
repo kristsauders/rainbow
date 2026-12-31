@@ -2,6 +2,8 @@
 #![allow(clippy::must_use_candidate)]
 //! SSRF-guarded HTTP fetching via curl subprocess.
 
+pub mod robots;
+
 use std::net::ToSocketAddrs;
 use std::process::Command;
 

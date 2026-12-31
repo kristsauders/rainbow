@@ -184,9 +184,13 @@ everything else refused. The proxy binds 127.0.0.1 only. Denials are recorded
 in a bounded in-memory sink and drained into `browser_log` when the navigation
 ends, so the owner can see what the browser tried to reach and was refused.
 
-`robots.txt` is not honoured yet: feeds are read as offered, and article pages
-are fetched only where the owner opted in. Honoring robots is an open task in
-`docs/build/improvements.md`.
+robots.txt is honoured where we crawl a page we were not explicitly offered:
+opt-in article fetch and source discovery check the target's robots.txt
+(RFC 9309) before any request and refuse a disallowed path. The check is
+fail-open (an unreachable or missing robots.txt allows, matching every
+reputable crawler), cached one fetch per host per day, and skips malformed
+lines. Feeds the owner subscribed to are an explicit offer and skip it; the
+SSRF guard remains the security boundary and fails closed regardless.
 
 ## 7. Security
 
@@ -295,7 +299,6 @@ are direction, not claims, and are tracked in `docs/build/improvements.md`.
 ## 11. Deliberately not built
 
 - **TLS in the binary.** Decided route: a configured trusted local proxy (X01).
-- **`robots.txt` honoring.** Open task.
 - **Sealed feed pages / feed handles.** Replaced by the live fresh head;
   revisit only with latency evidence at larger scale.
 - **Job priorities, dedupe keys, dead-letter states.** Lease plus backoff

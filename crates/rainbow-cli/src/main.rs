@@ -13,7 +13,9 @@ use rainbow_core::{
 };
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
 use rainbow_extract::{extract_article, is_comments_placeholder, strip_submitted_by_lead_in};
-use rainbow_fetch::{FetchError, FetchOutcome, check_url, fetch_conditional, fetch_url};
+use rainbow_fetch::{
+    FetchError, FetchOutcome, check_url, fetch_conditional, fetch_url, robots::robots_allows,
+};
 use rainbow_intel::{build_report, compare_reports, detect_trends};
 use rainbow_llm::{
     chat_completion, effective_strategy, endpoint_host_port, is_local_endpoint, prompt_for,
@@ -4429,6 +4431,12 @@ fn store_article_failure(conn: &Connection, story_id: i64, url: &str, error: &st
 }
 fn fetch_article_text(url: &str) -> Result<String, String> {
     check_url(url)?;
+    // robots.txt is the publisher's crawling preference (etiquette, not a
+    // security boundary): fail-open, and the refusal is recorded so the owner
+    // can see why a full text is missing.
+    if !robots_allows(url, 10) {
+        return Err("robots.txt disallows this URL".to_string());
+    }
     match fetch_url(url, ingest_limits().0) {
         Ok(html) => extract_article(&html).ok_or_else(|| "no clean article text found".to_string()),
         Err(e) => Err(e.to_string()),
@@ -6289,6 +6297,11 @@ fn discover_feeds(html: &str, base: &str) -> Vec<(String, String, String)> {
 /// the link parser. Never subscribes; returns the suggestions or an error.
 fn discover_source_feeds(url: &str) -> Result<Vec<(String, String, String)>, String> {
     check_url(url)?;
+    // Discovery crawls a page, so robots.txt applies (unlike a subscribed
+    // feed, which is an explicit offer).
+    if !robots_allows(url, 10) {
+        return Err("robots.txt disallows this page".to_string());
+    }
     match fetch_conditional(url, "", "", 10) {
         Ok(FetchOutcome::Fresh(body, _, _)) => Ok(discover_feeds(&body, url)),
         Ok(FetchOutcome::NotModified) => Err("page did not return a body".to_string()),

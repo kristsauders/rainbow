@@ -4951,3 +4951,34 @@ Two genuine gaps the audit surfaced are now open tasks in
 entirely) and add `cargo audit` to CI. Docs-only change; no code touched.
 Gates: fmt, clippy -D warnings, 390 tests 0 fail, validate_build ok,
 check_packet.
+
+## robots.txt honoured where we crawl (2026-12-31, etiquette, self-found)
+
+Built the first of the two gaps the architecture-doc audit surfaced. New
+`rainbow-fetch::robots` (RFC 9309): parses the `*`/rainbow user-agent groups,
+matches Disallow/Allow with `*` and `$` wildcards (longest match wins, Allow
+wins ties), and gates the two places Rainbow crawls a page it was not
+explicitly offered - opt-in article fetch (`fetch_article_text`) and source
+discovery (`discover_source_feeds`) - before any request. A disallowed path is
+refused and the refusal is recorded (article error column / discovery error),
+so the owner can see why a full text is missing. Subscribed feeds are an
+explicit offer and skip the check.
+
+Deliberate, documented choices: fail open (unreachable/missing robots.txt
+allows, like every reputable crawler - robots is publisher preference, not a
+security boundary; the SSRF guard is the boundary and still fails closed), one
+cached fetch per host per day, malformed lines skipped.
+
+Pinned by 12 unit tests in the module (parser groups, wildcard/anchor
+matching, fail-open on unresolvable and private hosts, seeded disallow) plus
+an e2e (`robots_txt_gates_article_fetch_and_discovery`) that seeds the cache
+for a TEST-NET-3 host and proves both chokepoints refuse before fetching. The
+Open task had proposed fail-closed parsing and a hostile-server e2e; both were
+revised: fail-open is the RFC-aligned behaviour, and because the SSRF guard
+refuses to fetch robots.txt from a private host, a local hostile server can
+never serve it - the seeded-cache test is the honest offline proof.
+Mutation-proven three ways: no-match-allows reddens 3 unit tests, fail-open
+reddens 3, and removing the article gate reddens the e2e (after its 20 s
+network timeout); restored, zero residue. architecture.md §6 updated and the
+§11 "not built" entry removed. Gates: fmt, clippy -D warnings, 403 tests 0
+fail (was 390), validate_build ok, check_packet.

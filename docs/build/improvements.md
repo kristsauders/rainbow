@@ -1395,16 +1395,29 @@ decision entry.
   loop reddens the test. Gates: fmt, clippy -D warnings, 390 tests,
   validate_build, check_packet.
 
+- 2026-12-31 Etiquette (self-found, architecture-doc audit): robots.txt is
+  now honoured where Rainbow crawls a page the owner was not explicitly
+  offered. New `rainbow-fetch::robots` (RFC 9309): parse the `*`/rainbow
+  user-agent groups, match Disallow/Allow with `*` and `$` wildcards (longest
+  match wins, Allow wins ties), and gate opt-in article fetch and source
+  discovery before any request, so a disallowed path is refused and the
+  refusal is recorded. Deliberate choices, documented in the module: fail
+  open (an unreachable/missing robots.txt allows, like every reputable
+  crawler - robots is publisher preference, not a security boundary; the SSRF
+  guard is the boundary and still fails closed), one cached fetch per host per
+  day, malformed lines skipped. Subscribed feeds are an explicit offer and
+  skip the check. Pinned by 12 unit tests (parser, wildcard matching,
+  fail-open, seeded disallow) plus an e2e that seeds the cache for a TEST-NET-3
+  host and proves `fetch_article_text` and `discover_source_feeds` refuse a
+  disallowed path before fetching. The Open task proposed fail-closed parsing
+  and a hostile-server e2e; both were revised - fail-open is the RFC-aligned
+  behaviour, and the SSRF guard means a local hostile server can never serve
+  robots.txt, so the seeded-cache test is the honest offline proof.
+  Mutation-proven three ways (no-match-allows, fail-open, integration gate).
+  Gates: fmt, clippy -D warnings, 403 tests, validate_build, check_packet.
+
 ## Open
 
-- Honor robots.txt (security/etiquette, 2026-12-31, found during the
-  architecture-doc audit): the fetch path does not read or honor robots.txt
-  at all. Feeds are read as offered and opt-in article fetch ignores robots.
-  The honest fix is a guard in rainbow-fetch: fetch/parse robots.txt per host
-  (bounded, cached, fail-closed on parse errors), honour disallow for article
-  fetch and Scout, and pin it with a hostile-server e2e. Feeds the publisher
-  offers stay readable (that is an explicit offer); the gap is article pages
-  and Scout wandering.
 - cargo audit in CI (supply chain, 2026-12-31, found during the
   architecture-doc audit): CI runs fmt/clippy/tests/validate_build but never
   checks dependencies for known vulnerabilities. Add `cargo audit` (or

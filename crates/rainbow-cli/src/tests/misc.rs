@@ -2251,6 +2251,28 @@ fn i01_fetch_policy_byte_limits_and_delays() {
 }
 
 #[test]
+fn robots_txt_gates_article_fetch_and_discovery() {
+    // robots.txt is publisher preference (etiquette), honoured where we crawl
+    // but the owner did not explicitly offer the page: opt-in article fetch
+    // and source discovery. A disallowed path is refused before any request.
+    // Hermetic: TEST-NET-3 is a public IP literal, so check_url passes with no
+    // DNS, and the seeded robots cache means robots_allows needs no network;
+    // the refusal returns before fetch_url. The cache entry is left in place
+    // (dedicated host, no other test touches it) because clearing the global
+    // cache could race a parallel test mid-fetch.
+    rainbow_fetch::robots::robots_cache_seed(
+        "203.0.113.9",
+        Some("User-agent: *\nDisallow: /secret\n"),
+    );
+    let art = fetch_article_text("https://203.0.113.9/secret/page");
+    assert!(art.is_err());
+    assert!(art.unwrap_err().contains("robots.txt disallows"));
+    let disc = discover_source_feeds("https://203.0.113.9/secret");
+    assert!(disc.is_err());
+    assert!(disc.unwrap_err().contains("robots.txt disallows"));
+}
+
+#[test]
 fn w04_backup_verify_fails_closed() {
     let good_db = TempDb::new("w04-good");
     let good = good_db.path().to_str().unwrap();
