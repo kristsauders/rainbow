@@ -1666,6 +1666,7 @@ fn extract_timeline(text: &str) -> Vec<String> {
     out
 }
 
+#[cfg(test)]
 fn timeline_html(text: &str) -> String {
     // Clean HTML attribute residue first so a dated sentence carrying junk
     // (data-...="...") does not render the raw attributes, then drop
@@ -1673,7 +1674,10 @@ fn timeline_html(text: &str) -> String {
     // 2027 appeared first on ...") is not mined as a timeline entry.
     let cleaned =
         strip_trailing_publisher_credit(&strip_trailing_read_more_at(&strip_attr_residue(text)));
-    let entries = extract_timeline(&cleaned);
+    timeline_list_html(&extract_timeline(&cleaned))
+}
+
+fn timeline_list_html(entries: &[String]) -> String {
     if entries.is_empty() {
         return String::new();
     }
@@ -1685,6 +1689,15 @@ fn timeline_html(text: &str) -> String {
         "<h2>Timeline</h2><ul class=\"timeline\">{}</ul>",
         items.join("")
     )
+}
+
+fn story_timeline_entries(s: &Story) -> Vec<String> {
+    if readable_body(&s.body, &s.title).trim().is_empty() {
+        return Vec::new();
+    }
+    let cleaned =
+        strip_trailing_publisher_credit(&strip_trailing_read_more_at(&strip_attr_residue(&s.body)));
+    extract_timeline(&cleaned)
 }
 
 /// Which source produced the figures shown. Model enrichment is
@@ -1767,6 +1780,22 @@ fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
         }
     }
     out
+}
+
+/// Figures shown on the page/sheet: extraction stays pure, while any figure
+/// whose sentence is already visible in the story timeline is dropped there
+/// so the reader never sees the same sentence twice.
+fn figures_html_for_story(conn: &Connection, s: &Story) -> String {
+    let timeline = story_timeline_entries(s);
+    let figures = figures_for_story(conn, s);
+    let kept: Vec<Figure> = figures
+        .into_iter()
+        .filter(|f| {
+            let sentence = f.sentence.trim();
+            !timeline.iter().any(|t| t.trim() == sentence)
+        })
+        .collect();
+    figures_from(&kept)
 }
 
 // ---- S02: story gists (grounded or absent) ----
@@ -3680,10 +3709,7 @@ fn placeholder_only(s: &Story) -> bool {
 /// placeholder would invent dates from the headline (a Politico video
 /// item's "<title> lead image" once yielded a "2028" timeline entry).
 fn story_timeline(s: &Story) -> String {
-    if readable_body(&s.body, &s.title).trim().is_empty() {
-        return String::new();
-    }
-    timeline_html(&s.body)
+    timeline_list_html(&story_timeline_entries(s))
 }
 
 /// The publisher's summary, cleaned like the body (boilerplate out) and
@@ -4468,7 +4494,7 @@ fn handle(stream: &mut TcpStream) {
                         "id": o.id, "title": o.title, "source": o.source,
                         "revision": o.revision, "corrected": o.corrected, "url": o.url
                     })).collect::<Vec<_>>(),
-                    "figures": figures_from(&figures_for_story(&conn, &s)),
+                    "figures": figures_html_for_story(&conn, &s),
                     "timeline": story_timeline(&s),
                     "notice": correction_notice(&conn, &s),
                     "assets": assets_html(&conn, s.id),
@@ -4531,7 +4557,7 @@ fn handle(stream: &mut TcpStream) {
                     assets = assets_html(&conn, s.id),
                     timeline = story_timeline(&s),
                     why = why_text,
-                    figures = figures_from(&figures_for_story(&conn, &s)),
+                    figures = figures_html_for_story(&conn, &s),
                     related = related,
                     comparison = comparison,
                     gist = gist,
@@ -10773,6 +10799,42 @@ mod tests {
         let tl = timeline_html(&s.body);
         assert!(!tl.contains("data-chronoton"), "{tl}");
         assert!(!tl.contains("1153980"), "{tl}");
+    }
+
+    #[test]
+    fn figures_do_not_repeat_timeline_sentences() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let s = Story {
+            id: 1,
+            url: "https://example.invalid/1".into(),
+            title: "T".into(),
+            summary: "Output hit 55 percent.".into(),
+            body: "Fighting lasted 40 days in March 2026. Sales rose $1.2 million.".into(),
+            source: "s".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        let tl = timeline_html(&s.body);
+        assert!(tl.contains("Fighting lasted 40 days in March 2026"), "{tl}");
+        let html = figures_html_for_story(&conn, &s);
+        assert!(
+            !html.contains("Fighting lasted"),
+            "timeline sentence must not repeat as a figure: {html}"
+        );
+        assert!(
+            html.contains("Sales rose $1.2 million"),
+            "non-timeline body figure survives: {html}"
+        );
+        assert!(
+            html.contains("Output hit 55 percent"),
+            "summary figure survives: {html}"
+        );
     }
 
     #[test]
