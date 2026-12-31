@@ -846,3 +846,34 @@ fn f11_abbreviations_do_not_split_sentences() {
     assert_eq!(parts.len(), 1, "no dangling fragment: {parts:?}");
     assert!(parts[0].contains("(Jan. 24, 2026)"));
 }
+
+#[test]
+fn ui_ask_and_research_are_cancellable_client_side() {
+    // improvements.md follow-up: the vacuous E02 cancellation test was
+    // removed in G19. This checks the shipped bundle carries real
+    // AbortController wiring: one in-flight ask and one research poll at
+    // a time, aborted by a new question, a new research run or a closed
+    // sheet. The server's bounded work is unchanged; this only stops the
+    // client waiting for or rendering stale responses.
+    assert!(JS.contains("function rbAbortAsk") && JS.contains("function rbAbortRes"));
+    assert_eq!(
+        JS.matches("new AbortController").count(),
+        4,
+        "sheet+page ask and research each own one controller"
+    );
+    assert!(
+        JS.matches("signal:rbAskAc.signal").count() >= 2,
+        "both ask call sites pass the signal"
+    );
+    assert!(
+        JS.matches("fetch('/api/research/'+id,{signal:rbResAc.signal})")
+            .count()
+            >= 2,
+        "both research poll loops pass the signal"
+    );
+    assert!(
+        JS.contains("rbAbortAsk();rbAbortRes();"),
+        "closing the sheet aborts both in-flight requests"
+    );
+    assert!(JS.contains("function rbAborted") && JS.contains("AbortError"));
+}

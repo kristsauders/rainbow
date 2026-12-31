@@ -1047,13 +1047,6 @@ decision entry.
 
 ## Open
 
-- Client-side ask/research cancellation: the E02 "cancel in flight requests"
-  test was vacuous (source-scanned its own assertion strings) and was removed
-  in G19; no AbortController wiring exists in ui.js and no abort mechanism in
-  the server. Add an AbortController to the ask/research fetches in ui.js
-  (abort on sheet close/new question), keep the server's bounded work, and
-  write a real test (browser check in reading_flow_check.py or a JS content
-  assertion against rainbow_ui::JS).
 - Job failure diagnosis: the jobs table has no error column, so failed jobs
   (live health showed 20 cluster + 4 comparison failures in 24h on
   2026-12-30, all model-backed) can be counted but not diagnosed. Add

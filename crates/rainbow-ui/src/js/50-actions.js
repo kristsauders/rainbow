@@ -121,26 +121,30 @@ async function removePreference(topic){
 function askPage(form){
   var id=storyIdFromPath();if(!id)return;
   var q=form.querySelector('#q');var a=document.getElementById('ans');
-  fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id,question:q.value})})
+  rbAbortAsk();
+  rbAskAc=new AbortController();
+  fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id,question:q.value}),signal:rbAskAc.signal})
     .then(function(r){return r.json();})
     .then(function(d){
       a.textContent=d.answer+(d.citations&&d.citations.length?'\n\nSources: '+
         d.citations.map(function(c){return c.title||c.url||'';}).join('; '):'');
     })
-    .catch(function(){a.textContent='Could not ask right now.';});
+    .catch(function(e){if(!rbAborted(e))a.textContent='Could not ask right now.';});
 }
 async function researchPage(){
   var id=storyIdFromPath();if(!id)return;
   var el=document.getElementById('res');
+  rbAbortRes();
+  rbResAc=new AbortController();
   el.textContent='Gathering related evidence…';
   try{
-    await fetch('/api/research',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id})});
+    await fetch('/api/research',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id}),signal:rbResAc.signal});
     for(var i=0;i<25;i++){
       await new Promise(function(ok){setTimeout(ok,1000);});
-      var r=await fetch('/api/research/'+id);
+      var r=await fetch('/api/research/'+id,{signal:rbResAc.signal});
       var d=await r.json();
       if(d.status==='done'){el.textContent=d.answer;return;}
     }
     el.textContent='Still researching; check back shortly.';
-  }catch(e){el.textContent='Could not start research.';}
+  }catch(e){if(!rbAborted(e))el.textContent='Could not start research.';}
 }

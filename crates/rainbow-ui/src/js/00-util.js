@@ -1,5 +1,15 @@
 // Shared helpers: escaping, toasts, POSTs, URL linking, focus management.
 
+// One in-flight ask and one research poll at a time. A new question, a new
+// research run or a closed sheet aborts the previous client-side fetch, so
+// stale answers never land after the reader moved on. The server's bounded
+// work is unchanged; this only stops the client waiting for or rendering it.
+var rbAskAc = null;
+var rbResAc = null;
+function rbAbortAsk(){ if(rbAskAc){ rbAskAc.abort(); rbAskAc = null; } }
+function rbAbortRes(){ if(rbResAc){ rbResAc.abort(); rbResAc = null; } }
+function rbAborted(e){ return e && e.name === 'AbortError'; }
+
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
   .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function toast(msg){

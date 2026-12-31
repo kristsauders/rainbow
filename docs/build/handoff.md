@@ -3240,3 +3240,14 @@ fmt OK, clippy clean, 248 unit + 64 e2e + rest 0 fail, validate_build ok,
 check_packet pass. Live service not restarted. Next: improvements.md
 follow-ups (jobs.last_error diagnosis, client-side cancellation) or a
 whole-system review pass.
+
+Client-side ask/research cancellation (2026-12-31, improvements.md
+follow-up). rbAbortAsk/rbAbortRes helpers in 00-util.js; sheet and page
+ask/research each own one AbortController, a new question or research run
+aborts the previous, closeSheet aborts both, AbortError no longer shows a
+false "Could not ask" error. Server unchanged (bounded work stays). Test
+ui_ask_and_research_are_cancellable_client_side asserts the wiring against
+the shipped rainbow_ui::JS bundle; item removed from improvements.md Open.
+Gates: fmt OK, clippy clean, 249 unit + 64 e2e + rest 0 fail, validate_build
+ok, check_packet pass. Live service not restarted. Next: jobs.last_error
+diagnosis or a whole-system review pass.
