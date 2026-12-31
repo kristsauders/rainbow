@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Processing: figure extraction now also rejects function-word
+  units seen in a live sweep (`their`, `they`, `while`, `both`, `said`,
+  `he'll`, `she'll`, `moves`, `bid`, `list`), with regression test
+  `sweeping_stored_figure_sentences_filters_common_junk_units`. Live sample
+  of 10 story pages dropped 34 -> 31 figure rows and no junk units remain.
+  Phase A of the overnight queue is complete. Gates green (187 unit + 39
+  e2e).
 - 2026-12-30 Testing: real scheduled-backup e2e added
   (`cli_backup_script_real_archive_keeps_sidecar_pairs_and_drills`): runs
   `scripts/rainbow-scheduled-backup.sh` with the real binary in a temp home

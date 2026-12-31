@@ -154,11 +154,14 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   kept. Failed jobs now get real `done_at` (A3). No code change needed beyond
   A3; live scheduler logs show `jobs_pruned=0` because no finished job is
   older than a week yet.
-- [ ] **A8. Figure quality sweep on stored text.** Write a read-only test or
-  script that runs `extract_figures` over a sample of stored bodies (or a
-  fixture corpus) and prints suspicious units/values. Add regression cases
-  for real false positives found. Do not tune heuristics without cases.
-  Acceptance: suspicious list reviewed and documented; new cases green.
+- [x] **A8. Figure quality sweep on stored text.** Swept 10 live story pages
+  (34 figure rows) and found function-word units (`2025 their`, `19% while`,
+  `49% both`, `41% said`, `2020 bid`, `2026 list`). Added those to the weak
+  unit list and regression test
+  `sweeping_stored_figure_sentences_filters_common_junk_units`; live sample
+  dropped 34 -> 31 figure rows with none of the junk units. Remaining odd
+  shapes (e.g. `2028 ''`, `2 diabetes`) still show the full sentence and are
+  harmless; not overfit. Deployed release; gates green (187 unit + 39 e2e).
 
 ## Phase B: product and UX (medium)
 
@@ -338,3 +341,6 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   pairing reuse, cross-site refresh, POST-only listen); no gaps.
 - 2026-12-30 A6: real scheduled-backup e2e added (sidecar, 14 pairs, drill);
   full gates green (186 unit + 39 e2e).
+- 2026-12-30 A8: commit `6157a7d`, function-word units filtered from figures
+  with live sweep evidence; gates green (187 unit + 39 e2e).
+- Phase A complete (A1-A8; A5 already covered).
