@@ -765,3 +765,43 @@ answer. The first four change what he will experience or something he decided.
   1 ms is a safe polite default); larger chunks (not needed, 100-page chunks
   are fine once the pause is gone).
 - **Status:** accepted (implementer, reversible: restore the 10 s pause).
+
+## 2026-12-30 — Fresh head and read-aware visits (S06, owner direction)
+- **Decision:** Implement read-aware feed rotation with a frozen visit
+  generation. `reads` stores the story revision the reader opened (marked by
+  the client on sheet open and story page load through `POST /api/read`;
+  opening is the only signal, no dwell/time tracking). `feed_visit` stores one
+  active visit's full ranked ordering. A clean visit to page 1 starts a new
+  visit only after the refresh window and only when the unseen ordering changed
+  (new stories, read state, preferences); explicit `?refresh=1` forces one.
+  Read current revisions are excluded from fresh visits before dedupe; a
+  corrected revision re-enters. Every page slices the frozen visit ordering,
+  so pages of one visit never overlap or shift underfoot. The scheduler no
+  longer recomposes the head; the head is recomposed by a reader's visit.
+  Read memory cascades with retention. Anchor resume resolves in the active
+  visit or opens the story page when no longer in the visit.
+- **Why:** Owner asked for the fully built fresh-head behavior. Before this,
+  page 1 re-ranked all stories (including already-read ones) after the window,
+  and later pages stayed sealed and could duplicate; there was no read memory
+  or visit generation. This matches the architecture's `reads` and immutable
+  delivered pages and ui.md's "most valuable thing he has not seen".
+- **Alternatives:** putting read stories at the tail (rejected: they would
+  still reappear forever); per-device visit cookies (deferred: single-owner
+  local app, one active visit is the simpler honest unit); scheduler
+  auto-recomposition (rejected: breaks the frozen visit when a reader is
+  mid-visit).
+- **Evidence:** S06 tests and e2e in status.tsv; full gates green.
+- **Status:** accepted (owner direction 2026-12-30).
+
+## 2026-12-30 — Local LLM budgets raised for the live owner config (owner)
+- **Decision:** Raise `model.<task>.daily_limit` to 500 for each model-backed
+  live task (ask, research, summary, comparison, cluster) in
+  `~/rainbow/data/config.toml`. The code fallback for omitted keys stays 10;
+  fresh installs keep the conservative default until configured.
+- **Why:** Owner direction 2026-12-30: Qwen4 is fast with large context and
+  essentially free to run locally; the old 10/day cap exhausted summary and
+  cluster budgets early each day and forced extractive fallbacks.
+- **Evidence:** live `rainbow validate` reports all five daily_limit=500 and
+  all providers available. Guardrails unchanged: loopback/local-only, extracts
+  fallback when unreachable, no model on the feed read path.
+- **Status:** accepted (owner direction 2026-12-30).

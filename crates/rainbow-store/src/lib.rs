@@ -121,6 +121,10 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         }
         conn.execute_batch(SCHEMA)
             .map_err(|e| format!("apply schema: {e}"))?;
+        // v5 replaces global page pinning with a frozen visit ordering and
+        // revision-aware read memory. Old seals are intentionally dropped so
+        // the first visit after deploy composes the read-aware head.
+        let _ = conn.execute("DROP TABLE IF EXISTS sealed_pages", []);
         add_source_health_columns(conn)?;
         add_story_columns(conn)?;
         ensure_indexes(conn);
@@ -172,7 +176,7 @@ pub fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 pub const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0);
@@ -180,7 +184,8 @@ CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ti
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stories_url ON stories(url);
 CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, story_id INTEGER, kind TEXT, created INTEGER);
-CREATE TABLE IF NOT EXISTS sealed_pages(page INTEGER PRIMARY KEY, ids TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS reads(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, last_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS feed_visit(singleton INTEGER PRIMARY KEY CHECK(singleton=1), ids TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS story_revisions(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT DEFAULT '', status TEXT DEFAULT 'queued', lease_owner TEXT, lease_until INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, created INTEGER DEFAULT 0, done_at INTEGER);
 CREATE TABLE IF NOT EXISTS preferences(topic TEXT PRIMARY KEY, weight INTEGER NOT NULL, updated INTEGER NOT NULL);

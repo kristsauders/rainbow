@@ -1471,11 +1471,11 @@ fn http_head_refreshes_on_clean_visit_and_explicit_refresh() {
     );
     assert_eq!(pinned.body, first.body, "pinned head is unchanged");
 
-    // Backdate the seal past the window: a clean visit recomposes the head.
+    // Backdate the visit past the window: a clean visit recomposes the head.
     {
         let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
         conn.execute(
-            "UPDATE sealed_pages SET created = created - 3600 WHERE page=1",
+            "UPDATE feed_visit SET created = created - 3600 WHERE singleton=1",
             [],
         )
         .unwrap();
@@ -1524,6 +1524,118 @@ fn http_head_refreshes_on_clean_visit_and_explicit_refresh() {
             .body
             .contains(&format!("href=\"/story/{second_id}\"")),
         "forced refresh surfaces the newest story immediately"
+    );
+}
+
+#[test]
+fn http_read_memory_rotates_head_and_visit_pages_stay_frozen() {
+    let srv = start();
+    // Add enough significant stories for two full pages.
+    {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        for i in 0..25 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES(?1,?2,'s','body long enough for a feed card','TestWire','world',?3,20,0)",
+                rusqlite::params![
+                    format!("https://example.com/extra/{i}"),
+                    format!("Extra story {i}"),
+                    2000 + i
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let ids_of = |body: &str| -> Vec<i64> {
+        let mut out = Vec::new();
+        for (i, _) in body.match_indices("href=\"/story/") {
+            let rest = &body[i + "href=\"/story/".len()..];
+            if let Some(n) = rest
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|s| s.parse::<i64>().ok())
+                && !out.contains(&n)
+            {
+                out.push(n);
+            }
+        }
+        out
+    };
+    let first = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(first.status, 200);
+    let page1 = ids_of(&first.body);
+    assert_eq!(page1.len(), 20);
+    let page2 = req(&srv.base, "GET", "/feed?page=2", &[], None).unwrap();
+    let page2_ids = ids_of(&page2.body);
+    assert_ne!(page2_ids.len(), 0, "second page has stories");
+    assert!(page1.iter().all(|id| !page2_ids.contains(id)));
+
+    // Opening a story records read memory but does not mutate the visit.
+    let read_id = page1[0];
+    let unknown = req(
+        &srv.base,
+        "POST",
+        "/api/read",
+        &[("Origin", &srv.base)],
+        Some(r#"{"story_id":99999999}"#),
+    )
+    .unwrap();
+    assert_eq!(unknown.status, 404);
+    let marked = req(
+        &srv.base,
+        "POST",
+        "/api/read",
+        &[("Origin", &srv.base)],
+        Some(&format!("{{\"story_id\":{read_id}}}")),
+    )
+    .unwrap();
+    assert_eq!(marked.status, 200, "{}", marked.body);
+    let pinned = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(pinned.body, first.body, "visit stays frozen inside window");
+
+    // A new story inside the window does not shift page 2 either.
+    let new_id: i64 = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://example.com/breaking','Breaking fresh head','s','body long enough for a feed card','TestWire','world',9999999999,100,0)",
+            [],
+        )
+        .unwrap();
+        conn.query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    let page2_again = req(&srv.base, "GET", "/feed?page=2", &[], None).unwrap();
+    assert_eq!(page2_again.body, page2.body, "later pages stay frozen");
+
+    // After the window, the clean visit drops the read story and includes the
+    // newer one; pages all slice the same new visit generation.
+    {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "UPDATE feed_visit SET created = created - 3600 WHERE singleton=1",
+            [],
+        )
+        .unwrap();
+    }
+    let refreshed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(refreshed.status, 200);
+    assert!(
+        !refreshed
+            .body
+            .contains(&format!("href=\"/story/{read_id}\"")),
+        "read story leaves the fresh head"
+    );
+    assert!(
+        refreshed
+            .body
+            .contains(&format!("href=\"/story/{new_id}\"")),
+        "new story enters the fresh head"
+    );
+    let new_page1 = ids_of(&refreshed.body);
+    let new_page2 = req(&srv.base, "GET", "/feed?page=2", &[], None).unwrap();
+    let new_page2_ids = ids_of(&new_page2.body);
+    assert!(
+        new_page1.iter().all(|id| !new_page2_ids.contains(id)),
+        "generation pages never repeat a story"
     );
 }
 

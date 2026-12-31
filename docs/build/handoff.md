@@ -2618,6 +2618,23 @@ determinism holds (byte-identical repeat /feed on the 1754+ story store);
 health warnings all known/expected (historical failed jobs, daily model
 budget -> extractive).
 
+S06 fresh head and read-aware visits (2026-12-30, owner direction): schema v5
+adds `reads(story_id, revision, last_at)` and `feed_visit(singleton, ids,
+created)` and drops the old `sealed_pages` table on migration. POST
+`/api/read` (called by ui.js on sheet open and story page load) records the
+revision opened. Fresh visits filter out current-revision reads before
+dedupe; a corrected revision re-enters. A clean page-1 visit after
+`ingest.head_refresh_secs` starts a new visit only when the unseen ordering
+changed; explicit `?refresh=1` forces one; the scheduler never recomposes
+the head. Every page slices the frozen visit order, so pages never overlap
+or shift underfoot. Anchors resolve in the active visit or redirect to the
+story page when no longer in it. Read memory cascades with retention.
+Tests: s06_read_memory_excludes_seen_stories_and_revision_reenters, updated
+t03/i06/x01 tests, e2e http_read_memory_rotates_head_and_visit_pages_stay_frozen.
+Live owner config: all five model tasks now daily_limit=500 (Qwen4 local,
+owner direction), validate confirms providers available. Persistent owner
+guidance saved to the rainbow-keep-going automation prompt.
+
 Owner question recorded (2026-12-30): long-term user flow, read-state reset
 and local LLM use. Findings for the next session:
 - Live feed has no read state: no `reads`, `events` or `position` tables

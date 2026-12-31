@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Feature S06: fresh head and read-aware visits. Opening a story
+  records its revision in `reads`; `feed_visit` freezes one visit ordering;
+  clean page-1 visits after the refresh window recompose excluding read
+  current revisions (corrected revisions re-enter), later pages slice the same
+  frozen ordering and never overlap, explicit refresh forces a new visit,
+  scheduler no longer changes the head, anchors resolve in-visit or open the
+  story page, and read memory cascades with retention. Also raised the live
+  owner config daily model budget to 500/task (Qwen4 local). Tests: unit
+  S06/t03/i06/x01 plus e2e http_read_memory_rotates_head_and_visit_pages_stay_frozen
+  and head refresh; full gates green (182 unit + 32 e2e).
 - 2026-12-30 Operations/docs: scheduled backup script now prunes on an
   EXIT trap (even after a failed backup/vacuum/drill, preserving the
   failure exit) and sorts by backup timestamp filename instead of mtime;
@@ -800,24 +810,6 @@ decision entry.
     raw file copy can miss WAL-only commits.
   - Architecture timer text still says weekly restore while the supplied
     timer is daily (docs note only; behavior matches the daily script).
-- Read-aware feed rotation and a real visit seam (owner question
-  2026-12-30, product/ranking direction needs owner confirmation):
-  current feed has no read state and no `reads`/`events`/`position`
-  tables. Page 1 re-ranks all stories after the 10-minute refresh window
-  when a newer story exists, so stories the reader opened can reappear on
-  every refreshed head; pages 2+ stay sealed until an anchor conflict and
-  can go stale or overlap newer pages (live check 2026-12-30: sealed pages
-  2 and 6/7 shared 3 story ids). The design docs already intend `reads`
-  (subject + revision last seen) and "Changed since you read it", unseen
-  stories without unread counts/badges, and "Since you were last here"
-  after an absence. Recommended bounded implementation: record local
-  opened/read revision on story open only; keep delivered pages immutable;
-  on a clean visit (no anchor) outside the refresh window, recompose page
-  1 from the current ranking excluding already-read current revisions
-  (a corrected revision may re-enter with the changed notice); later
-  pages belong to the same visit generation and never change underfoot;
-  read memory expires with retention. Needs evaluation + decision entry
-  because it changes feed composition; do not wire silently.
 - Embedding partition drifts between manual reindexes (observed
   2026-12-30, deliberately deferred, do not build without a new reason):
   new stories carry no vector and revised stories keep their old-revision

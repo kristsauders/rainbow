@@ -825,69 +825,109 @@ fn load_stories_learned_lite(conn: &Connection) -> Vec<Story> {
     feed_order_with(load_stories_lite(conn), |t| *deltas.get(t).unwrap_or(&0))
 }
 
-#[allow(clippy::cast_possible_wrap)]
-/// I06: return the sealed ids for a page, if any.
-fn sealed_ids(conn: &Connection, pg: usize) -> Option<Vec<i64>> {
-    conn.query_row::<String, _, _>(
-        "SELECT ids FROM sealed_pages WHERE page=?1",
-        [pg as i64],
-        |r| r.get::<usize, String>(0),
-    )
-    .ok()
-    .and_then(|s| serde_json::from_str(&s).ok())
+/// Revision-aware read memory. A story is unseen again when its current
+/// revision moves past the revision the reader last opened.
+fn read_map(conn: &Connection) -> HashMap<i64, i64> {
+    let mut out = HashMap::new();
+    if let Ok(mut st) = conn.prepare("SELECT story_id, revision FROM reads")
+        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+    {
+        out.extend(rows.filter_map(Result::ok));
+    }
+    out
 }
 
-#[allow(clippy::cast_possible_wrap)]
-/// I06: pin a page on first delivery. A sealed page is returned
-/// unchanged; an empty beyond-the-end slice is never sealed, so
-/// new stories can still claim that page number. On a lost race
-/// the winner's ids are re-read.
-fn prepare_page(conn: &Connection, ordered_ids: &[i64], pg: usize) -> Vec<i64> {
-    if let Some(ids) = sealed_ids(conn, pg) {
-        return ids;
-    }
-    let slice: Vec<i64> = ordered_ids
+fn mark_read(conn: &Connection, story_id: i64, revision: i64, at: i64) -> bool {
+    conn.execute(
+        "INSERT INTO reads(story_id,revision,last_at) VALUES(?1,?2,?3) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,last_at=excluded.last_at",
+        params![story_id, revision, at],
+    )
+    .is_ok()
+}
+
+fn is_read(reads: &HashMap<i64, i64>, s: &Story) -> bool {
+    reads.get(&s.id).is_some_and(|r| *r >= s.revision)
+}
+
+/// Ranked unseen stories for a fresh visit (read current revisions excluded,
+/// then conservative dedupe so read wire copies cannot hide an unread one).
+fn unseen_stories(conn: &Connection) -> Vec<Story> {
+    let reads = read_map(conn);
+    let fresh: Vec<Story> = load_stories_learned_lite(conn)
+        .into_iter()
+        .filter(|s| !is_read(&reads, s))
+        .collect();
+    dedupe_versions(conn, fresh)
+}
+
+fn unseen_ids(conn: &Connection) -> Vec<i64> {
+    unseen_stories(conn).iter().map(|s| s.id).collect()
+}
+
+/// The active visit's frozen ordering and composition time.
+fn active_visit(conn: &Connection) -> Option<(Vec<i64>, i64)> {
+    conn.query_row(
+        "SELECT ids, created FROM feed_visit WHERE singleton=1",
+        [],
+        |r| {
+            let ids = r.get::<_, String>(0)?;
+            let created = r.get::<_, i64>(1)?;
+            Ok((serde_json::from_str(&ids).unwrap_or_default(), created))
+        },
+    )
+    .ok()
+}
+
+fn visit_page_ids(visit: &[i64], pg: usize) -> Vec<i64> {
+    visit
         .iter()
         .skip((pg - 1) * PAGE_SIZE)
         .take(PAGE_SIZE)
         .copied()
-        .collect();
-    if slice.is_empty() {
-        return slice;
-    }
-    let _ = conn.execute(
-        "INSERT OR IGNORE INTO sealed_pages(page,ids,created) VALUES(?1,?2,?3)",
-        params![
-            pg as i64,
-            serde_json::to_string(&slice).unwrap_or_default(),
-            now()
-        ],
-    );
-    sealed_ids(conn, pg).unwrap_or(slice)
+        .collect()
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-/// I06: resolve an anchor against sealed pages only. `None` means
-/// the caller may rank the current feed to find it; sealed pages
-/// themselves never trigger ranking.
-fn resolve_anchor_sealed(conn: &Connection, anchor: i64) -> Option<usize> {
-    let Ok(mut stmt) = conn.prepare("SELECT page, ids FROM sealed_pages ORDER BY page") else {
-        return None;
+fn start_visit(conn: &Connection, ids: &[i64], now_ts: i64) {
+    let _ = conn.execute(
+        "INSERT INTO feed_visit(singleton,ids,created) VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET ids=excluded.ids,created=excluded.created",
+        params![serde_json::to_string(ids).unwrap_or_default(), now_ts],
+    );
+}
+
+/// A clean visit after the refresh window recomposes only when the unseen
+/// order changed (new stories, read state, preferences). Explicit refresh
+/// (force) always starts a new visit. Returns true when a new visit started.
+fn ensure_visit(conn: &Connection, now_ts: i64, min_secs: i64, force: bool) -> bool {
+    let Some((ids, created)) = active_visit(conn) else {
+        let fresh = unseen_ids(conn);
+        start_visit(conn, &fresh, now_ts);
+        return true;
     };
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((r.get::<usize, i64>(0)?, r.get::<usize, String>(1)?))
-        })
-        .ok()?;
-    for row in rows.flatten() {
-        if serde_json::from_str::<Vec<i64>>(&row.1)
-            .unwrap_or_default()
-            .contains(&anchor)
-        {
-            return Some(row.0.max(1) as usize);
-        }
+    if !force && now_ts.saturating_sub(created) < min_secs {
+        return false;
     }
-    None
+    let fresh = unseen_ids(conn);
+    if force || fresh != ids {
+        start_visit(conn, &fresh, now_ts);
+        true
+    } else {
+        let _ = conn.execute(
+            "UPDATE feed_visit SET created=?1 WHERE singleton=1",
+            [now_ts],
+        );
+        false
+    }
+}
+
+fn anchor_page(visit: &[i64], anchor: i64) -> Option<usize> {
+    visit
+        .iter()
+        .position(|&id| id == anchor)
+        .map(|pos| pos / PAGE_SIZE + 1)
+}
+
+fn visit_head_ids(conn: &Connection) -> Vec<i64> {
+    active_visit(conn).map_or_else(Vec::new, |(ids, _)| visit_page_ids(&ids, 1))
 }
 
 /// I06: load stories by sealed ids, preserving sealed order,
@@ -1988,13 +2028,7 @@ fn job_active_or_failed_today(conn: &Connection, kind: &str, payload: &str, now_
 /// current revision. Sealed page order is already major-first; bounded per
 /// run so one tick cannot flood the worker.
 fn enqueue_head_summaries(conn: &Connection, cap: usize) -> i64 {
-    let Ok(mut st) = conn.prepare("SELECT ids FROM sealed_pages WHERE page=1") else {
-        return 0;
-    };
-    let Some(ids_json) = st.query_row([], |r| r.get::<_, String>(0)).ok() else {
-        return 0;
-    };
-    let ids: Vec<i64> = serde_json::from_str(&ids_json).unwrap_or_default();
+    let ids = visit_head_ids(conn);
     let mut enqueued = 0;
     for id in ids {
         if enqueued >= cap {
@@ -2217,13 +2251,7 @@ fn comparison_for(conn: &Connection, story_id: i64, revision: i64) -> Option<Val
 /// cluster (at least one independent related version) and lack a
 /// comparison for their current revision. Bounded per run.
 fn enqueue_head_comparisons(conn: &Connection, cap: usize) -> i64 {
-    let Ok(mut st) = conn.prepare("SELECT ids FROM sealed_pages WHERE page=1") else {
-        return 0;
-    };
-    let Some(ids_json) = st.query_row([], |r| r.get::<_, String>(0)).ok() else {
-        return 0;
-    };
-    let ids: Vec<i64> = serde_json::from_str(&ids_json).unwrap_or_default();
+    let ids = visit_head_ids(conn);
     let mut enqueued = 0;
     for id in ids {
         if enqueued >= cap {
@@ -3998,97 +4026,64 @@ fn handle(stream: &mut TcpStream) {
                 respond(stream, 200, "text/html; charset=utf-8", &html);
                 return;
             }
-            // T03: explicit refresh recomposes the head page now; anchors
-            // and later pages stay pinned.
-            if params.contains_key("refresh") && params.get("page").is_none_or(|p| p == "1") {
-                let ordered: Vec<i64> = load_stories_learned_lite(&conn)
-                    .into_iter()
-                    .map(|s| s.id)
-                    .collect();
-                let _ = refresh_head(&conn, &ordered, now(), 0, true);
-                respond_redirect(stream, "/feed");
-                return;
-            }
             let pg: usize = params
                 .get("page")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1)
                 .max(1);
-            // Resume: ?anchor=<story id> jumps to the sealed page holding it.
-            // Sealed pages never re-rank; only an unsealed anchor falls
-            // back to a ranked lookup (which then seals its page).
+            let entries = config_entries();
+            let (_, _, refresh_secs) = scheduler_config(&entries);
+            let refresh_secs = i64::try_from(refresh_secs).unwrap_or(600);
+            // Resume: an anchor in the active visit jumps to its page. If the
+            // story is no longer in the visit (read or merged), keep the
+            // story anchor by opening its page; unknown ids fall through.
             if let Some(anchor) = params.get("anchor").and_then(|v| v.parse::<i64>().ok()) {
-                if let Some(page_no) = resolve_anchor_sealed(&conn, anchor) {
+                if let Some((visit_ids, _)) = active_visit(&conn)
+                    && let Some(page_no) = anchor_page(&visit_ids, anchor)
+                {
                     respond_redirect(stream, &format!("/feed?page={page_no}"));
                     return;
                 }
-                let stories_now = load_stories_learned_lite(&conn);
-                if let Some(pos) = stories_now.iter().position(|s| s.id == anchor) {
-                    let target = pos / PAGE_SIZE + 1;
-                    // T03: after a head refresh the old story may sit on a
-                    // page sealed with a different slice; recompose that
-                    // page so the anchor still lands on the story.
-                    if let Some(pinned) = sealed_ids(&conn, target)
-                        && !pinned.contains(&anchor)
-                    {
-                        let _ = conn.execute(
-                            "DELETE FROM sealed_pages WHERE page=?1",
-                            params![i64::try_from(target).unwrap_or(1)],
-                        );
-                    }
-                    respond_redirect(stream, &format!("/feed?page={target}"));
+                if let Some(story) = get_story(&conn, anchor) {
+                    respond_redirect(stream, &format!("/story/{}", story.id));
                     return;
                 }
             }
-            // A clean visit to the head picks up new stories once the refresh
-            // window has passed, so a plain reload works without a button
-            // (owner decision 2026-12-30). Later pages and anchor resumes stay
-            // pinned; the explicit ?refresh=1 path above still forces a reseal.
-            if pg == 1 && !params.contains_key("anchor") {
-                let entries = config_entries();
-                let (_, _, refresh_secs) = scheduler_config(&entries);
-                let _ = maybe_refresh_head_visit(
-                    &conn,
-                    now(),
-                    i64::try_from(refresh_secs).unwrap_or(600),
-                );
-            }
-            // Sealed page: serve pinned ids in pinned order, no ranking.
-            if let Some(ids) = sealed_ids(&conn, pg) {
-                let stories = load_stories_by_ids(&conn, &ids);
-                let cards = render_feed_cards(&conn, &stories, now());
-                let state = exhaustion_state(stories.len(), ids.len());
-                let (empty, exhausted) = match state {
-                    "empty" => (
-                        "<p class=\"empty\">No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string(),
-                        String::new(),
-                    ),
-                    "past-end" => (
-                        String::new(),
-                        "<p class=\"note\">You have reached the end of the current feed. New stories appear on page 1.</p>".to_string(),
-                    ),
-                    _ => (String::new(), String::new()),
-                };
-                let next = pager_html(pg, ids.len() == PAGE_SIZE);
-                let html = page("Feed", &format!("{empty}{exhausted}{cards}{next}"));
-                respond(stream, 200, "text/html; charset=utf-8", &html);
+            // Explicit refresh starts a new visit immediately (read-aware).
+            if params.contains_key("refresh") && params.get("page").is_none_or(|p| p == "1") {
+                let _ = ensure_visit(&conn, now(), 0, true);
+                warm_head_jobs(&conn);
+                respond_redirect(stream, "/feed");
                 return;
             }
-            // First delivery: rank once, then seal and serve the pinned slice.
-            let stories = dedupe_versions(&conn, load_stories_learned_lite(&conn));
-            let ordered: Vec<i64> = stories.iter().map(|s| s.id).collect();
-            let ids = prepare_page(&conn, &ordered, pg);
-            let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
-            let page_stories: Vec<Story> = ids
-                .iter()
-                .filter_map(|id| by_id.get(id).map(|s| (*s).clone()))
-                .collect();
-            let cards = render_feed_cards(&conn, &page_stories, now());
-            let state = exhaustion_state(stories.len(), ids.len());
+            // A clean visit to page 1 starts/recomposes the visit after the
+            // refresh window when the unseen ordering changed. Later pages
+            // always slice the same frozen visit ordering and never change.
+            if pg == 1
+                && !params.contains_key("anchor")
+                && ensure_visit(&conn, now(), refresh_secs, false)
+            {
+                warm_head_jobs(&conn);
+            } else if active_visit(&conn).is_none() {
+                let _ = ensure_visit(&conn, now(), 0, true);
+                warm_head_jobs(&conn);
+            }
+            let (visit_ids, _created) = active_visit(&conn).unwrap_or_default();
+            let ids = visit_page_ids(&visit_ids, pg);
+            let stories = load_stories_by_ids(&conn, &ids);
+            let cards = render_feed_cards(&conn, &stories, now());
+            let db_stories: i64 = conn
+                .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+                .unwrap_or(0);
+            let state = exhaustion_state(usize::try_from(db_stories).unwrap_or(0), ids.len());
             let (empty, exhausted) = match state {
                 "empty" => (
                     "<p class=\"empty\">No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string(),
                     String::new(),
+                ),
+                "past-end" if pg == 1 && visit_ids.is_empty() => (
+                    String::new(),
+                    "<p class=\"note\">You are caught up. New stories will appear here as they arrive.</p>".to_string(),
                 ),
                 "past-end" => (
                     String::new(),
@@ -4096,7 +4091,10 @@ fn handle(stream: &mut TcpStream) {
                 ),
                 _ => (String::new(), String::new()),
             };
-            let next = pager_html(pg, ids.len() == PAGE_SIZE && pg * PAGE_SIZE < stories.len());
+            let next = pager_html(
+                pg,
+                ids.len() == PAGE_SIZE && pg * PAGE_SIZE < visit_ids.len(),
+            );
             let html = page("Feed", &format!("{empty}{exhausted}{cards}{next}"));
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
@@ -4684,6 +4682,33 @@ fn handle(stream: &mut TcpStream) {
                     );
                 }
             }
+            "/api/read" => {
+                let Some(id) = v.get("story_id").and_then(Value::as_i64) else {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"story_id required\"}",
+                    );
+                    return;
+                };
+                if let Some(s) = get_story(&conn, id) {
+                    mark_read(&conn, id, s.revision, now());
+                    respond(
+                        stream,
+                        200,
+                        "application/json",
+                        &json!({"ok": true, "revision": s.revision}).to_string(),
+                    );
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"story not found\"}",
+                    );
+                }
+            }
             "/api/save" => {
                 let Some(id) = v.get("story_id").and_then(Value::as_i64) else {
                     respond(
@@ -5027,74 +5052,16 @@ fn ingest_limits() -> (u64, usize) {
 
 /// True when a story exists that was stored after the page-1 seal (its id
 /// is higher than every pinned id). Drives head recompose on visit/schedule.
-fn has_newer_stories(conn: &Connection, ids: &[i64]) -> bool {
-    let Some(max_pinned) = ids.iter().copied().max() else {
-        return false;
-    };
-    conn.query_row("SELECT COALESCE(MAX(id),0) FROM stories", [], |r| {
-        r.get::<_, i64>(0)
-    })
-    .is_ok_and(|max_id| max_id > max_pinned)
-}
-
-/// Re-seal the head page when new stories exist and the refresh window has
-/// passed, or immediately on explicit refresh. Returns true when it changed.
-fn refresh_head(
-    conn: &Connection,
-    ordered: &[i64],
-    now_ts: i64,
-    min_secs: i64,
-    force: bool,
-) -> bool {
-    let Some(ids) = sealed_ids(conn, 1) else {
-        return false;
-    };
-    if !force {
-        let created: i64 = conn
-            .query_row("SELECT created FROM sealed_pages WHERE page=1", [], |r| {
-                r.get(0)
-            })
-            .unwrap_or(0);
-        if now_ts.saturating_sub(created) < min_secs {
-            return false;
-        }
-        if !has_newer_stories(conn, &ids) {
-            return false;
-        }
-    }
-    let _ = conn.execute("DELETE FROM sealed_pages WHERE page=1", []);
-    let _ = prepare_page(conn, ordered, 1);
-    true
-}
-
-/// A clean visit to the head recomposes page 1 only when the refresh window
-/// has passed and newer stories exist, so a plain reload picks up new content
-/// without a dedicated button (owner decision 2026-12-30). The cheap checks
-/// run first; the full learned ordering is computed only when a recompose will
-/// actually happen. Returns true when the head changed.
-fn maybe_refresh_head_visit(conn: &Connection, now_ts: i64, min_secs: i64) -> bool {
-    let Some(ids) = sealed_ids(conn, 1) else {
-        return false;
-    };
-    let created: i64 = conn
-        .query_row("SELECT created FROM sealed_pages WHERE page=1", [], |r| {
-            r.get(0)
-        })
-        .unwrap_or(0);
-    if now_ts.saturating_sub(created) < min_secs || !has_newer_stories(conn, &ids) {
-        return false;
-    }
-    let ordered: Vec<i64> = load_stories_learned_lite(conn)
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
-    let _ = refresh_head(conn, &ordered, now_ts, 0, true);
-    true
+/// Enqueue synthesis jobs for the freshly composed head immediately, so a
+/// new visit does not wait for the next scheduler tick to get gists/notes.
+fn warm_head_jobs(conn: &Connection) {
+    let _ = enqueue_head_summaries(conn, 10);
+    let _ = enqueue_head_comparisons(conn, 10);
 }
 
 fn spawn_scheduler(stop: Arc<AtomicBool>) {
     let entries = config_entries();
-    let (enabled, interval, refresh_secs) = scheduler_config(&entries);
+    let (enabled, interval, _) = scheduler_config(&entries);
     // The backlog drain rides the owner's article-fetch master switch:
     // fetch.articles.enabled = false stops both the per-ingest fetches and
     // the drain (2026-12-30).
@@ -5124,17 +5091,8 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             while ran < 20 && run_one_job(&conn, "scheduler", now()).is_some() {
                 ran += 1;
             }
-            let ordered: Vec<i64> = load_stories_learned_lite(&conn)
-                .into_iter()
-                .map(|s| s.id)
-                .collect();
-            let changed = refresh_head(
-                &conn,
-                &ordered,
-                now(),
-                i64::try_from(refresh_secs).unwrap_or(600),
-                false,
-            );
+            // The head is recomposed on the reader's clean visit, never by
+            // the scheduler: a visit's pages must stay frozen underfoot.
             let upkeep = maintenance_tick(&conn, now());
             let pruned = auto_prune_if_due(&conn, now());
             let gists = enqueue_head_summaries(&conn, 10);
@@ -5159,7 +5117,7 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
                 );
             }
             println!(
-                "scheduler: tick done, jobs={ran}, head_refreshed={changed}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
+                "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
             );
         }
     });
@@ -5426,7 +5384,7 @@ fn cmd_doctor() {
     println!("schema_version={ver}");
     println!("sources_healthy={ok_sources}/{s} errors={err_sources}");
     println!(
-        "scheduler={} interval_secs={iv} head_refresh_secs={rf}",
+        "scheduler={} interval_secs={iv} visit_refresh_secs={rf}",
         if sched_on { "on" } else { "off" }
     );
     println!(
@@ -6888,6 +6846,7 @@ fn try_prune_old_at(conn: &Connection, days: i64, at: i64) -> Result<i64, String
         "story_summaries",
         "story_comparisons",
         "assets",
+        "reads",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE story_id NOT IN (SELECT id FROM stories)"),
@@ -8596,32 +8555,13 @@ mod tests {
         ).unwrap();
         let story_id = conn.last_insert_rowid();
 
-        // Create a sealed page containing this story
-        conn.execute(
-            "INSERT INTO sealed_pages(page,ids,created) VALUES(1,?1,1)",
-            params![format!("[{story_id}]")],
-        )
-        .unwrap();
+        // Create the active visit containing this story.
+        start_visit(&conn, &[story_id], 1);
 
-        // "Device 1" resolves anchor 42
-        let page1: Option<i64> = conn
-            .query_row(
-                "SELECT page FROM sealed_pages WHERE ids LIKE ?",
-                [format!("%{story_id}%")],
-                |r| r.get(0),
-            )
-            .ok();
-
-        // "Device 2" resolves the same anchor (same DB, different query)
-        let page2: Option<i64> = conn
-            .query_row(
-                "SELECT page FROM sealed_pages WHERE ids LIKE ?",
-                [format!("%{story_id}%")],
-                |r| r.get(0),
-            )
-            .ok();
-
-        // Both devices resolve to the same page
+        // Both devices resolve the same anchor against the visit ordering.
+        let visit = active_visit(&conn).unwrap().0;
+        let page1 = anchor_page(&visit, story_id);
+        let page2 = anchor_page(&visit, story_id);
         assert_eq!(page1, Some(1));
         assert_eq!(page2, Some(1));
         assert_eq!(page1, page2);
@@ -9354,11 +9294,7 @@ mod tests {
             .unwrap();
         }
         let ids: Vec<i64> = (1..=3).collect();
-        conn.execute(
-            "INSERT INTO sealed_pages(page,ids,created) VALUES(1,?1,1)",
-            [serde_json::to_string(&ids).unwrap()],
-        )
-        .unwrap();
+        start_visit(&conn, &ids, 1);
         // Story 1 already has a current-revision summary; story 2 has a
         // pending job; story 3 is fresh.
         store_summary(&conn, 1, 1, "gist", "extractive", "[]");
@@ -9454,11 +9390,7 @@ mod tests {
             .unwrap();
         }
         let ids: Vec<i64> = (1..=3).collect();
-        conn.execute(
-            "INSERT INTO sealed_pages(page,ids,created) VALUES(1,?1,1)",
-            [serde_json::to_string(&ids).unwrap()],
-        )
-        .unwrap();
+        start_visit(&conn, &ids, 1);
         let now = now();
         let day_start = now.div_euclid(86_400) * 86_400;
         // Story 1's summary job failed today (budget spent): leave it alone.
@@ -9826,11 +9758,7 @@ mod tests {
         store_comparison(&conn, story_e, 1, "already compared", "extractive", "[]");
         enqueue_job(&conn, "comparison", &story_f.to_string());
         let ids = vec![story_a, story_b, story_c, story_e, story_f];
-        conn.execute(
-            "INSERT INTO sealed_pages(page,ids,created) VALUES(1,?1,1)",
-            [serde_json::to_string(&ids).unwrap()],
-        )
-        .unwrap();
+        start_visit(&conn, &ids, 1);
         let n = enqueue_head_comparisons(&conn, 10);
         assert_eq!(
             n, 2,
@@ -11032,28 +10960,16 @@ mod tests {
     fn i06_sealed_page_is_immutable_and_anchor_resolves() {
         let conn = Connection::open(":memory:").unwrap();
         conn.execute_batch(SCHEMA).unwrap();
-        conn.execute(
-            "INSERT INTO sealed_pages(page,ids,created) VALUES(2,'[7,8]',42)",
-            [],
-        )
-        .unwrap();
-        let ids: String = conn
-            .query_row("SELECT ids FROM sealed_pages WHERE page=2", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        let page_no: usize = serde_json::from_str::<Vec<i64>>(&ids)
-            .unwrap()
-            .iter()
-            .position(|&id| id == 8)
-            .map(|_| 2)
-            .unwrap();
-        assert_eq!(page_no, 2);
-        assert_eq!(
-            conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM sealed_pages", [], |r| r.get(0))
-                .unwrap(),
-            1
-        );
+        let many: Vec<i64> = (1..=21).collect();
+        start_visit(&conn, &many, 42);
+        let visit = active_visit(&conn).unwrap().0;
+        assert_eq!(anchor_page(&visit, 21), Some(2));
+        assert_eq!(visit_page_ids(&visit, 2), vec![21]);
+        // The frozen visit persists and is not changed by a read inside the
+        // refresh window; the page slice stays the same.
+        mark_read(&conn, 1, 1, 100);
+        assert!(!ensure_visit(&conn, 200, 600, false));
+        assert_eq!(visit_page_ids(&active_visit(&conn).unwrap().0, 1)[0], 1);
     }
     #[test]
     fn topic_deltas_match_live_and_order_learned_lists() {
@@ -12377,55 +12293,34 @@ mod tests {
             )
             .unwrap();
         }
-        let ordered: Vec<i64> = load_stories(&conn).iter().map(|s| s.id).collect();
-        let page1 = prepare_page(&conn, &ordered, 1);
-        let page2 = prepare_page(&conn, &ordered, 2);
-        assert!(!has_newer_stories(&conn, &page1));
-        // A fresh story arrives after the seal.
+        assert!(ensure_visit(&conn, 1000, 600, false));
+        let first = active_visit(&conn).unwrap();
+        let page1 = visit_page_ids(&first.0, 1);
+        assert_eq!(page1.len(), PAGE_SIZE);
+        // A fresh story arrives inside the refresh window: visit stays frozen.
         conn.execute(
             "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://ex.com/new','Breaking new story','s','b','Src','world',2000,100,5001)",
             [],
         )
         .unwrap();
-        assert!(has_newer_stories(&conn, &page1));
-        let fresh_ordered: Vec<i64> = load_stories(&conn).iter().map(|s| s.id).collect();
-        let sealed_at: i64 = conn
-            .query_row("SELECT created FROM sealed_pages WHERE page=1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        // Before the window passes the head stays pinned.
-        assert!(!refresh_head(
-            &conn,
-            &fresh_ordered,
-            sealed_at + 300,
-            600,
-            false
-        ));
-        assert_eq!(sealed_ids(&conn, 1).unwrap(), page1);
-        // After the window, the head recomposes and the new story leads.
-        assert!(refresh_head(
-            &conn,
-            &fresh_ordered,
-            sealed_at + 601,
-            600,
-            false
-        ));
-        let refreshed = sealed_ids(&conn, 1).unwrap();
+        assert!(!ensure_visit(&conn, 1300, 600, false));
+        assert_eq!(visit_page_ids(&active_visit(&conn).unwrap().0, 1), page1);
+        // After the window, a clean visit starts a new generation.
+        assert!(ensure_visit(&conn, 1601, 600, false));
+        let second = active_visit(&conn).unwrap();
+        let refreshed = visit_page_ids(&second.0, 1);
         assert_eq!(refreshed.len(), PAGE_SIZE);
-        assert!(refreshed.contains(&fresh_ordered[0]));
-        assert!(!has_newer_stories(&conn, &refreshed));
-        // Later sealed pages are untouched; explicit force refresh works.
-        assert_eq!(sealed_ids(&conn, 2).unwrap(), page2);
-        let old_head = refreshed.clone();
-        assert!(refresh_head(
-            &conn,
-            &fresh_ordered,
-            sealed_at + 602,
-            9999,
-            true
-        ));
-        assert_eq!(sealed_ids(&conn, 1).unwrap(), old_head);
+        assert!(refreshed.contains(&unseen_ids(&conn)[0]));
+        // Pages all slice the same new visit ordering with no duplicates.
+        let next_page = visit_page_ids(&second.0, 2);
+        assert_eq!(next_page.len(), 6);
+        assert!(
+            refreshed.iter().all(|id| !next_page.contains(id)),
+            "pages of one visit never overlap"
+        );
+        // Explicit force starts a new visit immediately even inside the window.
+        assert!(ensure_visit(&conn, 1602, 9999, true));
+        assert_eq!(active_visit(&conn).unwrap().1, 1602);
     }
     #[test]
     fn ui_clean_visit_refresh_is_gated_by_window_and_new_stories() {
@@ -12438,30 +12333,24 @@ mod tests {
             )
             .unwrap();
         }
-        let ordered: Vec<i64> = load_stories(&conn).iter().map(|s| s.id).collect();
-        let page1 = prepare_page(&conn, &ordered, 1);
-        let sealed_at: i64 = conn
-            .query_row("SELECT created FROM sealed_pages WHERE page=1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        // Window passed but nothing newer: no-op, head stays pinned.
-        assert!(!maybe_refresh_head_visit(&conn, sealed_at + 601, 600));
-        assert_eq!(sealed_ids(&conn, 1).unwrap(), page1);
-        // A new story arrives, but the window has not passed: still pinned.
+        let sealed_at = 5000;
+        assert!(ensure_visit(&conn, sealed_at, 600, false));
+        let page1 = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
+        // Window passed but the unseen order is unchanged: no new visit.
+        assert!(!ensure_visit(&conn, sealed_at + 601, 600, false));
+        assert_eq!(visit_page_ids(&active_visit(&conn).unwrap().0, 1), page1);
+        // A new story arrives, but the new window has not passed: still frozen.
         conn.execute(
             "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://ex.com/new','Breaking new story','s','b','Src','world',9000,100,5001)",
             [],
         )
         .unwrap();
-        assert!(!maybe_refresh_head_visit(&conn, sealed_at + 300, 600));
-        assert_eq!(sealed_ids(&conn, 1).unwrap(), page1);
-        // Window passed AND newer exists: the clean visit recomposes the head.
-        assert!(maybe_refresh_head_visit(&conn, sealed_at + 601, 600));
-        let refreshed = sealed_ids(&conn, 1).unwrap();
+        assert!(!ensure_visit(&conn, sealed_at + 700, 600, false));
+        assert_eq!(visit_page_ids(&active_visit(&conn).unwrap().0, 1), page1);
+        // Window passed AND the unseen order changed: the clean visit recomposes.
+        assert!(ensure_visit(&conn, sealed_at + 1300, 600, false));
+        let refreshed = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
         assert_eq!(refreshed.len(), PAGE_SIZE);
-        // The fresh head absorbed the newer story (nothing newer remains).
-        assert!(!has_newer_stories(&conn, &refreshed));
         let top: i64 = conn
             .query_row(
                 "SELECT id FROM stories ORDER BY significance DESC, published DESC LIMIT 1",
@@ -12470,6 +12359,70 @@ mod tests {
             )
             .unwrap();
         assert!(refreshed.contains(&top));
+    }
+
+    #[test]
+    fn s06_read_memory_excludes_seen_stories_and_revision_reenters() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        for i in 0..30 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES(?1,?2,'s','b','Src','world',?3,10,?4)",
+                params![format!("https://ex.com/{i}"), format!("Story {i}"), 1000 + i, 5000],
+            )
+            .unwrap();
+        }
+        let ids = unseen_ids(&conn);
+        let first = ids[0];
+        // Opening the first story records read memory; the active visit stays
+        // frozen until the window passes.
+        assert!(ensure_visit(&conn, 1000, 600, false));
+        let before = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
+        assert!(before.contains(&first));
+        assert!(mark_read(&conn, first, 1, 1100));
+        assert!(!ensure_visit(&conn, 1300, 600, false));
+        assert!(
+            visit_page_ids(&active_visit(&conn).unwrap().0, 1).contains(&first),
+            "delivered page stays put inside the refresh window"
+        );
+        // After the window a clean visit drops the read story and keeps
+        // every other story in the unseen ordering.
+        assert!(ensure_visit(&conn, 1601, 600, false));
+        let after = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
+        assert!(!after.contains(&first), "read story leaves the fresh head");
+        assert_eq!(after.len(), PAGE_SIZE);
+        // A revised story is unseen again and re-enters the fresh head.
+        conn.execute(
+            "UPDATE stories SET revision=2, corrected=1 WHERE id=?1",
+            [first],
+        )
+        .unwrap();
+        assert!(ensure_visit(&conn, 2202, 600, false));
+        let revised = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
+        assert!(
+            revised.contains(&first),
+            "a corrected revision re-enters the fresh head"
+        );
+        // Reading the new revision marks it seen again; retention prunes old
+        // reads with the story cascade.
+        assert!(mark_read(&conn, first, 2, 2300));
+        let old = 0;
+        conn.execute(
+            "UPDATE stories SET published=?1 WHERE id=?2",
+            params![old, first],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM saved WHERE story_id=?1", [first])
+            .unwrap();
+        let _ = try_prune_old_at(&conn, 30, now()).unwrap();
+        let reads: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM reads WHERE story_id=?1",
+                [first],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(reads, 0, "read memory expires with its story");
     }
     #[test]
     fn ui_assets_are_content_versioned_and_favicon_inlined() {
@@ -13016,17 +12969,10 @@ mod tests {
     fn seal_page_persists() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
-        conn.execute("INSERT INTO sealed_pages VALUES(1,'[1,2]',42)", [])
-            .unwrap();
-        let ids: Vec<i64> = serde_json::from_str(
-            &conn
-                .query_row::<String, _, _>("SELECT ids FROM sealed_pages WHERE page=1", [], |r| {
-                    r.get::<usize, String>(0)
-                })
-                .unwrap(),
-        )
-        .unwrap();
+        start_visit(&conn, &[1, 2], 42);
+        let (ids, created) = active_visit(&conn).unwrap();
         assert_eq!(ids, vec![1, 2]);
+        assert_eq!(created, 42);
     }
     #[test]
     fn x02_unlicensed_and_traversal_assets_are_not_served() {
@@ -13231,15 +13177,13 @@ mod tests {
     fn i06_sealed_page_is_immutable_and_unsealed_past_end_not_sealed() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
-        let first = prepare_page(&conn, &[1, 2, 3], 1);
-        assert_eq!(first, vec![1, 2, 3]);
-        // A reordered/ranked feed cannot change a delivered page.
-        assert_eq!(prepare_page(&conn, &[3, 2, 1], 1), vec![1, 2, 3]);
-        // Beyond-the-end pages are not sealed, so new stories can claim them.
-        assert_eq!(prepare_page(&conn, &[1, 2], 2), Vec::<i64>::new());
-        assert!(sealed_ids(&conn, 2).is_none());
+        start_visit(&conn, &[1, 2, 3], 1);
+        let visit = active_visit(&conn).unwrap().0;
+        assert_eq!(visit_page_ids(&visit, 1), vec![1, 2, 3]);
+        // Pages slice the frozen visit order; a beyond-end page is empty.
+        assert_eq!(visit_page_ids(&visit, 2), Vec::<i64>::new());
         let many: Vec<i64> = (1..=21).collect();
-        assert_eq!(prepare_page(&conn, &many, 2), vec![21]);
+        assert_eq!(visit_page_ids(&many, 2), vec![21]);
     }
 
     #[test]
@@ -13251,10 +13195,12 @@ mod tests {
         conn.execute_batch(SCHEMA).unwrap();
         conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,significance,published) VALUES('https://example.com/music','Album','m','music body','Ex','music',0,100)", []).unwrap();
         conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,significance,published) VALUES('https://example.com/news','News','n','news body','Ex','world',50,90)", []).unwrap();
-        let sealed = prepare_page(&conn, &[1, 2], 1);
-        assert_eq!(resolve_anchor_sealed(&conn, 2), Some(1));
-        assert_eq!(resolve_anchor_sealed(&conn, 99), None);
+        start_visit(&conn, &[1, 2], 1);
+        let visit = active_visit(&conn).unwrap().0;
+        assert_eq!(anchor_page(&visit, 2), Some(1));
+        assert_eq!(anchor_page(&visit, 99), None);
         // Non-news subject traverses the shared feed projection and sealed page.
+        let sealed = visit_page_ids(&visit, 1);
         let by_ids = load_stories_by_ids(&conn, &sealed);
         assert_eq!(by_ids.iter().map(|s| s.id).collect::<Vec<_>>(), sealed);
         let stories = load_stories(&conn);
