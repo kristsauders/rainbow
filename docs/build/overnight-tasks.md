@@ -1273,6 +1273,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   re-export for root callers and the three test files that need names the
   root does not get explicit `use crate::render::...`. main.rs 8417 -> 7993
   lines. Full gates green (214 unit + 51 e2e), suite + check_packet pass.
+- 2026-12-30 G19 step 4: jobs seam extracted. 19 job-lifecycle items
+  (enqueue_* for summaries/comparisons/clusters/articles/research,
+  claim_job/requeue_leases/fail_job/enqueue_job/commit_with_result,
+  run_one_job, spawn_job_worker, prune_finished_jobs,
+  job_active_or_failed_today, MAX_JOB_ATTEMPTS) moved verbatim to
+  `crates/rainbow-cli/src/jobs.rs`. main.rs 7993 -> 7481 lines. Root
+  re-export trimmed to the names root code uses; tests/jobs.rs and
+  tests/misc.rs got explicit `use crate::jobs::{...}` for the rest. Full
+  gates green (214 unit + 51 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

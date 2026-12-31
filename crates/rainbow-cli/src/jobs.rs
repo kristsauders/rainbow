@@ -1,0 +1,557 @@
+//! jobs seam (G19, moved verbatim out of main.rs).
+
+use crate::{
+    active_visit, cluster_candidates, cluster_key, cmd_ingest, commit_job, comparison_eligible_ids,
+    comparison_for, config_entries, display_body, fetch_article_text, generate_cluster_verdict,
+    generate_comparison, generate_summary, get_story, has_full_article, now, open_db,
+    research_story, story_by_url, summary_for, task_budget_remaining, visit_head_ids,
+    write_article_failure, write_article_success, write_cluster_judgment, write_comparison,
+    write_research_result, write_summary,
+};
+use rainbow_llm::strategy_for;
+use rusqlite::{Connection, params};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+/// A payload must not be re-enqueued when a job of the same kind is already
+/// active (queued/leased) or already failed within the current budget day.
+/// Re-enqueueing a payload that just failed (for example one that spent the
+/// daily model budget) would only fail again until the budget refreshes at
+/// the UTC day boundary, so skipping those stops the per-tick churn of failed
+/// jobs. The day boundary mirrors `claim_budget` (`now / 86_400`).
+pub(crate) fn job_active_or_failed_today(
+    conn: &Connection,
+    kind: &str,
+    payload: &str,
+    now_ts: i64,
+) -> bool {
+    let day_start = now_ts.div_euclid(86_400) * 86_400;
+    conn.query_row(
+        "SELECT COUNT(*) FROM jobs WHERE kind=?1 AND payload=?2 AND (status IN ('queued','leased') OR (status='failed' AND created>=?3))",
+        params![kind, payload, day_start],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        > 0
+}
+
+/// S02: enqueue gist jobs for page-1 stories that lack a summary for their
+/// current revision. Sealed page order is already major-first; bounded per
+/// run so one tick cannot flood the worker.
+pub(crate) fn enqueue_head_summaries(conn: &Connection, cap: usize) -> i64 {
+    let ids = visit_head_ids(conn);
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if summary_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if display_body(conn, &story).chars().count() < 160 {
+            continue; // thin stories get no gist; don't cycle failed jobs
+        }
+        if job_active_or_failed_today(conn, "summary", &id.to_string(), now()) {
+            continue;
+        }
+        enqueue_job(conn, "summary", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
+/// Broaden gists beyond the current head: every visible story can lead its
+/// feed card with a grounded gist once the job worker processes it. Bounded
+/// per tick; model daily budget still gates actual model calls.
+pub(crate) fn enqueue_visible_summaries(conn: &Connection, cap: usize) -> i64 {
+    let Ok(mut st) = conn.prepare(
+        "SELECT id FROM stories WHERE significance > 0 AND source <> 'Fixture Wire (synthetic)' ORDER BY significance DESC, published DESC, id DESC LIMIT 1000",
+    ) else {
+        return 0;
+    };
+    let ids: Vec<i64> = match st.query_map([], |r| r.get::<_, i64>(0)) {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => return 0,
+    };
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if summary_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if display_body(conn, &story).chars().count() < 160 {
+            continue;
+        }
+        if job_active_or_failed_today(conn, "summary", &id.to_string(), now()) {
+            continue;
+        }
+        enqueue_job(conn, "summary", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
+/// Saved stories are the ones the owner chose to keep, so they get a gist
+/// too: newest first, bounded per run, skipping stories that already have a
+/// current-revision summary or a pending job.
+pub(crate) fn enqueue_saved_summaries(conn: &Connection, cap: usize) -> i64 {
+    let Ok(mut st) = conn.prepare("SELECT story_id FROM saved ORDER BY saved_at DESC") else {
+        return 0;
+    };
+    let ids: Vec<i64> = match st.query_map([], |r| r.get(0)) {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    };
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if summary_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if display_body(conn, &story).chars().count() < 160 {
+            continue; // thin stories get no gist; don't cycle failed jobs
+        }
+        if job_active_or_failed_today(conn, "summary", &id.to_string(), now()) {
+            continue;
+        }
+        enqueue_job(conn, "summary", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
+pub(crate) fn enqueue_head_comparisons(conn: &Connection, cap: usize) -> i64 {
+    let ids = visit_head_ids(conn);
+    let eligible = comparison_eligible_ids(conn, &ids);
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        if !eligible.contains(&id) {
+            continue;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if comparison_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if job_active_or_failed_today(conn, "comparison", &id.to_string(), now()) {
+            continue;
+        }
+        enqueue_job(conn, "comparison", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
+/// Enqueue multi-source comparisons across the active visit, not only the
+/// head or first pages: a clustered event lower on the feed should also
+/// get its neutral coverage note ready for the reader.
+pub(crate) fn enqueue_visit_comparisons(conn: &Connection, cap: usize) -> i64 {
+    let Some((visit_ids, _)) = active_visit(conn) else {
+        return 0;
+    };
+    let ids = visit_ids;
+    let eligible = comparison_eligible_ids(conn, &ids);
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        if !eligible.contains(&id) {
+            continue;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if comparison_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if job_active_or_failed_today(conn, "comparison", &id.to_string(), now()) {
+            continue;
+        }
+        enqueue_job(conn, "comparison", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
+/// S05: enqueue model judgments for loose-floor pairs, bounded per tick.
+/// Only when the cluster strategy is model.
+pub(crate) fn enqueue_cluster_judgments(conn: &Connection, cap: usize) -> i64 {
+    let entries = config_entries();
+    enqueue_cluster_judgments_with(conn, cap, &entries, now())
+}
+
+/// S05: the budget-aware enqueue core. A cluster verdict has no extractive
+/// fallback, so a job that runs with a spent daily budget fails after
+/// `MAX_JOB_ATTEMPTS` instead of producing anything. Peek at the remaining
+/// budget (read-only; `claim_budget` still charges each run) and skip the
+/// batch when it is spent, or shrink it to what the budget can serve, so the
+/// scheduler stops queueing jobs that could only fail. Skipped pairs are not
+/// marked failed: they stay candidates and are picked up when the budget
+/// refreshes at the UTC day boundary.
+pub(crate) fn enqueue_cluster_judgments_with(
+    conn: &Connection,
+    cap: usize,
+    entries: &[(String, String)],
+    now_ts: i64,
+) -> i64 {
+    if strategy_for(entries, "cluster") != "model" {
+        return 0;
+    }
+    let remaining = task_budget_remaining(conn, "cluster", entries, now_ts);
+    if remaining <= 0 {
+        return 0;
+    }
+    let cap = match usize::try_from(remaining) {
+        Ok(r) => cap.min(r),
+        Err(_) => cap,
+    };
+    let mut enqueued = 0;
+    for (a_id, b_id) in cluster_candidates(conn, cap, 250, now_ts) {
+        let (Some(a), Some(b)) = (get_story(conn, a_id), get_story(conn, b_id)) else {
+            continue;
+        };
+        let payload = cluster_key(&a.url, &b.url);
+        let _ = conn.execute(
+            "INSERT INTO jobs(kind,payload,created) VALUES('cluster',?1,?2)",
+            params![payload, now_ts],
+        );
+        enqueued += 1;
+    }
+    i64::from(enqueued)
+}
+
+/// Enqueue up to `budget` article jobs for the most visible stories that
+/// have a thin feed body (< 160 chars, the same floor the summary and
+/// cluster paths use) and no `article_texts` row yet (success or failure:
+/// one attempt per story, failures included). Most significant first, so
+/// the drain works on stories readers actually see.
+pub(crate) fn enqueue_thin_article_fetches(conn: &Connection, budget: usize) -> i64 {
+    if budget == 0 {
+        return 0;
+    }
+    let mut enqueued = 0;
+    // The synthetic fixture source is excluded: its stories are the learning
+    // yardstick with non-resolvable fixture.rainbow.local URLs, so a fetch
+    // could only ever fail and would just pollute article_texts with failure
+    // rows for fake URLs. Same source-name filter the yardstick comparison
+    // uses.
+    if let Ok(mut st) = conn.prepare(
+        "SELECT id FROM stories
+         WHERE LENGTH(body) < 160 AND significance > 0
+           AND source <> 'Fixture Wire (synthetic)'
+           AND id NOT IN (SELECT story_id FROM article_texts)
+         ORDER BY significance DESC, published DESC, id DESC
+         LIMIT ?1",
+    ) && let Ok(rows) = st
+        .query_map(params![i64::try_from(budget).unwrap_or(i64::MAX)], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map(|it| it.filter_map(Result::ok).collect::<Vec<i64>>())
+    {
+        for id in rows {
+            enqueue_job(conn, "article", &id.to_string());
+            enqueued += 1;
+        }
+    }
+    enqueued
+}
+
+pub(crate) fn enqueue_research(conn: &Connection, story_id: i64) -> i64 {
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM jobs WHERE kind='research' AND payload=?1 AND status IN ('queued','leased') ORDER BY id LIMIT 1",
+            [story_id.to_string()],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(id) = existing {
+        return id;
+    }
+    enqueue_job(conn, "research", &story_id.to_string())
+}
+
+/// Jobs are payload-keyed (not `story_id`), so the story cascade above misses
+/// them. Bound the table on its own: drop finished (done/failed) jobs older
+/// than a week. Recent failures stay for debugging; this caps the re-enqueue
+/// churn from failed payloads instead of letting the table grow forever.
+pub(crate) fn prune_finished_jobs(conn: &Connection, now_ts: i64) -> i64 {
+    let cutoff = now_ts - 7 * 86_400;
+    conn.execute(
+        "DELETE FROM jobs WHERE status IN ('done','failed') AND COALESCE(done_at, created) < ?1",
+        [cutoff],
+    )
+    .unwrap_or(0)
+    .try_into()
+    .unwrap_or(0)
+}
+
+pub(crate) fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
+    // Atomic claim: the SELECT and the lease UPDATE are one statement, so
+    // two workers racing over SQLite can never both claim the same job.
+    conn.query_row(
+        "UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 \
+         WHERE id = (SELECT id FROM jobs WHERE status='queued' OR (status='leased' AND lease_until<?3) ORDER BY id LIMIT 1) \
+         AND (status='queued' OR (status='leased' AND lease_until<?3)) RETURNING id",
+        params![owner, now + 60, now],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+/// G13: return every lease whose owner ends with `owner_suffix` (the
+/// shutting-down process's ":<pid>") to the queue, so the next process
+/// resumes the work immediately instead of waiting out the 60 s lease
+/// expiry. Jobs that already used their attempts are marked failed
+/// instead, so a job killed on every deploy eventually stops coming back.
+/// Returns (requeued, failed).
+pub(crate) fn requeue_leases(conn: &Connection, owner_suffix: &str, now: i64) -> (usize, usize) {
+    let pattern = format!("%{owner_suffix}");
+    let requeued = conn
+        .execute(
+            "UPDATE jobs SET status='queued', lease_owner=NULL, lease_until=0 \
+             WHERE status='leased' AND lease_owner LIKE ?1 AND attempts < ?2",
+            params![pattern, MAX_JOB_ATTEMPTS],
+        )
+        .unwrap_or(0);
+    let failed = conn
+        .execute(
+            "UPDATE jobs SET status='failed', lease_owner=NULL, lease_until=0, done_at=?2 \
+             WHERE status='leased' AND lease_owner LIKE ?1 AND attempts >= ?3",
+            params![pattern, now, MAX_JOB_ATTEMPTS],
+        )
+        .unwrap_or(0);
+    (requeued, failed)
+}
+
+/// Return a leased job to `queued` for retry, or mark it `failed`
+/// once it has used its attempts. Owner-checked like `commit_job`.
+pub(crate) fn fail_job(
+    conn: &Connection,
+    id: i64,
+    owner: &str,
+    now: i64,
+    max_attempts: i64,
+) -> bool {
+    let attempts: Option<i64> = conn
+        .query_row(
+            "SELECT attempts FROM jobs WHERE id=?1 AND status='leased' AND lease_owner=?2",
+            params![id, owner],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(attempts) = attempts else {
+        return false;
+    };
+    let target = if attempts < max_attempts {
+        "queued"
+    } else {
+        "failed"
+    };
+    conn.execute(
+        "UPDATE jobs SET status=?1, lease_owner=NULL, lease_until=0, done_at=CASE WHEN ?1='failed' THEN ?4 ELSE done_at END WHERE id=?2 AND status='leased' AND lease_owner=?3",
+        params![target, id, owner, now],
+    )
+    .is_ok_and(|n| n == 1)
+}
+
+pub(crate) fn enqueue_job(conn: &Connection, kind: &str, payload: &str) -> i64 {
+    conn.execute(
+        "INSERT INTO jobs(kind,payload,created) VALUES(?1,?2,?3)",
+        params![kind, payload, now()],
+    )
+    .unwrap_or(0);
+    conn.last_insert_rowid()
+}
+
+/// Write a job's result and complete the job in one lease-checked
+/// transaction. A stale owner cannot overwrite another worker's result or
+/// complete a job it no longer owns.
+pub(crate) fn commit_with_result<F>(
+    conn: &Connection,
+    id: i64,
+    owner: &str,
+    now: i64,
+    write: F,
+) -> bool
+where
+    F: FnOnce(&Connection) -> Result<(), String>,
+{
+    let Ok(tx) = conn.unchecked_transaction() else {
+        return false;
+    };
+    let lease_count: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE id=?1 AND status='leased' AND lease_owner=?2",
+            params![id, owner],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if lease_count != 1 {
+        return false;
+    }
+    if write(&tx).is_err() {
+        return false;
+    }
+    let done = tx
+        .execute(
+            "UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3",
+            params![now, id, owner],
+        )
+        .is_ok_and(|n| n == 1);
+    done && tx.commit().is_ok()
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
+    let id = claim_job(conn, owner, now)?;
+    let kind: String = conn
+        .query_row("SELECT kind FROM jobs WHERE id=?1", params![id], |r| {
+            r.get(0)
+        })
+        .unwrap_or_default();
+    if kind == "ingest" {
+        if cmd_ingest(&[]) {
+            commit_job(conn, id, owner, now);
+        } else {
+            // Low disk refused the work: retry later instead of claiming done.
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+        }
+    } else if kind == "research" {
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && get_story(conn, story_id).is_some()
+        {
+            let ans = research_story(conn, story_id);
+            if !commit_with_result(conn, id, owner, now, |c| {
+                write_research_result(c, story_id, &ans)
+            }) {
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            }
+        } else {
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+        }
+    } else if kind == "summary" {
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && let Some(story) = get_story(conn, story_id)
+            && let Some((body, model, citations)) = generate_summary(conn, &story)
+        {
+            if !commit_with_result(conn, id, owner, now, |c| {
+                write_summary(c, story_id, story.revision, &body, &model, &citations)
+            }) {
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            }
+        } else {
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+        }
+    } else if kind == "comparison" {
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && let Some(story) = get_story(conn, story_id)
+            && let Some((body, model, citations)) = generate_comparison(conn, &story)
+        {
+            if !commit_with_result(conn, id, owner, now, |c| {
+                write_comparison(c, story_id, story.revision, &body, &model, &citations)
+            }) {
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            }
+        } else {
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+        }
+    } else if kind == "cluster" {
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        // Payload is the canonical URL-pair key (pipe-joined; '|' never
+        // appears in a valid URL).
+        let computed = payload.split_once('|').and_then(|(au, bu)| {
+            let (a, b) = (story_by_url(conn, au)?, story_by_url(conn, bu)?);
+            let (same, model) = generate_cluster_verdict(conn, &a, &b)?;
+            Some((a.url, b.url, same, model))
+        });
+        if let Some((au, bu, same, model)) = computed {
+            if !commit_with_result(conn, id, owner, now, |c| {
+                write_cluster_judgment(c, &au, &bu, same, &model)
+            }) {
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            }
+        } else {
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+        }
+    } else if kind == "article" {
+        // Backlog drain: one guarded fetch attempt per story; the success or
+        // failure row commits atomically with the job completion.
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && let Some(story) = get_story(conn, story_id)
+            && !has_full_article(conn, story_id)
+        {
+            let attempt = fetch_article_text(&story.url);
+            if !commit_with_result(conn, id, owner, now, |c| match &attempt {
+                Ok(text) => write_article_success(c, story_id, &story.url, text),
+                Err(e) => write_article_failure(c, story_id, &story.url, e),
+            }) {
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+            }
+        } else {
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+        }
+    } else if kind == "ping" {
+        commit_job(conn, id, owner, now);
+    } else {
+        fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
+    }
+    Some(id)
+}
+
+pub(crate) fn spawn_job_worker(stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        loop {
+            for _ in 0..2 {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let conn = open_db();
+            let mut ran = 0;
+            // G13: pid-suffixed owner so shutdown requeues this process's
+            // leases and no other's.
+            let owner = format!("job-worker:{}", std::process::id());
+            while ran < 5 && run_one_job(&conn, &owner, now()).is_some() {
+                ran += 1;
+            }
+        }
+    });
+}
+
+pub(crate) const MAX_JOB_ATTEMPTS: i64 = 3;

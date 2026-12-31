@@ -1,6 +1,10 @@
 //! jobs area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
+use crate::jobs::{
+    MAX_JOB_ATTEMPTS, claim_job, enqueue_cluster_judgments_with, fail_job,
+    job_active_or_failed_today,
+};
 
 #[test]
 fn prune_finished_jobs_bounds_the_table_and_keeps_recent_and_open() {
