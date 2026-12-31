@@ -30,6 +30,7 @@ This is the shared notebook for small models working through
 | T48 | host-opencode | 2026-12-31 17:10 | see note below | done |
 | T49 | host-opencode | 2026-12-31 17:35 | see note below | done |
 | T51 | host-opencode | 2026-12-31 17:55 | see note below | done |
+| T52 | host-opencode | 2026-12-31 18:15 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -247,6 +248,28 @@ This is the shared notebook for small models working through
   `cmd_ingest` when `fetch.articles.enabled=true` (off by default); an owner
   enabling it with many thin stories could outlast the ingest lease. Flagging
   for the owner rather than deviating from the card's pinned formula.
+
+### T52 — Diversity loop guarantees three topics (done)
+- Files: `crates/rainbow-cli/src/main.rs` (`feed_order_with`),
+  `crates/rainbow-cli/src/tests/misc.rs`.
+- What changed: the head-diversity pass now tracks head topics as owned
+  occurrence counts and keeps swapping later stories in until the first ten
+  carry three distinct topics (or candidates run out). A head story is only
+  evicted when its topic still appears elsewhere in the head, so a swap never
+  trades one topic away for another and the set stays honest.
+- Decision / deviation from card: the card's literal `swap(i, head-1)` with a
+  `HashSet<&str>` would (a) not borrow-check against the swaps and (b) evict
+  an earlier swap when two topics must be added (the second swap lands on the
+  same slot). Implemented a backward scan for a safe eviction slot instead;
+  determinism and the major-event sort are preserved.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 423 pass
+  (1 new); validate_build ok; check_public ok; check_packet full suite ok.
+- End-to-end: `i05_diversity_swaps_enough_stories_for_three_topics` (ten
+  world stories out-rank two late science/math stories; first ten end with
+  three topics, count preserved). Existing `i05_significance_and_feed_order_baseline`
+  and `l01_control_ranking_ignores_preferences_learned_does_not` still green.
+  smoke_clean ok.
+- Follow-ups noticed: none.
 
 ## Task note template
 

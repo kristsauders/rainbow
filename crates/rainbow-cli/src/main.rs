@@ -609,25 +609,43 @@ fn feed_order_with<F: Fn(&str) -> i64>(mut stories: Vec<Story>, delta: F) -> Vec
         stories.retain(|s| s.significance > 0);
     }
     let head = stories.len().min(10);
-    let topics: Vec<&str> = stories[..head].iter().map(|s| s.topic.as_str()).collect();
-    if topics
-        .iter()
-        .collect::<std::collections::HashSet<_>>()
-        .len()
-        < 3
-        && stories.len() > head
-    {
-        for (i, s) in stories.iter().enumerate().skip(head) {
-            if !topics.contains(&s.topic.as_str())
-                && topics
-                    .iter()
-                    .collect::<std::collections::HashSet<_>>()
-                    .len()
-                    < 3
-            {
-                stories.swap(i, head - 1);
-                break;
+    // T52/F8: guarantee up to three distinct topics in the head. Topics are
+    // tracked as owned strings with occurrence counts (a `HashSet<&str>`
+    // borrowed from `stories` would block the swaps below). A head story is
+    // only evicted when its topic still appears elsewhere in the head, so a
+    // swap never trades one topic away for another and the set stays honest.
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for s in &stories[..head] {
+        *counts.entry(s.topic.clone()).or_insert(0) += 1;
+    }
+    if counts.len() < 3 && stories.len() > head {
+        let mut i = head;
+        while i < stories.len() && counts.len() < 3 {
+            if counts.contains_key(&stories[i].topic) {
+                i += 1;
+                continue;
             }
+            // The highest-index head slot whose topic can be evicted safely
+            // (count > 1). Scanning from the end keeps the change at the
+            // head's edge and deterministic; the just-filled slot is skipped
+            // because its topic now has count 1.
+            let mut evict: Option<usize> = None;
+            for j in (0..head).rev() {
+                if counts.get(&stories[j].topic).copied().unwrap_or(0) > 1 {
+                    evict = Some(j);
+                    break;
+                }
+            }
+            let Some(evict) = evict else {
+                break; // every head topic is unique; adding would drop one
+            };
+            let evicted = stories[evict].topic.clone();
+            stories.swap(i, evict);
+            if let Some(c) = counts.get_mut(&evicted) {
+                *c -= 1;
+            }
+            *counts.entry(stories[evict].topic.clone()).or_insert(0) += 1;
+            i += 1;
         }
     }
     stories

@@ -1370,6 +1370,46 @@ fn i05_significance_and_feed_order_baseline() {
 }
 
 #[test]
+fn i05_diversity_swaps_enough_stories_for_three_topics() {
+    // T52/F8: ten same-topic stories in the top slots used to pin the head to
+    // a single topic (the loop broke after one swap and never updated its
+    // topic snapshot). The diversity pass now keeps swapping later stories in
+    // until the first ten carry three distinct topics, or candidates run out.
+    let mk = |id: i64, topic: &str, sig: i64| Story {
+        id,
+        url: format!("https://ex.com/{id}"),
+        title: format!("T{id}"),
+        summary: String::new(),
+        body: String::new(),
+        source: "W".into(),
+        topic: topic.into(),
+        lang: "en".into(),
+        published: id,
+        significance: sig,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    // Ten world stories out-rank two late science/math stories, so the sorted
+    // head is all-world before the diversity pass.
+    let mut v: Vec<Story> = (1..=10).map(|i| mk(i, "world", 50)).collect();
+    v.push(mk(11, "science", 10));
+    v.push(mk(12, "math", 10));
+    let ordered = feed_order(v);
+    assert_eq!(ordered.len(), 12, "the pass reorders, never drops");
+    let head_topics: std::collections::HashSet<&str> =
+        ordered.iter().take(10).map(|s| s.topic.as_str()).collect();
+    assert_eq!(
+        head_topics.len(),
+        3,
+        "first ten carry three topics: {head_topics:?}"
+    );
+    assert!(head_topics.contains("world"));
+    assert!(head_topics.contains("science"));
+    assert!(head_topics.contains("math"));
+}
+
+#[test]
 fn i05_duplicate_body_is_not_independent_and_filler_scores_zero() {
     assert_eq!(
         score_significance("Local club wins game", "A quiet afternoon."),

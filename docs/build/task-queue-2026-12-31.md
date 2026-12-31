@@ -73,7 +73,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T48 | P1 | 3 | Search and Ask over fetched article text | — | T47 | done |
 | T49 | P1 | 3 | Move figures enrichment off the read path | — | T63 | done |
 | T51 | P1 | 3 | Job leases cover composite worst cases | — | — | done |
-| T52 | P1 | 3 | Diversity loop guarantees three topics | — | — | queued |
+| T52 | P1 | 3 | Diversity loop guarantees three topics | — | — | done |
 | T61 | P2 | 3 | Budget retry telemetry and honest health wording | — | — | queued |
 | T56 | P2 | 4 | Semantic `<time>` matches local day dividers | — | — | queued |
 | T57 | P2 | 4 | Infinite-scroll day markers, research errors, popstate abort | — | — | queued |
