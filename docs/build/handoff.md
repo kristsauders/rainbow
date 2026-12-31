@@ -4744,3 +4744,20 @@ line) returns 400 — all over real sockets, none a crash or a hang.
 Mutation-proven: flipping the 405 fallback to 200 reddens the PUT assertion;
 restored, zero residue. Gates: fmt, clippy -D warnings, 382 tests 0 fail
 (was 381), validate_build ok, check_packet.
+
+## The LAN pairing gate is covered (2026-12-31, testing, security)
+
+Self-found gap: every HTTP test connected over loopback, where the `/media/`
+peer check is bypassed by design (`peer_local`), so the owner's actual phone
+scenario — an off-loopback peer refused without a session cookie, served with
+one — had no behavioral coverage. New e2e
+`http_media_requires_pairing_from_a_non_local_peer`: finds a private
+non-loopback IPv4 (`private_ipv4`, preferring a physical interface over a
+docker/bridge address; skips cleanly when there is none or ffmpeg is absent),
+binds the server to it, imports a licensed fixture still, then asserts 403
+without a cookie and 200 after redeeming a one-time pairing code for the
+session cookie. Two small helpers (`lan_req`, `redeem_pairing_cookie`) keep
+the test under the line limit; `req()` stays loopback-only. Mutation-proven:
+disabling the pairing gate reddens the 403 assertion — the unpaired peer gets
+the image body instead. Gates: fmt, clippy -D warnings, 383 tests 0 fail
+(was 382), validate_build ok, check_packet.

@@ -1290,6 +1290,17 @@ decision entry.
   `http_error_paths_are_honest` asserts all four over real sockets.
   Mutation-proven: flipping the 405 to 200 reddens the PUT assertion.
   Gates: fmt, clippy -D warnings, 382 tests, validate_build, check_packet.
+- 2026-12-31 Testing: the LAN pairing gate is covered (self-found). Every
+  HTTP test connected over loopback, where the /media/ peer check is bypassed
+  by design, so the phone scenario — off-loopback peer refused without a
+  session cookie, served with one — was untested. New e2e
+  `http_media_requires_pairing_from_a_non_local_peer` binds the server to a
+  private non-loopback IPv4 (skips cleanly when there is none or ffmpeg is
+  absent), imports a licensed fixture still, then asserts 403 without a
+  cookie and 200 after redeeming a one-time pairing code. Mutation-proven:
+  disabling the pairing gate reddens the 403 assertion (the unpaired peer
+  gets the image body). Gates: fmt, clippy -D warnings, 383 tests,
+  validate_build, check_packet.
 
 ## Open
 

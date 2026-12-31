@@ -5069,3 +5069,198 @@ fn http_error_paths_are_honest() {
         "garbage is refused: {status}"
     );
 }
+
+/// First private, non-loopback IPv4 we could bind a test server to, so the
+/// peer address is genuinely off-loopback. Prefers a physical interface over
+/// a docker/bridge address. Returns None when there is none.
+fn private_ipv4() -> Option<String> {
+    let out = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "scope", "global"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut fallback = None;
+    for line in text.lines() {
+        // "N: iface  inet  a.b.c.d/prefix brd ... scope global ..."
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let iface = cols[1];
+        let ip = cols[3].split('/').next().unwrap_or("");
+        let oct: Vec<&str> = ip.split('.').collect();
+        if oct.len() != 4 {
+            continue;
+        }
+        let private = oct[0] == "10"
+            || oct[0] == "192" && oct[1] == "168"
+            || oct[0] == "172" && (16..=31).contains(&oct[1].parse::<u8>().unwrap_or(0));
+        if !private {
+            continue;
+        }
+        if iface.starts_with("docker")
+            || iface.starts_with("br-")
+            || iface.starts_with("virbr")
+            || iface.starts_with("veth")
+        {
+            fallback.get_or_insert(ip.to_string());
+            continue;
+        }
+        return Some(ip.to_string());
+    }
+    fallback
+}
+
+/// Raw request against a non-loopback bind (`req()` is loopback-only).
+fn lan_req(lan: &str, port: u16, method: &str, path: &str, cookie: Option<&str>) -> Resp {
+    let mut s = TcpStream::connect((lan, port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut head =
+        format!("{method} {path} HTTP/1.1\r\nHost: {lan}:{port}\r\nConnection: close\r\n");
+    if let Some(c) = cookie {
+        let _ = write!(head, "Cookie: rainbow_pair={c}\r\n");
+    }
+    head.push_str("\r\n");
+    s.write_all(head.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (h, b) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let status: u16 = h
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    Resp {
+        status,
+        headers: h.to_string(),
+        body: b.to_string(),
+    }
+}
+
+/// Redeem a pairing code against a non-loopback bind and return the session
+/// token from the Set-Cookie header.
+fn redeem_pairing_cookie(lan: &str, port: u16, code: &str) -> String {
+    let body = format!(r#"{{"code":"{code}"}}"#);
+    let mut s = TcpStream::connect((lan, port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let _ = s.write_all(
+        format!(
+            "POST /api/pair HTTP/1.1\r\nHost: {lan}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    String::from_utf8_lossy(&raw)
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("set-cookie: rainbow_pair=")
+                .or_else(|| l.strip_prefix("Set-Cookie: rainbow_pair="))
+        })
+        .and_then(|v| v.split(';').next())
+        .map(str::to_string)
+        .expect("session cookie")
+}
+
+#[test]
+fn http_media_requires_pairing_from_a_non_local_peer() {
+    // The LAN scenario: a phone on the private network reaches /media/ only
+    // with a paired session cookie. Every other HTTP test connects over
+    // loopback, where the peer check is bypassed by design, so this binds the
+    // server to a private non-loopback address and the peer really is
+    // off-loopback. Skips when there is no private IPv4 or ffmpeg is absent
+    // (media import re-encodes).
+    let has_ffmpeg = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths)
+            .map(|d| d.join("ffmpeg"))
+            .any(|p| p.is_file())
+    });
+    if !has_ffmpeg {
+        eprintln!("skip: ffmpeg not on PATH");
+        return;
+    }
+    let Some(lan) = private_ipv4() else {
+        eprintln!("skip: no private IPv4 to bind");
+        return;
+    };
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-http-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    // Seed one story and import a licensed still to serve.
+    let id = {
+        let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://fixture.example/lan-media','Fixture story for LAN media','Fixture Wire','A fixture story long enough for the media pipeline to attach its own project-owned media.','world',1,5,1)",
+            [],
+        )
+        .unwrap();
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        id
+    };
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/media/still.png")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let imp = run(
+        &home,
+        &[
+            "media",
+            "import",
+            &id.to_string(),
+            &fixture,
+            "Fixture still, project-owned",
+            "Project-owned lunar sample fixture",
+        ],
+    );
+    assert!(imp.contains("800x450"), "still re-encoded: {imp}");
+    let port = free_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["serve", &format!("{lan}:{port}")])
+        .env("RAINBOW_HOME", &home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve on LAN");
+    let srv = Server {
+        child,
+        base: format!("http://{lan}:{port}"),
+        home: home.clone(),
+    };
+    // Wait until it answers.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if TcpStream::connect((lan.as_str(), port)).is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "LAN server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Without a cookie, an off-loopback peer is refused.
+    let no = lan_req(&lan, port, "GET", "/media/1", None);
+    assert_eq!(
+        no.status, 403,
+        "off-loopback media without pairing: {}",
+        no.body
+    );
+    // Pair from the CLI, redeem the code for a session cookie.
+    let out = run(&home, &["pair", "phone"]);
+    let code = out.split_whitespace().nth(3).expect("pair code: {out}");
+    let cookie = redeem_pairing_cookie(&lan, port, code);
+    // With the cookie, the same off-loopback peer is served.
+    let yes = lan_req(&lan, port, "GET", "/media/1", Some(&cookie));
+    assert_eq!(yes.status, 200, "paired off-loopback media: {}", yes.body);
+    drop(srv);
+}
