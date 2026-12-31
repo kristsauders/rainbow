@@ -1257,9 +1257,14 @@ decision entry.
   rainbow-server/rainbow-engine cleanly. Paused at a safe committed state
   (8 domain crates extracted, main.rs ~9.0k lines). See handoff.
 - More e2e: ask, research job lifecycle and anchor resume were added
-  2026-12-30 (15 e2e tests). Settings has no POST API (theme/layout live in
-  the client), so there is nothing left to cover there; revisit if a settings
-  endpoint is ever added.
+  2026-12-30 (15 e2e tests). On 2026-12-31 a route-table cross-check found
+  four state-changing endpoints with no behavioral coverage and they are now
+  covered (suite 64 -> 67): `/api/sources/toggle`, `/api/sources/delete`,
+  `/api/sources/import` (empty/private/duplicate/cross-site) and
+  `/api/preference/remove` (round-trip, idempotent unknown, cross-site).
+  Settings still has no POST API (theme/layout live in the client), so there
+  is nothing left to cover there; revisit if a settings endpoint is ever
+  added.
 - UI polish: header grouping and spacing are taste-sensitive; the card already
   dedupes metadata and the design study ships (fixed 2026-12-30, Index given
   its own cool wire direction). Any further change needs light/dark screenshots

@@ -3651,3 +3651,34 @@ quietly. It now pins the same 10 ms read-path budget (override
 first-composition line stays informational. Verified: `sh -n` clean, a live
 run flags nothing (all paths under budget), and the awk breach branch tested
 both ways. Script-only change; Rust gates unaffected.
+
+## E2E coverage: four state-changing endpoints (2026-12-31, self-found)
+
+Cross-referencing the router's state-changing endpoints against the e2e
+suite found four with zero behavioral coverage: `/api/sources/toggle`,
+`/api/sources/delete`, `/api/sources/import` and
+`/api/preference/remove`. (The route-table test only smoke-checks GET page
+statuses; these are POST mutations.) Added three tests in
+`crates/rainbow-cli/tests/http.rs` (suite 64 -> 67 e2e, workspace 354 ->
+357):
+
+- `http_sources_toggle_and_delete_round_trip`: add a source, toggle it off
+  (explicit `enabled:false`) and back on (a bare toggle flips), unknown id
+  404s, cross-site 403s, delete removes the row (verified absent from
+  `/api/sources`), unknown delete 404s.
+- `http_sources_import_validates_and_counts`: empty OPML 400 naming the
+  field; a valid outline imports one (count + listed); re-importing the same
+  URL is ignored (INSERT OR IGNORE, added:0); a private URL is rejected by
+  the SSRF guard without DNS and counted in `rejected`, not imported;
+  cross-site 403.
+- `http_preference_remove_round_trip`: adjust a topic, confirm the learned
+  weight, remove it and confirm it is gone; missing topic 400; removing an
+  unknown topic is an idempotent 200; cross-site 403.
+
+Hermetic by construction: the probe feed is a public IP literal (passes
+`check_url` without DNS) and the evil outline is a loopback literal (blocked
+without DNS); no test fetches anything. Responses are parsed with
+`serde_json::Value` (the established pattern in this file), not string
+matching. Gates: fmt OK, clippy clean (-D warnings), 357 tests 0 fail,
+validate_build ok (46 packets), check_packet full suite passed. Test-only
+change; no production code touched; live service untouched.

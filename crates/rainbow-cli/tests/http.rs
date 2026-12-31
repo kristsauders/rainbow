@@ -549,6 +549,321 @@ fn http_sources_add_guard_rejects_private_and_empty() {
     );
 }
 
+/// The id of the source listed under `url`, or 0 when it is not listed.
+/// Source ids start at 1, so 0 unambiguously means "absent".
+fn listed_source_id(base: &str, url: &str) -> i64 {
+    let list = req(base, "GET", "/api/sources", &[], None).unwrap();
+    let d: serde_json::Value = serde_json::from_str(&list.body).unwrap();
+    d["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["url"].as_str() == Some(url))
+        .and_then(|s| s["id"].as_i64())
+        .unwrap_or(0)
+}
+
+fn listed_source_enabled(base: &str, id: i64) -> bool {
+    let list = req(base, "GET", "/api/sources", &[], None).unwrap();
+    let d: serde_json::Value = serde_json::from_str(&list.body).unwrap();
+    d["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["id"].as_i64() == Some(id))
+        .and_then(|s| s["enabled"].as_bool())
+        .unwrap_or(false)
+}
+
+fn pref_weight(d: &serde_json::Value, topic: &str) -> Option<i64> {
+    d["preferences"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["topic"].as_str() == Some(topic))
+        .and_then(|p| p["weight"].as_i64())
+}
+
+/// A public IP literal passes the SSRF guard without DNS, so these tests stay
+/// hermetic: the endpoints only manage the subscription row, never fetch.
+const PROBE_FEED: &str = "https://93.184.216.34/feed.xml";
+
+#[test]
+fn http_sources_toggle_and_delete_round_trip() {
+    let srv = start();
+    let add = req(
+        &srv.base,
+        "POST",
+        "/api/sources/add",
+        &[("Origin", &srv.base)],
+        Some(&format!(
+            r#"{{"name":"Toggle Probe","url":"{PROBE_FEED}","topic":"world"}}"#
+        )),
+    )
+    .unwrap();
+    assert_eq!(add.status, 200, "{}", add.body);
+    let id = listed_source_id(&srv.base, PROBE_FEED);
+    assert!(id > 0, "the added source appears in /api/sources");
+
+    // Explicit disable, then a bare toggle (no `enabled`) flips it back on.
+    let off = req(
+        &srv.base,
+        "POST",
+        "/api/sources/toggle",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"id":{id},"enabled":false}}"#)),
+    )
+    .unwrap();
+    assert_eq!(off.status, 200, "{}", off.body);
+    assert!(
+        !listed_source_enabled(&srv.base, id),
+        "toggle enabled:false disables the source"
+    );
+    let flip = req(
+        &srv.base,
+        "POST",
+        "/api/sources/toggle",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"id":{id}}}"#)),
+    )
+    .unwrap();
+    assert_eq!(flip.status, 200, "{}", flip.body);
+    assert!(
+        listed_source_enabled(&srv.base, id),
+        "a bare toggle flips the source back on"
+    );
+
+    // An unknown id is a 404, and a cross-site toggle is rejected.
+    let missing = req(
+        &srv.base,
+        "POST",
+        "/api/sources/toggle",
+        &[("Origin", &srv.base)],
+        Some(r#"{"id":999999,"enabled":true}"#),
+    )
+    .unwrap();
+    assert_eq!(missing.status, 404, "toggling an unknown source must 404");
+    let bad = req(
+        &srv.base,
+        "POST",
+        "/api/sources/toggle",
+        &[("Origin", "http://evil.example")],
+        Some(&format!(r#"{{"id":{id}}}"#)),
+    )
+    .unwrap();
+    assert_eq!(bad.status, 403, "cross-site toggle must be rejected");
+
+    // Delete removes the row; it no longer appears in the list.
+    let del = req(
+        &srv.base,
+        "POST",
+        "/api/sources/delete",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"id":{id}}}"#)),
+    )
+    .unwrap();
+    assert_eq!(del.status, 200, "{}", del.body);
+    assert_eq!(
+        listed_source_id(&srv.base, PROBE_FEED),
+        0,
+        "the deleted source is gone from /api/sources"
+    );
+    let del_missing = req(
+        &srv.base,
+        "POST",
+        "/api/sources/delete",
+        &[("Origin", &srv.base)],
+        Some(r#"{"id":999999}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        del_missing.status, 404,
+        "deleting an unknown source must 404"
+    );
+}
+
+#[test]
+fn http_sources_import_validates_and_counts() {
+    let srv = start();
+    // A whitespace-only document is rejected before any parsing.
+    let empty = req(
+        &srv.base,
+        "POST",
+        "/api/sources/import",
+        &[("Origin", &srv.base)],
+        Some(r#"{"opml":"   "}"#),
+    )
+    .unwrap();
+    assert_eq!(empty.status, 400, "an empty OPML must be rejected");
+    assert!(
+        empty.body.contains("opml required"),
+        "the error names the missing field: {}",
+        empty.body
+    );
+
+    let good = format!(
+        r#"<opml version="2.0"><body><outline text="Import Probe" xmlUrl="{PROBE_FEED}" topic="world"/></body></opml>"#
+    );
+    let import = |body: String| {
+        req(
+            &srv.base,
+            "POST",
+            "/api/sources/import",
+            &[("Origin", &srv.base)],
+            Some(&body),
+        )
+        .unwrap()
+    };
+    let ok = import(format!(
+        r#"{{"opml":{}}}"#,
+        serde_json::to_string(&good).unwrap()
+    ));
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    let d: serde_json::Value = serde_json::from_str(&ok.body).unwrap();
+    assert_eq!(
+        d["added"].as_i64(),
+        Some(1),
+        "the valid outline imports one source: {}",
+        ok.body
+    );
+    assert_eq!(
+        d["rejected"].as_array().map(Vec::len),
+        Some(0),
+        "nothing is rejected: {}",
+        ok.body
+    );
+    assert!(
+        listed_source_id(&srv.base, PROBE_FEED) > 0,
+        "the source is listed"
+    );
+
+    // Re-importing the same URL is ignored (INSERT OR IGNORE), not duplicated.
+    let again = import(format!(
+        r#"{{"opml":{}}}"#,
+        serde_json::to_string(&good).unwrap()
+    ));
+    let d2: serde_json::Value = serde_json::from_str(&again.body).unwrap();
+    assert_eq!(
+        d2["added"].as_i64(),
+        Some(0),
+        "a duplicate import adds nothing: {}",
+        again.body
+    );
+
+    // A private URL is rejected by the guard without DNS and not imported.
+    let evil = r#"<opml version="2.0"><body><outline text="Evil" xmlUrl="http://127.0.0.1/feed.xml" topic="world"/></body></opml>"#;
+    let bad = import(format!(
+        r#"{{"opml":{}}}"#,
+        serde_json::to_string(evil).unwrap()
+    ));
+    assert_eq!(bad.status, 200, "{}", bad.body);
+    let db: serde_json::Value = serde_json::from_str(&bad.body).unwrap();
+    assert_eq!(
+        db["added"].as_i64(),
+        Some(0),
+        "a private URL is not imported: {}",
+        bad.body
+    );
+    assert_eq!(
+        db["rejected"].as_array().map(Vec::len),
+        Some(1),
+        "the guard refusal is counted, not silent: {}",
+        bad.body
+    );
+
+    // A cross-site import is rejected.
+    let cross = req(
+        &srv.base,
+        "POST",
+        "/api/sources/import",
+        &[("Origin", "http://evil.example")],
+        Some(&format!(
+            r#"{{"opml":{}}}"#,
+            serde_json::to_string(&good).unwrap()
+        )),
+    )
+    .unwrap();
+    assert_eq!(cross.status, 403, "cross-site import must be rejected");
+}
+
+#[test]
+fn http_preference_remove_round_trip() {
+    let srv = start();
+    // Raise a topic, confirm it is learned, then remove it.
+    let adj = req(
+        &srv.base,
+        "POST",
+        "/api/topic/adjust",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"science","delta":1}"#),
+    )
+    .unwrap();
+    assert_eq!(adj.status, 200, "{}", adj.body);
+    let prefs = req(&srv.base, "GET", "/api/preferences", &[], None).unwrap();
+    let d: serde_json::Value = serde_json::from_str(&prefs.body).unwrap();
+    assert_eq!(
+        pref_weight(&d, "science"),
+        Some(1),
+        "the science preference is learned: {}",
+        prefs.body
+    );
+
+    let rm = req(
+        &srv.base,
+        "POST",
+        "/api/preference/remove",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"science"}"#),
+    )
+    .unwrap();
+    assert_eq!(rm.status, 200, "{}", rm.body);
+    let prefs = req(&srv.base, "GET", "/api/preferences", &[], None).unwrap();
+    let d: serde_json::Value = serde_json::from_str(&prefs.body).unwrap();
+    assert_eq!(
+        pref_weight(&d, "science"),
+        None,
+        "the science preference is removed: {}",
+        prefs.body
+    );
+
+    // A missing topic is a 400; removing an unknown topic is an idempotent 200.
+    let missing = req(
+        &srv.base,
+        "POST",
+        "/api/preference/remove",
+        &[("Origin", &srv.base)],
+        Some("{}"),
+    )
+    .unwrap();
+    assert_eq!(missing.status, 400, "a missing topic must be rejected");
+    let unknown = req(
+        &srv.base,
+        "POST",
+        "/api/preference/remove",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"never-learned"}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        unknown.status, 200,
+        "removing an unknown topic is idempotent"
+    );
+
+    // A cross-site removal is rejected.
+    let bad = req(
+        &srv.base,
+        "POST",
+        "/api/preference/remove",
+        &[("Origin", "http://evil.example")],
+        Some(r#"{"topic":"science"}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        bad.status, 403,
+        "cross-site preference removal must be rejected"
+    );
+}
+
 #[test]
 fn http_saved_and_trends_api() {
     let srv = start();
