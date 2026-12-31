@@ -6097,8 +6097,17 @@ fn cmd_ingest(args: &[String]) -> bool {
         match outcome {
             Ok(FetchOutcome::Fresh(body, etag, lm)) => {
                 record_source_health(&conn, url, "ok", &etag, &lm);
-                let items = parse_feed(&body, name, topic);
+                let mut items = parse_feed(&body, name, topic);
                 let parsed = items.len();
+                // J2: forum discussion threads are not news items.
+                let threads = items
+                    .iter()
+                    .filter(|it| is_forum_thread(url, &it.title))
+                    .count();
+                if threads > 0 {
+                    items.retain(|it| !is_forum_thread(url, &it.title));
+                    eprintln!("{url}: skipped {threads} forum thread item(s)");
+                }
                 let (items, collapsed, unkeyed) = collapse_feed_items(items);
                 if collapsed > 0 || unkeyed > 0 {
                     eprintln!(
@@ -6137,6 +6146,31 @@ fn cmd_ingest(args: &[String]) -> bool {
     }
     println!("Ingest complete: {total} stored (deduped by URL, revisions bumped).");
     true
+}
+
+/// J2 (decision 2026-12-30, eval `docs/eval-community-threads-2026-12-30.md`):
+/// discussion threads from forum feeds are not news items. Question-form
+/// titles from true forums (Hacker News, Lemmy, Lobsters) are skipped at
+/// ingest; news sites are never filtered this way, and Slashdot/Kottke are
+/// deliberately outside the forum set because their question headlines can
+/// be genuine article titles.
+fn is_forum_thread(source_url: &str, title: &str) -> bool {
+    let host = source_url
+        .split("://")
+        .nth(1)
+        .unwrap_or("")
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    if !["news.ycombinator.com", "lemmy.world", "lobste.rs"].contains(&host.as_str()) {
+        return false;
+    }
+    let t = title.trim();
+    t.ends_with('?') || t.to_lowercase().starts_with("ask hn:")
 }
 
 /// One story per link per feed pass. Items that share a URL would otherwise
@@ -14881,6 +14915,45 @@ mod tests {
             (0, 1),
             "the unkeyed item is counted, not stored"
         );
+    }
+
+    #[test]
+    fn j2_forum_thread_items_are_skipped_at_ingest() {
+        // Question-form titles from true forums are threads, not news
+        // (eval 2026-12-30: 11/11 hand-checked).
+        assert!(is_forum_thread(
+            "https://news.ycombinator.com/rss",
+            "Ask HN: Which Linux distros are your favs?"
+        ));
+        assert!(is_forum_thread(
+            "https://lemmy.world/feeds/all.xml",
+            "What was your reddit-related breaking point?"
+        ));
+        assert!(is_forum_thread("https://lobste.rs/rss", "Best books?"));
+        // Trailing whitespace is trimmed before the shape check.
+        assert!(is_forum_thread(
+            "https://lemmy.world/feeds/all.xml",
+            "  What is the significance?  "
+        ));
+        // News sites are never filtered, even on question headlines.
+        assert!(!is_forum_thread(
+            "https://www.france24.com/en/rss",
+            "Why Trump can't expect the Venezuela-style playbook?"
+        ));
+        // Non-question items from forums stay.
+        assert!(!is_forum_thread(
+            "https://news.ycombinator.com/rss",
+            "Tactical Lessons of the Gaza War: 2023-2026 [pdf]"
+        ));
+        assert!(!is_forum_thread(
+            "https://lemmy.world/feeds/all.xml",
+            "ICE accuses BART employee of interfering with Christmas Eve"
+        ));
+        // Aggregators outside the forum set keep their question headlines.
+        assert!(!is_forum_thread(
+            "https://news.slashdot.org/rss/slashdot.rss",
+            "What Happened When?"
+        ));
     }
 
     #[test]

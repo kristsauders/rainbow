@@ -891,14 +891,19 @@ of live read pages).
   are real number sentences. Number-comma cosmetics ("1,000" -> "1000")
   noted for F13. Full gates green (198 unit + 6 enrich + 41 e2e), deployed,
   live pages verified.
-- [ ] **J2. Community-thread quality guard (eval + decision).** Lemmy/HN
-  discussion threads (question-form titles, "what was your ... breaking
-  point") ingest as ordinary stories and get significance scores. Write an
-  evaluation on a snapshot: candidate deterministic rules (question-form title
-  from community sources, link-only posts, score floors) and their effect on
-  the feed; add a `docs/decisions.md` entry; only then implement. Interacts
-  with the blocked significance-scorer decision: do not change ranking
-  weights without that owner decision. Acceptance: eval + decision + tests.
+- [x] **J2. Community-thread quality guard (eval + decision).** Done:
+  evaluation `docs/eval-community-threads-2026-12-30.md` (11 of 307 community
+  stories question-form, all 11 hand-checked as threads; link-only HN posts
+  rejected as a rule because they are sig-0 invisible and the rule would
+  retire the source; Lemmy commentary-at-sig-60 recorded for the blocked
+  significance-scorer owner decision) + `docs/decisions.md` entry.
+  Implemented `is_forum_thread(source_url, title)` in `cmd_ingest` (hosts
+  news.ycombinator.com, lemmy.world, lobste.rs; question-form or "Ask HN:"
+  titles skipped with a per-feed warning; news sites and Slashdot/Kottke
+  untouched). Test `j2_forum_thread_items_are_skipped_at_ingest`. Temp-home
+  e2e against the real feeds: Lemmy skipped 1 thread, HN skipped 1, 48 forum
+  stories stored with zero question-form titles. Full gates green (199 unit +
+  41 e2e), deployed.
 - [ ] **J3. Kicker/byline dedupe and feedback-note wording.** Remove the
   duplicated source between the kicker and the byline (kicker keeps Feed ·
   topic; byline keeps source · date · revision), and rewrite or drop the
@@ -1014,6 +1019,11 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   respectively weak units in rainbow-enrich; audit-shape regression test;
   live sweep 14 -> 13 figure rows on the 8 audit pages with every flagged
   shape gone; full gates green, deployed.
+- 2026-12-30 J2: eval + decision + `is_forum_thread` ingest guard for
+  question-form HN/Lemmy/Lobsters threads; unit test + temp-home e2e against
+  the real feeds (2 threads skipped, 48 forum stories stored, 0 question
+  titles); Lemmy commentary scoring finding added to the owner significance
+  brief; full gates green (199 unit + 41 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

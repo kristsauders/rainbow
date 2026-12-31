@@ -12,7 +12,12 @@ under the documented defaults.
   list (ceasefire, war, election, president, ...) scores 1,150 of 1,700 live
   stories 0, including ~230 substantial articles (NSO exploit analysis, a
   medical study, NFL injury reports), and `feed_order` hides all of them once
-  five substantive stories exist.
+  five substantive stories exist. Related finding (2026-12-30, J2 eval
+  `docs/eval-community-threads-2026-12-30.md`): the scorer runs the other way
+  on community sources too — Lemmy commentary titles ("Ex-CIA officer drops a
+  bomb...", "Rubio 'much crazier than most people realize'...") score sig 45-70
+  and sit in the feed head next to CBS/PBS wire copy. Any scorer change should
+  be evaluated in both directions at once.
 - **Options:**
   - A. Keep the current narrow major-event feed (status quo).
   - B. Broaden the marker/score list with an evaluated vocabulary

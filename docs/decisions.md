@@ -892,3 +892,25 @@ answer. The first four change what he will experience or something he decided.
   untouched, orphan older/newer than 30 days, idempotence.
 - **Status:** accepted (agent-decidable within build profile, per the G1 task
   text). No schema change; no ranking/prompt change.
+
+## 2026-12-30 — Skip question-form forum threads at ingest (J2)
+- **Decision:** Items from true forum feeds (`news.ycombinator.com`,
+  `lemmy.world`, `lobste.rs`) whose title is question-form (ends with `?` or
+  starts with `Ask HN:`) are skipped at ingest with a per-feed warning count.
+  News sites are never filtered this way; Slashdot/Kottke are not in the
+  forum set because their question headlines can be genuine titles.
+- **Why:** Evaluation `docs/eval-community-threads-2026-12-30.md`: 11 of 307
+  community stories are question-form; all 11 hand-checked as discussion
+  threads ("Ask HN: ...", "What was your reddit-related breaking point?"),
+  none is a news item. Link-only HN posts are rejected as a rule (they are
+  sig-0, invisible to the feed, and the filter would retire the source and
+  its article-fetch promotion path). The separate finding that Lemmy
+  commentary titles score sig 45-70 and surface in the feed head belongs to
+  the blocked significance-scorer owner decision, not to ingest.
+- **How:** `is_forum_thread(source_url, title)` applied in `cmd_ingest`
+  after `parse_feed`, before the G2 collapse guard; unit tests cover forum
+  question titles, news question headlines, non-question forum items and the
+  `Ask HN:` colon form. Existing thread rows age out via retention; nothing
+  is deleted.
+- **Status:** accepted (agent-decidable: deterministic ingest filter, no
+  ranking/prompt/threshold change; evaluation recorded).
