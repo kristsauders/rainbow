@@ -2618,6 +2618,14 @@ determinism holds (byte-identical repeat /feed on the 1754+ story store);
 health warnings all known/expected (historical failed jobs, daily model
 budget -> extractive).
 
+Deploy 2026-12-30 (S06 + budget + follow-ups): release rebuilt and
+rainbow restarted. Verified active, `/feed` 200, schema_version 5, `reads`
+and `feed_visit` present, old `sealed_pages` dropped, feed_visit holds 578
+visible ids, `rainbow validate` shows all five model daily_limit=500.
+Persistent owner guidance appended to the `rainbow-keep-going` automation.
+`docs/proposals-2026-12-30.md` records the next product/security/design/
+engineering proposals; owner review requested before ranking-changing ones.
+
 Security/ops follow-up (2026-12-30): pairing codes are one-time
 (consume_pairing revokes on redeem; reuse 403 e2e), cookie SameSite=Strict,
 urandom fallback uses SHA-256 mix, validate redacts endpoint userinfo, and
