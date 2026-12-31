@@ -3511,3 +3511,44 @@ stories seeded + backfilled like migrate, asserting the exactly-3-shared
 pair (Jaccard 3/5 = 0.6, different sources) is related and the 2-shared
 pair stays separate. Fails if the floor drifts either way. Gates: fmt
 OK, clippy clean, 350 tests 0 fail, validate_build ok.
+
+Cluster-failure recovery (2026-12-31, self-found, ops): a cluster pair whose
+job failed used to be abandoned for good once its stories slid out of the
+top-250 ranking window (the scan that feeds `cluster_candidates` is bounded
+to the top `scan` stories of the last 30 days). Live data showed the cost:
+20 cluster jobs failed in one 12-30 outage window, ~17 self-healed at the day
+boundary (stories still in the window, re-enqueued), but 3 pairs (stories
+ranked 317-479, outside the window) were never re-offered and sat failed
+until the 7-day job prune deleted them. Root cause: the same-day-failure skip
+(`job_active_or_failed_today`) correctly stops per-tick churn, but after the
+day boundary the only re-enqueue path is the ranked scan, and a story that
+dropped below rank 250 is invisible to it.
+
+Fix: `cluster_retry_pairs` gives earlier-day failures one more bounded look.
+It offers pairs whose cluster job failed before today (so the pending set no
+longer owns them) while both stories are still fresh (published within the
+30-day window, still in the store), re-applying the scan's exact eligibility
+rules (different sources, each title >= 3 meaningful tokens, shared >= 2, not
+`same_event`, not already judged, no active/failed-today job). Ranked scan
+picks keep priority: retries are appended after them and only fill slots the
+scan left under `cap`, and the ranked picks win any overlap via a seen-set.
+Bounded by `CLUSTER_RETRY_PAIR_CAP` (30) so one tick cannot blow up even with
+a large failed backlog; the jobs table is already bounded (failed jobs pruned
+after 7 days), so the retry pool is naturally capped too.
+
+This is a job-queue recovery fix, NOT a ranking/prompt/threshold change: the
+`same_event` floor, the loose-floor threshold, the model prompt, the daily
+budget and the feed ranking are all unchanged. It only re-offers pairs that
+were always meant to be judged but were lost to a transient fault, and each
+still goes through the same model and the same conservative "merge only on
+same" rule. No guard weakened.
+
+Tests: `cluster_retry_reoffers_earlier_day_failures_outside_the_scan_window`
+(scan=1 so the scan cannot pair them; asserts the retry re-offers the pair,
+then that a same-day failure waits, a judged pair never re-enters, and a
+deleted story is not re-offered),
+`cluster_retry_pairs_rank_after_the_scan_picks` (scan pick leads, retry pair
+follows), `cluster_retry_pool_is_bounded` (31 eligible failed pairs, pool
+stops at the cap). Gates: fmt OK, clippy clean (-D warnings), 353 tests 0
+fail, validate_build ok, check_packet full suite passed. Live service
+untouched; release binary not rebuilt this pass (deploy remains owner-gated).

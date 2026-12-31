@@ -1608,6 +1608,197 @@ fn s05_cluster_seam_loose_floor_cache_and_merge() {
 }
 
 #[test]
+fn cluster_retry_reoffers_earlier_day_failures_outside_the_scan_window() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now_ts = now();
+    let day_start = now_ts.div_euclid(86_400) * 86_400;
+    let yesterday = day_start - 3600;
+    let add = |url: &str, title: &str, source: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',?4,10,1)",
+            params![url, title, source, now_ts],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    // Loose-floor pair: exactly 2 shared meaningful tokens (below the
+    // same_event floor of 3), different sources.
+    let a = add(
+        "https://a.example/retry",
+        "alpha beta gamma delta epsilon",
+        "Source A",
+    );
+    let b = add(
+        "https://b.example/retry",
+        "alpha beta zeta eta theta",
+        "Source B",
+    );
+    let key = cluster_key("https://a.example/retry", "https://b.example/retry");
+    assert!(
+        !same_event(&get_story(&conn, a).unwrap(), &get_story(&conn, b).unwrap()),
+        "fixture must sit below the token rule"
+    );
+    // The pair's job failed yesterday: an outage victim.
+    conn.execute(
+        "INSERT INTO jobs(kind,payload,status,created) VALUES('cluster',?1,'failed',?2)",
+        params![key, yesterday],
+    )
+    .unwrap();
+    // scan=1: the ranked window holds one story, so the scan alone can
+    // never pair them. The retry pass must re-offer the pair.
+    let pair = |c: &[(i64, i64)]| {
+        c.iter()
+            .any(|(x, y)| (*x == a && *y == b) || (*x == b && *y == a))
+    };
+    assert!(
+        pair(&cluster_candidates(&conn, 10, 1, now_ts)),
+        "earlier-day failure is re-offered outside the window"
+    );
+    // A failure from today is owned by the pending set: not re-offered
+    // until the day boundary refreshes the budget.
+    conn.execute(
+        "UPDATE jobs SET created=?1 WHERE kind='cluster'",
+        params![day_start + 60],
+    )
+    .unwrap();
+    assert!(
+        !pair(&cluster_candidates(&conn, 10, 1, now_ts)),
+        "same-day failure waits for the day boundary"
+    );
+    // Back to yesterday, but now judged: a cached verdict wins.
+    conn.execute(
+        "UPDATE jobs SET created=?1 WHERE kind='cluster'",
+        params![yesterday],
+    )
+    .unwrap();
+    store_cluster_judgment(
+        &conn,
+        "https://a.example/retry",
+        "https://b.example/retry",
+        false,
+        "test-model",
+    );
+    assert!(
+        !pair(&cluster_candidates(&conn, 10, 1, now_ts)),
+        "judged pairs never re-enter"
+    );
+    // Un-judge is not a thing; drop the judgment and the stories instead:
+    // a story gone from the store is not re-offered.
+    conn.execute("DELETE FROM cluster_judgments WHERE key=?1", params![key])
+        .unwrap();
+    conn.execute("DELETE FROM stories WHERE id IN (?1, ?2)", params![a, b])
+        .unwrap();
+    assert!(
+        !pair(&cluster_candidates(&conn, 10, 1, now_ts)),
+        "deleted stories are not re-offered"
+    );
+}
+
+#[test]
+fn cluster_retry_pairs_rank_after_the_scan_picks() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now_ts = now();
+    let day_start = now_ts.div_euclid(86_400) * 86_400;
+    let yesterday = day_start - 3600;
+    let add = |url: &str, title: &str, source: &str, published: i64| -> i64 {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',?4,10,1)",
+            params![url, title, source, published],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    // In-window loose-floor pair (2 shared tokens), published now.
+    let a = add(
+        "https://a.example/win",
+        "kilo lima papa juliet quebec",
+        "Source A",
+        now_ts,
+    );
+    let b = add(
+        "https://b.example/win",
+        "kilo lima mike november oscar",
+        "Source B",
+        now_ts,
+    );
+    // Out-of-window pair: published older, so the scan window (top 2 by
+    // significance then recency) holds only (a, b).
+    let c = add(
+        "https://c.example/old",
+        "alpha beta gamma delta epsilon",
+        "Source C",
+        now_ts - 5 * 86_400,
+    );
+    let d = add(
+        "https://d.example/old",
+        "alpha beta zeta eta theta",
+        "Source D",
+        now_ts - 5 * 86_400,
+    );
+    conn.execute(
+        "INSERT INTO jobs(kind,payload,status,created) VALUES('cluster',?1,'failed',?2)",
+        params![
+            cluster_key("https://c.example/old", "https://d.example/old"),
+            yesterday
+        ],
+    )
+    .unwrap();
+    let cands = cluster_candidates(&conn, 10, 2, now_ts);
+    assert_eq!(cands.len(), 2, "scan pick plus one retry pair: {cands:?}");
+    let first = cands[0];
+    let second = cands[1];
+    assert!(
+        (first == (a, b)) || (first == (b, a)),
+        "the ranked scan pick leads: {cands:?}"
+    );
+    assert!(
+        (second == (c, d)) || (second == (d, c)),
+        "the retry pair follows it: {cands:?}"
+    );
+}
+
+#[test]
+fn cluster_retry_pool_is_bounded() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now_ts = now();
+    let day_start = now_ts.div_euclid(86_400) * 86_400;
+    let yesterday = day_start - 3600;
+    // 31 distinct loose-floor pairs, all failed before today. The retry
+    // pool is capped at CLUSTER_RETRY_PAIR_CAP, so one more than the cap
+    // is dropped even though every pair is eligible.
+    for i in 0..31 {
+        let ua = format!("https://a{i:02}.example/x");
+        let ub = format!("https://b{i:02}.example/x");
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,'alpha beta gamma delta','s','b','SA','world',?2,10,1)",
+            params![ua, now_ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,'alpha beta zeta eta theta','s','b','SB','world',?2,10,1)",
+            params![ub, now_ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,created) VALUES('cluster',?1,'failed',?2)",
+            params![cluster_key(&ua, &ub), yesterday],
+        )
+        .unwrap();
+    }
+    // scan=1: nothing comes from the ranked scan; all come from the retry
+    // pool, which stops at the cap.
+    let cands = cluster_candidates(&conn, 100, 1, now_ts);
+    assert_eq!(
+        cands.len(),
+        CLUSTER_RETRY_PAIR_CAP,
+        "the retry pool is bounded even with more failed pairs than the cap"
+    );
+}
+
+#[test]
 fn s05_cluster_candidates_skip_same_source_thin_and_strong_pairs() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();

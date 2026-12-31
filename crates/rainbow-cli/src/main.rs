@@ -2558,6 +2558,10 @@ fn generate_cluster_verdict(conn: &Connection, a: &Story, b: &Story) -> Option<(
     Some((same, pr.model.clone()))
 }
 
+/// Bounded recovery pool for cluster pairs whose job failed on an earlier
+/// day (see `cluster_retry_pairs`).
+const CLUSTER_RETRY_PAIR_CAP: usize = 30;
+
 /// Loose-floor candidate pairs for the model pass. Different sources, each
 /// title >= 3 meaningful tokens (as `same_event` and the eval require),
 /// shared >= 2, the rule did not merge, not already judged, and no active or
@@ -2565,7 +2569,8 @@ fn generate_cluster_verdict(conn: &Connection, a: &Story, b: &Story) -> Option<(
 /// budget refreshes, so it does not churn every tick).
 /// Ranked by overlap then recency; the scan is bounded to the top
 /// `scan` ranked stories of the last 30 days (the feed's first page is
-/// where duplicates hurt most), so one tick cannot blow up.
+/// where duplicates hurt most), so one tick cannot blow up. Failed pairs
+/// from earlier days get one more bounded look via `cluster_retry_pairs`.
 fn cluster_candidates(conn: &Connection, cap: usize, scan: usize, now_ts: i64) -> Vec<(i64, i64)> {
     let since = now_ts - 30 * 86_400;
     let stories: Vec<Story> = load_stories_sorted(conn)
@@ -2618,10 +2623,82 @@ fn cluster_candidates(conn: &Connection, cap: usize, scan: usize, now_ts: i64) -
         }
     }
     out.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| y.1.cmp(&x.1)));
-    out.into_iter()
+    let mut res: Vec<(i64, i64)> = out
+        .into_iter()
         .take(cap)
         .map(|(_, _, a, b)| (a, b))
-        .collect()
+        .collect();
+    // Recovery for failed batches: pairs whose cluster job failed before
+    // today are offered again (below the ranked picks) while both stories
+    // are still fresh, so one model outage does not abandon them once the
+    // ranking window moves on.
+    for pair in cluster_retry_pairs(conn, since, day_start, &judged, &pending, &res) {
+        if res.len() >= cap {
+            break;
+        }
+        res.push(pair);
+    }
+    res
+}
+
+/// Pairs whose cluster job failed on an earlier day stay worth judging while
+/// both stories are fresh, even if the ranking window (the top `scan` stories
+/// of `cluster_candidates`) has moved on since: an outage used to burn the
+/// attempts and then abandon the pair for good once the stories slid out of
+/// the window. Same eligibility rules as the scan, bounded by
+/// `CLUSTER_RETRY_PAIR_CAP`, and the ranked picks (already in `taken`) win
+/// any overlap.
+fn cluster_retry_pairs(
+    conn: &Connection,
+    since: i64,
+    day_start: i64,
+    judged: &HashSet<String>,
+    pending: &HashSet<String>,
+    taken: &[(i64, i64)],
+) -> Vec<(i64, i64)> {
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    let mut seen: HashSet<(i64, i64)> = taken.iter().map(|(a, b)| (*a.min(b), *a.max(b))).collect();
+    let Ok(mut st) = conn.prepare(
+        "SELECT payload FROM jobs WHERE kind='cluster' AND status='failed' AND created<?1 ORDER BY id DESC",
+    ) else {
+        return out;
+    };
+    let Ok(rows) = st.query_map([day_start], |r| r.get::<_, String>(0)) else {
+        return out;
+    };
+    for payload in rows.filter_map(Result::ok) {
+        if out.len() >= CLUSTER_RETRY_PAIR_CAP {
+            break;
+        }
+        let Some((au, bu)) = payload.split_once('|') else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (story_by_url(conn, au), story_by_url(conn, bu)) else {
+            continue;
+        };
+        if a.published < since || b.published < since {
+            continue;
+        }
+        let pair = (a.id.min(b.id), a.id.max(b.id));
+        if seen.contains(&pair) {
+            continue;
+        }
+        let key = cluster_key(&a.url, &b.url);
+        if judged.contains(&key) || pending.contains(&key) {
+            continue;
+        }
+        let (ta, tb) = (title_tokens(&a.title), title_tokens(&b.title));
+        if ta.len() < 3 || tb.len() < 3 || a.source == b.source || same_event(&a, &b) {
+            continue;
+        }
+        let set: HashSet<&String> = ta.iter().collect();
+        if tb.iter().filter(|t| set.contains(*t)).count() < 2 {
+            continue;
+        }
+        seen.insert(pair);
+        out.push((a.id, b.id));
+    }
+    out
 }
 
 /// G16: the "since you were last here" digest. The top stories published
