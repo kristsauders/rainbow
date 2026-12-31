@@ -3565,3 +3565,60 @@ fn http_story_page_regression_pack() {
         "the description is the story"
     );
 }
+
+#[test]
+fn http_story_what_changed_section() {
+    // F14: a reader who is behind a revised story sees the compact
+    // "What changed" section above the prose; everyone else sees nothing.
+    let srv = start();
+    let (id, other) = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        let prior = "The bridge opened after a long debate over the crossing.";
+        let current = format!("{prior} The council approved the crossing in December 2026.");
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f14','Bridge opens after debate','s',?1,'Alpha','world','en',100,10,1,2,1,1)",
+            rusqlite::params![current],
+        )
+        .unwrap();
+        let id: i64 = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at)
+             VALUES(?1,1,'https://example.com/f14','Bridge opens after debate','s',?2,'Alpha',1)",
+            rusqlite::params![id, prior],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reads(story_id,revision,last_at) VALUES(?1,1,1)",
+            [id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f14-unread','Unread bridge story','s',?1,'Beta','world','en',99,9,1,1,0,1)",
+            rusqlite::params![current],
+        )
+        .unwrap();
+        let other: i64 = conn.last_insert_rowid();
+        (id, other)
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    let b = &page.body;
+    let changed = b.find("What changed").expect("the section renders");
+    let prose = b.find("class=\"prose\"").expect("prose");
+    assert!(changed < prose, "the diff sits above the prose it explains");
+    assert!(
+        b.contains("The council approved the crossing in December 2026."),
+        "the added sentence is listed verbatim"
+    );
+    assert!(
+        b.contains("Since you read revision 1."),
+        "the note names the revision the reader saw"
+    );
+    let other_page = req(&srv.base, "GET", &format!("/story/{other}"), &[], None).unwrap();
+    assert!(
+        !other_page.body.contains("What changed"),
+        "an unread story shows no diff"
+    );
+}

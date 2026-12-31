@@ -3825,3 +3825,101 @@ fn f6_quotes_html_escapes_and_renders_only_with_quotes() {
     );
     assert!(html.contains("Src &amp; Co"), "source escaped");
 }
+
+#[test]
+fn f14_what_changed_diffs_only_when_reader_is_behind() {
+    // F14: the "What changed" diff renders only for a reader who is
+    // behind the story's revision and whose prior body is stored; every
+    // line is verbatim stored text.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let prior = "The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region.";
+    let current =
+        format!("{prior} The council approved the crossing in December 2026, ending the debate.");
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES('https://ex.com/f14','Bridge opens after debate','s',?1,'Alpha','world','en',100,10,1,2,1,1)",
+        params![current],
+    )
+    .unwrap();
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at)
+         VALUES(?1,1,'https://ex.com/f14','Bridge opens after debate','s',?2,'Alpha',1)",
+        params![id, prior],
+    )
+    .unwrap();
+    let story = get_story(&conn, id).unwrap();
+    // Never read: nothing to compare against.
+    assert!(what_changed(&conn, &story).is_none());
+    // Read at the current revision: nothing changed for them.
+    conn.execute(
+        "INSERT INTO reads(story_id,revision,last_at) VALUES(?1,2,1)",
+        [id],
+    )
+    .unwrap();
+    assert!(what_changed(&conn, &story).is_none());
+    // Read at revision 1 and the story revised: the added sentence diffs.
+    conn.execute("UPDATE reads SET revision=1 WHERE story_id=?1", [id])
+        .unwrap();
+    let (seen, added, removed) = what_changed(&conn, &story).expect("diff for a behind reader");
+    assert_eq!(seen, 1);
+    assert!(
+        added
+            .iter()
+            .any(|x| x.contains("The council approved the crossing in December 2026")),
+        "the added sentence is listed: {added:?}"
+    );
+    assert!(removed.is_empty(), "nothing removed: {removed:?}");
+    // Prior snapshot gone: hidden, not guessed.
+    conn.execute("DELETE FROM story_revisions WHERE story_id=?1", [id])
+        .unwrap();
+    assert!(what_changed(&conn, &story).is_none());
+    // Cap: five added lines render three plus a "+2 more" note.
+    conn.execute("DELETE FROM reads WHERE story_id=?1", [id])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO reads(story_id,revision,last_at) VALUES(?1,1,1)",
+        [id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at)
+         VALUES(?1,1,'https://ex.com/f14','Bridge opens after debate','s',?2,'Alpha',1)",
+        params![
+            id,
+            "First sentence of the old body. Second sentence of the old body."
+        ],
+    )
+    .unwrap();
+    let big = conn
+        .query_row("SELECT body FROM stories WHERE id=?1", [id], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap();
+    conn.execute(
+        "UPDATE stories SET body=?1 WHERE id=?2",
+        params![format!(
+            "{big} Alpha line one here. Beta line two here. Gamma line three here. Delta line four here. Epsilon line five here."
+        ), id],
+    )
+    .unwrap();
+    let story = get_story(&conn, id).unwrap();
+    let html = what_changed_html(&conn, &story);
+    assert!(html.contains("What changed"), "section renders");
+    let adds = html.matches("<li class=\"add\">").count();
+    assert_eq!(adds, 3, "three added lines shown, got {adds}");
+    assert!(html.contains("+5 more"), "the overflow is honest: {html}");
+    // External text is escaped, never injected (prepended so the cap
+    // still shows it).
+    conn.execute(
+        "UPDATE stories SET body=' Markup <em>and</em> & co here.' || body WHERE id=?1",
+        [id],
+    )
+    .unwrap();
+    let html = what_changed_html(&conn, &get_story(&conn, id).unwrap());
+    assert!(
+        html.contains("&lt;em&gt;") && !html.contains("<em>"),
+        "markup escaped: {html}"
+    );
+}

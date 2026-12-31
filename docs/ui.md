@@ -176,12 +176,14 @@ in the order questions occur to people:
    so and stops; there is no manufactured balance.
 3. **In their words**: verbatim quotes, when the stored text carries them.
 4. **How it unfolded**: a dated timeline, for developing stories.
-5. **Read it**: full text when we have it legitimately, figures quoted
+5. **What changed**, when a story he has already read is revised: a bounded,
+   verbatim diff against the body he last saw, above the text it explains.
+6. **Read it**: full text when we have it legitimately, figures quoted
    verbatim, and always the source link.
-6. **Every source**, with its own headline, so differences in framing are
+7. **Every source**, with its own headline, so differences in framing are
    visible; then **background from your feed** — older stories on the same
    topic from other sources, at most three.
-7. **Actions, then tools**: open original, save, listen; feedback, why this
+8. **Actions, then tools**: open original, save, listen; feedback, why this
    story, ask and go deeper live in one tucked "Reader tools" disclosure at
    the end, so the page reads as a brief until he reaches for the tools.
 

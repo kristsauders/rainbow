@@ -509,7 +509,7 @@ evaluation result plus a `docs/decisions.md` entry.
   from verified figure sentences; keeping the original link as a secondary
   action. For each, note value, risk, grounding rules and an eval or test
   plan; promote the best 2–3 into concrete tasks.
-- [ ] **F14. "What changed since you last read".** When `reads` holds an
+- [x] **F14. "What changed since you last read".** When `reads` holds an
   older revision than the story and `story_revisions` has the prior body,
   show a compact "What changed" section above the prose: deterministic
   sentence-level diff (added/removed sentences, each verbatim from stored
@@ -1643,3 +1643,14 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   frozen visit) and F16 (reading time in the byline). Gates: fmt OK,
   clippy clean, 245 unit + 61 e2e + rest 0 fail, validate_build ok,
   check_packet pass.
+- 2026-12-31 F14: "What changed since you last read". what_changed() diffs
+  the reader's last-read body (reads.revision + story_revisions snapshot)
+  against the current stored body at sentence granularity; every line is
+  verbatim stored text, escaped (self-review caught unescaped external text
+  before commit). what_changed_html() renders a compact "What changed"
+  section above the prose: at most three added and three removed lines
+  plus a "+N more" note, hidden when the reader is absent, current or the
+  prior snapshot is gone. Unit covers hide cases, diff, cap and escaping;
+  e2e drives the real server (section above prose, verbatim line, unread
+  hides). Temp-home screenshot checked light. Gates: fmt OK, clippy clean,
+  246 unit + 62 e2e + rest 0 fail, validate_build ok, check_packet pass.

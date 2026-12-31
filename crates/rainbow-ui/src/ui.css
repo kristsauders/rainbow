@@ -232,6 +232,13 @@ figure{margin:1.5rem 0}
 /* F6: the verbatim quotes block. */
 .quotes .quotes-list{list-style:none;padding:0;margin:.4rem 0}
 .quotes .quotes-list li{margin:.5rem 0;max-width:66ch}
+/* F14: "What changed" — the bounded diff against the body the reader
+   last saw. Added lines accent, removed lines muted; no strikethrough
+   (the text is stored, not destroyed). */
+.changed ul{list-style:none;padding:0;margin:.4rem 0}
+.changed li{margin:.45rem 0;max-width:66ch;font-size:.95rem}
+.changed .add{color:var(--accent)}
+.changed .del{color:var(--mut)}
 /* F8: the reader tools tuck (feedback/why/ask/go deeper in one
    disclosure so the story reads as a brief, not a dashboard). */
 .tools .tool{margin:1rem 0}

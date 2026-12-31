@@ -3013,6 +3013,81 @@ fn quotes_html_for(quotes: &[EvidencePassage], source: &str) -> String {
 }
 
 // ---- HTML ----
+/// F14: "What changed" — deterministic sentence-level diff between the
+/// body the reader last saw (the revision recorded in `reads`) and the
+/// current stored body. Every line is verbatim stored text; no model.
+/// None when the reader never read it, read the current revision, the
+/// prior snapshot is gone, or nothing differs.
+fn what_changed(conn: &Connection, s: &Story) -> Option<(i64, Vec<String>, Vec<String>)> {
+    let seen_rev: i64 = conn
+        .query_row(
+            "SELECT revision FROM reads WHERE story_id=?1",
+            [s.id],
+            |r| r.get(0),
+        )
+        .ok()
+        .filter(|r| *r < s.revision)?;
+    let prior_body: String = conn
+        .query_row(
+            "SELECT body FROM story_revisions WHERE story_id=?1 AND revision=?2",
+            params![s.id, seen_rev],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let norm = |x: &str| x.trim().to_string();
+    let cur: Vec<String> = split_sentences(&readable_body(&s.body, &s.title))
+        .iter()
+        .map(|x| norm(x))
+        .collect();
+    let prior: Vec<String> = split_sentences(&readable_body(&prior_body, &s.title))
+        .iter()
+        .map(|x| norm(x))
+        .collect();
+    let prior_set: HashSet<&String> = prior.iter().collect();
+    let cur_set: HashSet<&String> = cur.iter().collect();
+    let added: Vec<String> = cur
+        .iter()
+        .filter(|x| !prior_set.contains(x))
+        .cloned()
+        .collect();
+    let removed: Vec<String> = prior
+        .iter()
+        .filter(|x| !cur_set.contains(x))
+        .cloned()
+        .collect();
+    if added.is_empty() && removed.is_empty() {
+        return None;
+    }
+    Some((seen_rev, added, removed))
+}
+
+/// F14: the compact "What changed" section above the prose. Bounded: at
+/// most three added and three removed lines, then a "+N more" note; the
+/// preserved-versions disclosure above carries the rest.
+fn what_changed_html(conn: &Connection, s: &Story) -> String {
+    use std::fmt::Write as _;
+    let Some((seen_rev, added, removed)) = what_changed(conn, s) else {
+        return String::new();
+    };
+    let mut items = String::new();
+    let cap = 3;
+    for line in added.iter().take(cap) {
+        let _ = write!(items, "<li class=\"add\">+ {}</li>", esc(line));
+    }
+    for line in removed.iter().take(cap) {
+        let _ = write!(items, "<li class=\"del\">− {}</li>", esc(line));
+    }
+    let more = added.len().saturating_sub(cap) + removed.len().saturating_sub(cap);
+    let more_note = if more > 0 {
+        format!("<li class=\"note\">+{more} more lines in the preserved versions.</li>")
+    } else {
+        String::new()
+    };
+    format!(
+        "<section class=\"panel changed\"><h2>What changed</h2><p class=\"note\">Since you read revision {seen_rev}.</p><ul>{items}{more_note}</ul></section>"
+    )
+}
+
 fn correction_notice(conn: &Connection, s: &Story) -> String {
     if !s.corrected && s.revision <= 1 {
         return String::new();

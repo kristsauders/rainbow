@@ -3204,3 +3204,17 @@ F15 (read next from the frozen feed_visit, never recomposes), F16 (reading
 time byline estimate, word floor). Gates: fmt OK, clippy clean, 245 unit +
 61 e2e, validate_build ok, check_packet pass. Live service not restarted.
 Next: F14.
+
+F14: "What changed since you last read" (2026-12-31). When reads holds an
+older revision than the story and story_revisions has the prior body, the
+story page shows a compact "What changed" section above the prose: a
+deterministic sentence-level diff, every line verbatim stored text, at
+most three added + three removed plus a "+N more" note; hidden when the
+reader is absent, read the current revision, or the snapshot is gone. No
+model. Fresh self-review caught unescaped external text in the section
+(lines are escaped now, with a unit assertion). e2e
+http_story_what_changed_section drives the real server; temp-home
+screenshot verified light (hint line, preserved-versions disclosure,
+accent added line). docs/ui.md section 6 gained the section. Gates: fmt
+OK, clippy clean, 246 unit + 62 e2e + rest 0 fail, validate_build ok,
+check_packet pass. Live service not restarted. Next: F15 (read next).
