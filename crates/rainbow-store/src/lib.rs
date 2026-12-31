@@ -250,6 +250,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_jobs_retry_after_column(conn)?;
         add_sentence_citation_columns(conn)?;
         add_article_fts(conn)?;
+        add_story_figures_table(conn)?;
         ensure_indexes(conn);
         // Stories that predate the title-token index (or were inserted
         // outside insert_story) get their tokens here; cheap when the
@@ -276,6 +277,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_jobs_retry_after_column(conn)?;
         add_sentence_citation_columns(conn)?;
         add_article_fts(conn)?;
+        add_story_figures_table(conn)?;
         ensure_indexes(conn);
         // Stories that predate the title-token index (or were inserted
         // outside insert_story) get their tokens here; cheap when the
@@ -427,6 +429,16 @@ pub fn add_article_fts(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("add article_fts: {e}"))
 }
+
+/// T49/F5: idempotent migration for the worker-produced figures cache.
+/// `story_figures` pins model enrichment to a story revision; the read
+/// path only looks the row up and never calls a model itself.
+pub fn add_story_figures_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS story_figures(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, figures TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);",
+    )
+    .map_err(|e| format!("add story_figures: {e}"))
+}
 pub const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0, note TEXT DEFAULT '');
@@ -452,6 +464,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS article_fts USING fts5(body, content='', cont
 CREATE TABLE IF NOT EXISTS research_runs(story_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'queued', answer TEXT DEFAULT '', citations TEXT DEFAULT '[]', updated INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS story_summaries(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', timeline TEXT NOT NULL DEFAULT '[]', sentence_citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS story_comparisons(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', sentence_citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS story_figures(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, figures TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS cluster_judgments(key TEXT PRIMARY KEY, verdict INTEGER NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS maintenance(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');

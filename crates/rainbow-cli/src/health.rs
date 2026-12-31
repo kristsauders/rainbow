@@ -396,7 +396,14 @@ pub(crate) fn health_budget_issues(
     entries: &[(String, String)],
 ) -> Vec<HealthIssue> {
     let mut issues = Vec::new();
-    for task in ["ask", "research", "summary", "comparison", "cluster"] {
+    for task in [
+        "ask",
+        "research",
+        "summary",
+        "comparison",
+        "cluster",
+        "figures",
+    ] {
         if strategy_for(entries, task) != "model" {
             continue;
         }

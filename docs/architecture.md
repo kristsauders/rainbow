@@ -58,8 +58,8 @@ There are no priorities, dedupe keys or dead-letter states. The scheduler tick
 interval and the retry backoff are the whole scheduling story, and at one
 reader's volume that is enough. The scheduler (`scheduler_pass`) runs every
 `ingest.interval_secs` (default 600): it enqueues visible stories for
-summaries, drains due jobs, runs retention and writes telemetry. A separate
-worker thread claims and runs jobs about every 2 s.
+summaries and model figures, drains due jobs, runs retention and writes
+telemetry. A separate worker thread claims and runs jobs about every 2 s.
 
 ## 3. Data
 
@@ -78,7 +78,7 @@ sync; SQLite's own locking is the concurrency story.
 | `saved`, `feedback` | owner marks and reactions |
 | `preferences`, `diary`, `experiments` | topic weights, the change diary, learned-policy trials |
 | `embeddings` | vectors per (model, story), keyed for reindex |
-| `story_summaries`, `story_comparisons` | model gists and comparisons, pinned to a story revision, with citations |
+| `story_summaries`, `story_comparisons`, `story_figures` | model gists, comparisons and figure enrichment, pinned to a story revision, with citations |
 | `cluster_judgments` | cached clustering verdicts |
 | `article_texts` | fetched full text (opt-in) |
 | `assets` | imported media: path, credit, alt, licence flag |
@@ -98,7 +98,7 @@ read-aware fresh head.
 Retention: `retention.story_days` (default 30) prunes stories older than that
 once a day. Saved stories are kept. The prune cascades to the regeneratable
 derived rows (article texts, research runs, embeddings, summaries,
-comparisons, assets, reads, seen, tokens) and bounds `browser_log` by the same
+comparisons, figures, assets, reads, seen, tokens) and bounds `browser_log` by the same
 window. `story_revisions` are kept on purpose: citations point at them. `0`
 disables pruning.
 
@@ -116,7 +116,10 @@ Tasks: `summary` (story gist), `comparison` (how coverage differs),
 `research`, `ask`, `figures`, `cluster`. Each task has a daily budget
 (`model.{task}.daily_limit`, counted in `budget_claims`, code default 10);
 when the budget is spent or the model is unreachable, the extractive path
-answers. Model output goes through citation checks and falls back on failure;
+answers. Figure enrichment runs off the read path: the `figures` job worker
+produces a revision-pinned `story_figures` row, and `/story/{id}` only looks
+that row up (or falls back to extractive), never calling a model itself.
+Model output goes through citation checks and falls back on failure;
 nothing a model says directly changes sources, settings or ranking.
 
 Prompts are versioned and registered (`prompt_for(task)`); the registry is

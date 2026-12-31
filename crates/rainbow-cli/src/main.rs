@@ -90,10 +90,10 @@ pub(crate) use render::{
 /// G19: jobs seam re-exported so the rest of the crate keeps
 /// resolving these names from the crate root.
 pub(crate) use jobs::{
-    enqueue_cluster_judgments, enqueue_head_comparisons, enqueue_head_summaries, enqueue_job,
-    enqueue_research, enqueue_saved_summaries, enqueue_thin_article_fetches,
-    enqueue_visible_summaries, enqueue_visit_comparisons, prune_finished_jobs, requeue_leases,
-    run_one_job, spawn_job_worker,
+    enqueue_cluster_judgments, enqueue_figures_jobs, enqueue_head_comparisons,
+    enqueue_head_summaries, enqueue_job, enqueue_research, enqueue_saved_summaries,
+    enqueue_thin_article_fetches, enqueue_visible_summaries, enqueue_visit_comparisons,
+    prune_finished_jobs, requeue_leases, run_one_job, spawn_job_worker,
 };
 
 /// T34: health seam re-exported so the scheduler and the tests keep
@@ -1166,38 +1166,94 @@ fn figures_source(entries: &[(String, String)], conn: &Connection, now: i64) -> 
     }
 }
 
-/// E05 live enrichment: extractive figures first, then, only when a
-/// local model provider is configured for `figures` and budget is
-/// claimed, model-proposed sentences. A proposed sentence is kept
-/// only if it appears verbatim in the stored body or summary, so
-/// enrichment can never invent a number.
+/// Strip HTML attribute residue some feeds leak into the body, so figures
+/// are extracted from clean text; otherwise a junk run like
+/// data-chronoton-post-id="1153980" gets picked up as a "figure".
+/// Trailing feed boilerplate drops too: its caption sentence ("The post
+/// <title> appeared first on <site>.") once became a figure's source.
+fn clean_figure_text(text: &str) -> String {
+    strip_trailing_publisher_credit(&strip_trailing_read_more_at(&strip_attr_residue(text)))
+}
+
+/// E05 live enrichment: extractive figures first, then any model figures
+/// the `figures` job produced for the story's current revision (T49/F5:
+/// the model call lives in the job worker, never on the read path).
+/// Proposed sentences were kept only when they appeared verbatim in the
+/// stored body or summary, so enrichment can never invent a number.
 fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
     // A placeholder-only story has no article text to ground a figure on.
     if placeholder_only(s) {
         return Vec::new();
     }
-    // Strip HTML attribute residue some feeds leak into the body, so figures
-    // are extracted from clean text; otherwise a junk run like
-    // data-chronoton-post-id="1153980" gets picked up as a "figure".
-    // Trailing feed boilerplate drops too: its caption sentence ("The post
-    // <title> appeared first on <site>.") once became a figure's source.
-    let body =
-        strip_trailing_publisher_credit(&strip_trailing_read_more_at(&strip_attr_residue(&s.body)));
-    let summary = strip_trailing_publisher_credit(&strip_trailing_read_more_at(
-        &strip_attr_residue(&s.summary),
-    ));
-    let mut out = enrich_figures(&body, &summary);
+    // T49: the read path is a pure lookup of the current-revision cache
+    // row; no provider, no budget claim, no chat call.
+    if let Some(figs) = stored_figures(conn, s.id, s.revision) {
+        return figs;
+    }
+    // No current-revision row (not generated yet, or a correction bumped
+    // the revision): the honest fallback is the extractive pass, pure code.
+    enrich_figures(&clean_figure_text(&s.body), &clean_figure_text(&s.summary))
+}
+
+/// T49: manual Figure JSON. rainbow-core carries no serde derive and the
+/// codebase uses `serde_json` macros throughout, so the cache row stores an
+/// array of `{value, unit, sentence}` objects.
+fn figures_to_json(figs: &[Figure]) -> String {
+    serde_json::Value::Array(
+        figs.iter()
+            .map(|f| json!({"value": f.value, "unit": f.unit, "sentence": f.sentence}))
+            .collect(),
+    )
+    .to_string()
+}
+
+fn figures_from_json(text: &str) -> Option<Vec<Figure>> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    v.as_array().map(|arr| {
+        arr.iter()
+            .filter_map(|f| {
+                Some(Figure {
+                    value: f.get("value")?.as_str()?.to_string(),
+                    unit: f.get("unit")?.as_str()?.to_string(),
+                    sentence: f.get("sentence")?.as_str()?.to_string(),
+                })
+            })
+            .collect()
+    })
+}
+
+/// T49: the worker-produced figures row pinned to `revision`, or None
+/// when the story has none at that revision (a correction bumped the
+/// revision and the stale row no longer applies).
+fn stored_figures(conn: &Connection, story_id: i64, revision: i64) -> Option<Vec<Figure>> {
+    conn.query_row(
+        "SELECT figures FROM story_figures WHERE story_id=?1 AND revision=?2",
+        params![story_id, revision],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|t| figures_from_json(&t))
+}
+
+/// T49/F5: the model-enrichment half of figures generation, moved off the
+/// read path. Claims the `figures` budget, calls the local provider, and
+/// keeps only lines that appear verbatim in the stored body or summary.
+/// None means "no model row": extractive config, exhausted budget,
+/// unreachable model, or nothing accepted; the job then fails like the
+/// other model jobs and retries within the attempt bound.
+fn generate_figures(conn: &Connection, s: &Story) -> Option<(String, String)> {
+    if placeholder_only(s) {
+        return None;
+    }
+    let body = clean_figure_text(&s.body);
+    let summary = clean_figure_text(&s.summary);
     let entries = config_entries();
     if figures_source(&entries, conn, now()) != "model" {
-        return out;
+        return None;
     }
-    let Some(pr) = provider_for(&entries, "figures") else {
-        return out;
-    };
-    let Some((_, sys)) = prompt_for("figures") else {
-        return out;
-    };
-    let Some(reply) = chat_completion(
+    let pr = provider_for(&entries, "figures")?;
+    let (_, sys) = prompt_for("figures")?;
+    let reply = chat_completion(
         &pr.endpoint,
         &pr.model,
         sys,
@@ -1205,9 +1261,7 @@ fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
             "Story {} (revision {}): {}\n\nText:\n{}",
             s.id, s.revision, s.title, body
         ),
-    ) else {
-        return out;
-    };
+    )?;
     let mut accepted = String::new();
     for line in reply.lines() {
         let line = line.trim().trim_start_matches("- ").trim();
@@ -1218,12 +1272,29 @@ fn figures_for_story(conn: &Connection, s: &Story) -> Vec<Figure> {
             accepted.push_str(". ");
         }
     }
+    let mut out = enrich_figures(&body, &summary);
     for f in extract_figures(&accepted) {
         if !out.iter().any(|g| g.sentence == f.sentence) {
             out.push(f);
         }
     }
-    out
+    Some((figures_to_json(&out), pr.model))
+}
+
+/// T49: persist the worker's figures result, revision-pinned.
+fn write_figures(
+    conn: &Connection,
+    story_id: i64,
+    revision: i64,
+    figures: &str,
+    model: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO story_figures(story_id,revision,figures,model,created) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,figures=excluded.figures,model=excluded.model,created=excluded.created",
+        params![story_id, revision, figures, model, now()],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 // ---- S02: story gists (grounded or absent) ----
@@ -4239,6 +4310,10 @@ fn scheduler_pass(conn: &Connection, now_ts: i64) -> String {
     let comparisons = enqueue_visit_comparisons(conn, 20);
     let saved_gists = enqueue_saved_summaries(conn, 5);
     let clusters = enqueue_cluster_judgments(conn, 10);
+    // T49/F5: model figures enrichment rides the job queue, so the read
+    // path stays model-free. Only queued when a local figures provider is
+    // configured; the daily budget still gates actual calls.
+    let figures = enqueue_figures_jobs(conn, 5);
     // The backlog drain rides the owner's article-fetch master switch:
     // fetch.articles.enabled = false stops both the per-ingest fetches and
     // the drain (2026-12-30).
@@ -4267,7 +4342,7 @@ fn scheduler_pass(conn: &Connection, now_ts: i64) -> String {
         );
     }
     format!(
-        "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, rev_stubbed={rev_stubbed}, rev_orphans_dropped={rev_dropped}, gist_jobs={gists}, comparison_jobs={comparisons}, cmp_dropped={cmp_dropped}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
+        "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, rev_stubbed={rev_stubbed}, rev_orphans_dropped={rev_dropped}, gist_jobs={gists}, comparison_jobs={comparisons}, cmp_dropped={cmp_dropped}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, figures_jobs={figures}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
     )
 }
 
@@ -5593,6 +5668,7 @@ fn try_prune_old_at(conn: &Connection, days: i64, at: i64) -> Result<i64, String
         "embeddings",
         "story_summaries",
         "story_comparisons",
+        "story_figures",
         "assets",
         "reads",
         "seen",

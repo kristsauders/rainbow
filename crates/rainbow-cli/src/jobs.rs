@@ -3,12 +3,12 @@
 use crate::{
     active_visit, cluster_candidates, cluster_key, cmd_ingest, commit_job, comparison_eligible_ids,
     comparison_for, config_entries, display_body, fetch_article_text, generate_cluster_verdict,
-    generate_comparison, generate_summary, get_story, has_full_article, now, open_db,
-    research_story, story_by_url, summary_for, task_budget_remaining, visit_head_ids,
-    write_article_failure, write_article_success, write_cluster_judgment, write_comparison,
-    write_research_result, write_summary,
+    generate_comparison, generate_figures, generate_summary, get_story, has_full_article, now,
+    open_db, placeholder_only, research_story, stored_figures, story_by_url, summary_for,
+    task_budget_remaining, visit_head_ids, write_article_failure, write_article_success,
+    write_cluster_judgment, write_comparison, write_figures, write_research_result, write_summary,
 };
-use rainbow_llm::strategy_for;
+use rainbow_llm::{provider_available, strategy_for};
 use rusqlite::{Connection, params};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -94,6 +94,48 @@ pub(crate) fn enqueue_visible_summaries(conn: &Connection, cap: usize) -> i64 {
             continue;
         }
         enqueue_job(conn, "summary", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
+/// T49/F5: queue model figures enrichment for visible stories that lack a
+/// current-revision `story_figures` row, so `/story/{id}` never calls a
+/// model itself. Only queued when a local figures provider is configured;
+/// placeholder-only stories have no text to ground on and are skipped.
+/// Bounded per tick; the daily budget still gates actual model calls.
+pub(crate) fn enqueue_figures_jobs(conn: &Connection, cap: usize) -> i64 {
+    let entries = config_entries();
+    if !provider_available(&entries, "figures") || strategy_for(&entries, "figures") != "model" {
+        return 0;
+    }
+    let Ok(mut st) = conn.prepare(
+        "SELECT id FROM stories WHERE significance > 0 AND source <> 'Fixture Wire (synthetic)' ORDER BY significance DESC, published DESC, id DESC LIMIT 1000",
+    ) else {
+        return 0;
+    };
+    let ids: Vec<i64> = match st.query_map([], |r| r.get::<_, i64>(0)) {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => return 0,
+    };
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if placeholder_only(&story) {
+            continue;
+        }
+        if stored_figures(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if job_active_or_failed_today(conn, "figures", &id.to_string(), now()) {
+            continue;
+        }
+        enqueue_job(conn, "figures", &id.to_string());
         enqueued += 1;
     }
     i64::try_from(enqueued).unwrap_or(0)
@@ -537,6 +579,38 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
                 now,
                 MAX_JOB_ATTEMPTS,
                 "story gone or no grounded summary (thin source, guard or model)",
+            );
+        }
+    } else if kind == "figures" {
+        // T49/F5: model figures enrichment off the read path; the result
+        // lands revision-pinned in story_figures for the pure lookup.
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && let Some(story) = get_story(conn, story_id)
+            && let Some((figures_json, model)) = generate_figures(conn, &story)
+        {
+            if !commit_with_result(conn, id, owner, now, |c| {
+                write_figures(c, story_id, story.revision, &figures_json, &model)
+            }) {
+                fail_job(
+                    conn,
+                    id,
+                    owner,
+                    now,
+                    MAX_JOB_ATTEMPTS,
+                    "commit lost the lease",
+                );
+            }
+        } else {
+            fail_job(
+                conn,
+                id,
+                owner,
+                now,
+                MAX_JOB_ATTEMPTS,
+                "story gone or no model figures (extractive config, budget or model)",
             );
         }
     } else if kind == "comparison" {

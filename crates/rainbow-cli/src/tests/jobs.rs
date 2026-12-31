@@ -2860,3 +2860,122 @@ fn search_and_ask_find_article_only_terms() {
         "the excerpt is verbatim article text"
     );
 }
+
+/// T49/F5: figures enrichment is revision-pinned and the read path is
+/// model-free. `figures_for_story` only looks up the current-revision
+/// `story_figures` row (or falls back to the pure extractive pass); it
+/// never claims budget. A correction bumps the revision, the stale row
+/// stops applying, and retention cascades the row away with the story.
+#[test]
+fn figures_job_is_revision_pinned_and_read_path_is_model_free() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let body =
+        "Sales rose $1.2 million last year. The council approved the measure 7-2 on Tuesday.";
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) VALUES('https://ex.com/fig1','Figures pinned','s',?1,'Src','world','en',1,40,1,1,0)",
+        [body],
+    )
+    .unwrap();
+    let s = get_story(&conn, conn.last_insert_rowid()).unwrap();
+    // No stored row yet: the read path answers extractively and claims no
+    // budget (the old read path claimed one unit per figures request).
+    let figs = figures_for_story(&conn, &s);
+    assert!(
+        !figs.is_empty(),
+        "extractive fallback still produces figures"
+    );
+    assert!(figs.iter().all(|f| s.body.contains(&f.sentence)));
+    assert_eq!(task_budget_used(&conn, "figures", now()), 0);
+    // The worker's result, pinned at revision 1, is served as-is.
+    let stored = vec![Figure {
+        value: "1.2".into(),
+        unit: "million".into(),
+        sentence: "Sales rose $1.2 million last year.".into(),
+    }];
+    write_figures(&conn, s.id, 1, &figures_to_json(&stored), "test-model").unwrap();
+    assert_eq!(figures_for_story(&conn, &s), stored);
+    assert_eq!(task_budget_used(&conn, "figures", now()), 0);
+    // A correction bumps the revision: the stale row no longer applies and
+    // the read path falls back to extractive, still claiming nothing.
+    conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [s.id])
+        .unwrap();
+    let s2 = get_story(&conn, s.id).unwrap();
+    let figs2 = figures_for_story(&conn, &s2);
+    assert_ne!(figs2, stored, "the stale-revision row is not served");
+    assert!(figs2.iter().all(|f| s2.body.contains(&f.sentence)));
+    assert_eq!(task_budget_used(&conn, "figures", now()), 0);
+    // The worker re-pins at the new revision; the read path follows.
+    write_figures(&conn, s.id, 2, &figures_to_json(&stored), "test-model").unwrap();
+    assert_eq!(figures_for_story(&conn, &s2), stored);
+    // Retention cascades the cache with the story (S01).
+    try_prune_old_at(&conn, 30, now()).unwrap();
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM story_figures", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0, "prune removed the story_figures row");
+}
+
+/// T49/F5: the `figures` job kind is claimable and fails honestly when its
+/// story is gone or no model figures can be produced; with no local figures
+/// provider configured (the test environment), `enqueue_figures_jobs`
+/// queues nothing rather than cycling doomed jobs.
+#[test]
+fn figures_job_fails_cleanly_and_enqueues_without_provider() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // No provider in the test config: nothing is enqueued.
+    assert_eq!(enqueue_figures_jobs(&conn, 5), 0);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM jobs", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    // A job for a vanished story fails honestly: it cycles through the
+    // attempt bound with backoff and ends failed, never hanging or leaking
+    // a lease.
+    enqueue_job(&conn, "figures", "999");
+    let id = conn.last_insert_rowid();
+    for step in 0..3 {
+        assert!(
+            run_one_job(&conn, "tester", now() + step * 400).is_some(),
+            "attempt {} claims the job",
+            step + 1
+        );
+    }
+    let (status, attempts): (String, i64) = conn
+        .query_row("SELECT status,attempts FROM jobs WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(status, "failed");
+    assert_eq!(attempts, 3);
+}
+
+/// T49/F5: health warns when the figures budget is exhausted, like every
+/// other model task.
+#[test]
+fn health_budget_issues_includes_figures() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let entries = vec![
+        ("agent.figures.strategy".to_string(), "model".to_string()),
+        ("model.figures.daily_limit".to_string(), "1".to_string()),
+    ];
+    // Empty budget: no warning.
+    assert!(
+        !crate::health::health_budget_issues(&conn, now(), &entries)
+            .iter()
+            .any(|i| i.message.contains("figures"))
+    );
+    // Exhaust today's figures budget: the warning names the task.
+    claim_budget(&conn, "figures", 1, now()).unwrap();
+    let issues = crate::health::health_budget_issues(&conn, now(), &entries);
+    let msgs: Vec<&str> = issues.iter().map(|i| i.message.as_str()).collect();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.severity == "warn" && i.area == "budget" && i.message.contains("figures")),
+        "figures budget exhaustion warns: {msgs:?}"
+    );
+}

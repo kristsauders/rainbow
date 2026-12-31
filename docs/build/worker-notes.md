@@ -28,6 +28,7 @@ This is the shared notebook for small models working through
 | T53 | host-opencode | 2026-12-31 16:30 | see note below | done |
 | T54 | host-opencode | 2026-12-31 16:50 | see note below | done |
 | T48 | host-opencode | 2026-12-31 17:10 | see note below | done |
+| T49 | host-opencode | 2026-12-31 17:35 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -190,6 +191,33 @@ This is the shared notebook for small models working through
   `search_fallback_keeps_significance_zero_hits` (real server, 6
   substantive stories, /search finds the significance-0 quokka story).
   smoke_clean ok.
+- Follow-ups noticed: none.
+
+### T49 — Move figures enrichment off the read path (done)
+- Files: `crates/rainbow-store/src/lib.rs`, `crates/rainbow-cli/src/main.rs`,
+  `crates/rainbow-cli/src/jobs.rs`, `crates/rainbow-cli/src/health.rs`,
+  `crates/rainbow-cli/src/tests/jobs.rs`, `docs/architecture.md` §2/§3/§4.
+- What changed: new revision-pinned `story_figures` cache (SCHEMA +
+  idempotent `add_story_figures_table` migration, both migrate branches,
+  retention cascade). `figures_for_story` is now a pure lookup of the
+  current-revision row, falling back to the extractive pass with no model
+  call and no budget claim; the model half moved to `generate_figures`,
+  run by the new `figures` job kind (`enqueue_figures_jobs` queues visible
+  stories lacking a current-revision row when a local provider is
+  configured; `run_one_job` commits `write_figures` revision-pinned).
+  `health_budget_issues` now covers `figures`.
+- Decision / deviation from card: none. Figure JSON is hand-rolled with
+  `serde_json` macros because rainbow-core carries no serde derive (same
+  pattern as the rest of the codebase).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 422 pass
+  (3 new); validate_build ok; check_public ok; check_packet full suite ok.
+- End-to-end: temp-home CLI run with `agent.figures.strategy=model` and a
+  local provider configured: `/story/13` answered 200 in single-digit ms,
+  showed the extractive figure, and claimed zero figures budget units
+  (read path model-free). New tests
+  `figures_job_is_revision_pinned_and_read_path_is_model_free`,
+  `figures_job_fails_cleanly_and_enqueues_without_provider`,
+  `health_budget_issues_includes_figures`. smoke_clean ok.
 - Follow-ups noticed: none.
 
 ## Task note template
