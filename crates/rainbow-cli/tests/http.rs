@@ -3501,6 +3501,58 @@ fn seed_pagination_stories(db: &std::path::Path) {
 }
 
 #[test]
+fn http_search_pager_percent_encodes_the_query() {
+    let srv = start();
+    let db = srv.home.join("rainbow.sqlite3");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    for i in 0..25 {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+             VALUES(?1,?2,'a summary','zzprobe pager probe body','Probe Wire','world','en',0,0,1,1,0)",
+            rusqlite::params![
+                format!("https://8.8.8.8/ampq/{i}"),
+                format!("Amp pager probe {i:03}")
+            ],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO stories_fts(rowid,title,summary,body) \
+         SELECT id,title,summary,body FROM stories WHERE url LIKE 'https://8.8.8.8/ampq/%'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    // q decodes to "zzprobe & zzprobe" (25 matches -> 2 pages, pager shows).
+    // The pager href must percent-encode the query: esc() would emit
+    // &amp;, which the browser decodes back to a param separator, so page 2
+    // would search a truncated query.
+    let hit = req(
+        &srv.base,
+        "GET",
+        "/search?q=zzprobe%20%26%20zzprobe",
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(hit.status, 200);
+    assert!(
+        hit.body.contains("25 result(s)"),
+        "all 25 probes match the query"
+    );
+    assert!(
+        hit.body.contains("q=zzprobe%20%26%20zzprobe&page=2"),
+        "the Next link percent-encodes & and spaces, body: {}",
+        &hit.body[..hit.body.len().min(200)]
+    );
+    assert!(
+        !hit.body.contains("q=zzprobe &amp; zzprobe&page"),
+        "a pager href must percent-encode, not HTML-escape, the query"
+    );
+}
+
+#[test]
 fn g14_search_paginates_with_honest_counts_and_pager() {
     let srv = start();
     let db = srv.home.join("rainbow.sqlite3");

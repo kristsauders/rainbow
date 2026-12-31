@@ -1146,6 +1146,19 @@ decision entry.
   e2e test proves it: red before the fix (attribute value ended at the
   raw quote, `Some("q")`), green after, on both pages. Gates: fmt, clippy
   -D warnings, 368 tests, validate_build, check_packet.
+- 2026-12-31 Correctness: the search pager built its Next/Previous links
+  with `esc(&q)` inside `href="/search?q={}"`. esc turns `&` into
+  `&amp;`, which the browser decodes back to `&` before our server sees
+  the request, so a query containing `&` was split into separate params
+  and page 2 searched a truncated query (a `#` truncated it too). Fixed
+  by using `url_encode(&q)` (percent-encoding), matching the topic links
+  which already do this; the server's query_params url-decodes, so the
+  round-trip is exact. Sweep confirmed the other hrefs are numeric,
+  url_encoded, or esc for external article URLs (correct, since those are
+  not re-parsed by our server). New e2e test seeds 25 matching stories
+  (2 pages) and asserts the Next link percent-encodes the query; red
+  before, green after. Gates: fmt, clippy -D warnings, 369 tests,
+  validate_build, check_packet.
 
 ## Open
 

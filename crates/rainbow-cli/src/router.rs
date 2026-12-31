@@ -631,7 +631,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         &mut pager,
                         format_args!(
                             "<a class=\"btn\" href=\"/search?q={}&page={}\">Previous</a> ",
-                            esc(&q),
+                            url_encode(&q),
                             page_num - 1
                         ),
                     );
@@ -641,7 +641,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         &mut pager,
                         format_args!(
                             "<a class=\"btn\" href=\"/search?q={}&page={}\">Next</a>",
-                            esc(&q),
+                            url_encode(&q),
                             page_num + 1
                         ),
                     );

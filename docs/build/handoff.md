@@ -4330,3 +4330,31 @@ before the fix (left: Some("q")), green after.
 Gates: fmt OK, clippy clean, 368 tests 0 fail (was 367), validate_build
 ok (46 packets), check_packet full suite. Release binary needs a rebuild
 to carry this fix (deploy still owner-gated).
+
+## Search pager href used esc instead of url_encode (2026-12-31, correctness)
+
+Found sweeping href escaping after the esc_js fix. The /search pager
+built Next/Previous as href="/search?q={q}&page={n}" with q = esc(&q).
+esc turns & into &amp;; the browser decodes that back to & before the
+request reaches us, so query_params (which splits the query string on &)
+saw the & as a param separator. A query containing & (or #) was split /
+truncated, so page 2 searched a different query than page 1. Reproduced
+with a seeded 25-match query "zzprobe & zzprobe": the Next href carried
+the &amp; form.
+
+Fix: url_encode(&q) in both pager links (router.rs), matching the topic
+links which already percent-encode. query_params url-decodes each value,
+so the round-trip is exact. Sweep: the other interpolated hrefs are
+/story/{id} (numeric), /feed?topic={topic_href} (url_encode), topic
+tiles (url_encode), and the external article href="{url}" (esc, correct:
+it is navigated to directly, not re-parsed by our server). Feed pager is
+?page={n} only. No other query-param hrefs carry user data.
+
+Test: http_search_pager_percent_encodes_the_query seeds 25 stories
+matching "zzprobe & zzprobe" (2 pages), asserts the Next link contains
+q=zzprobe%20%26%20zzprobe&page=2 and not the &amp; href form. Red before,
+green after.
+
+Gates: fmt OK, clippy clean, 369 tests 0 fail (was 368), validate_build
+ok (46 packets), check_packet full suite. Release binary needs a rebuild
+to carry this fix (deploy still owner-gated).
