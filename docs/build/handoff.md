@@ -4790,3 +4790,28 @@ the chained `readable_body`. Asserts no panic and output never grows. The
 chain is char-boundary safe by construction (ASCII-only advances), and the
 fuzz confirms it. Gates: fmt, clippy -D warnings, 385 tests 0 fail (was 384),
 validate_build ok, check_packet.
+
+## The scheduler tick is a testable unit (2026-12-31, simplify, testing)
+
+Self-found gap: the whole scheduler tick body lived inline in the
+`spawn_scheduler` thread loop, so its wiring — run due jobs, then upkeep,
+retention and derived bounding, then queue top-ups, then honest telemetry —
+had no direct coverage. A reordered or dropped call would have stayed green.
+Extracted `scheduler_pass(conn, now_ts) -> String` with the identical order
+and the identical telemetry format; the thread loop is now ingest, open_db,
+print the pass. One deliberate improvement: the article-drain config is read
+per pass instead of once at spawn, so an owner config edit takes effect on
+the next tick.
+
+New `g28_scheduler_pass_wires_jobs_retention_and_telemetry` (tests/jobs.rs):
+in-memory DB, no config file (defaults: 30-day retention, articles off), no
+model (extractive gists), last_report pinned so no private report touches
+the disk. Seeds four stories sharing title terms with their bodies (the
+extractive guard refuses to invent a gist otherwise), queues two gist jobs
+up front, runs one pass, then asserts both gists were written, both jobs
+committed, the 40-day-old story was pruned, the un-queued third story was
+picked up by the pass's own top-up, and the telemetry line reports
+jobs=2/auto_pruned=1/gist_jobs=1. Mutation-proven three ways: disabling the
+job drain, the retention call and the gist top-up each redden a distinct
+assertion; restored, zero residue. Gates: fmt, clippy -D warnings, 386 tests
+0 fail (was 385), validate_build ok, check_packet.

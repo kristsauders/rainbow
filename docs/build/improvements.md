@@ -1319,6 +1319,21 @@ decision entry.
   `strip_attr_residue` and the chained `readable_body` — no panic, output
   never grows. Gates: fmt, clippy -D warnings, 385 tests, validate_build,
   check_packet.
+- 2026-12-31 Simplify+testing: the scheduler tick is now a testable unit
+  (self-found). The tick body was inline in the `spawn_scheduler` thread
+  loop, so its wiring — run due jobs, upkeep, retention, derived bounding,
+  queue top-ups, telemetry — had no direct coverage; a reorder or a dropped
+  call would have stayed green. Extracted `scheduler_pass(conn, now_ts) ->
+  String` (article-drain config now read per pass, so an owner config edit
+  takes effect next tick) and added
+  `g28_scheduler_pass_wires_jobs_retention_and_telemetry`: in-memory DB, no
+  config (defaults), no model; queues two gist jobs, seeds a 40-day-old
+  story, runs one pass, and asserts both gists were written, the old story
+  was pruned, the third story was queued by the pass's own top-up, and the
+  telemetry line reports jobs=2/auto_pruned=1/gist_jobs=1. Mutation-proven
+  three ways: disabling the job drain, the retention call and the gist
+  top-up each redden a distinct assertion. Gates: fmt, clippy -D warnings,
+  386 tests, validate_build, check_packet.
 
 ## Open
 

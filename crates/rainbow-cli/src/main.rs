@@ -4394,16 +4394,66 @@ fn warm_head_jobs(conn: &Connection) {
     let _ = enqueue_visit_comparisons(conn, 10);
 }
 
-fn spawn_scheduler(stop: Arc<AtomicBool>) {
-    let entries = config_entries();
-    let (enabled, interval, _) = scheduler_config(&entries);
+/// G28: one scheduler upkeep pass, split out of the thread loop so tests can
+/// pin the clock and the database and verify the wiring: run due jobs, then
+/// upkeep, retention and derived bounding, then top the queues back up and
+/// report honest telemetry. The article-drain config is read per pass, so an
+/// owner config edit takes effect on the next tick.
+fn scheduler_pass(conn: &Connection, now_ts: i64) -> String {
+    let mut ran = 0;
+    // G13: the owner carries this process's pid so a shutdown can
+    // requeue exactly the leases it still holds.
+    let owner = format!("scheduler:{}", std::process::id());
+    while ran < 20 && run_one_job(conn, &owner, now_ts).is_some() {
+        ran += 1;
+    }
+    // The head is recomposed on the reader's clean visit, never by the
+    // scheduler: a visit's pages must stay frozen underfoot.
+    let upkeep = maintenance_tick(conn, now_ts);
+    let pruned = auto_prune_if_due(conn, now_ts);
+    let (rev_stubbed, rev_dropped) = bound_revisions_if_due(conn, now_ts);
+    let gists = enqueue_visible_summaries(conn, 30);
+    // F10: drop comparisons whose cited evidence no longer
+    // verifies before the queue pass, so they re-qualify today.
+    let cmp_dropped = sweep_stale_comparisons(conn);
+    let comparisons = enqueue_visit_comparisons(conn, 20);
+    let saved_gists = enqueue_saved_summaries(conn, 5);
+    let clusters = enqueue_cluster_judgments(conn, 10);
     // The backlog drain rides the owner's article-fetch master switch:
     // fetch.articles.enabled = false stops both the per-ingest fetches and
     // the drain (2026-12-30).
-    let (articles_enabled, backlog) = {
-        let (en, _) = article_fetch_config(&entries);
-        (en, article_backlog_config(&entries))
+    let entries = config_entries();
+    let (articles_enabled, _) = article_fetch_config(&entries);
+    let backlog = article_backlog_config(&entries);
+    let articles = if articles_enabled {
+        enqueue_thin_article_fetches(conn, backlog)
+    } else {
+        0
     };
+    let jobs_pruned = prune_finished_jobs(conn, now_ts);
+    // G18: weekly live-DB integrity pass between drills.
+    if let Some(msg) = weekly_quick_check(conn, now_ts) {
+        println!("scheduler: {msg}");
+    }
+    // Regular maintenance telemetry: run the same detection pass the
+    // `rainbow health` command uses and log anything it finds, so a
+    // stalled source, stuck lease or exhausted budget shows up in the
+    // journal without anyone asking.
+    let issues = health_checks(conn, now_ts);
+    for issue in &issues {
+        println!(
+            "scheduler: health [{}] {}: {}",
+            issue.severity, issue.area, issue.message
+        );
+    }
+    format!(
+        "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, rev_stubbed={rev_stubbed}, rev_orphans_dropped={rev_dropped}, gist_jobs={gists}, comparison_jobs={comparisons}, cmp_dropped={cmp_dropped}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
+    )
+}
+
+fn spawn_scheduler(stop: Arc<AtomicBool>) {
+    let entries = config_entries();
+    let (enabled, interval, _) = scheduler_config(&entries);
     if !enabled {
         return;
     }
@@ -4422,49 +4472,7 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             // never holds the serving connection's lock.
             let _ = cmd_ingest(&[]);
             let conn = open_db();
-            let mut ran = 0;
-            // G13: the owner carries this process's pid so a shutdown can
-            // requeue exactly the leases it still holds.
-            let owner = format!("scheduler:{}", std::process::id());
-            while ran < 20 && run_one_job(&conn, &owner, now()).is_some() {
-                ran += 1;
-            }
-            // The head is recomposed on the reader's clean visit, never by
-            // the scheduler: a visit's pages must stay frozen underfoot.
-            let upkeep = maintenance_tick(&conn, now());
-            let pruned = auto_prune_if_due(&conn, now());
-            let (rev_stubbed, rev_dropped) = bound_revisions_if_due(&conn, now());
-            let gists = enqueue_visible_summaries(&conn, 30);
-            // F10: drop comparisons whose cited evidence no longer
-            // verifies before the queue pass, so they re-qualify today.
-            let cmp_dropped = sweep_stale_comparisons(&conn);
-            let comparisons = enqueue_visit_comparisons(&conn, 20);
-            let saved_gists = enqueue_saved_summaries(&conn, 5);
-            let clusters = enqueue_cluster_judgments(&conn, 10);
-            let articles = if articles_enabled {
-                enqueue_thin_article_fetches(&conn, backlog)
-            } else {
-                0
-            };
-            let jobs_pruned = prune_finished_jobs(&conn, now());
-            // G18: weekly live-DB integrity pass between drills.
-            if let Some(msg) = weekly_quick_check(&conn, now()) {
-                println!("scheduler: {msg}");
-            }
-            // Regular maintenance telemetry: run the same detection pass the
-            // `rainbow health` command uses and log anything it finds, so a
-            // stalled source, stuck lease or exhausted budget shows up in the
-            // journal without anyone asking.
-            let issues = health_checks(&conn, now());
-            for issue in &issues {
-                println!(
-                    "scheduler: health [{}] {}: {}",
-                    issue.severity, issue.area, issue.message
-                );
-            }
-            println!(
-                "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, rev_stubbed={rev_stubbed}, rev_orphans_dropped={rev_dropped}, gist_jobs={gists}, comparison_jobs={comparisons}, cmp_dropped={cmp_dropped}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
-            );
+            println!("{}", scheduler_pass(&conn, now()));
         }
     });
 }

@@ -2666,3 +2666,90 @@ fn fail_job_backs_off_and_claim_respects_retry_after() {
     assert_eq!(status, "failed");
     assert_eq!(attempts, 3);
 }
+
+#[test]
+fn g28_scheduler_pass_wires_jobs_retention_and_telemetry() {
+    // The tick wiring is the live system's heart: one pass must run due
+    // jobs, then upkeep, retention and derived bounding, then top the
+    // queues back up and report honest telemetry. Hermetic: in-memory DB,
+    // no config file (defaults: 30-day retention, article drain off), no
+    // model (extractive gists), and last_report pinned so no private
+    // report touches the disk.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_767_000_000;
+    set_maintenance_value(&conn, "last_report", &now.to_string());
+    // The title terms must appear in the body or the extractive gist
+    // (correctly) refuses to invent one, so every story shares them.
+    let body = "A ceasefire was agreed in the border town after long talks, and the ceasefire holds so far. ".repeat(2);
+    let seed = |url: &str, published: i64, sig: i64| {
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,'Ceasefire holds in the border town','Test Wire',?2,'world',?3,?4,1)",
+            params![url, body, published, sig],
+        )
+        .unwrap();
+    };
+    seed("https://old.example/a", now - 40 * 86_400, 5);
+    seed("https://fresh.example/a", now, 8);
+    seed("https://fresh.example/b", now - 86_400, 6);
+    seed("https://fresh.example/c", now - 2 * 86_400, 4);
+    let id_of = |url: &str| -> i64 {
+        conn.query_row("SELECT id FROM stories WHERE url=?1", [url], |r| r.get(0))
+            .unwrap()
+    };
+    // Queue gist jobs for A and B up front; C must be picked up by the
+    // pass's own queue top-up.
+    enqueue_job(
+        &conn,
+        "summary",
+        &id_of("https://fresh.example/a").to_string(),
+    );
+    enqueue_job(
+        &conn,
+        "summary",
+        &id_of("https://fresh.example/b").to_string(),
+    );
+    let line = scheduler_pass(&conn, now);
+    // The two queued jobs ran and wrote extractive gists.
+    let a = id_of("https://fresh.example/a");
+    let b = id_of("https://fresh.example/b");
+    assert!(
+        summary_for(&conn, a, 1).is_some(),
+        "gist written for A: {line}"
+    );
+    assert!(
+        summary_for(&conn, b, 1).is_some(),
+        "gist written for B: {line}"
+    );
+    let done: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND status='done'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(done, 2, "both jobs committed: {line}");
+    // Retention pruned the 40-day-old story (default window is 30 days).
+    let old_gone: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories WHERE url='https://old.example/a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_gone, 0, "old story pruned: {line}");
+    // The pass queued a gist job for C, which had none.
+    let c = id_of("https://fresh.example/c");
+    let c_queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND status='queued' AND payload=?1",
+            [c.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(c_queued, 1, "C queued by the pass: {line}");
+    // Telemetry is honest about what happened.
+    assert!(line.contains("jobs=2"), "{line}");
+    assert!(line.contains("auto_pruned=1"), "{line}");
+    assert!(line.contains("gist_jobs=1"), "{line}");
+}
