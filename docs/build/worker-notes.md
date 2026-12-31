@@ -40,6 +40,7 @@ This is the shared notebook for small models working through
 | T61 | host-opencode | 2026-12-31 21:20 | see note below | done |
 | T64 | host-opencode | 2026-12-31 21:23 | see note below | done |
 | T65 | host-opencode | 2026-12-31 21:25 | see note below | done |
+| T66 | host-opencode | 2026-12-31 21:27 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -527,6 +528,28 @@ This is the shared notebook for small models working through
   validate_build ok (46 packets); check_public ok; check_packet full suite ok.
 - End-to-end: covered by the unit test (the panic was in `sources_html`
   itself); `/sources` rendering is otherwise unchanged.
+- Follow-ups noticed: none.
+
+### T66 — Decode entities in JSON Feed `content_html` (done)
+- Files: `crates/rainbow-extract/src/lib.rs` (`parse_feed`, JSON Feed
+  branch), `crates/rainbow-cli/src/tests/ingest.rs`.
+- What changed: the JSON Feed `content_html` branch ran
+  `strip_tags(&strip_read_more_anchors(&strip_non_text_blocks(h)))` but never
+  decoded HTML entities, so a body like `Sales &amp; profits` was stored with
+  the raw `&amp;` (and `&#8217;` etc.) instead of real characters. It now
+  wraps the expression in `decode(&…)`, matching the RSS branch, before
+  `normalize_feed_text` and `truncate_lead`. `content_text` and `summary`
+  paths are unchanged.
+- Decision: `decode` goes after `strip_tags` (the card's exact edit), so the
+  stored body shows decoded characters; render-time `esc()` still protects the
+  output.
+- Tests: new `parse_feed_decodes_content_html_entities` feeds a JSON Feed
+  whose `content_html` holds `&amp;` and `&#8217;`, and asserts the body has
+  `Sales & profits` and `board’s verdict` (U+2019) with no raw entity left.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 430 pass;
+  validate_build ok (46 packets); check_public ok; check_packet full suite ok.
+- End-to-end: covered by the unit test (parse_feed is a pure function); no
+  read-path change.
 - Follow-ups noticed: none.
 
 ## Task note template

@@ -176,7 +176,15 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                             .unwrap_or("")
                             .to_string()
                     },
-                    |h| strip_tags(&strip_read_more_anchors(&strip_non_text_blocks(h))),
+                    // T66: content_html carries HTML entities (&amp;, &#8217;,
+                    // …); decode them after stripping tags, as the RSS branch
+                    // does, so the stored body shows real characters instead of
+                    // raw entity text.
+                    |h| {
+                        decode(&strip_tags(&strip_read_more_anchors(
+                            &strip_non_text_blocks(h),
+                        )))
+                    },
                 );
                 // Sentence-aware cap: a long body ends at a sentence
                 // boundary, not mid-word (a bare char cut left the tail

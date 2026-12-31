@@ -24,6 +24,28 @@ fn parse_rss_and_json() {
 }
 
 #[test]
+fn parse_feed_decodes_content_html_entities() {
+    // T66: a JSON Feed `content_html` carries HTML entities; they must be
+    // decoded like the RSS branch instead of being stored as raw entity text.
+    let jf = parse_feed(
+        r#"{"items":[{"title":"T","url":"https://ex.com/1","content_html":"<p>Sales &amp; profits rose; the board&#8217;s verdict was final.</p>"}]}"#,
+        "S",
+        "world",
+    );
+    assert_eq!(jf.len(), 1);
+    let body = &jf[0].body;
+    assert!(body.contains("Sales & profits"), "amp decoded: {body}");
+    assert!(
+        body.contains("board\u{2019}s verdict"),
+        "numeric apostrophe decoded: {body}"
+    );
+    assert!(
+        !body.contains("&amp;") && !body.contains("&#8217;"),
+        "raw entities leaked into body: {body}"
+    );
+}
+
+#[test]
 fn parse_feed_strips_inline_script_and_style_from_body() {
     // Regression (Hechinger story 753): a feed body can embed a chart
     // widget's inline <script>/<style>; strip_tags keeps the text between
