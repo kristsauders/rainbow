@@ -685,12 +685,18 @@ dated line in the progress log.
   revised >10 times in 24h; top churn: #1741 … x24; #1742 … x14; #1760 …
   x13" — the G1 churning story leads, exactly the signal this task wanted.
   Full gates green (202 unit + 44 e2e), deployed.
-- [ ] **G6. `related_versions` without full bodies.** It loads
-  `load_stories_sorted` (all bodies) up to four times per story page. Build
-  keys from `load_stories_lite`, resolve matches by id, and cache the cached
-  SAME set per request. Keep `s03`/related tests green and record before/after
-  `/story/<id>` timings from `scripts/perf_scale_check.sh`. Acceptance:
-  numbers + unchanged behavior tests.
+- [x] **G6. `related_versions` without full bodies.** Done. `related_versions_same`
+  matches from `load_stories_lite` (no bodies); the token rule and cached
+  model verdicts only need title tokens and URLs. The SAME set (`model_same_set`)
+  and the related list are now computed **once per request** and shared by
+  `related_html`, `comparison_html` and `why_clustered` (signatures take the
+  precomputed `&[Story]`), removing the 3-4x full-body store reload per story
+  page. `comparison_cluster` (worker path) resolves each member's stored body
+  by id so `generate_comparison` grounding is unchanged. Timings
+  (`scripts/perf_scale_check.sh`, 5k stories): `/story/1` 41.8 -> 13.6 ms,
+  `/api/story/1` 41.2 -> 13.7 ms (3x). s03/s05/related unit tests and all 44
+  e2e green; live feed/story/api 200, health unchanged. Full gates green
+  (202 unit + 44 e2e), deployed.
 - [ ] **G7. Search maps ids without loading the whole store.**
   `stories_for_ranked_ids` builds a map of every story with bodies; select the
   ranked ids directly in SQL (`WHERE id IN (...)`) preserving rank order.
@@ -1060,6 +1066,11 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 G5: revision-churn health warning (>10 revisions/24h, top 3
   churners named by id/title); unit test; live signal caught 8 churning
   stories led by #1741 x24; full gates green (202 unit + 44 e2e), deployed.
+- 2026-12-30 G6: related_versions matched from body-less rows; SAME set +
+  related list computed once per request and shared by all panels;
+  comparison_cluster resolves bodies by id; /story 41.8->13.6 ms,
+  /api/story 41.2->13.7 ms (3x); full gates green (202 unit + 44 e2e),
+  deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

@@ -2118,6 +2118,18 @@ fn comparison_cluster(conn: &Connection, s: &Story) -> Option<Vec<Story>> {
     }
     let mut cluster = vec![s.clone()];
     cluster.extend(independent.into_iter().take(4));
+    // G6: related rows are matched body-less; the comparison grounds in
+    // stored texts, so resolve each member's stored body by id (primary
+    // key lookups, at most five members).
+    for c in &mut cluster {
+        if c.body.is_empty()
+            && let Ok(body) = conn.query_row("SELECT body FROM stories WHERE id=?1", [c.id], |r| {
+                r.get::<_, String>(0)
+            })
+        {
+            c.body = body;
+        }
+    }
     Some(cluster)
 }
 
@@ -2462,8 +2474,15 @@ fn same_event(a: &Story, b: &Story) -> bool {
 /// Token rule first; pairs the model judged equivalent (S05, cached in
 /// `cluster_judgments`) count too. The read path never calls the model.
 fn related_versions(conn: &Connection, s: &Story) -> Vec<Story> {
-    let same = model_same_set(conn);
-    load_stories_sorted(conn)
+    related_versions_same(conn, s, &model_same_set(conn))
+}
+
+/// G6: match related versions from body-less rows. The token rule only
+/// needs title tokens and cached model verdicts only URLs, so loading
+/// every story's full body (several times per story-page request) was
+/// wasted work on the read path.
+fn related_versions_same(conn: &Connection, s: &Story, same: &HashSet<String>) -> Vec<Story> {
+    load_stories_lite(conn)
         .into_iter()
         .filter(|o| same_event(s, o) || same.contains(&cluster_key(&s.url, &o.url)))
         .take(10)
@@ -2720,9 +2739,8 @@ fn render_feed_cards(conn: &Connection, stories: &[Story], now_ts: i64) -> Strin
     render_cards(conn, &dedupe_versions(conn, stories.to_vec()), now_ts)
 }
 
-fn why_clustered(conn: &Connection, s: &Story) -> String {
+fn why_clustered(s: &Story, rel: &[Story]) -> String {
     let base = why(s);
-    let rel = related_versions(conn, s);
     if rel.is_empty() {
         return format!("{base} No other stored version of this event yet.");
     }
@@ -2730,7 +2748,7 @@ fn why_clustered(conn: &Connection, s: &Story) -> String {
     if s.independent == 1 {
         sources.insert(s.source.trim().to_lowercase());
     }
-    for o in &rel {
+    for o in rel {
         if o.independent == 1 {
             sources.insert(o.source.trim().to_lowercase());
         }
@@ -2745,14 +2763,15 @@ fn why_clustered(conn: &Connection, s: &Story) -> String {
     }
 }
 
-fn related_html(conn: &Connection, s: &Story) -> String {
+/// G6: the related list is computed once per request by the caller and
+/// shared by every panel, so the lite scan runs a single time.
+fn related_html(rel: &[Story]) -> String {
     use std::fmt::Write as _;
-    let rel = related_versions(conn, s);
     if rel.is_empty() {
         return String::new();
     }
     let mut items = String::new();
-    for o in &rel {
+    for o in rel {
         let _ = write!(
             items,
             "<li><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a><span class=\"src\">{source} · revision {rev}{corr}</span></li>",
@@ -2827,9 +2846,8 @@ fn gist_html(conn: &Connection, s: &Story) -> String {
 /// related versions that are all wire copies say so and stop (no
 /// manufactured balance); an eligible cluster with no comparison yet, or
 /// no related versions at all, renders nothing (grounded or absent).
-fn comparison_html(conn: &Connection, s: &Story) -> String {
+fn comparison_html(conn: &Connection, s: &Story, rel: &[Story]) -> String {
     use std::fmt::Write as _;
-    let rel = related_versions(conn, s);
     if rel.is_empty() {
         return String::new();
     }
@@ -4382,6 +4400,10 @@ fn handle(stream: &mut TcpStream) {
             && let Some(s) = get_story(&conn, id)
         {
             let full_body = display_body(&conn, &s);
+            // G6: one cached SAME set and one related-list scan for the
+            // whole request instead of a full-body store reload per panel.
+            let same = model_same_set(&conn);
+            let rel = related_versions_same(&conn, &s, &same);
             let full_text = has_full_article(&conn, s.id);
             let paras: Vec<String> = readable_body(&full_body, &s.title)
                 .split("\n\n")
@@ -4406,12 +4428,14 @@ fn handle(stream: &mut TcpStream) {
                     "published_ago": relative_time(s.published, now()),
                     "paragraphs": paras,
                     "url": s.url,
-                    "why": why_clustered(&conn, &s),
+                    "why": why_clustered(&s, &rel),
                     "research": research_result(&conn, s.id),
-                    "others": related_versions(&conn, &s).iter().map(|o| json!({
-                        "id": o.id, "title": o.title, "source": o.source,
-                        "revision": o.revision, "corrected": o.corrected, "url": o.url
-                    })).collect::<Vec<_>>(),
+                    "others": rel.iter()
+                        .map(|o| json!({
+                            "id": o.id, "title": o.title, "source": o.source,
+                            "revision": o.revision, "corrected": o.corrected, "url": o.url
+                        }))
+                        .collect::<Vec<_>>(),
                     "figures": figures_html_for_story(&conn, &s),
                     "timeline": story_timeline(&s),
                     "notice": correction_notice(&conn, &s),
@@ -4419,7 +4443,7 @@ fn handle(stream: &mut TcpStream) {
                     "gist": summary_for(&conn, s.id, s.revision),
                     "comparison": comparison_for(&conn, s.id, s.revision),
                     "gist_html": gist_html(&conn, &s),
-                    "comparison_html": comparison_html(&conn, &s)
+                    "comparison_html": comparison_html(&conn, &s, &rel)
                 })
                 .to_string(),
             );
@@ -4430,6 +4454,10 @@ fn handle(stream: &mut TcpStream) {
             && let Some(s) = get_story(&conn, id)
         {
             let full_body = display_body(&conn, &s);
+            // G6: one cached SAME set and one related-list scan for the
+            // whole request.
+            let same = model_same_set(&conn);
+            let rel = related_versions_same(&conn, &s, &same);
             let deck_src = deck_summary(&s, &full_body);
             let deck = if deck_src.is_empty() {
                 String::new()
@@ -4447,10 +4475,10 @@ fn handle(stream: &mut TcpStream) {
             } else {
                 ""
             };
-            let related = related_html(&conn, &s);
+            let related = related_html(&rel);
             let gist = gist_html(&conn, &s);
-            let comparison = comparison_html(&conn, &s);
-            let why_text = why_clustered(&conn, &s);
+            let comparison = comparison_html(&conn, &s, &rel);
+            let why_text = why_clustered(&s, &rel);
             let html = page(
                 &s.title,
                 &format!(
@@ -10532,7 +10560,11 @@ mod tests {
         // cluster — one source means one source.
         assert!(comparison_cluster(&conn, &sa).is_none());
         // The panel says so and stops; no manufactured balance.
-        let html = comparison_html(&conn, &sa);
+        let html = comparison_html(
+            &conn,
+            &sa,
+            &related_versions_same(&conn, &sa, &model_same_set(&conn)),
+        );
         assert!(
             html.contains("How coverage differs"),
             "panel present: {html}"
@@ -10549,7 +10581,14 @@ mod tests {
         )
         .unwrap();
         let c = get_story(&conn, conn.last_insert_rowid()).unwrap();
-        assert_eq!(comparison_html(&conn, &c), "");
+        assert_eq!(
+            comparison_html(
+                &conn,
+                &c,
+                &related_versions_same(&conn, &c, &model_same_set(&conn))
+            ),
+            ""
+        );
     }
 
     #[test]
@@ -12958,7 +12997,10 @@ mod tests {
             &get_story(&conn, bus).unwrap(),
             &get_story(&conn, river).unwrap()
         ));
-        let why_text = why_clustered(&conn, &sm);
+        let why_text = why_clustered(
+            &sm,
+            &related_versions_same(&conn, &sm, &model_same_set(&conn)),
+        );
         assert!(
             why_text.contains("Reported by 2 independent sources"),
             "{why_text}"
@@ -12973,7 +13015,7 @@ mod tests {
             .filter(|id| kept.contains(id))
             .count();
         assert_eq!(moon_versions, 1, "one feed card per event");
-        let html = related_html(&conn, &sm);
+        let html = related_html(&related_versions_same(&conn, &sm, &model_same_set(&conn)));
         assert!(html.contains("Copy B") && html.contains("revision 1"));
     }
     #[test]
