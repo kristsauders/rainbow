@@ -484,7 +484,7 @@ evaluation result plus a `docs/decisions.md` entry.
   hide/re-queue a comparison when any cited member's current revision moves.
   Add tests with a cluster member revision bump and corrected story; keep
   the grounding guard. Acceptance: decision + tests.
-- [ ] **F11. Abbreviation-safe sentence splitting in the model guard.** From
+- [x] **F11. Abbreviation-safe sentence splitting in the model guard.** From
   D2: `split_sentences` splits `Jan. 24` into `Jan.` and a short remainder
   that the guard drops, leaving a dangling `(Jan.` line in comparison 812.
   Fix only sentence-boundary detection (protect month abbreviations, initials
@@ -1581,6 +1581,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   so they re-qualify for regeneration. Decision entry records the choice
   over snapshotting. Unit test covers fresh/revision-bump/same-revision-
   overwrite/sweep. Full gates green (244 unit + 60 e2e).
+- 2026-12-30 F11: abbreviation-safe sentence splitting. split_sentences
+  consults abbreviation_period(): a period is not a sentence end when the
+  word before it is an initial (single letter), a month/title/abbreviation
+  (jan..dec, mr/mrs/ms/dr/etc), or a digit follows the space after it
+  ("No. 5", "Jan. 24"). Decimals and URLs were already safe.
+  sentence_grounded untouched; the existing guard/summary tests pass
+  unchanged as the re-check. Unit cases: Jan. 24 / Dec. 9, U.S. officials,
+  $1.2 million, Dr. Smith, e.g., No. 5, and the dangling "(Jan." regression.
+  Full gates green (246 unit + 60 e2e).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
