@@ -21,6 +21,7 @@ This is the shared notebook for small models working through
 | Task | Worker | Claimed (UTC) | Gate + e2e evidence | State |
 |---|---|---|---|---|
 | T63 | host-opencode | 2026-12-31 14:55 | see note below | done |
+| T45 | host-opencode | 2026-12-31 15:10 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -40,6 +41,26 @@ This is the shared notebook for small models working through
   `experiment_run.py gravity` on a DB copy produces report.html with A/B
   probes 200 and identical page sizes.
 - Follow-ups noticed: none.
+
+### T45 — Unicode-safe offsets in feed and HTML parsers (done)
+- Files: `crates/rainbow-extract/src/lib.rs`, `crates/rainbow-cli/src/main.rs`,
+  `tests/fuzz.rs`, `tests/ingest.rs`, `tests/misc.rs`.
+- What changed: `strip_submitted_by_lead_in`, `tag_attr`, and
+  `strip_trailing_placeholder` now fold with `to_ascii_lowercase` so byte
+  offsets in the folded copy stay identical to the original; the ASCII
+  markers can no longer slice feed-controlled text mid-character.
+- Decision / deviation from card: the exact repro yields "é rest" (the
+  repro's remainder starts after " comments" and includes the é), not
+  "rest" as the card's acceptance line loosely said; asserted as observed.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 413 pass
+  (2 new tests + extended fuzz); validate_build ok; check_public ok.
+- End-to-end: `scripts/smoke_clean.sh` ok (init x2, sources, doctor,
+  serve 200, backup/restore). New tests:
+  f17_unicode_lead_in_does_not_panic,
+  g25_discover_feeds_unicode_attr_does_not_panic, plus pinned shapes in
+  g27_unicode_fuzz_stays_panic_free_and_bounded.
+- Follow-ups noticed: other `to_lowercase()` sites use contains/ends_with
+  on the folded copy only; no offset slicing found beyond the three fixed.
 
 ## Task note template
 

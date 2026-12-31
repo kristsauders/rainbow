@@ -3523,6 +3523,21 @@ fn g25_discover_feeds_parses_fixture_page() {
 }
 
 #[test]
+fn g25_discover_feeds_unicode_attr_does_not_panic() {
+    // T45/F1: tag_attr folds with Unicode to_lowercase, so a folded copy
+    // can shift the ASCII `name=` marker offsets and slice mid-character.
+    // Unicode titles/types before and inside the href must not panic.
+    let page = r#"<!doctype html><html><head>
+<link rel="alternate" type="application/rss+xml" title="İstanbul ẞ Straße" href="/feed.xml">
+<link rel="alternate" type="application/atom+xml" title="Œuvre İçi" href="https://cdn.example.org/atom">
+</head><body>hi</body></html>"#;
+    let feeds = discover_feeds(page, "https://news.example.com/world/index.html");
+    assert_eq!(feeds.len(), 2);
+    assert_eq!(feeds[0].0, "https://news.example.com/feed.xml");
+    assert_eq!(feeds[1].0, "https://cdn.example.org/atom");
+}
+
+#[test]
 fn g25_resolve_against_handles_base_forms() {
     assert_eq!(
         resolve_against("https://ex.com/a/b/page", "feed.xml"),

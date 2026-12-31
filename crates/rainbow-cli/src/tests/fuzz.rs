@@ -199,6 +199,24 @@ fn g27_unicode_fuzz_stays_panic_free_and_bounded() {
             "hostile case-fold snippet bounded: {snip}"
         );
     }
+    // T45/F1: the exact lead-in repro that panicked the feed parser: `İ`
+    // folds to `i` + combining dot and shifts the ASCII " comments"
+    // marker offsets. ASCII-only folding keeps the slice char-aligned.
+    let lead_in = "submitted by İ to c 1 points | 2 commentsé rest";
+    assert_eq!(
+        rainbow_extract::strip_submitted_by_lead_in(lead_in),
+        "é rest"
+    );
+    // Same class through tag_attr: Unicode bytes in the tag must not
+    // desynchronize the ASCII `name=` search offsets.
+    assert_eq!(
+        tag_attr(
+            "<a title=\"İstanbul ẞ\" href=\"https://x.example/a\">",
+            "href"
+        ),
+        Some("https://x.example/a".to_string())
+    );
+    assert_eq!(tag_attr("<a title=\"İstanbul ẞ\">", "href"), None);
 }
 
 #[test]

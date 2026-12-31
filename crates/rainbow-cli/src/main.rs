@@ -3214,7 +3214,9 @@ fn strip_trailing_placeholder(b: &str) -> String {
         "the", "a", "an", "its", "our", "your", "their", "these", "those", "about", "for", "of",
         "on",
     ];
-    let low = b.to_lowercase();
+    // T45/F1: ASCII-only folding; the runs are ASCII and this keeps
+    // `b.len() - run.len()` byte-exact regardless of Unicode in `b`.
+    let low = b.to_ascii_lowercase();
     for run in RUNS {
         if !low.ends_with(run) {
             continue;
@@ -5019,8 +5021,10 @@ fn source_health_detail(fails: i64, retry_at: i64, when: &str, quiet: bool, now:
 
 /// G25: one quoted or bare attribute value out of a tag body.
 fn tag_attr(tag: &str, name: &str) -> Option<String> {
-    let pat = format!("{name}=");
-    let lower = tag.to_lowercase();
+    let pat = format!("{name}=").to_ascii_lowercase();
+    // T45/F1: ASCII-only folding keeps byte offsets aligned with `tag`;
+    // Unicode `to_lowercase()` can grow the string and desynchronize them.
+    let lower = tag.to_ascii_lowercase();
     let start = lower.find(&pat)? + pat.len();
     let bytes = tag.as_bytes();
     if start >= bytes.len() {

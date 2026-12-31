@@ -1050,3 +1050,33 @@ fn f17_volatile_feed_reingest_leaves_no_revision_on_disk() {
     assert!(!body.contains("lemmy.world"), "the bare link drops");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// T45/F1: the Unicode lead-in repro that panicked the feed parser before
+/// ASCII-only folding. `İ` (2 bytes) lowercases to `i` + combining dot
+/// (3 bytes), which shifted the byte offset of the ASCII " comments"
+/// marker and sliced `trimmed` mid-character. The parser must stay
+/// panic-free and strip the volatile lead-in exactly.
+#[test]
+fn f17_unicode_lead_in_does_not_panic() {
+    let rss = "<rss version=\"2.0\"><channel><title>Lemmy</title><link>https://lemmy.world</link><description>d</description>\
+<item><title>Unicode lead-in</title><link>https://lemmy.world/post/2</link><pubDate>Wed, 30 Dec 2026 10:00:00 +0000</pubDate>\
+<description>submitted by İ to c 1 points | 2 commentsé rest</description></item>\
+</channel></rss>";
+    let stories = parse_feed(rss, "Lemmy", "world");
+    assert_eq!(stories.len(), 1, "the item parses");
+    assert_eq!(stories[0].body, "é rest", "lead-in stripped, text kept");
+    // The direct unit path, pinned too: no panic, correct slice.
+    assert_eq!(
+        rainbow_extract::strip_submitted_by_lead_in(
+            "submitted by İ to c 1 points | 2 commentsé rest"
+        ),
+        "é rest"
+    );
+    // Shrink case: `ẞ` (3 bytes) folds to `ß` (2), moving offsets earlier.
+    assert_eq!(
+        rainbow_extract::strip_submitted_by_lead_in(
+            "submitted by ẞ to c 1 points | 2 comments tail"
+        ),
+        "tail"
+    );
+}

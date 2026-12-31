@@ -111,7 +111,11 @@ pub fn is_comments_placeholder(b: &str) -> bool {
 /// shape is returned unchanged.
 pub fn strip_submitted_by_lead_in(b: &str) -> String {
     let trimmed = b.trim_start();
-    let low = trimmed.to_lowercase();
+    // T45/F1: fold ASCII only. Unicode `to_lowercase()` can change byte
+    // length (e.g. `İ` -> `i` + combining dot), which shifts the offsets of
+    // the ASCII markers below and panics when slicing feed-controlled text.
+    // ASCII folding keeps every byte offset identical to the original.
+    let low = trimmed.to_ascii_lowercase();
     if !low.starts_with("submitted by") {
         return b.to_string();
     }
