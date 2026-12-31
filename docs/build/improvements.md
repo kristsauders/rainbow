@@ -1321,7 +1321,8 @@ decision entry.
     passes ~400/day.
 - Security audit remaining items (fixed above: exact host parsing, full
   authority Origin check, media download cap and streaming, one-time pairing
-  codes, SameSite=Strict cookie, stronger token fallback, endpoint redaction):
+  codes, SameSite=Strict cookie, stronger token fallback, endpoint redaction;
+  rendering pipeline audited 2026-12-31):
   - High when bound to LAN: state-changing APIs (`/api/save`, `/api/feedback`,
     `/api/prefer`, `/api/pair`, ...) require no auth; only `/media/` checks
     pairing. T06 owner decision still open (live bind is 0.0.0.0 for phone).
@@ -1329,6 +1330,16 @@ decision entry.
     (a visit); visited pages stay frozen inside the window.
   - Hardening: session cookie still lacks Secure for plain HTTP (HTTPS is
     via an optional local TLS proxy).
+  - Rendering pipeline (audited 2026-12-31, no XSS found): story bodies go
+    through `plain_text` (strip tags, decode entities) then `esc` before
+    insertion; model output (gists, comparisons, timelines, quotes, what-
+    changed, background, ask/research answers) escapes via `esc` or `esc_md`
+    (which escapes first, then renders only `**bold**`); client JS uses
+    `textContent` for ask/research and `esc()` for all interpolated fields.
+    Server `esc()` escapes `& < > "` but not `'`; verified safe because no
+    single-quoted attribute contexts interpolate escaped values (client `esc()`
+    does escape `'` for JSON-driven content). All renderers consistently
+    escape; no raw interpolation of untrusted data found.
 - Operations/retention audit remaining items (fixed above: atomic claim,
   fail-closed disk guard + ingest job, transactional retention with asset
   cascade):
