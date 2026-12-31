@@ -68,9 +68,14 @@ awk -v t="$first_t" 'BEGIN { printf "first clean /feed composition: %.1f ms\n", 
 
 echo "== in-process bench (with active visit) =="
 RAINBOW_HOME="$HOME_DIR" "$BIN" bench "${PERF_ITERS:-10}"
+# Steady-state read paths carry the ui.md §9 10 ms server-produced-feed
+# budget (same bar perf_check.sh pins at 500 stories). The one-time first
+# composition above is informational and deliberately not held to it.
+BUDGET_MS="${PERF_BUDGET_MS:-10}"
 for path in "/feed" "/feed?page=2" "/story/1" "/api/story/1"; do
   label=$(printf '%s' "$path")
   vals=$(for _ in 1 2 3 4 5; do curl -s -o /dev/null -w '%{time_total}\n' "http://127.0.0.1:$PORT$path"; done | sort -n)
   median=$(printf '%s\n' "$vals" | sed -n '3p')
-  awk -v l="$label" -v m="$median" 'BEGIN { printf "%s median %.1f ms\n", l, m*1000 }'
+  awk -v l="$label" -v m="$median" -v b="$BUDGET_MS" 'BEGIN { printf "%s median %.1f ms", l, m*1000;
+    if (m*1000 > b) printf "  <-- BREACH of %s ms budget", b; print "" }'
 done

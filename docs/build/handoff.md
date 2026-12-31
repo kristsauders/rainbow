@@ -3620,3 +3620,34 @@ binary. The live service and its DB were not touched; the migration applies
 on the next owner-gated deploy. Gates: fmt OK, clippy clean (-D warnings),
 354 tests 0 fail, validate_build ok (46 packets), check_packet full suite
 passed. Release binary not rebuilt (deploy remains owner-gated).
+
+## Live health + live-scale perf audit (2026-12-31, self-found, ops)
+
+Read-only audit of the live feed and a 5,000-story perf run; no service
+restart, no deploy, live DB untouched.
+
+Health: all 63 real sources ok/not-modified (the lone `last_status='0'` is
+the synthetic fixture); model `strata-qwen4` loaded; 0 queued/0 leased jobs;
+28 failed jobs all same-day (21 cluster + 4 comparison + 3 summary), which
+the day-rollover retry and (post-deploy) `cluster_retry_pairs` handle. The
+21 cluster failures share one instant (a transient model eviction, the known
+GPU-shared pattern); `last_error` is empty only because the live binary
+predates last_error recording (deploy fixes that). `browser_log` is empty
+(0 rows; the opt-in browser has not fired), so its unbounded-growth note is
+theoretical. Schema dead-table audit after the v7 pass: every SCHEMA table
+has live readers/writers (`browser_log` is a write-only audit log, kept on
+purpose; `full_text` was the only dead column).
+
+Perf at 5,000 stories (release binary, perf-equivalent to HEAD): /feed 5.4
+ms, /feed?page=2 3.4 ms, /story/1 3.3 ms, /api/story/1 3.3 ms — all inside
+the ui.md §9 10 ms budget. The 92 ms "first clean /feed composition" is the
+one-time read-aware head build for a brand-new visit; steady-state pages are
+sealed and fast, and the scale check keeps that figure informational.
+
+Script improvement: `perf_scale_check.sh` printed medians but, unlike
+`perf_check.sh`, never flagged a breach, so a regression at scale would pass
+quietly. It now pins the same 10 ms read-path budget (override
+`PERF_BUDGET_MS`) and prints `<-- BREACH` on a median over it; the one-time
+first-composition line stays informational. Verified: `sh -n` clean, a live
+run flags nothing (all paths under budget), and the awk breach branch tested
+both ways. Script-only change; Rust gates unaffected.
