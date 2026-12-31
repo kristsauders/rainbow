@@ -161,6 +161,11 @@ figure{margin:1.5rem 0}
 #sheet-help .box{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:1.5rem;max-width:420px;width:100%}
 #sheet-help h2{font:600 1.2rem/1.25 var(--serif);margin:0 0 .6rem}
 #sheet-help p{color:var(--mut);line-height:1.55}
+#listen-panel{position:fixed;right:1rem;bottom:1rem;left:1rem;max-width:430px;margin-left:auto;z-index:55;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:.75rem;max-height:45vh;display:flex;flex-direction:column;gap:.4rem}
+.listen-bar{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
+.listen-list{display:flex;flex-direction:column;gap:.15rem;overflow-y:auto}
+.listen-seg{background:transparent;color:var(--fg);border:1px solid transparent;text-align:left;justify-content:flex-start;font:400 .92rem/1.4 var(--sans);padding:.35rem .5rem;min-height:44px}
+.listen-seg.current{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
 #toast{position:fixed;left:50%;bottom:1.5rem;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:.55rem 1rem;border-radius:8px;font-size:.9rem;z-index:70;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .15s}
 #toast.show{opacity:1}
 

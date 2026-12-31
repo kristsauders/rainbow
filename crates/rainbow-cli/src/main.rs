@@ -14125,9 +14125,16 @@ mod tests {
     }
     #[test]
     fn e03_feed_cards_have_per_story_listen_with_resume() {
-        assert!(JS.contains("function speakStory(id)"));
+        assert!(JS.contains("function speakStory(id"));
         assert!(JS.contains("'rb-listen-'+id"));
         assert!(JS.contains("fetch('/api/listen/'+id,{method:'POST'"));
+        assert!(
+            JS.contains("function renderListenPanel")
+                && JS.contains("function speakSegment")
+                && JS.contains("data-action=\"listen-jump\"")
+                && JS.contains("data-action=\"listen-stop\"")
+        );
+        assert!(CSS.contains("#listen-panel") && CSS.contains(".listen-seg.current"));
         let s = Story {
             id: 7,
             url: "https://ex.com".into(),

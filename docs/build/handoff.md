@@ -2624,6 +2624,11 @@ service active, /feed 200, reading-reset control live.
 Deploy 2026-12-30 (d10ab21): release rebuilt and rainbow restarted;
 service active, /feed 200; listen POST-only and cross-site refresh guard live.
 
+Listen sentence UI (2026-12-30): Listen opens a compact panel listing the
+spoken sentences; the current sentence is marked via aria-current and
+accent style, tapping another jumps there, Stop saves the resume index, and
+the active sentence scrolls into view. Browser speech only (TTS deferred).
+
 Security follow-up 2 (2026-12-30): /api/listen/<id> moved from GET to
 POST (client updated; Same-Origin enforced; GET 404) and GET /feed?refresh=1
 now rejects Sec-Fetch-Site: cross-site browsers with 403; normal refresh

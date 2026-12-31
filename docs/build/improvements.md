@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 UX: Listen now shows the sentence script in a compact panel:
+  the current sentence is marked with `aria-current` and accent styling,
+  tapping a sentence jumps there, Stop cancels and saves the resume point,
+  and the panel scrolls the active sentence into view. `speechSynthesis`
+  remains the browser path (TTS install still deferred). Tests: extended
+  e03 listen assertions and CSS checks; contrast script passes; full gates
+  green (183 unit + 36 e2e).
 - 2026-12-30 Security: Listen cache is POST-only now (GET /api/listen/<id>
   is 404; the client posts JSON with Origin enforcement and the cache write
   uses the same handler), and explicit GET /feed?refresh=1 rejects browsers
@@ -823,8 +830,8 @@ decision entry.
     change (store per-sentence citation ids) before rendering.
   - Image alt text is generic (`alt="Story image"`); carry publisher alt/caption
     through asset metadata. Needs schema/import path.
-  - Listen has no sentence progress marker or tap-to-jump; sheet gestures
-    (swipe down, outside tap, left/right story) are specified but absent.
+  - Sheet gestures (swipe down, outside tap, left/right story) are specified
+    but absent.
   - Feed uses Previous/Next links while ui.md says one endless feed; decide
     infinite scroll vs an explicit interim pagination decision (no ranking
     change either way).
