@@ -63,6 +63,80 @@ fn is_figure_shaped(v: &str) -> bool {
     digits > 0
 }
 
+const WEAK_UNITS: &[&str] = &[
+    "the",
+    "a",
+    "an",
+    "of",
+    "in",
+    "to",
+    "for",
+    "and",
+    "with",
+    "at",
+    "by",
+    "from",
+    "as",
+    "its",
+    "it",
+    "that",
+    "this",
+    "will",
+    "has",
+    "have",
+    "had",
+    "not",
+    "but",
+    "or",
+    "into",
+    "out",
+    "about",
+    "more",
+    "than",
+    "amid",
+    "says",
+    "say",
+    "after",
+    "before",
+    "over",
+    "under",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "anniversary",
+    "st",
+    "nd",
+    "rd",
+    "th",
+];
+
+fn is_weak_unit(unit: &str) -> bool {
+    let u = unit.trim().to_lowercase();
+    u.chars().next().is_some_and(|c| c.is_ascii_digit()) || WEAK_UNITS.contains(&u.as_str())
+}
+
 pub fn extract_figures(text: &str) -> Vec<Figure> {
     let mut out = Vec::new();
     for sentence in text.split(". ") {
@@ -71,6 +145,16 @@ pub fn extract_figures(text: &str) -> Vec<Figure> {
         }
         let words: Vec<&str> = sentence.split_whitespace().collect();
         for (i, w) in words.iter().enumerate() {
+            // Reject tokens with letters attached (17th, MQ-9) or other
+            // junk; a numeric token must be punctuation/digits/currency only.
+            let clean_word =
+                w.trim_matches(|c: char| c.is_ascii_punctuation() && c != '$' && c != '%');
+            if clean_word
+                .chars()
+                .any(|c| c.is_ascii_alphabetic() || c == '/' || c == ':')
+            {
+                continue;
+            }
             let num: String = w
                 .chars()
                 .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '$' || *c == '%')
@@ -90,7 +174,10 @@ pub fn extract_figures(text: &str) -> Vec<Figure> {
                 .get(i + 1)
                 .copied()
                 .unwrap_or("")
-                .trim_end_matches([',', ';']);
+                .trim_matches(|c: char| c.is_ascii_punctuation());
+            if is_weak_unit(unit) {
+                continue;
+            }
             let s = sentence.trim().trim_end_matches('.').to_string();
             if !s.is_empty() {
                 out.push(Figure {
@@ -162,6 +249,15 @@ mod tests {
         let figs3 = extract_figures(legit);
         assert_eq!(figs3.len(), 1);
         assert_eq!(figs3[0].value, "40");
+    }
+
+    #[test]
+    fn weak_units_and_attached_letters_are_not_figures() {
+        let text = "The statement marked the 17th anniversary on December 30, 2009 and showed an MQ-9 drone after 40 days of fighting.";
+        let figs = extract_figures(text);
+        assert_eq!(figs.len(), 1, "{figs:?}");
+        assert_eq!(figs[0].value, "40");
+        assert_eq!(figs[0].unit, "days");
     }
 
     #[test]

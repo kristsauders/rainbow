@@ -2640,6 +2640,11 @@ Reading-flow audit and overnight queue (2026-12-30, owner live review):
   placement + generation was the visibility gap.
 - Docs: `docs/ui-audit-2026-12-30.md` and a clear overnight task queue in
   `docs/build/overnight-tasks.md` (11 prioritized actionable tasks).
+- Performance/quality follow-up: fresh-head dedupe uses a title-token
+  inverted index (replacing O(n^2) pair scan; reload latency restored);
+  figure extraction filters calendar/stopword units and letter-attached
+  tokens like 17th/MQ-9; warm_head_jobs also enqueues visible summaries and
+  visit comparisons so gists/comparisons start at visit time.
 
 Deploy 2026-12-30 (d10ab21): release rebuilt and rainbow restarted;
 service active, /feed 200; listen POST-only and cross-site refresh guard live.

@@ -2483,19 +2483,43 @@ fn related_versions(conn: &Connection, s: &Story) -> Vec<Story> {
 /// merges, never the reverse, so an unjudged pair behaves as before.
 fn dedupe_versions(conn: &Connection, stories: Vec<Story>) -> Vec<Story> {
     let same = model_same_set(conn);
-    // Comparison keys built once (see EventKeys); the pair loop and
-    // the rule are unchanged from the same_event form.
+    // Candidate index by title token: only kept stories sharing at least
+    // three tokens can satisfy the token rule. This replaces the O(n^2)
+    // pair scan that cost ~150 ms per fresh reload at ~1.9k stories.
     let keys: Vec<EventKeys> = stories.iter().map(keys_for).collect();
+    let mut by_url: HashMap<&str, Vec<&str>> = HashMap::new();
+    for key in &same {
+        if let Some((a, b)) = key.split_once('|') {
+            by_url.entry(a).or_default().push(b);
+            by_url.entry(b).or_default().push(a);
+        }
+    }
+    let mut token_index: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut kept_urls: HashSet<String> = HashSet::new();
     let mut out: Vec<Story> = Vec::new();
-    let mut kept: Vec<usize> = Vec::new();
-    for (i, s) in stories.into_iter().enumerate() {
-        let dup = kept.iter().any(|&j| {
-            same_event_keys(&keys[j], &keys[i])
-                || same.contains(&cluster_key(&keys[j].url, &keys[i].url))
-        });
-        if !dup {
+    let mut stories = stories.into_iter();
+    for (i, k) in keys.iter().enumerate() {
+        let Some(s) = stories.next() else { break };
+        let mut counts: HashMap<usize, usize> = HashMap::new();
+        for token in &k.tokens {
+            if let Some(list) = token_index.get(token) {
+                for &j in list {
+                    *counts.entry(j).or_insert(0) += 1;
+                }
+            }
+        }
+        let token_dup = counts
+            .into_iter()
+            .any(|(j, n)| n >= 3 && same_event_keys(&keys[j], k));
+        let model_dup = by_url
+            .get(k.url.as_str())
+            .is_some_and(|others| others.iter().any(|u| kept_urls.contains(*u)));
+        if !token_dup && !model_dup {
             out.push(s);
-            kept.push(i);
+            kept_urls.insert(k.url.clone());
+            for token in &k.tokens {
+                token_index.entry(token.clone()).or_default().push(i);
+            }
         }
     }
     out
@@ -5288,6 +5312,8 @@ fn ingest_limits() -> (u64, usize) {
 fn warm_head_jobs(conn: &Connection) {
     let _ = enqueue_head_summaries(conn, 10);
     let _ = enqueue_head_comparisons(conn, 10);
+    let _ = enqueue_visible_summaries(conn, 20);
+    let _ = enqueue_visit_comparisons(conn, 10);
 }
 
 fn spawn_scheduler(stop: Arc<AtomicBool>) {

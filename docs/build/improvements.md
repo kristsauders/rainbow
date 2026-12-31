@@ -19,9 +19,12 @@ decision entry.
   comparison and timeline above the prose; gists also lead feed cards (320
   chars) and scheduler enqueues visible-story gists (30/tick) plus
   three-page comparison jobs (20/tick). Figures show their full verbatim
-  source sentence (max 4) instead of bare number rows. Audit in
-  `docs/ui-audit-2026-12-30.md`; overnight queue in
-  `docs/build/overnight-tasks.md`. Full gates green (183 unit + 37 e2e).
+  source sentence (max 4) instead of bare number rows; weak units (months,
+  weekdays, articles, ordinals) and letter-attached tokens (17th, MQ-9) are
+  filtered from figures. Fresh-head dedupe now uses a title-token inverted
+  index instead of the O(n^2) pair scan, keeping reloads fast at ~1.9k
+  stories. Audit in `docs/ui-audit-2026-12-30.md`; overnight queue in
+  `docs/build/overnight-tasks.md`. Full gates green (184 unit + 37 e2e).
 - 2026-12-30 UX: Listen now shows the sentence script in a compact panel:
   the current sentence is marked with `aria-current` and accent styling,
   tapping a sentence jumps there, Stop cancels and saves the resume point,
