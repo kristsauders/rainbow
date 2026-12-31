@@ -94,7 +94,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T74 | P2 | 5 | Expand browser-JS e2e coverage | — | T60 | done |
 | T75 | P2 | 5 | Backup/drill test with uncheckpointed WAL writer | — | T46 | done |
 | T76 | P3 | 5 | Structured scheduler metrics / request IDs | — | — | done |
-| T77 | P1 | 6 | Gravity classifier (grave/serious/neutral/light) | `gravity` | T63 | queued |
+| T77 | P1 | 6 | Gravity classifier (grave/serious/neutral/light) | `gravity` | T63 | done |
 | T78 | P1 | 6 | Adjacency ordering pass and Why reason | `gravity` | T77 | queued |
 | T79 | P2 | 6 | Feed form selection (Brief/Long read/Lead) | `forms` | T63 | queued |
 | T80 | P2 | 6 | Form CSS and two-picture rhythm | `forms` | T79 | queued |

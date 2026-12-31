@@ -49,6 +49,7 @@ This is the shared notebook for small models working through
 | T74 | host-opencode | 2026-12-31 22:00 | see note below | done |
 | T75 | host-opencode | 2026-12-31 22:04 | see note below | done |
 | T76 | host-opencode | 2026-12-31 22:08 | see note below | done |
+| T77 | host-opencode | 2026-12-31 22:13 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -891,6 +892,45 @@ This is the shared notebook for small models working through
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed
   200.
 - Follow-ups noticed: none.
+
+### T77 — Gravity classifier (done)
+- Files: `crates/rainbow-core/src/lib.rs` (pure `gravity()` + `Gravity` +
+  three unit-test groups), `docs/eval-gravity-2026-12-31.md` (frozen eval).
+- What changed:
+  - `pub fn gravity(title, topic) -> Gravity` in rainbow-core (the card
+    allows core when pure). Deterministic lexical classifier, no model, no
+    clock, no I/O. One middle bucket (`Neutral`) for v1 per the card. Order
+    grave > light > neutral. Whole-token matches only ("deathly" is not
+    "death"), small inflection set. The topic is a weak fallback scanned
+    only when the title has no lexical trigger, grave before light.
+  - Two curated exceptions, checked before the lexical pass: (1) a
+    game/games/gaming token never classifies grave — the acceptance case
+    "no false grave on game"; trade-off (a "war game" military headline
+    lands Neutral) recorded in the eval doc. (2) "ceasefire" is grave only
+    when paired with a casualty word; "death toll" counts as casualty
+    context through "death", bare "toll" never fires — the "death toll"
+    nuance the acceptance names.
+  - Not wired: gravity is not called from the read path, never removes a
+    story, never changes significance (card constraint). `feature.gravity`
+    was already registered by T63 (experiments.md row, EXPERIMENTS entry,
+    `feature_enabled`); default stays off. T78 will consume it.
+- Tests: 3 new in rainbow-core (444 total): starter-corpus headlines (the
+  11 unique seed fixtures, hand-checked), curated exceptions + triggers +
+  substring traps + the pinned figurative-death-toll limitation, and
+  determinism + topic fallback. The frozen fixture table (28 headlines,
+  hand-checked one by one) is in docs/eval-gravity-2026-12-31.md, which
+  also records the known limits (franchise titles without a game token,
+  English-only lexicon, figurative death toll, small inflection set).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 444 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean. End-to-end: `experiment_run.py gravity --seed-db <live> --no-
+  screenshots` produces a report; A and B are identical on /feed,
+  /feed?page=2, /topics (all 200) — the flag is unconsumed until T78, as
+  T63's verification predicted.
+- Deploy: binary changed (rainbow-core linked) — release rebuilt, service
+  restarted, healthz/feed 200.
+- Follow-ups noticed: none. The eval doc flags that before any default flip
+  (T94) the standing rule needs this eval plus a decisions.md entry.
 
 ## Task note template
 

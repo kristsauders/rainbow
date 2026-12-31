@@ -523,6 +523,145 @@ pub fn title_tokens(title: &str) -> Vec<String> {
     out
 }
 
+/// T77: gravity bucket for the adjacency rule (docs/philosophy.md): grave
+/// stories never touch light ones, and no more than two grave run in a row.
+/// v1 keeps one middle bucket (`Neutral`); the frozen evaluation and the
+/// hand-checked fixtures are in docs/eval-gravity-2026-12-31.md. Pure and
+/// deterministic: no model, no clock, no I/O — the same input always gets
+/// the same bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gravity {
+    Grave,
+    Neutral,
+    Light,
+}
+
+/// T77 lexical sets. Whole-token matches only (no substrings), so "deathly"
+/// never fires on "death" and "gameplay" never fires on "game". The small
+/// inflection set covers the plurals and past tenses a headline actually
+/// uses; the curated exceptions in `gravity` are the hand-tuning point.
+const GRAVE_WORDS: &[&str] = &[
+    "death",
+    "deaths",
+    "died",
+    "killed",
+    "earthquake",
+    "earthquakes",
+    "war",
+    "wars",
+    "massacre",
+    "massacres",
+    "suicide",
+    "suicides",
+    "funeral",
+    "funerals",
+    "flood",
+    "floods",
+    "wildfire",
+    "wildfires",
+];
+/// Grave words that are often figurative in tech/game coverage ("crash
+/// loop", "disaster patch", "missing feature"). They fire on their own, but
+/// the game-context exception below suppresses them.
+const SOFT_GRAVE_WORDS: &[&str] = &["crash", "crashes", "disaster", "disasters", "missing"];
+/// Context words that make "ceasefire" grave when paired (the card's
+/// "ceasefire when paired with casualties"). "death toll" counts through
+/// "death"; a bare "toll" (booth, morning toll) is never a casualty word.
+const CASUALTY_WORDS: &[&str] = &[
+    "dead",
+    "death",
+    "deaths",
+    "died",
+    "killed",
+    "casualty",
+    "casualties",
+    "wounded",
+    "injured",
+    "missing",
+];
+const LIGHT_WORDS: &[&str] = &[
+    "sports",
+    "game",
+    "games",
+    "gaming",
+    "festival",
+    "festivals",
+    "recipe",
+    "recipes",
+    "cute",
+    "pet",
+    "pets",
+    "comedy",
+    "trailer",
+    "trailers",
+    "album",
+    "albums",
+    "celebrity",
+    "celebrities",
+    "meme",
+    "memes",
+];
+const GAME_TOKENS: &[&str] = &["game", "games", "gaming"];
+
+/// T77: classify a story for adjacency ordering. Title tokens drive the
+/// classification; the topic is only a weak fallback when the title carries
+/// no lexical trigger. Two curated exceptions, checked before the lexical
+/// pass (docs/eval-gravity-2026-12-31.md):
+/// 1. A game headline (a game/games/gaming token) never classifies grave.
+///    "crash"/"disaster"/"missing"/"death" in game coverage describe the
+///    game, not a casualty event. Trade-off: a "war game" military headline
+///    lands Neutral; adjacency only reorders, nothing is removed. Franchise
+///    titles with a grave word and no game token ("Gears of War") are not
+///    caught by the lexical rule; the exception list is the tuning point.
+/// 2. "ceasefire" is grave only when paired with a casualty word.
+pub fn gravity(title: &str, topic: &str) -> Gravity {
+    let tokens = gravity_tokens(title);
+    if tokens.iter().any(|t| GAME_TOKENS.contains(&t.as_str())) {
+        return gravity_light_or_neutral(&tokens, topic);
+    }
+    let ceasefire = tokens.iter().any(|t| t.as_str() == "ceasefire");
+    let casualties = tokens.iter().any(|t| CASUALTY_WORDS.contains(&t.as_str()));
+    if tokens.iter().any(|t| GRAVE_WORDS.contains(&t.as_str()))
+        || tokens
+            .iter()
+            .any(|t| SOFT_GRAVE_WORDS.contains(&t.as_str()))
+        || (ceasefire && casualties)
+    {
+        return Gravity::Grave;
+    }
+    gravity_light_or_neutral(&tokens, topic)
+}
+
+fn gravity_light_or_neutral(tokens: &[String], topic: &str) -> Gravity {
+    if tokens.iter().any(|t| LIGHT_WORDS.contains(&t.as_str())) {
+        return Gravity::Light;
+    }
+    // The topic is a weak fallback signal: scanned only when the title has
+    // no lexical trigger, grave before light.
+    let topic_tokens = gravity_tokens(topic);
+    if topic_tokens
+        .iter()
+        .any(|t| GRAVE_WORDS.contains(&t.as_str()))
+    {
+        return Gravity::Grave;
+    }
+    if topic_tokens
+        .iter()
+        .any(|t| LIGHT_WORDS.contains(&t.as_str()))
+    {
+        return Gravity::Light;
+    }
+    Gravity::Neutral
+}
+
+fn gravity_tokens(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -693,5 +832,179 @@ mod tests {
             k("https://ex.com/a?q=hello%20world&utm_x=1"),
             "https://ex.com/a?q=hello%20world"
         );
+    }
+
+    /// T77: the starter-corpus headlines (the seed fixtures in
+    /// rainbow-cli main.rs), hand-checked one by one. See
+    /// docs/eval-gravity-2026-12-31.md for the full frozen table.
+    #[test]
+    fn t77_gravity_starter_corpus_headlines() {
+        let cases: &[(&str, &str, Gravity)] = &[
+            (
+                "Moon landing anniversary prompts new look at lunar samples",
+                "science",
+                Gravity::Neutral,
+            ),
+            (
+                "City unveils quieter bus fleet after neighbourhood trial",
+                "world",
+                Gravity::Neutral,
+            ),
+            (
+                "River festival draws record crowds",
+                "world",
+                Gravity::Light,
+            ),
+            (
+                "Mathematicians close in on a stubborn prime conjecture",
+                "math",
+                Gravity::Neutral,
+            ),
+            (
+                "Astronomers spot a fast-moving object near the Sun",
+                "astronomy",
+                Gravity::Neutral,
+            ),
+            (
+                "Schools trial longer reading periods instead of extra homework",
+                "education",
+                Gravity::Neutral,
+            ),
+            (
+                "Correction: earlier bus story overstated savings",
+                "world",
+                Gravity::Neutral,
+            ),
+            (
+                "Local orchestra opens free community rehearsals",
+                "culture",
+                Gravity::Neutral,
+            ),
+            (
+                "New telescope image shows a spiral galaxy in unusual detail",
+                "astronomy",
+                Gravity::Neutral,
+            ),
+            (
+                "Le marche du matin attire des habitants",
+                "world",
+                Gravity::Neutral,
+            ),
+            (
+                "Harvest report: grain yields above forecast",
+                "world",
+                Gravity::Neutral,
+            ),
+        ];
+        for (title, topic, want) in cases {
+            assert_eq!(&gravity(title, topic), want, "{title}");
+        }
+    }
+
+    /// T77: the curated exceptions and the lexical triggers, including the
+    /// acceptance cases: no false `grave` on "game", and the "death toll"
+    /// nuance (pairing + bare "toll") handled by the exception list.
+    #[test]
+    fn t77_gravity_curated_exceptions_and_triggers() {
+        // Exception 1: a game headline never classifies grave, even with a
+        // grave word in the title.
+        let game_cases: &[(&str, Gravity)] = &[
+            (
+                "Games industry layoffs mark a rough quarter",
+                Gravity::Light,
+            ),
+            ("This indie game's crash loop is a disaster", Gravity::Light),
+            (
+                "How game studios count the death toll of cancelled projects",
+                Gravity::Light,
+            ),
+            (
+                "Speedrunners chase records in a brutal gaming marathon",
+                Gravity::Light,
+            ),
+        ];
+        for (title, want) in game_cases {
+            assert_eq!(&gravity(title, "culture"), want, "{title}");
+        }
+        // Exception 2: ceasefire is grave only when paired with casualties.
+        assert_eq!(
+            gravity("Ceasefire holds as aid convoys reach the coast", "world"),
+            Gravity::Neutral
+        );
+        assert_eq!(
+            gravity("Ceasefire after clashes: 300 killed in a week", "world"),
+            Gravity::Grave
+        );
+        // "death toll" counts as casualty context for the pairing; a bare
+        // "toll" (booth, morning toll) never fires.
+        assert_eq!(
+            gravity("Ceasefire signed as the death toll is counted", "world"),
+            Gravity::Grave
+        );
+        assert_eq!(
+            gravity("Toll booth cameras start Monday", "world"),
+            Gravity::Neutral
+        );
+        // Hard grave triggers, whole tokens only.
+        assert_eq!(
+            gravity("Earthquake death toll climbs past 1,200", "world"),
+            Gravity::Grave
+        );
+        assert_eq!(
+            gravity("Wildfire forces evacuations across the valley", "world"),
+            Gravity::Grave
+        );
+        assert_eq!(
+            gravity("Missing hiker found safe after 60 hours", "world"),
+            Gravity::Grave
+        );
+        assert_eq!(
+            gravity(
+                "Funeral held for the teacher who died saving students",
+                "world"
+            ),
+            Gravity::Grave
+        );
+        // Substring traps: "deathly" is not "death".
+        assert_eq!(
+            gravity("A deathly calm settles over the valley", "world"),
+            Gravity::Neutral
+        );
+        // Known limitation, recorded not fixed: a figurative "death toll"
+        // outside game coverage still classifies grave (the exception list
+        // is the hand-tuning point if it ever reaches the feed).
+        assert_eq!(
+            gravity("Box office death toll for superhero sequels", "culture"),
+            Gravity::Grave
+        );
+    }
+
+    /// T77: determinism (a pure function gives the same bucket every call)
+    /// and the topic fallback rules.
+    #[test]
+    fn t77_gravity_is_deterministic_and_topic_is_fallback() {
+        for _ in 0..3 {
+            assert_eq!(
+                gravity("Earthquake death toll climbs", "world"),
+                Gravity::Grave
+            );
+            assert_eq!(
+                gravity("River festival draws record crowds", "world"),
+                Gravity::Light
+            );
+            assert_eq!(
+                gravity("Harvest report: grain yields above forecast", "world"),
+                Gravity::Neutral
+            );
+        }
+        // The topic fires only when the title has no lexical trigger.
+        assert_eq!(
+            gravity("Weekend roundup: scores and fixes", "sports"),
+            Gravity::Light
+        );
+        assert_eq!(gravity("Peace talks resume", "world"), Gravity::Neutral);
+        assert_eq!(gravity("Peace talks resume", "conflict"), Gravity::Neutral);
+        // grave before light in the topic fallback.
+        assert_eq!(gravity("Weekly wrap", "war sports"), Gravity::Grave);
     }
 }
