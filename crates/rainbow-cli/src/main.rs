@@ -4,8 +4,7 @@
 //! Reading + Index layouts, System/Light/Dark, search, saved, Why,
 //! extractive Ask/Research, browser read-aloud. No model required.
 use rainbow_config::{
-    config_value, ingest_limits_from, parse_config, redact_secret, scheduler_config,
-    ui_defaults_from,
+    config_value, ingest_limits_from, parse_config, scheduler_config, ui_defaults_from,
 };
 use rainbow_core::{
     Figure, Story, canonical_compare_key, content_keywords, esc, esc_md, fnv, keywords, plain_text,
@@ -54,6 +53,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// printing to stdout". Long-output commands write through this macro
 /// instead: a closed pipe exits quietly, like any normal Unix tool; any
 /// other write error is reported. Same syntax as `println!`.
+#[macro_export]
 macro_rules! out_line {
     ($($arg:tt)*) => {{
         use std::io::Write;
@@ -502,72 +502,6 @@ fn undo_experiment(conn: &Connection, id: i64, when: i64) -> Result<String, Stri
         params![when],
     );
     Ok(format!("experiment {id} undone"))
-}
-
-fn cmd_experiment(args: &[String]) {
-    let conn = open_db();
-    match args.first().map(String::as_str) {
-        Some("start") => {
-            let (Some(topic), Some(delta_s)) = (args.get(1), args.get(2)) else {
-                eprintln!("usage: rainbow experiment start <topic> <delta -2..2>");
-                std::process::exit(2);
-            };
-            let Ok(delta) = delta_s.parse::<i64>() else {
-                eprintln!("delta must be an integer");
-                std::process::exit(2);
-            };
-            match start_experiment(&conn, topic, delta, now()) {
-                Ok(id) => println!(
-                    "experiment {id} live: boost {topic} by {delta} (two weeks; kept only on a clear win)"
-                ),
-                Err(e) => err_exit(&e),
-            }
-        }
-        Some("status") => {
-            if let Ok(mut st) =
-                conn.prepare("SELECT id,topic,delta,state,started FROM experiments ORDER BY id")
-                && let Ok(rows) = st.query_map([], |r| {
-                    Ok(format!(
-                        "#{} {} delta={} state={} started={}",
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, i64>(4)?
-                    ))
-                })
-            {
-                for row in rows.flatten() {
-                    println!("{row}");
-                }
-            }
-        }
-        Some("evaluate" | "finalize" | "undo") => {
-            let Some(id_s) = args.get(1) else {
-                eprintln!("usage: rainbow experiment evaluate|finalize|undo <id>");
-                std::process::exit(2);
-            };
-            let Ok(id) = id_s.parse::<i64>() else {
-                eprintln!("id must be an integer");
-                std::process::exit(2);
-            };
-            let result = match args[0].as_str() {
-                "evaluate" => {
-                    evaluate_experiment(&conn, id, now()).map(|v| format!("experiment {id}: {v:?}"))
-                }
-                "finalize" => finalize_experiment(&conn, id, now()),
-                _ => undo_experiment(&conn, id, now()),
-            };
-            match result {
-                Ok(msg) => println!("{msg}"),
-                Err(e) => err_exit(&e),
-            }
-        }
-        _ => {
-            eprintln!("usage: rainbow experiment start|status|evaluate|finalize|undo [args]");
-            std::process::exit(2);
-        }
-    }
 }
 
 /// Minimal percent-encoder for href values built from user data.
@@ -4859,238 +4793,6 @@ fn task_budget_remaining(
     (limit - used).max(0)
 }
 
-/// Read-only timing of the feed's hot in-memory functions on the current
-/// store. Used by `scripts/perf_scale_check.sh`; prints median milliseconds.
-fn cmd_bench(args: &[String]) {
-    let n: usize = args
-        .first()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(10)
-        .clamp(1, 100);
-    let conn = open_db();
-    let median = |mut v: Vec<f64>| -> f64 {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        v[v.len() / 2]
-    };
-    let mut lite = Vec::new();
-    let mut unseen = Vec::new();
-    let mut page2 = Vec::new();
-    // Story-page read-path components (T37 follow-up, 2026-12-31): the
-    // story page assembles per-request panels; timing each piece in
-    // process separates store-size scans from fixed page work.
-    let story = conn
-        .query_row(
-            "SELECT id FROM stories ORDER BY significance DESC, published DESC, id DESC LIMIT 1",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .ok();
-    let mut s_same = Vec::new();
-    let mut s_related = Vec::new();
-    let mut s_quotes = Vec::new();
-    let mut s_background = Vec::new();
-    for _ in 0..n {
-        let t = std::time::Instant::now();
-        let rows = load_stories_learned_lite(&conn);
-        lite.push(t.elapsed().as_secs_f64() * 1000.0);
-        std::hint::black_box(rows.len());
-        let t = std::time::Instant::now();
-        let rows = unseen_stories(&conn);
-        unseen.push(t.elapsed().as_secs_f64() * 1000.0);
-        std::hint::black_box(rows.len());
-        let t = std::time::Instant::now();
-        let ids = active_visit(&conn).map_or_else(Vec::new, |(ids, _)| visit_page_ids(&ids, 2));
-        let rows = load_stories_by_ids(&conn, &ids);
-        page2.push(t.elapsed().as_secs_f64() * 1000.0);
-        std::hint::black_box(rows.len());
-        if let Some(id) = story
-            && let Some(s) = get_story(&conn, id)
-        {
-            let t = std::time::Instant::now();
-            let same = model_same_set(&conn);
-            s_same.push(t.elapsed().as_secs_f64() * 1000.0);
-            std::hint::black_box(same.len());
-            let t = std::time::Instant::now();
-            let rel = related_versions_same(&conn, &s, &same);
-            s_related.push(t.elapsed().as_secs_f64() * 1000.0);
-            std::hint::black_box(rel.len());
-            let t = std::time::Instant::now();
-            let q = quotes_for(&conn, &s);
-            s_quotes.push(t.elapsed().as_secs_f64() * 1000.0);
-            std::hint::black_box(q.len());
-            let t = std::time::Instant::now();
-            let bg = background_for(&conn, &s, &same);
-            s_background.push(t.elapsed().as_secs_f64() * 1000.0);
-            std::hint::black_box(bg.len());
-        }
-    }
-    println!("bench ({n} iterations, median ms)");
-    println!("  load_stories_learned_lite: {:.2}", median(lite));
-    println!("  unseen_stories+dedupe:     {:.2}", median(unseen));
-    println!("  visit page-2 load:         {:.2}", median(page2));
-    if !s_same.is_empty() {
-        println!("  story: model_same_set:      {:.2}", median(s_same));
-        println!("  story: related_versions:    {:.2}", median(s_related));
-        println!("  story: quotes_for:          {:.2}", median(s_quotes));
-        println!("  story: background_for:      {:.2}", median(s_background));
-    }
-}
-
-fn cmd_budget(args: &[String]) {
-    let Some(task) = args.first() else {
-        eprintln!("usage: rainbow budget <task> <limit>");
-        err_exit("missing task");
-    };
-    let Some(limit) = args.get(1).and_then(|s| s.parse::<i64>().ok()) else {
-        eprintln!("usage: rainbow budget <task> <limit>");
-        err_exit("missing limit");
-    };
-    let conn = open_db();
-    match claim_budget(&conn, task, limit, now()) {
-        Some(used) => println!("budget {task}: claim {used} of {limit}"),
-        None => err_exit(&format!("budget {task}: limit {limit} reached")),
-    }
-}
-
-fn cmd_validate() {
-    let path = data_dir().join("config.toml");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let (entries, unknown) = parse_config(&text);
-    if text.is_empty() {
-        out_line!("ok: no config.toml yet; defaults apply (init writes one).");
-        return;
-    }
-    for (k, v) in &entries {
-        out_line!("{k} = {}", redact_secret(k, v));
-    }
-    for pr in providers_from_config(&entries) {
-        out_line!(
-            "provider {}: {} ({}, {})",
-            pr.task,
-            redact_secret("endpoint", &pr.endpoint),
-            if is_local_endpoint(&pr.endpoint) {
-                "local"
-            } else {
-                "remote (refused for model output; extractive fallback)"
-            },
-            pr.policy
-        );
-    }
-    for task in [
-        "ask",
-        "research",
-        "figures",
-        "summary",
-        "comparison",
-        "cluster",
-    ] {
-        if let Some((v, _)) = prompt_for(task) {
-            let model_on =
-                strategy_for(&entries, task) == "model" && provider_available(&entries, task);
-            out_line!(
-                "prompt {task}: {v} (provider {}; strategy {} => {})",
-                if provider_available(&entries, task) {
-                    "available"
-                } else {
-                    "unavailable"
-                },
-                strategy_for(&entries, task),
-                if model_on {
-                    "model output with extractive fallback"
-                } else {
-                    "extractive only"
-                }
-            );
-        }
-    }
-    if !unknown.is_empty() {
-        for k in &unknown {
-            eprintln!(
-                "unknown config key: {k} - remove it or fix the name (known: ui.theme, ui.layout, ingest.max_per_feed, ingest.timeout_secs)"
-            );
-        }
-        std::process::exit(2);
-    }
-    out_line!(
-        "ok: config valid ({} known keys, secrets redacted)",
-        entries.len()
-    );
-}
-fn cmd_doctor() {
-    let conn = open_db();
-    let n: i64 = conn
-        .query_row("SELECT COUNT(*) FROM stories", [], |r| {
-            r.get::<usize, i64>(0)
-        })
-        .unwrap_or(0);
-    let s: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sources", [], |r| {
-            r.get::<usize, i64>(0)
-        })
-        .unwrap_or(0);
-    out_line!(
-        "db={} stories={n} sources={s} fts5={}",
-        db_path().display(),
-        conn.query_row::<String, _, _>("SELECT sqlite_version()", [], |r| r
-            .get::<usize, String>(0))
-            .unwrap_or_default()
-    );
-    let ver: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(version),0) FROM schema_version",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let ok_sources: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sources WHERE last_status IN ('ok','not-modified')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let err_sources: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sources WHERE enabled=1 AND last_checked>0 AND last_status NOT IN ('ok','not-modified')", [], |r| r.get(0))
-        .unwrap_or(0);
-    let entries = config_entries();
-    let (sched_on, iv, rf) = scheduler_config(&entries);
-    let (_, unknown) =
-        parse_config(&std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default());
-    let mut model_tasks: Vec<&str> = Vec::new();
-    for task in [
-        "ask",
-        "research",
-        "figures",
-        "summary",
-        "comparison",
-        "cluster",
-    ] {
-        if strategy_for(&entries, task) == "model" && provider_available(&entries, task) {
-            model_tasks.push(task);
-        }
-    }
-    out_line!("schema_version={ver}");
-    out_line!("sources_healthy={ok_sources}/{s} errors={err_sources}");
-    out_line!(
-        "scheduler={} interval_secs={iv} visit_refresh_secs={rf}",
-        if sched_on { "on" } else { "off" }
-    );
-    out_line!(
-        "model_tasks={}",
-        if model_tasks.is_empty() {
-            "none (extractive)".to_string()
-        } else {
-            model_tasks.join(",")
-        }
-    );
-    if !unknown.is_empty() {
-        out_line!("config_unknown={}", unknown.join(","));
-    }
-    let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
-    out_line!("disk_free_mb={free_mb}");
-    out_line!("ok: local server needs no credentials; model providers are optional.");
-}
-
 /// Health telemetry (owner 2026-12-30): one deterministic detection pass
 /// used by both `rainbow health` and the scheduler tick, so regular
 /// maintenance and on-demand checks agree. Empty result = healthy.
@@ -5683,117 +5385,6 @@ fn model_reachability(entries: &[(String, String)]) -> String {
     }
 }
 
-fn cmd_health() {
-    let conn = open_db();
-    let now = now();
-    let issues = health_checks(&conn, now);
-    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
-    let stories = count("SELECT COUNT(*) FROM stories");
-    let recent_24h = count(&format!(
-        "SELECT COUNT(*) FROM stories WHERE published > {}",
-        now - 86_400
-    ));
-    let recent_7d = count(&format!(
-        "SELECT COUNT(*) FROM stories WHERE published > {}",
-        now - 7 * 86_400
-    ));
-    // Fixture sources are synthetic and never fetched, so they are left out
-    // of the healthy-source counts to keep the ratio meaningful.
-    let enabled_sources = count(
-        "SELECT COUNT(*) FROM sources WHERE enabled=1 AND url NOT LIKE '%fixture.rainbow.local%'",
-    );
-    let healthy_sources = count(
-        "SELECT COUNT(*) FROM sources WHERE enabled=1 AND url NOT LIKE '%fixture.rainbow.local%' AND last_status IN ('ok','not-modified')",
-    );
-    let jobs_queued = count("SELECT COUNT(*) FROM jobs WHERE status='queued'");
-    // Queued jobs whose retry backoff window has not passed yet: a rising
-    // count here alongside last_error reasons means recent transient faults
-    // (e.g. model eviction) are being spaced out instead of re-run at once.
-    let jobs_backing_off = count(&format!(
-        "SELECT COUNT(*) FROM jobs WHERE status='queued' AND retry_after > {now}"
-    ));
-    let jobs_leased = count("SELECT COUNT(*) FROM jobs WHERE status='leased'");
-    let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
-    let (rev_rows, rev_bytes): (i64, i64) = conn
-        .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(LENGTH(body)+LENGTH(summary)),0) FROM story_revisions",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap_or((0, 0));
-    out_line!("rainbow health @ {}", relative_time(now, now));
-    out_line!(
-        "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} backing_off={jobs_backing_off} leased={jobs_leased} disk_free_mb={free_mb} revisions={rev_rows} rev_body_bytes={rev_bytes}"
-    );
-    // G18: storage, backup freshness and model reachability lines.
-    let db_mb = file_size_bytes(&db_path()).map_or(0, |b| b / 1_048_576);
-    let wal_mb =
-        file_size_bytes(&db_path().with_extension("sqlite3-wal")).map_or(0, |b| b / 1_048_576);
-    let backup_txt = match newest_backup_mtime(&data_dir()).and_then(|mt| backup_age_days(now, mt))
-    {
-        Some(age) => format!("{age}d ago"),
-        None => "never".to_string(),
-    };
-    let entries = config_entries();
-    out_line!(
-        "db_mb={db_mb} wal_mb={wal_mb} newest_backup={backup_txt} model_endpoint={}",
-        model_reachability(&entries)
-    );
-    // Today's model budget usage per task (used/limit); an exhausted
-    // budget already warns via health_budget_issues, this shows headroom.
-    if let Some(line) = health_budget_line(&conn, &entries, now) {
-        out_line!("model budgets today: {line}");
-    }
-    // H1: per-source feed anomalies (shared/missing item links) also show
-    // here; they clear on the next clean fetch of each source.
-    if let Ok(mut st) =
-        conn.prepare("SELECT name, note FROM sources WHERE note <> '' ORDER BY name")
-        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-    {
-        for (name, note) in rows.flatten() {
-            out_line!("source note {name}: {note}");
-        }
-    }
-    // Failed jobs used to be countable but not diagnosable; each kind that
-    // failed in the last 24h shows its count and the newest recorded reason.
-    let failed_kinds: Vec<(String, i64)> = conn
-        .prepare(
-            "SELECT kind, COUNT(*) FROM jobs WHERE status='failed' AND created > ?1 GROUP BY kind ORDER BY COUNT(*) DESC",
-        )
-        .map_err(|_| ())
-        .and_then(|mut st| {
-            st.query_map([now - 86_400], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-                .map(|rows| rows.filter_map(Result::ok).collect())
-                .map_err(|_| ())
-        })
-        .unwrap_or_default();
-    for (kind, n) in failed_kinds {
-        let err: String = conn
-            .query_row(
-                "SELECT last_error FROM jobs WHERE kind=?1 AND status='failed' ORDER BY id DESC LIMIT 1",
-                params![kind],
-                |r| r.get(0),
-            )
-            .unwrap_or_default();
-        let err = if err.is_empty() {
-            "none".to_string()
-        } else {
-            err
-        };
-        out_line!("job failures 24h: {kind}={n} latest_error={err}");
-    }
-    if issues.is_empty() {
-        out_line!("issues: none");
-        return;
-    }
-    out_line!("issues ({}):", issues.len());
-    for i in &issues {
-        out_line!("  [{}] {}: {}", i.severity, i.area, i.message);
-    }
-    if issues.iter().any(|i| i.severity == "error") {
-        std::process::exit(1);
-    }
-}
 struct FetchJob {
     url: String,
     name: String,
@@ -6763,70 +6354,6 @@ fn validate_suite(suite: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_eval_compare(args: &[String]) {
-    let mut baseline_dir = String::new();
-    let mut candidate_dir = String::new();
-    let mut out_dir = String::new();
-    let mut it = args.iter();
-    while let Some(flag) = it.next() {
-        let Some(v) = it.next() else {
-            eprintln!("missing value for {flag}");
-            std::process::exit(2);
-        };
-        match flag.as_str() {
-            "--baseline" => baseline_dir.clone_from(v),
-            "--candidate" => candidate_dir.clone_from(v),
-            "--out" => out_dir.clone_from(v),
-            _ => {
-                eprintln!("unknown flag {flag}");
-                std::process::exit(2);
-            }
-        }
-    }
-    let load = |dir: &str, label: &str| -> Value {
-        serde_json::from_str(
-            &std::fs::read_to_string(Path::new(dir).join("report.json"))
-                .unwrap_or_else(|e| err_exit(&format!("{label} report: {e}"))),
-        )
-        .unwrap_or_else(|e| err_exit(&format!("{label} report parse: {e}")))
-    };
-    let comparison = compare_reports(
-        &load(&baseline_dir, "baseline"),
-        &load(&candidate_dir, "candidate"),
-    );
-    std::fs::create_dir_all(&out_dir).unwrap_or_else(|e| err_exit(&format!("out dir: {e}")));
-    std::fs::write(
-        Path::new(&out_dir).join("comparison.json"),
-        serde_json::to_string_pretty(&comparison).unwrap_or_default(),
-    )
-    .unwrap_or_else(|e| err_exit(&format!("write comparison: {e}")));
-    let mut md = String::from("# Eval comparison\n\n");
-    if let Some(verdicts) = comparison.get("verdicts").and_then(Value::as_array) {
-        for v in verdicts {
-            {
-                use std::fmt::Write as _;
-                let _ = writeln!(
-                    md,
-                    "- {}: {} (paired {}, heldout {}, baseline {}/candidate {})",
-                    v.get("role").and_then(Value::as_str).unwrap_or(""),
-                    v.get("verdict").and_then(Value::as_str).unwrap_or(""),
-                    v.get("paired").and_then(Value::as_u64).unwrap_or(0),
-                    v.get("heldout").and_then(Value::as_u64).unwrap_or(0),
-                    v.get("baseline_all_ok")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                    v.get("candidate_all_ok")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                );
-            }
-        }
-    }
-    std::fs::write(Path::new(&out_dir).join("comparison.md"), md)
-        .unwrap_or_else(|e| err_exit(&format!("write comparison.md: {e}")));
-    println!("comparison written to {out_dir}/comparison.json");
-}
-
 fn flag_val(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
@@ -6858,162 +6385,6 @@ fn atomic_write(path: &Path, bytes: &str) {
     std::fs::write(&tmp, bytes).unwrap_or_else(|e| err_exit(&format!("write tmp: {e}")));
     std::fs::rename(&tmp, path)
         .unwrap_or_else(|e| err_exit(&format!("publish {}: {e}", path.display())));
-}
-
-/// M04 promote/rollback: apply a route file atomically, keeping
-/// the previous routes as last-known-good. Refuses non-local
-/// providers and unknown model names.
-fn cmd_eval_route(args: &[String], promote: bool) {
-    let dir = data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let live = dir.join("routes.json");
-    let good = dir.join("routes.json.last-known-good");
-    if !promote {
-        if !good.exists() {
-            eprintln!("no last-known-good route to restore");
-            std::process::exit(2);
-        }
-        let bytes = std::fs::read_to_string(&good)
-            .unwrap_or_else(|e| err_exit(&format!("read last-known-good: {e}")));
-        std::fs::copy(&live, dir.join("routes.json.pre-rollback")).ok();
-        atomic_write(&live, &bytes);
-        println!("rolled back routes.json to last-known-good");
-        return;
-    }
-    let Some(path) = flag_val(args, "--route") else {
-        eprintln!("usage: rainbow eval promote --route FILE");
-        std::process::exit(2);
-    };
-    let route: Value = serde_json::from_str(
-        &std::fs::read_to_string(&path).unwrap_or_else(|e| err_exit(&format!("route: {e}"))),
-    )
-    .unwrap_or_else(|e| err_exit(&format!("route parse: {e}")));
-    if route.get("status").and_then(Value::as_str) != Some("proposed") {
-        eprintln!("promote refused: route status is not proposed");
-        std::process::exit(2);
-    }
-    for r in route
-        .get("routes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-    {
-        if r.get("provider").and_then(Value::as_str) != Some("local") {
-            eprintln!("promote refused: non-local provider");
-            std::process::exit(2);
-        }
-        if r.get("model")
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
-        {
-            eprintln!("promote refused: route without model");
-            std::process::exit(2);
-        }
-        for pin in [
-            "suite",
-            "prompt_version",
-            "schema_version",
-            "scorer_version",
-        ] {
-            if r.get(pin).and_then(Value::as_str).is_none_or(str::is_empty) {
-                eprintln!("promote refused: route not version-pinned ({pin})");
-                std::process::exit(2);
-            }
-        }
-    }
-    if live.exists() {
-        std::fs::copy(&live, &good)
-            .unwrap_or_else(|e| err_exit(&format!("preserve last-known-good: {e}")));
-    }
-    atomic_write(
-        &live,
-        &serde_json::to_string_pretty(&route).unwrap_or_default(),
-    );
-    println!("promoted routes to {}", live.display());
-}
-
-fn cmd_eval_recommend(args: &[String]) {
-    let (Some(cmp_path), Some(out_path)) =
-        (flag_val(args, "--comparison"), flag_val(args, "--out"))
-    else {
-        eprintln!("usage: rainbow eval recommend --comparison FILE --out FILE");
-        std::process::exit(2);
-    };
-    let cmp: Value = serde_json::from_str(
-        &std::fs::read_to_string(&cmp_path)
-            .unwrap_or_else(|e| err_exit(&format!("comparison: {e}"))),
-    )
-    .unwrap_or_else(|e| err_exit(&format!("comparison parse: {e}")));
-    std::fs::write(
-        &out_path,
-        serde_json::to_string_pretty(&recommend_route(&cmp)).unwrap_or_default(),
-    )
-    .unwrap_or_else(|e| err_exit(&format!("write route: {e}")));
-    println!("route proposal written to {out_path}");
-}
-
-fn cmd_eval(args: &[String]) {
-    match args.first().map(String::as_str) {
-        Some("compare") => return cmd_eval_compare(&args[1..]),
-        Some("recommend") => return cmd_eval_recommend(&args[1..]),
-        Some("promote") => return cmd_eval_route(&args[1..], true),
-        Some("rollback") => return cmd_eval_route(&args[1..], false),
-        _ => {}
-    }
-    if args.first().map(String::as_str) != Some("run") {
-        eprintln!(
-            "usage: rainbow eval run --suite PATH --candidates PATH --out DIR | rainbow eval compare --baseline DIR --candidate DIR --out DIR"
-        );
-        std::process::exit(2);
-    }
-    let mut suite_path = String::new();
-    let mut cand_path = String::new();
-    let mut out_dir = String::new();
-    let mut it = args.iter().skip(1);
-    while let Some(flag) = it.next() {
-        let Some(v) = it.next() else {
-            eprintln!("missing value for {flag}");
-            std::process::exit(2);
-        };
-        match flag.as_str() {
-            "--suite" => suite_path.clone_from(v),
-            "--candidates" => cand_path.clone_from(v),
-            "--out" => out_dir.clone_from(v),
-            _ => {
-                eprintln!("unknown flag {flag}");
-                std::process::exit(2);
-            }
-        }
-    }
-    let suite: Value = serde_json::from_str(
-        &std::fs::read_to_string(&suite_path).unwrap_or_else(|e| err_exit(&format!("suite: {e}"))),
-    )
-    .unwrap_or_else(|e| err_exit(&format!("suite parse: {e}")));
-    let candidates: Value = serde_json::from_str(
-        &std::fs::read_to_string(&cand_path)
-            .unwrap_or_else(|e| err_exit(&format!("candidates: {e}"))),
-    )
-    .unwrap_or_else(|e| err_exit(&format!("candidates parse: {e}")));
-    if let Err(e) = validate_suite(&suite) {
-        eprintln!("eval refused: {e}");
-        std::process::exit(2);
-    }
-    let start = std::time::Instant::now();
-    let report = build_report(&suite, &candidates);
-    let elapsed_ms = start.elapsed().as_millis();
-    std::fs::create_dir_all(&out_dir).unwrap_or_else(|e| err_exit(&format!("out dir: {e}")));
-    std::fs::write(
-        Path::new(&out_dir).join("report.json"),
-        serde_json::to_string_pretty(&report).unwrap_or_default(),
-    )
-    .unwrap_or_else(|e| err_exit(&format!("write report: {e}")));
-    // Timing stays out of report.json so replay diffs are deterministic.
-    std::fs::write(
-        Path::new(&out_dir).join("timing.json"),
-        json!({"elapsed_ms": elapsed_ms}).to_string(),
-    )
-    .unwrap_or_else(|e| err_exit(&format!("write timing: {e}")));
-    println!("eval report written to {out_dir}/report.json");
 }
 
 /// L02: Scout candidate stages, in order. Transitions are
@@ -7641,87 +7012,6 @@ fn backups_audit_cmd(args: &[String]) {
     }
 }
 
-fn cmd_maintain(args: &[String]) {
-    if args.first().map(String::as_str) == Some("health") {
-        let conn = open_db();
-        let anomalies = source_anomalies(&conn, now());
-        if anomalies.is_empty() {
-            println!("no source anomalies");
-        }
-        for (name, recent, baseline) in anomalies {
-            println!("anomaly: {name} recent={recent} baseline/day={baseline:.1}");
-        }
-        return;
-    }
-    if args.first().map(String::as_str) == Some("disk") {
-        match available_kb(&data_dir()) {
-            Some(kb) => println!("free={kb} KiB (write floor {MIN_FREE_KB} KiB)"),
-            None => println!("free=unknown (df unavailable); writes blocked (fail-closed)"),
-        }
-        return;
-    }
-    if args.first().map(String::as_str) == Some("audit") {
-        let Ok(days) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
-            eprintln!("days must be an integer");
-            std::process::exit(2);
-        };
-        let conn = open_db();
-        let (old, saved, revs, orphans) = retention_audit(&conn, now(), days);
-        println!("older than {days} days: {old} stories ({saved} saved)");
-        println!("prior revisions retained: {revs}");
-        println!("orphaned revisions (story pruned): {orphans}");
-        let (judgments, listen, pairings) = orphaned_derived_counts(&conn, now());
-        println!(
-            "orphaned derived rows (swept daily): judgments={judgments} listen_cache={listen} expired_pairings={pairings}"
-        );
-        return;
-    }
-    if args.first().map(String::as_str) == Some("backups-audit") {
-        backups_audit_cmd(args);
-        return;
-    }
-    if args.first().map(String::as_str) == Some("vacuum") {
-        // Nightly compaction (architecture §9), after prune/backup.
-        let conn = open_db();
-        conn.execute_batch("VACUUM")
-            .unwrap_or_else(|e| err_exit(&format!("vacuum: {e}")));
-        println!("vacuum ok");
-        return;
-    }
-    if args.first().map(String::as_str) == Some("revisions") {
-        // G1: manual bound pass (newest 5 full, older stubbed, saved kept,
-        // orphans older than 30 days dropped). Also records the daily gate
-        // so the scheduler does not repeat the same day.
-        let conn = open_db();
-        let ts = now();
-        match bound_story_revisions(&conn, ts, 5, 30) {
-            Ok((stubbed, dropped)) => {
-                println!("revision bounding: stubbed={stubbed} orphan_dropped={dropped}");
-                if !set_maintenance_value(&conn, "last_revision_bound", &ts.to_string()) {
-                    eprintln!("revision bounding: could not record last_revision_bound");
-                }
-            }
-            Err(e) => err_exit(&format!("revision bounding failed: {e}")),
-        }
-        return;
-    }
-    if args.first().map(String::as_str) != Some("prune") {
-        eprintln!(
-            "usage: rainbow maintain prune <days> | revisions | health | disk | audit <days> | backups-audit [--prune-older-than <days>] | vacuum"
-        );
-        std::process::exit(2);
-    }
-    let Ok(days) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
-        eprintln!("days must be an integer");
-        std::process::exit(2);
-    };
-    let conn = open_db();
-    match try_prune_old_at(&conn, days, now()) {
-        Ok(n) => println!("pruned {n} stories older than {days} days (saved kept)"),
-        Err(e) => err_exit(&format!("prune failed: {e}")),
-    }
-}
-
 fn maintenance_value(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row("SELECT value FROM maintenance WHERE key=?1", [key], |r| {
         r.get::<_, String>(0)
@@ -7988,14 +7278,6 @@ fn cmd_worth_it() {
             "was this worth your time? story {id} (answer: POST /api/feedback kind worth-it|not-worth-it)"
         ),
         None => println!("no weekly worth-it prompt due"),
-    }
-}
-
-fn cmd_drift() {
-    let conn = open_db();
-    match narrowing_alarm(&conn) {
-        Some(a) => println!("{a}"),
-        None => println!("no drift alarm"),
     }
 }
 
@@ -8334,9 +7616,9 @@ fn main() {
             );
             serve(&bind);
         }
-        Some("doctor") => cmd_doctor(),
-        Some("health") => cmd_health(),
-        Some("validate") => cmd_validate(),
+        Some("doctor") => commands::cmd_doctor(),
+        Some("health") => commands::cmd_health(),
+        Some("validate") => commands::cmd_validate(),
         Some("ingest") => {
             let _ = cmd_ingest(&args[1..]);
         }
@@ -8346,19 +7628,19 @@ fn main() {
         Some("restore") => commands::cmd_restore(&args[1..]),
         Some("drill") => commands::cmd_drill(&args[1..]),
         Some("ask") => cmd_ask(&args[1..]),
-        Some("eval") => cmd_eval(&args[1..]),
+        Some("eval") => commands::cmd_eval(&args[1..]),
         Some("pair") => cmd_pair(&args[1..]),
         Some("export-data") => commands::cmd_export_data(),
-        Some("maintain") => cmd_maintain(&args[1..]),
+        Some("maintain") => commands::cmd_maintain(&args[1..]),
         Some("scout") => cmd_scout(&args[1..]),
-        Some("experiment") => cmd_experiment(&args[1..]),
+        Some("experiment") => commands::cmd_experiment(&args[1..]),
         Some("browse") => cmd_browse(&args[1..]),
         Some("reindex") => cmd_reindex(&args[1..]),
-        Some("bench") => cmd_bench(&args[1..]),
-        Some("budget") => cmd_budget(&args[1..]),
+        Some("bench") => commands::cmd_bench(&args[1..]),
+        Some("budget") => commands::cmd_budget(&args[1..]),
         Some("prefer") => cmd_prefer(&args[1..]),
         Some("worth-it") => cmd_worth_it(),
-        Some("drift") => cmd_drift(),
+        Some("drift") => commands::cmd_drift(),
         Some("diary") => cmd_diary(&args[1..]),
         Some("learning") => cmd_learning(&args[1..]),
         Some("enqueue") => cmd_enqueue(&args[1..]),
