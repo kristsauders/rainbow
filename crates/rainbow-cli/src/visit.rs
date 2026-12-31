@@ -2,7 +2,10 @@
 //! resolution. Split out of main.rs so the reading-memory rules live in one
 //! small seam with their tests.
 
-use super::{Connection, HashMap, PAGE_SIZE, Story, dedupe_versions, load_stories_learned_lite};
+use super::{
+    Connection, HashMap, PAGE_SIZE, Story, config_entries, dedupe_versions, feature_enabled,
+    gravity_adjacent, load_stories_learned_lite,
+};
 use rusqlite::params;
 
 /// Revision-aware read memory. A story is unseen again when its current
@@ -55,10 +58,13 @@ pub(crate) fn mark_seen(conn: &Connection, story_id: i64, revision: i64, at: i64
     .is_ok()
 }
 
-/// Ranked stories for a fresh visit: read current revisions are excluded,
-/// stories merely seen on screen keep their order but move below unseen
-/// stories, and dedupe runs after that so seen copies cannot hide unseen ones.
-pub(crate) fn unseen_stories(conn: &Connection) -> Vec<Story> {
+/// T78: the unseen-first feed order plus the gravity adjacency move map
+/// (empty when `feature.gravity` is off). `unseen_stories` seals this
+/// order into the visit; the story page recomputes it (via
+/// `gravity_move_reason`) to explain moves in `why()`. The adjacency pass
+/// runs last, on the final composed order, so the sealed first-40 proves
+/// both rules even where the seen tail fills the window.
+pub(crate) fn unseen_ordering_with_moves(conn: &Connection) -> (Vec<Story>, HashMap<i64, String>) {
     let reads = read_map(conn);
     let seen = seen_map(conn);
     let fresh: Vec<Story> = load_stories_learned_lite(conn)
@@ -69,7 +75,20 @@ pub(crate) fn unseen_stories(conn: &Connection) -> Vec<Story> {
         fresh.into_iter().partition(|s| !is_seen(&seen, s));
     let mut ordered = primary;
     ordered.extend(secondary);
-    dedupe_versions(conn, ordered)
+    let mut ordered = dedupe_versions(conn, ordered);
+    let mut moved = HashMap::new();
+    let entries = config_entries();
+    if feature_enabled(&entries, "gravity") {
+        gravity_adjacent(&mut ordered, &mut moved);
+    }
+    (ordered, moved)
+}
+
+/// Ranked stories for a fresh visit: read current revisions are excluded,
+/// stories merely seen on screen keep their order but move below unseen
+/// stories, and dedupe runs after that so seen copies cannot hide unseen ones.
+pub(crate) fn unseen_stories(conn: &Connection) -> Vec<Story> {
+    unseen_ordering_with_moves(conn).0
 }
 
 pub(crate) fn unseen_ids(conn: &Connection) -> Vec<i64> {

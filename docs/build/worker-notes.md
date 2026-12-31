@@ -50,6 +50,7 @@ This is the shared notebook for small models working through
 | T75 | host-opencode | 2026-12-31 22:04 | see note below | done |
 | T76 | host-opencode | 2026-12-31 22:08 | see note below | done |
 | T77 | host-opencode | 2026-12-31 22:13 | see note below | done |
+| T78 | host-opencode | 2026-12-31 22:26 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -931,6 +932,65 @@ This is the shared notebook for small models working through
   restarted, healthz/feed 200.
 - Follow-ups noticed: none. The eval doc flags that before any default flip
   (T94) the standing rule needs this eval plus a decisions.md entry.
+
+### T78 — Adjacency ordering pass and Why reason (done)
+- Files: `crates/rainbow-cli/src/main.rs` (`gravity_adjacent`, window +
+  frozen sentences, `why_with_move`, `gravity_move_reason`),
+  `crates/rainbow-cli/src/visit.rs` (`unseen_ordering_with_moves`),
+  `crates/rainbow-cli/src/render.rs` (`topic_feed_html`),
+  `crates/rainbow-cli/src/router.rs` (why call sites),
+  `crates/rainbow-cli/src/tests/misc.rs` + `tests/http.rs` (tests),
+  `scripts/experiment_run.py` (visit reset), 
+  `docs/eval-gravity-2026-12-31.md` (T78 section).
+- What changed:
+  - `gravity_adjacent` applies the two adjacency rules (no grave
+    immediately adjacent to light; at most two grave in a row) to the
+    first 40 stories after the existing sort and diversity pass. Each fix
+    is one adjacent swap accepted only when it removes the violation and
+    creates no new one; nothing is removed, nothing crosses the window
+    boundary, and the scan is deterministic (no randomness, no model).
+  - Applied where the flag is on: visit sealing (`unseen_ordering_with_moves`
+    runs the pass on the final composed order, so `unseen_ids` seals the
+    same order it compares against and recomposition stays consistent),
+    topic browse (`topic_feed_html`, keeping its "same learned order as
+    the feed" promise), and the story page's `why()` (recomputes the
+    current order — the card keeps the move map local — and appends one
+    plain sentence only when the story moved). Flag off: no extra story-page
+    cost, no sentences, baseline order.
+  - Five frozen plain sentences (two for the moved-down story per fix
+    type, two companions for the story filling the gap, one for the run
+    fix). `why_with_move` appends the sentence only when present.
+  - `scripts/experiment_run.py`: `copy_seed_db` now clears `feed_visit` in
+    the throwaway copy. The harness was copying the owner's sealed visit
+    into both homes, which masks every ordering experiment (both sides
+    replay one frozen order). Read/seen state stays, so the fresh seal
+    still honours it. This is a harness fairness fix for all experiments.
+- Tests: 4 new (448 total). `t78_gravity_adjacency_frozen_fixture`: the
+  exact 40-story layout with four independent violations; proves both
+  rules hold after the pass, the id multiset is untouched, all eight move
+  sentences are the frozen ones, and a second pass is a no-op.
+  `t78_gravity_adjacency_edges`: lone grave/light pair left alone, window
+  boundary never crossed, and the grave-light-grave opener's documented
+  survivor (the pass reduces violations, it does not promise
+  elimination). `t78_why_explanation_only_when_moved`: base text untouched
+  without a move, sentence appended only with one.
+  `t78_gravity_flag_orders_feed_and_explains_moves` (http): flag on —
+  sealed feed and topic page separate the trio, both moved pages explain
+  the move, the unmoved grave page carries no sentence; flag off —
+  baseline order and no sentences anywhere.
+- Experiment: `experiment_run.py gravity --seed-db <live> --no-screenshots`
+  produces a report; A and B are identical on /feed, /feed?page=2, /topics.
+  Verified offline why: the live unseen head (first 40) has zero violations
+  (37 neutral, single graves, one two-grave run), so the pass is a no-op on
+  today's head — the flag is safe and invisible until the head actually
+  holds a violation. Recorded in the eval doc.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 448 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; reading_flow_check.py passes end-to-end (flag off default, zero
+  console errors).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
 
 ## Task note template
 

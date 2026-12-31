@@ -1645,6 +1645,7 @@ fn t08_clusters_same_event_keeps_different_events_apart_and_counts_independent()
     let why_text = why_clustered(
         &sm,
         &related_versions_same(&conn, &sm, &model_same_set(&conn)),
+        None,
     );
     assert!(
         why_text.contains("Reported by 2 independent sources"),

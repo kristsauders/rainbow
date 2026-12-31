@@ -4,16 +4,16 @@
 use crate::{
     CSS, EvidencePassage, JS, PAGE_SIZE, STARTER_OPML, Story, WELCOME_PACKS, article_fetch_config,
     background_for, changed_since_read, clean_summary, comparison_for, config_entries,
-    dedupe_versions, feed_order_with, figures_for_story, get_story, gists_for, linkify_urls,
-    load_stories_lite, meta_line, now, parse_opml, quiet_source_names, read_map, read_next,
-    scheduler_config, source_health_detail, story_timeline_entries, summary_for, topic_deltas,
-    url_encode, weekly_worth_it, what_changed,
+    dedupe_versions, feature_enabled, feed_order_with, figures_for_story, get_story, gists_for,
+    gravity_adjacent, linkify_urls, load_stories_lite, meta_line, now, parse_opml,
+    quiet_source_names, read_map, read_next, scheduler_config, source_health_detail,
+    story_timeline_entries, summary_for, topic_deltas, url_encode, weekly_worth_it, what_changed,
 };
 use rainbow_config::ui_defaults_from;
 use rainbow_core::{Figure, MONTHS, esc, esc_md, plain_text, truncate_lead};
 use rainbow_enrich::figures_from;
 use rusqlite::Connection;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 use crate::{
@@ -52,11 +52,15 @@ pub(crate) fn topic_tiles(conn: &Connection) -> Vec<(String, i64, i64, String)> 
 /// sealed feed: the pinning invariant belongs to the main feed only.
 pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts: i64) -> String {
     let deltas = topic_deltas(conn);
-    let ordered: Vec<Story> =
-        feed_order_with(load_stories_lite(conn), |t| *deltas.get(t).unwrap_or(&0))
-            .into_iter()
-            .filter(|s| s.topic == topic)
-            .collect();
+    let mut ranked = feed_order_with(load_stories_lite(conn), |t| *deltas.get(t).unwrap_or(&0));
+    // T78: the same gravity adjacency pass as the main feed, so a topic
+    // page keeps the "same learned order as the feed" promise when
+    // feature.gravity is on.
+    if feature_enabled(&config_entries(), "gravity") {
+        let mut moved = HashMap::new();
+        gravity_adjacent(&mut ranked, &mut moved);
+    }
+    let ordered: Vec<Story> = ranked.into_iter().filter(|s| s.topic == topic).collect();
     let total = ordered.len();
     let ids: Vec<i64> = ordered.iter().map(|s| s.id).collect();
     let gists = gists_for(conn, &ids);

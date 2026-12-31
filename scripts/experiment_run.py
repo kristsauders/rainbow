@@ -161,6 +161,15 @@ def copy_seed_db(src: Path, dst: Path) -> bool:
     dst_conn = sqlite3.connect(str(dst))
     try:
         src_conn.backup(dst_conn)
+        # T78: the seed may carry the owner's sealed visit, and a frozen
+        # visit masks every ordering experiment (both sides replay the
+        # same ids). Clear it so each variant seals a fresh composition;
+        # read/seen state stays, so the fresh seal still honours it.
+        try:
+            dst_conn.execute("DELETE FROM feed_visit")
+            dst_conn.commit()
+        except sqlite3.OperationalError:
+            pass  # no visit table in this seed; nothing to reset
     finally:
         dst_conn.close()
         src_conn.close()

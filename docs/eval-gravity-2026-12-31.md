@@ -136,13 +136,99 @@ toll" to co-occur with an event word; not added now to keep v1 small.
 
 - `feature.gravity` is registered (experiments.md row, `EXPERIMENTS` entry
   in scripts/experiment_run.py, `feature_enabled` accepts it since T63).
-  Default off; A and B are identical until T78 (adjacency ordering) wires
-  the classifier behind the flag.
+  Default off; T78 wires the adjacency pass behind it.
 - Gravity is never used to remove stories or change significance (card
   constraint). It feeds ordering only, per philosophy.
 - No default changes here. Before any default flip, the rules in
   docs/build/experiments.md require this evaluation plus a decisions.md
   entry (T94 territory).
+
+## T78: the adjacency pass
+
+When the flag is on, `gravity_adjacent` (rainbow-cli main.rs) runs after
+the existing sort and diversity pass, on the first 40 stories only
+(`GRAVITY_WINDOW`):
+
+- Rule 1: no grave immediately adjacent to light.
+- Rule 2: at most two grave in a row.
+- Each fix is one adjacent swap (position i with i+1, both inside the
+  window), accepted only when it removes the violation and creates no new
+  one among the positions involved. A story is never removed; nothing
+  moves across the window boundary. Deterministic: fixed left-to-right
+  scan, no randomness, no model.
+
+Applied surfaces (flag on):
+
+- The main feed, via visit sealing: `unseen_ordering_with_moves`
+  (visit.rs) runs the pass on the final composed order, so the sealed
+  visit proves both rules even where the seen tail fills the window.
+  Recomposition stays consistent because `unseen_ids` seals the same
+  order it compares against.
+- Topic browse (`topic_feed_html`, render.rs), so a topic page keeps its
+  "same learned order as the feed" promise.
+- The story page's `why()` recomputes the current order (the card keeps
+  the move map local) and appends one plain sentence when the story
+  moved: with `feature.gravity` off the story page pays nothing extra and
+  no sentence appears.
+
+Not applied: `rainbow ranking compare` and the benchmarks (diagnostics
+stay preference-pure), search (relevance, not flow).
+
+The frozen sentences (appended to `why()`, in order of the fix that
+triggered them):
+
+- "Moved down one place so it would not follow a report of deaths."
+  (a light story that followed a grave one moves down)
+- "Moved down one place so grave news would not sit beside light news."
+  (a grave story below a light one moves down)
+- "Moved down one place so grave news does not run three deep." (the
+  third grave of a run moves down)
+- "Moved up one place so grave and light news would not sit beside each
+  other." (the story that fills the gap, grave-light fixes)
+- "Moved up one place so the grave run stays at two." (the story that
+  fills the gap, run fixes)
+
+Known limits, pinned in `t78_gravity_adjacency_edges`:
+
+- The pass reduces violations; it does not promise elimination. A
+  grave-light-grave opener keeps one survivor: the first swap is rejected
+  (it would trade one violation for another) and a rejected swap is not
+  revisited, so the head pair survives. Pinned as expected behaviour.
+- A run longer than three graves at the window head can keep a violation
+  for the same reason.
+- A lone grave beside a lone light (no third story) is unfixable by an
+  adjacent swap and is left alone.
+- A violation at the last in-window pair whose fix would move a story
+  across the boundary is left alone; the pass never examines position 40+.
+
+Frozen fixture: `t78_gravity_adjacency_frozen_fixture` builds the exact
+40-story layout (four independent violations: light-after-grave, a
+three-grave run, grave-after-light, light-after-grave near the edge),
+runs the pass, and proves both rules hold afterwards, the id multiset is
+untouched, all eight move sentences are the frozen ones, and a second
+pass changes nothing (idempotent). The HTTP-level proof is
+`t78_gravity_flag_orders_feed_and_explains_moves`: with the flag on the
+sealed feed and the topic page separate the trio and both moved pages
+explain the move; with it off the baseline order and no sentences appear
+anywhere.
+
+Experiment run 2026-12-31 against the live seed (1700+ stories): A and B
+are identical on /feed, /feed?page=2 and /topics. Two findings, both
+recorded:
+
+- The harness copied the owner's sealed visit into both throwaway homes,
+  which masks every ordering experiment (both sides replay one frozen
+  order). `copy_seed_db` now clears `feed_visit` in the copy so each
+  variant seals a fresh composition; read/seen state stays, so the fresh
+  seal still honours it. This makes all experiments fairer, not just
+  gravity.
+- With fresh visits, the live unseen head (first 40) carries zero
+  violations — its gravity sequence is 37 neutral with single graves and
+  one two-grave run — so the pass is a no-op on today's head and A/B
+  cannot diverge there. The rules are proven by the frozen fixture and
+  the integration test; the live experiment shows the flag is safe and
+  invisible until the head actually holds a grave-light adjacency or a
+  three-grave run.
 
 ## What would change this decision
 

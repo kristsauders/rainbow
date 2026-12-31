@@ -3,10 +3,12 @@
 //! RSS/Atom/JSON-Feed ingest with SSRF guard, deterministic sealed feed,
 //! Reading + Index layouts, System/Light/Dark, search, saved, Why,
 //! extractive Ask/Research, browser read-aloud. No model required.
-use rainbow_config::{config_value, ingest_limits_from, parse_config, scheduler_config};
+use rainbow_config::{
+    config_value, feature_enabled, ingest_limits_from, parse_config, scheduler_config,
+};
 use rainbow_core::{
-    Figure, Story, canonical_compare_key, content_keywords, esc, fnv, keywords, plain_text,
-    title_tokens,
+    Figure, Gravity, Story, canonical_compare_key, content_keywords, esc, fnv, gravity, keywords,
+    plain_text, title_tokens,
 };
 use rainbow_enrich::{enrich_figures, extract_figures};
 use rainbow_extract::{extract_article, is_comments_placeholder, strip_submitted_by_lead_in};
@@ -31,7 +33,7 @@ mod router;
 mod visit;
 use visit::{
     active_visit, anchor_page, changed_since_read, ensure_visit, mark_read, mark_seen, read_map,
-    unseen_stories, visit_head_ids, visit_page_ids, visit_since,
+    unseen_ordering_with_moves, unseen_stories, visit_head_ids, visit_page_ids, visit_since,
 };
 #[cfg(test)]
 use visit::{input_fingerprint, start_visit, unseen_ids};
@@ -691,6 +693,79 @@ fn feed_order_with<F: Fn(&str) -> i64>(mut stories: Vec<Story>, delta: F) -> Vec
 
 fn feed_order(stories: Vec<Story>) -> Vec<Story> {
     feed_order_with(stories, |_| 0)
+}
+
+/// T78: the gravity adjacency window — the pass only ever touches the
+/// first 40 stories of the feed order (card: "on the first 40 stories
+/// only"), and never moves a story across that boundary.
+const GRAVITY_WINDOW: usize = 40;
+
+/// T78: the plain sentences `why()` appends when the adjacency pass moved a
+/// story. Frozen in docs/eval-gravity-2026-12-31.md.
+const GRAVITY_MOVED_DOWN_FROM_GRAVE: &str =
+    "Moved down one place so it would not follow a report of deaths.";
+const GRAVITY_MOVED_DOWN_FROM_LIGHT: &str =
+    "Moved down one place so grave news would not sit beside light news.";
+const GRAVITY_MOVED_DOWN_BREAKING_RUN: &str =
+    "Moved down one place so grave news does not run three deep.";
+const GRAVITY_MOVED_UP: &str =
+    "Moved up one place so grave and light news would not sit beside each other.";
+const GRAVITY_MOVED_UP_BREAKING_RUN: &str = "Moved up one place so the grave run stays at two.";
+
+fn graves_touch_light(a: Gravity, b: Gravity) -> bool {
+    (a == Gravity::Grave && b == Gravity::Light) || (a == Gravity::Light && b == Gravity::Grave)
+}
+
+/// T78: apply the adjacency rules to the first `GRAVITY_WINDOW` stories:
+/// no grave immediately adjacent to light, and at most two grave in a
+/// row. Each fix is one adjacent swap (position i with i+1, both inside
+/// the window), accepted only when it removes the violation and creates
+/// no new one among the positions involved; a story is never removed and
+/// the order changes by minimal adjacent swaps only. Sequences an
+/// adjacent swap cannot fix (a lone grave beside a lone light, or a
+/// grave-heavy run at the window edge) keep their order. Deterministic:
+/// fixed left-to-right scan, no randomness, no model. `moved` records
+/// each swapped story's id with the plain sentence its `why()` appends.
+fn gravity_adjacent(stories: &mut [Story], moved: &mut HashMap<i64, String>) {
+    let n = stories.len().min(GRAVITY_WINDOW);
+    let mut i = 1;
+    while i < n {
+        let prev = gravity(&stories[i - 1].title, &stories[i - 1].topic);
+        let cur = gravity(&stories[i].title, &stories[i].topic);
+        let prev2 = (i >= 2).then(|| gravity(&stories[i - 2].title, &stories[i - 2].topic));
+        let run_before = matches!(prev2, Some(Gravity::Grave));
+        let pair_violation = graves_touch_light(prev, cur);
+        let run_violation = run_before && prev == Gravity::Grave && cur == Gravity::Grave;
+        if (pair_violation || run_violation) && i + 1 < n {
+            let next = gravity(&stories[i + 1].title, &stories[i + 1].topic);
+            // Accepted only when position i stops violating against i-1
+            // and neither the new pair (i, i+1) nor a three-grave run
+            // over (i-2, i-1, i) appears.
+            let new_run = run_before && prev == Gravity::Grave && next == Gravity::Grave;
+            let fixes =
+                !graves_touch_light(prev, next) && !graves_touch_light(next, cur) && !new_run;
+            if fixes {
+                let down_id = stories[i].id;
+                let up_id = stories[i + 1].id;
+                let down_why = if run_violation {
+                    GRAVITY_MOVED_DOWN_BREAKING_RUN
+                } else if prev == Gravity::Grave {
+                    GRAVITY_MOVED_DOWN_FROM_GRAVE
+                } else {
+                    GRAVITY_MOVED_DOWN_FROM_LIGHT
+                };
+                let up_why = if run_violation {
+                    GRAVITY_MOVED_UP_BREAKING_RUN
+                } else {
+                    GRAVITY_MOVED_UP
+                };
+                stories.swap(i, i + 1);
+                moved.insert(down_id, down_why.to_string());
+                moved.insert(up_id, up_why.to_string());
+            }
+        }
+        i += 1;
+    }
 }
 
 fn load_stories(conn: &Connection) -> Vec<Story> {
@@ -2838,8 +2913,8 @@ fn catchup_stories(conn: &Connection, since: i64, until: i64) -> Vec<Story> {
     rows.map_or_default(|it| it.filter_map(Result::ok).collect())
 }
 
-fn why_clustered(s: &Story, rel: &[Story]) -> String {
-    let base = why(s);
+fn why_clustered(s: &Story, rel: &[Story], moved: Option<&str>) -> String {
+    let base = why_with_move(s, moved);
     if rel.is_empty() {
         return format!("{base} No other stored version of this event yet.");
     }
@@ -2925,8 +3000,12 @@ fn background_for(conn: &Connection, s: &Story, same: &HashSet<String>) -> Vec<S
     scored.into_iter().take(3).map(|(_, _, o)| o).collect()
 }
 
-fn why(s: &Story) -> String {
-    format!(
+/// T78: `why()` with the optional adjacency move sentence (the card's
+/// "append a plain sentence to `why()`"). The sentence appears only when
+/// the gravity pass actually moved the story (the caller looks it up in
+/// the move map); with no move the text is exactly the base explanation.
+fn why_with_move(s: &Story, moved: Option<&str>) -> String {
+    let base = format!(
         "Ranked by significance {}/100 (documented impact, not your taste). From {} ({}) with {}. Revision {}.{}",
         s.significance,
         esc(&s.source),
@@ -2942,7 +3021,26 @@ fn why(s: &Story) -> String {
         } else {
             ""
         }
-    )
+    );
+    match moved {
+        Some(m) => format!("{base} {m}"),
+        None => base,
+    }
+}
+
+/// T78: the story page's `why()` needs the adjacency move map. The card
+/// keeps the map local, so the story page recomputes the current
+/// unseen-first feed order (the same pass visit sealing uses) and looks
+/// the story up. Deterministic for the current store state; a visit
+/// sealed earlier keeps its own frozen order. Flag off: no extra cost
+/// and no sentence.
+fn gravity_move_reason(conn: &Connection, story_id: i64) -> Option<String> {
+    let entries = config_entries();
+    if !feature_enabled(&entries, "gravity") {
+        return None;
+    }
+    let (_, moved) = unseen_ordering_with_moves(conn);
+    moved.get(&story_id).cloned()
 }
 fn listen_segments(text: &str) -> Vec<String> {
     let cleaned: String = text

@@ -1453,7 +1453,7 @@ fn i05_duplicate_body_is_not_independent_and_filler_scores_zero() {
     assert_eq!((a, b), (1, 0), "first copy independent, duplicate not");
     let s = get_story(&conn, 2).unwrap();
     assert!(
-        why(&s).contains("independence uncertain"),
+        why_with_move(&s, None).contains("independence uncertain"),
         "why() must not claim corroboration"
     );
 }
@@ -5214,4 +5214,187 @@ fn t76_route_label_collapses_numeric_segments() {
     assert_eq!(route_label("/api/ask"), "/api/ask");
     assert_eq!(route_label("/feed"), "/feed");
     assert_eq!(route_label("/"), "/");
+}
+
+/// T78 fixtures: three hand-checked headlines, one per gravity bucket
+/// (docs/eval-gravity-2026-12-31.md), and a story builder for the
+/// adjacency-pass unit tests.
+const T78_G: &str = "Earthquake death toll climbs past 1,200";
+const T78_L: &str = "River festival draws record crowds in the valley";
+const T78_N: &str = "Harvest report: grain yields above forecast, revised";
+
+fn t78_story(id: i64, title: &str) -> Story {
+    Story {
+        id,
+        url: format!("https://t78.example/{id}"),
+        title: title.to_string(),
+        summary: String::new(),
+        body: String::new(),
+        source: "Fixture Wire (synthetic)".to_string(),
+        topic: "world".to_string(),
+        lang: "en".to_string(),
+        published: 1_735_600_000,
+        significance: 5,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    }
+}
+
+/// T78: the frozen 40-story fixture. The layout carries four independent
+/// violations (a light after a grave, a three-grave run, a grave after a
+/// light, and a light after a grave near the window edge); the pass fixes
+/// every one with adjacent swaps, records the card's plain sentences,
+/// removes and duplicates nothing, and is idempotent on its own output.
+#[test]
+fn t78_gravity_adjacency_frozen_fixture() {
+    let mut kinds: Vec<&str> = Vec::new();
+    kinds.extend(["N"; 5]); // 0-4
+    kinds.extend(["G", "L", "N"]); // 5-7: grave, light (violation), neutral
+    kinds.extend(["N"; 2]); // 8-9
+    kinds.extend(["G", "G", "G", "N"]); // 10-13: three-grave run (violation)
+    kinds.push("N"); // 14
+    kinds.extend(["L", "G", "N"]); // 15-17: light, grave (violation)
+    kinds.extend(["N"; 19]); // 18-36
+    kinds.extend(["G", "L", "N"]); // 37-39: grave, light (violation)
+    assert_eq!(kinds.len(), 40);
+    let mut stories: Vec<Story> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let title = match *k {
+                "G" => T78_G,
+                "L" => T78_L,
+                _ => T78_N,
+            };
+            t78_story(i64::try_from(i).unwrap() + 1, title)
+        })
+        .collect();
+    let mut moved = HashMap::new();
+    gravity_adjacent(&mut stories, &mut moved);
+    // Rule 1: no grave immediately adjacent to light in the window.
+    for w in stories.windows(2) {
+        let a = gravity(&w[0].title, &w[0].topic);
+        let b = gravity(&w[1].title, &w[1].topic);
+        assert!(
+            !graves_touch_light(a, b),
+            "grave beside light: {:?} / {:?}",
+            w[0].title,
+            w[1].title
+        );
+    }
+    // Rule 2: at most two grave in a row.
+    for w in stories.windows(3) {
+        let all_grave = w
+            .iter()
+            .all(|s| gravity(&s.title, &s.topic) == Gravity::Grave);
+        assert!(!all_grave, "three grave in a row near {:?}", w[0].title);
+    }
+    // Nothing removed, nothing duplicated, order changed by swaps only.
+    let mut ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (1..=40).collect::<Vec<i64>>());
+    // The four fixes, each with the card's plain sentence for the story
+    // that moved down and the companion sentence for the one that moved
+    // up into the gap (ids are position+1).
+    assert_eq!(moved.len(), 8);
+    assert_eq!(moved[&7], GRAVITY_MOVED_DOWN_FROM_GRAVE);
+    assert_eq!(moved[&8], GRAVITY_MOVED_UP);
+    assert_eq!(moved[&13], GRAVITY_MOVED_DOWN_BREAKING_RUN);
+    assert_eq!(moved[&14], GRAVITY_MOVED_UP_BREAKING_RUN);
+    assert_eq!(moved[&17], GRAVITY_MOVED_DOWN_FROM_LIGHT);
+    assert_eq!(moved[&18], GRAVITY_MOVED_UP);
+    assert_eq!(moved[&39], GRAVITY_MOVED_DOWN_FROM_GRAVE);
+    assert_eq!(moved[&40], GRAVITY_MOVED_UP);
+    // Determinism: a second pass on the result changes nothing.
+    let before: Vec<i64> = stories.iter().map(|s| s.id).collect();
+    let mut moved2 = HashMap::new();
+    gravity_adjacent(&mut stories, &mut moved2);
+    assert!(
+        moved2.is_empty(),
+        "the pass is idempotent on its own output"
+    );
+    assert_eq!(stories.iter().map(|s| s.id).collect::<Vec<i64>>(), before);
+}
+
+/// T78: the edges the pass deliberately leaves alone, and the one case
+/// where it reduces violations without eliminating them (recorded in
+/// docs/eval-gravity-2026-12-31.md as a known limit).
+#[test]
+fn t78_gravity_adjacency_edges() {
+    // A lone grave beside a lone light: no adjacent swap can fix it, so
+    // the pass leaves the order alone and records nothing.
+    let mut stories = vec![t78_story(1, T78_G), t78_story(2, T78_L)];
+    let mut moved = HashMap::new();
+    gravity_adjacent(&mut stories, &mut moved);
+    assert_eq!(
+        stories.iter().map(|s| s.id).collect::<Vec<i64>>(),
+        vec![1, 2]
+    );
+    assert!(moved.is_empty());
+    // The window boundary: a violation at the last in-window pair whose
+    // fix would move a story across the boundary is left alone, and the
+    // pass never examines position 40+.
+    let mut kinds: Vec<&str> = Vec::new();
+    kinds.extend(["N"; 38]); // 0-37
+    kinds.extend(["L", "G", "N", "N"]); // 38-41
+    let mut stories: Vec<Story> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let title = match *k {
+                "L" => T78_L,
+                "G" => T78_G,
+                _ => T78_N,
+            };
+            t78_story(i64::try_from(i).unwrap(), title)
+        })
+        .collect();
+    let mut moved = HashMap::new();
+    gravity_adjacent(&mut stories, &mut moved);
+    assert!(moved.is_empty(), "the pass never reaches across the window");
+    assert_eq!(stories[38].title, T78_L);
+    assert_eq!(stories[39].title, T78_G);
+    // A grave-light-grave opener: the first swap is rejected (it would
+    // trade one violation for another), the second is accepted, and one
+    // violation survives at the head. The pass reduces, it does not
+    // promise elimination; the eval doc records the limit.
+    let mut stories = vec![
+        t78_story(1, T78_G),
+        t78_story(2, T78_L),
+        t78_story(3, T78_G),
+        t78_story(4, T78_N),
+    ];
+    let mut moved = HashMap::new();
+    gravity_adjacent(&mut stories, &mut moved);
+    assert_eq!(
+        stories.iter().map(|s| s.id).collect::<Vec<i64>>(),
+        vec![1, 2, 4, 3]
+    );
+    assert_eq!(moved.len(), 2);
+    let head = gravity(&stories[0].title, &stories[0].topic);
+    let head2 = gravity(&stories[1].title, &stories[1].topic);
+    assert!(graves_touch_light(head, head2), "the documented survivor");
+}
+
+/// T78: the `why()` explanation appears only when a move occurred: the
+/// base text is untouched without a move, and the plain sentence is
+/// appended (and only then) with one.
+#[test]
+fn t78_why_explanation_only_when_moved() {
+    let s = t78_story(1, T78_N);
+    let base = why_with_move(&s, None);
+    assert!(base.starts_with("Ranked by significance 5/100"));
+    assert!(!base.contains("Moved "), "no move, no sentence");
+    for sentence in [
+        GRAVITY_MOVED_DOWN_FROM_GRAVE,
+        GRAVITY_MOVED_DOWN_FROM_LIGHT,
+        GRAVITY_MOVED_DOWN_BREAKING_RUN,
+        GRAVITY_MOVED_UP,
+        GRAVITY_MOVED_UP_BREAKING_RUN,
+    ] {
+        let with = why_with_move(&s, Some(sentence));
+        assert_eq!(with, format!("{base} {sentence}"));
+        assert!(with.contains(sentence));
+    }
 }

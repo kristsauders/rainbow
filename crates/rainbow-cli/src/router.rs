@@ -9,22 +9,22 @@ use crate::{
     changed_since_read, chat_completion, comparison_for, comparison_html, config_entries,
     consume_pairing, correction_notice, data_dir, deck_summary, delete_source, detect_trends,
     diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit, esc,
-    exhaustion_state, figures_html_for_story, get_story, gist_html, gists_for, has_full_article,
-    head_only, host_without_port, install_opml, is_local_host, iso_day, issue_session, json,
-    keywords, layout_script, listen_cache_key, listen_segments, load_stories_by_ids,
-    load_stories_lite, load_stories_sorted, mark_read, mark_seen, media_content_type,
-    model_same_set, now, open_db, open_original_button, opml_export, page, pager_html,
-    pair_page_html, pairing_valid, paragraphs, params, parse_byte_range, parse_request, plain_text,
-    preferences_html, prompt_for, provider_for, query_params, quotes_for, quotes_html_for,
-    read_map, read_next_html, readable_body, reading_time, record_feedback, related_html,
-    related_versions_same, relative_time, remove_preference, render_catchup, render_feed_cards,
-    research_result, reset_learned_state, reset_source_backoff, resolve_strategy, respond,
-    respond_not_found, respond_redirect, respond_with_extra, route_label, safe_asset_rel,
-    safe_snippet, save_story, saved_ids, scheduler_config, search_article_fts, search_fts,
-    search_ranked, set_api_route, set_preference, settings_html, sources_html,
-    stories_for_ranked_ids, story_timeline, stream_bounded, summary_for, toggle_source,
-    topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode,
-    visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html, what_changed_html,
+    exhaustion_state, figures_html_for_story, get_story, gist_html, gists_for, gravity_move_reason,
+    has_full_article, head_only, host_without_port, install_opml, is_local_host, iso_day,
+    issue_session, json, keywords, layout_script, listen_cache_key, listen_segments,
+    load_stories_by_ids, load_stories_lite, load_stories_sorted, mark_read, mark_seen,
+    media_content_type, model_same_set, now, open_db, open_original_button, opml_export, page,
+    pager_html, pair_page_html, pairing_valid, paragraphs, params, parse_byte_range, parse_request,
+    plain_text, preferences_html, prompt_for, provider_for, query_params, quotes_for,
+    quotes_html_for, read_map, read_next_html, readable_body, reading_time, record_feedback,
+    related_html, related_versions_same, relative_time, remove_preference, render_catchup,
+    render_feed_cards, research_result, reset_learned_state, reset_source_backoff,
+    resolve_strategy, respond, respond_not_found, respond_redirect, respond_with_extra,
+    route_label, safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config,
+    search_article_fts, search_fts, search_ranked, set_api_route, set_preference, settings_html,
+    sources_html, stories_for_ranked_ids, story_timeline, stream_bounded, summary_for,
+    toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story,
+    url_encode, visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html, what_changed_html,
     why_clustered,
 };
 
@@ -427,7 +427,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     "published_ago": relative_time(s.published, now()),
                     "paragraphs": paras,
                     "url": s.url,
-                    "why": why_clustered(&s, &rel),
+                    "why": why_clustered(&s, &rel, gravity_move_reason(&conn, s.id).as_deref()),
                     "research": research_result(&conn, s.id),
                     "others": rel.iter()
                         .map(|o| json!({
@@ -500,7 +500,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 .map_or_else(String::new, |m| format!("<span>{m} min</span>"));
             let gist = gist_html(&conn, &s);
             let comparison = comparison_html(&conn, &s, &rel);
-            let why_text = why_clustered(&s, &rel);
+            let why_text = why_clustered(&s, &rel, gravity_move_reason(&conn, s.id).as_deref());
             let html = page(
                 &s.title,
                 &format!(

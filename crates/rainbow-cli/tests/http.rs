@@ -6177,3 +6177,114 @@ fn doctor_json_reports_machine_readable_health() {
     assert!(v["disk_free_mb"].as_i64().unwrap_or(-1) >= 0);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// T78: with `feature.gravity` on, the sealed visit separates the grave
+/// and light stories and the moved stories' pages explain the move in
+/// `why()`; with the flag off the order is the baseline and no explanation
+/// appears anywhere.
+#[test]
+fn t78_gravity_flag_orders_feed_and_explains_moves() {
+    // ids 9001-9003, all significance 50 (they lead the fixture corpus)
+    // and the same published: the id-DESC baseline order is
+    // 9003(grave), 9002(light), 9001(neutral) — a grave-light adjacency
+    // the pass must break by moving the light story below the neutral.
+    let seed = |home: &std::path::Path| {
+        let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+        let rows = [
+            (9001, "Harvest report: grain yields above forecast, revised"),
+            (9002, "River festival draws record crowds in the valley"),
+            (9003, "Earthquake death toll climbs past 1,200"),
+        ];
+        for (id, title) in rows {
+            conn.execute(
+                "INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+                 VALUES(?1,?2,?3,'t78 fixture deck','t78 fixture body long enough for a feed card','Fixture Wire (synthetic)','world','en',1735600000,50,1,1,0)",
+                rusqlite::params![id, format!("https://t78.example/{id}"), title],
+            )
+            .unwrap();
+        }
+    };
+    let card_ids = |html: &str| -> Vec<i64> {
+        let mut out = Vec::new();
+        let mut rest = html;
+        while let Some(pos) = rest.find("id=\"story-") {
+            let after = &rest[pos + "id=\"story-".len()..];
+            let end = after.find('"').unwrap_or(after.len());
+            if let Ok(id) = after[..end].parse::<i64>() {
+                out.push(id);
+            }
+            rest = &after[end..];
+        }
+        out
+    };
+    // Flag on.
+    let srv = start();
+    seed(&srv.home);
+    let cfg = std::fs::read_to_string(srv.home.join("config.toml")).unwrap();
+    std::fs::write(
+        srv.home.join("config.toml"),
+        format!("{cfg}\n[feature]\ngravity = \"on\"\n"),
+    )
+    .unwrap();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let ids = card_ids(&feed);
+    assert_eq!(
+        &ids[..3],
+        &[9003, 9001, 9002],
+        "the light story moved below the neutral, away from the grave one"
+    );
+    let topic_feed = req(&srv.base, "GET", "/feed?topic=world", &[], None)
+        .unwrap()
+        .body;
+    let tids = card_ids(&topic_feed);
+    assert_eq!(
+        &tids[..3],
+        &[9003, 9001, 9002],
+        "the topic page keeps the feed's gravity order"
+    );
+    let moved = req(&srv.base, "GET", "/story/9002", &[], None)
+        .unwrap()
+        .body;
+    assert!(
+        moved.contains("Moved down one place so it would not follow a report of deaths."),
+        "the moved light story explains its move"
+    );
+    let up = req(&srv.base, "GET", "/story/9001", &[], None)
+        .unwrap()
+        .body;
+    assert!(
+        up.contains("Moved up one place so grave and light news would not sit beside each other."),
+        "the story that filled the gap explains its move"
+    );
+    let still = req(&srv.base, "GET", "/story/9003", &[], None)
+        .unwrap()
+        .body;
+    assert!(
+        !still.contains("Moved "),
+        "the grave story did not move and carries no sentence"
+    );
+    drop(srv);
+    // Flag off: baseline order, no sentences.
+    let srv2 = start();
+    seed(&srv2.home);
+    let feed2 = req(&srv2.base, "GET", "/feed", &[], None).unwrap().body;
+    let ids2 = card_ids(&feed2);
+    assert_eq!(&ids2[..3], &[9003, 9002, 9001], "baseline id-DESC order");
+    let topic_feed2 = req(&srv2.base, "GET", "/feed?topic=world", &[], None)
+        .unwrap()
+        .body;
+    let tids2 = card_ids(&topic_feed2);
+    assert_eq!(
+        &tids2[..3],
+        &[9003, 9002, 9001],
+        "topic page baseline order"
+    );
+    let plain = req(&srv2.base, "GET", "/story/9002", &[], None)
+        .unwrap()
+        .body;
+    assert!(
+        !plain.contains("Moved "),
+        "flag off: no explanation anywhere"
+    );
+    drop(srv2);
+}
