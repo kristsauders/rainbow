@@ -107,8 +107,8 @@ pub(crate) use media::{assets_html, cmd_media, media_content_type, safe_asset_re
 /// G19: auth seam re-exported so the rest of the crate keeps
 /// resolving these names from the crate root.
 pub(crate) use auth::{
-    RateLimiter, cmd_pair, consume_pairing, issue_session, pair_page_html, pairing_valid,
-    session_token_from, sha256_hex,
+    RateLimiter, cmd_pair, consume_pairing, issue_session, pair_page_html, pairing_code_from,
+    pairing_valid, session_token_from, sha256_hex,
 };
 
 /// G19: ingest seam re-exported so the rest of the crate keeps
@@ -6015,21 +6015,22 @@ pub(crate) const ASK_RATE_LIMIT: u32 = 20;
 pub(crate) const RESEARCH_RATE_LIMIT: u32 = 20;
 pub(crate) const DISCOVER_RATE_LIMIT: u32 = 6;
 
-fn issue_pairing(conn: &Connection, label: &str) -> (i64, String) {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::from(d.subsec_nanos()));
-    let code = format!(
-        "{:016x}",
-        nanos ^ (u64::from(std::process::id()) << 32) ^ now().cast_unsigned()
-    );
+fn issue_pairing(conn: &Connection, label: &str) -> Result<(i64, String), String> {
+    // T71: CSPRNG pairing code, fail closed. There is deliberately no
+    // clock+pid fallback (the old guessable source): a guessable code is
+    // worse than none. 8 random bytes from /dev/urandom -> 16 hex chars; if
+    // entropy or the insert is unavailable, mint nothing and return Err.
+    let mut f = std::fs::File::open("/dev/urandom")
+        .map_err(|_| "pairing entropy source unavailable".to_string())?;
+    let code =
+        pairing_code_from(&mut f).ok_or_else(|| "pairing entropy unavailable".to_string())?;
     let hash = sha256_hex(&code);
     conn.execute(
         "INSERT INTO pairings(code_hash,label,created,expires) VALUES(?1,?2,?3,?4)",
         params![hash, label, now(), now() + 15 * 60],
     )
-    .ok();
-    (conn.last_insert_rowid(), code)
+    .map_err(|e| format!("pairing insert failed: {e}"))?;
+    Ok((conn.last_insert_rowid(), code))
 }
 
 /// G10: fail closed. There is deliberately no clock+pid fallback: a

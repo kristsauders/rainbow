@@ -181,13 +181,31 @@ pub(crate) fn session_token_from<R: Read>(src: &mut R) -> Option<String> {
     Some(out)
 }
 
+/// T71: read 8 random bytes from `src` and hex-encode them (16 chars) as a
+/// pairing code. The `session_token_from`-style seam for pairing: split out
+/// from the urandom open so the failure path is injectable in tests (a
+/// `Failing` reader yields None, and `issue_pairing` must then fail closed
+/// rather than mint a guessable code).
+pub(crate) fn pairing_code_from<R: Read>(src: &mut R) -> Option<String> {
+    let mut bytes = [0u8; 8];
+    src.read_exact(&mut bytes).ok()?;
+    let mut out = String::with_capacity(16);
+    for b in bytes {
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
+    }
+    Some(out)
+}
+
 pub(crate) fn issue_session(conn: &Connection) -> Option<String> {
     let token = random_session_token()?;
     let hash = sha256_hex(&token);
-    let _ = conn.execute(
+    // T71: check the insert; a session whose row could not be written would
+    // hand out a cookie that never validates, so fail closed instead.
+    conn.execute(
         "INSERT INTO pairings(code_hash,label,created,expires) VALUES(?1,'browser session',?2,?3)",
         params![hash, now(), now() + 30 * 86_400],
-    );
+    )
+    .ok()?;
     Some(token)
 }
 
@@ -241,10 +259,15 @@ pub(crate) fn cmd_pair(args: &[String]) {
                 }
             }
         }
-        _ => {
-            let (id, code) = issue_pairing(&conn, args.first().map_or("device", String::as_str));
-            println!("pairing {id} code {code} (expires in 15 minutes; pair over HTTPS only)");
-        }
+        _ => match issue_pairing(&conn, args.first().map_or("device", String::as_str)) {
+            Ok((id, code)) => {
+                println!("pairing {id} code {code} (expires in 15 minutes; pair over HTTPS only)");
+            }
+            Err(e) => {
+                eprintln!("pairing failed: {e}");
+                std::process::exit(1);
+            }
+        },
     }
 }
 

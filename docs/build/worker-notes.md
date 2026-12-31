@@ -44,6 +44,7 @@ This is the shared notebook for small models working through
 | T67 | host-opencode | 2026-12-31 21:29 | see note below | done |
 | T69 | host-opencode | 2026-12-31 21:33 | see note below | done |
 | T70 | host-opencode | 2026-12-31 21:36 | see note below | done |
+| T71 | host-opencode | 2026-12-31 21:42 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -662,6 +663,48 @@ This is the shared notebook for small models working through
 - End-to-end: the http.rs test exercises the real serve binary and the pair
   endpoint. Live effect: a single abusive client can no longer lock out the rest
   of the LAN on pair/ask/research/discover.
+- Follow-ups noticed: none.
+
+### T71 — CSPRNG pairing codes and checked session insert (done)
+- Files: `crates/rainbow-cli/src/auth.rs` (new `pairing_code_from`, `issue_session`
+  insert check, `cmd_pair` result handling), `crates/rainbow-cli/src/main.rs`
+  (`issue_pairing` rewrite + re-export), `crates/rainbow-cli/src/tests/auth.rs`,
+  `crates/rainbow-cli/src/tests/misc.rs`.
+- What changed:
+  - `issue_pairing` used to mint a guessable code from `nanos ^ (pid << 32) ^
+    now()`. It now reads 8 bytes from `/dev/urandom` via the new
+    `pairing_code_from` reader (the `session_token_from`-style seam, 8 bytes →
+    16 hex chars) and returns `Result<(i64, String), String>`. There is
+    deliberately no clock+pid fallback: if urandom or the insert is unavailable
+    it returns `Err` and mints nothing (fail closed). The insert result is now
+    checked too.
+  - `issue_session` ignored its `INSERT` (`let _ = …`) and always returned the
+    token; it now checks the insert and returns `None` on failure, so a session
+    whose row could not be written is never handed out.
+  - Preserved: one-time redemption (`consume_pairing` unchanged), 15-minute
+    expiry (`now() + 15 * 60`), and SHA-256-only storage (`sha256_hex`).
+- Decisions / deviations from card:
+  - Added `pairing_code_from` (8-byte reader) beside `session_token_from`
+    (16-byte); the card asked for an 8-byte "session_token_from-style reader".
+  - The card's "Failing reader test for issue_pairing": `issue_pairing` opens
+    `/dev/urandom` internally, so the failure path is not injectable at that
+    level. The new test drives `pairing_code_from` — the exact entropy seam
+    `issue_pairing` uses — with `Failing`/empty/short readers, mirroring the
+    existing `g10` test of `session_token_from`. It proves no entropy → no
+    code, so pairing refuses rather than minting a guessable one.
+  - `issue_pairing`'s return type changed to `Result`, so `cmd_pair` (prints or
+    exits 1 on Err) and six test call sites were updated with `.expect(...)`.
+- Tests: `t12_pair_issues_session_cookie_and_session_validates` updated for the
+  Result and now asserts the code is 16 hex chars; new
+  `t71_pairing_code_fails_closed_without_randomness` (Failing/empty/short
+  sources refuse; 8 bytes become a 16-char hex code). `g10_session_token_fails_
+  closed_without_randomness` preserved unchanged. The http pairing-flow test
+  exercises the live `rainbow pair` → `issue_pairing` path end to end.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 435 pass;
+  validate_build ok (46 packets); check_public ok; check_packet full suite ok.
+- End-to-end: `http_pairing_flow_issues_cookie` spawns the real binary, runs
+  `rainbow pair`, and redeems the code over HTTP, so the CSPRNG path is
+  exercised against the live serve process.
 - Follow-ups noticed: none.
 
 ## Task note template

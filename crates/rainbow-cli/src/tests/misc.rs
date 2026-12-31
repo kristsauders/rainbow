@@ -227,12 +227,12 @@ fn m04_recommend_only_promotes_proven_roles() {
 fn x01_pairing_expires_and_revokes() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
-    let (_id, code) = issue_pairing(&conn, "phone");
+    let (_id, code) = issue_pairing(&conn, "phone").expect("urandom available in tests");
     assert!(pairing_valid(&conn, &code));
     assert!(!pairing_valid(&conn, "wrong-code"));
     conn.execute("UPDATE pairings SET revoked=1", []).unwrap();
     assert!(!pairing_valid(&conn, &code));
-    let (_id2, code2) = issue_pairing(&conn, "tablet");
+    let (_id2, code2) = issue_pairing(&conn, "tablet").expect("urandom available in tests");
     conn.execute("UPDATE pairings SET expires=?1", [now() - 1])
         .unwrap();
     assert!(!pairing_valid(&conn, &code2));
@@ -2010,7 +2010,7 @@ fn t27_sha256_and_window_rate_limit() {
     assert!(!window_rate_allowed(&mut zero, 3000, 0));
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
-    let (_, code) = issue_pairing(&conn, "phone");
+    let (_, code) = issue_pairing(&conn, "phone").expect("urandom available in tests");
     assert!(pairing_valid(&conn, &code));
 }
 
@@ -3010,7 +3010,7 @@ fn u02_fts_ranks_multi_term_matches_first() {
 fn x01_pairing_expiry_revocation_and_hash_only_storage() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
-    let (id, code) = issue_pairing(&conn, "phone");
+    let (id, code) = issue_pairing(&conn, "phone").expect("urandom available in tests");
     assert!(pairing_valid(&conn, &code));
     assert!(!pairing_valid(&conn, "deadbeefdeadbeef"));
     // Only the hash is stored.
@@ -3023,7 +3023,7 @@ fn x01_pairing_expiry_revocation_and_hash_only_storage() {
     conn.execute("UPDATE pairings SET revoked=1 WHERE id=?1", [id])
         .unwrap();
     assert!(!pairing_valid(&conn, &code));
-    let (id2, code2) = issue_pairing(&conn, "tablet");
+    let (id2, code2) = issue_pairing(&conn, "tablet").expect("urandom available in tests");
     assert_ne!(code, code2);
     conn.execute("UPDATE pairings SET expires=?1 WHERE id=?2", [0, id2])
         .unwrap();
@@ -3622,7 +3622,7 @@ fn g23_sweep_removes_orphaned_derived_rows_and_keeps_live_ones() {
     )
     .unwrap();
     // Pairings: one live (issue_pairing), one already expired.
-    let (_id, _code) = issue_pairing(&conn, "phone");
+    let (_id, _code) = issue_pairing(&conn, "phone").expect("urandom available in tests");
     conn.execute(
         "INSERT INTO pairings(code_hash,label,created,expires,revoked) VALUES('x','old',?1,?2,0)",
         params![now() - 100, now() - 50],
