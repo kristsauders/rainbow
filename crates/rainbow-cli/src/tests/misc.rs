@@ -2897,3 +2897,93 @@ fn e06_bounded_retries_stop_and_cancel() {
     assert!(r.is_err());
     assert_eq!(attempts, 0, "cancelled before first attempt");
 }
+
+#[test]
+fn g23_sweep_removes_orphaned_derived_rows_and_keeps_live_ones() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS listen_cache(key TEXT PRIMARY KEY, segments TEXT NOT NULL);",
+    )
+    .unwrap();
+    for url in ["https://ex.com/a", "https://ex.com/b", "https://ex.com/c"] {
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,?1,'world',1,?2)",
+            params![url, now()],
+        )
+        .unwrap();
+    }
+    let id_of = |conn: &Connection, url: &str| -> i64 {
+        conn.query_row("SELECT id FROM stories WHERE url=?1", params![url], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let a = id_of(&conn, "https://ex.com/a");
+    let c = id_of(&conn, "https://ex.com/c");
+    // Judgments: a|b stays live, a|c orphans when c is pruned.
+    conn.execute(
+        "INSERT INTO cluster_judgments(key,verdict,model,created) VALUES(?1,1,'m',?2)",
+        params![cluster_key("https://ex.com/a", "https://ex.com/b"), now()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO cluster_judgments(key,verdict,model,created) VALUES(?1,1,'m',?2)",
+        params![cluster_key("https://ex.com/a", "https://ex.com/c"), now()],
+    )
+    .unwrap();
+    // Listen cache: a's row stays, c's orphans.
+    conn.execute(
+        "INSERT INTO listen_cache(key,segments) VALUES(?1,'[]')",
+        params![listen_cache_key(a, 1, "default", 1.0)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO listen_cache(key,segments) VALUES(?1,'[]')",
+        params![listen_cache_key(c, 1, "default", 1.0)],
+    )
+    .unwrap();
+    // Pairings: one live (issue_pairing), one already expired.
+    let (_id, _code) = issue_pairing(&conn, "phone");
+    conn.execute(
+        "INSERT INTO pairings(code_hash,label,created,expires,revoked) VALUES('x','old',?1,?2,0)",
+        params![now() - 100, now() - 50],
+    )
+    .unwrap();
+
+    let (jd, ls, pr) = orphaned_derived_counts(&conn, now());
+    assert_eq!((jd, ls, pr), (0, 0, 1), "counts before any prune");
+
+    // Retention removes c, then the sweep runs.
+    conn.execute("DELETE FROM stories WHERE id=?1", params![c])
+        .unwrap();
+    let (jd, ls, pr) = orphaned_derived_counts(&conn, now());
+    assert_eq!((jd, ls, pr), (1, 1, 1), "counts after c is gone");
+    let (jd, ls, pr) = sweep_orphaned_derived(&conn, now());
+    assert_eq!((jd, ls, pr), (1, 1, 1));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM cluster_judgments", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1,
+        "live judgment kept"
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM listen_cache", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1,
+        "live listen row kept"
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM pairings", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1,
+        "live pairing kept"
+    );
+    assert_eq!(
+        sweep_orphaned_derived(&conn, now()),
+        (0, 0, 0),
+        "second sweep is a no-op"
+    );
+}

@@ -5861,27 +5861,47 @@ fn auto_prune_due(last_prune: i64, now_ts: i64) -> bool {
 /// and frequent scheduler ticks cannot churn the DELETEs. Returns the number
 /// of stories removed.
 fn auto_prune_if_due(conn: &Connection, now_ts: i64) -> i64 {
-    let Some(days) = retention_days(&config_entries()) else {
-        return 0;
+    let pruned = match retention_days(&config_entries()) {
+        Some(days) => {
+            let last = maintenance_value(conn, "last_auto_prune")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            if auto_prune_due(last, now_ts) {
+                match try_prune_old_at(conn, days, now_ts) {
+                    Ok(n) => {
+                        if !set_maintenance_value(conn, "last_auto_prune", &now_ts.to_string()) {
+                            eprintln!("auto-prune: could not record last_auto_prune");
+                        }
+                        n
+                    }
+                    Err(e) => {
+                        eprintln!("auto-prune failed (will retry next tick): {e}");
+                        0
+                    }
+                }
+            } else {
+                0
+            }
+        }
+        None => 0,
     };
-    let last = maintenance_value(conn, "last_auto_prune")
+    // G23: orphaned derived rows get their own daily gate, so the sweep
+    // also runs when retention is disabled.
+    let last = maintenance_value(conn, "last_derived_sweep")
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
-    if !auto_prune_due(last, now_ts) {
-        return 0;
-    }
-    match try_prune_old_at(conn, days, now_ts) {
-        Ok(n) => {
-            if !set_maintenance_value(conn, "last_auto_prune", &now_ts.to_string()) {
-                eprintln!("auto-prune: could not record last_auto_prune");
-            }
-            n
+    if auto_prune_due(last, now_ts) {
+        let (judgments, listen, pairings) = sweep_orphaned_derived(conn, now_ts);
+        if judgments + listen + pairings > 0 {
+            println!(
+                "derived sweep: judgments={judgments} listen_cache={listen} pairings={pairings}"
+            );
         }
-        Err(e) => {
-            eprintln!("auto-prune failed (will retry next tick): {e}");
-            0
+        if !set_maintenance_value(conn, "last_derived_sweep", &now_ts.to_string()) {
+            eprintln!("derived sweep: could not record last_derived_sweep");
         }
     }
+    pruned
 }
 
 /// G1: bound `story_revisions` at most once a day, gated by the
@@ -5931,6 +5951,99 @@ fn retention_audit(conn: &Connection, now: i64, days: i64) -> (i64, i64, i64, i6
         )
         .unwrap_or(0);
     (old_total, old_saved, revisions, orphans)
+}
+
+/// G23: keys of derived rows that reference something gone:
+/// `cluster_judgments` whose URL pair no longer exists in stories, and
+/// `listen_cache` rows whose story id no longer exists. Unparseable keys
+/// are kept (never delete on a guess).
+fn orphaned_derived_keys(conn: &Connection) -> (Vec<String>, Vec<String>) {
+    let mut urls = HashSet::new();
+    if let Ok(mut st) = conn.prepare("SELECT url FROM stories")
+        && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+    {
+        urls.extend(rows.flatten());
+    }
+    let mut ids = HashSet::new();
+    if let Ok(mut st) = conn.prepare("SELECT id FROM stories")
+        && let Ok(rows) = st.query_map([], |r| r.get::<_, i64>(0))
+    {
+        ids.extend(rows.flatten());
+    }
+    let mut judgments = Vec::new();
+    if let Ok(mut st) = conn.prepare("SELECT key FROM cluster_judgments")
+        && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+    {
+        for key in rows.flatten() {
+            let Some((a, b)) = key.split_once('|') else {
+                continue;
+            };
+            if !urls.contains(a) || !urls.contains(b) {
+                judgments.push(key);
+            }
+        }
+    }
+    let mut listen = Vec::new();
+    if let Ok(mut st) = conn.prepare("SELECT key FROM listen_cache")
+        && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+    {
+        for key in rows.flatten() {
+            let orphan = match key.split_once(':') {
+                Some((id, _)) => matches!(id.parse::<i64>(), Ok(n) if !ids.contains(&n)),
+                None => false,
+            };
+            if orphan {
+                listen.push(key);
+            }
+        }
+    }
+    (judgments, listen)
+}
+
+/// G23: how many derived rows reference something gone (the sweep would
+/// delete them). Reported by `maintain audit`.
+fn orphaned_derived_counts(conn: &Connection, now: i64) -> (i64, i64, i64) {
+    let (judgments, listen) = orphaned_derived_keys(conn);
+    let expired = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pairings WHERE expires<?1",
+            params![now],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0);
+    (
+        i64::try_from(judgments.len()).unwrap_or(0),
+        i64::try_from(listen.len()).unwrap_or(0),
+        expired,
+    )
+}
+
+/// G23: delete derived rows that reference something gone: cluster
+/// judgments whose URLs no longer exist, `listen_cache` rows for missing
+/// stories, expired pairings. Returns the deleted counts as
+/// (judgments, listen cache, pairings).
+fn sweep_orphaned_derived(conn: &Connection, now: i64) -> (i64, i64, i64) {
+    let (judgments, listen) = orphaned_derived_keys(conn);
+    let mut jd = 0usize;
+    for key in &judgments {
+        jd += conn
+            .execute("DELETE FROM cluster_judgments WHERE key=?1", params![key])
+            .unwrap_or(0);
+    }
+    let mut ls = 0usize;
+    for key in &listen {
+        ls += conn
+            .execute("DELETE FROM listen_cache WHERE key=?1", params![key])
+            .unwrap_or(0);
+    }
+    let pair = conn
+        .execute("DELETE FROM pairings WHERE expires<?1", params![now])
+        .unwrap_or(0);
+    (
+        i64::try_from(jd).unwrap_or(0),
+        i64::try_from(ls).unwrap_or(0),
+        i64::try_from(pair).unwrap_or(0),
+    )
 }
 
 /// L04: sanitized JSON export: sources, saved ids and explicit
@@ -6161,6 +6274,10 @@ fn cmd_maintain(args: &[String]) {
         println!("older than {days} days: {old} stories ({saved} saved)");
         println!("prior revisions retained: {revs}");
         println!("orphaned revisions (story pruned): {orphans}");
+        let (judgments, listen, pairings) = orphaned_derived_counts(&conn, now());
+        println!(
+            "orphaned derived rows (swept daily): judgments={judgments} listen_cache={listen} expired_pairings={pairings}"
+        );
         return;
     }
     if args.first().map(String::as_str) == Some("backups-audit") {

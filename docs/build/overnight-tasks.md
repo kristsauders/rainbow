@@ -888,7 +888,7 @@ dated line in the progress log.
   `--prune-older-than <days>` action that moves them into `backups/` (dry run
   by default). Do not delete live copies without the owner. Acceptance:
   tests in a temp home.
-- [ ] **G23. Clean orphaned derived rows.** `cluster_judgments` keyed by URL
+- [x] **G23. Clean orphaned derived rows.** `cluster_judgments` keyed by URL
   pairs, `listen_cache` keys and expired `pairings` can outlive their
   stories. Add a maintenance sweep (in auto-prune) that deletes judgments
   whose URLs no longer exist, expired pairings and listen cache rows for
@@ -1331,6 +1331,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   owner home, left in place for the owner to decide. New `tests/backup.rs`
   (4 tests). Full gates green (218 unit + 51 e2e), suite + check_packet
   pass.
+- 2026-12-30 G23: orphaned derived rows swept. `sweep_orphaned_derived`
+  deletes `cluster_judgments` whose URL pair no longer exists,
+  `listen_cache` rows for missing stories and expired `pairings`; runs
+  inside `auto_prune_if_due` under its own daily gate (`last_derived_sweep`)
+  so it also runs when retention is disabled. `maintain audit` now reports
+  the counts the sweep would delete. Unparseable keys are never deleted on
+  a guess. Live audit: judgments=0 listen_cache=0 expired_pairings=0.
+  New test in tests/misc.rs. Full gates green (219 unit + 51 e2e), suite +
+  check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
