@@ -3995,14 +3995,22 @@ fn parse_request(stream: &mut TcpStream) -> Result<Option<ParsedRequest>, ()> {
 }
 fn url_decode(s: &str) -> String {
     let b = s.as_bytes();
+    let hex = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2]))
         {
-            out.push(v);
+            out.push((hi << 4) | lo);
             i += 3;
             continue;
         }
@@ -14560,6 +14568,16 @@ mod tests {
         assert!(html.contains("&lt;b&gt;math&lt;/b&gt;"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn url_decode_handles_multibyte_percent_without_panicking() {
+        // Slicing the str at i+1..i+3 panicked when a percent sign was
+        // followed by a multibyte UTF-8 character; decode bytes instead.
+        assert_eq!(url_decode("q=%€x"), "q=%€x");
+        assert_eq!(url_decode("%E2%82%AC"), "€");
+        assert_eq!(url_decode("a+b%20c"), "a b c");
+        assert_eq!(url_decode("%zz%2"), "%zz%2");
+    }
+
     #[test]
     fn g2_collapse_feed_items_keeps_one_story_per_link_and_skips_unkeyed() {
         let mk = |url: &str, title: &str| Story {

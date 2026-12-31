@@ -814,6 +814,43 @@ dated line in the progress log.
   moving between machines, with a privacy note and a round-trip import
   command. Decision entry before any import path is built.
 
+## Phase H: follow-up review additions (2026-12-30)
+
+From `docs/reviews/followup-review-2026-12-30.md`.
+
+- [ ] **H1. Surface feed-ingest anomalies.** `collapse_feed_items` warns on
+  stderr when items share a link or lack one. Record the last such event per
+  source (e.g. in `sources.last_status` or a small `source_notes` row) and
+  show it on `/sources` and in `rainbow health`; clear on the next clean
+  fetch. Unit test with a repeated-link feed. Acceptance: visible in UI and
+  health, test green.
+- [ ] **H2. Transitive closure for model SAME clusters (eval + decision).**
+  Pairwise cached SAME verdicts are not closed: A-B and B-C same does not
+  merge C with A when A-C was not judged. Write an evaluation on a snapshot
+  (does union-find closure over SAME pairs improve grouping without
+  over-merging?), add a `docs/decisions.md` entry, then build the closure once
+  per request (`model_same_set`) and use it in `dedupe_versions`,
+  `related_versions`, `comparison_cluster`; test a 3-node chain and a
+  different-verdict pair. Acceptance: eval + decision + tests.
+- [ ] **H3. Route CLI `add-source` through the guarded insert.** `cmd_add_source`
+  does a raw INSERT while the web/API path uses `add_source_row`. Make all
+  add paths call `add_source_row` (URL guard, caps from G12) and test that a
+  private URL is refused from the CLI. Acceptance: test + consistent errors.
+- [ ] **H4. Privacy response headers.** Add `Referrer-Policy: no-referrer`
+  and `Permissions-Policy: camera=(), microphone=(), geolocation=()` to
+  `SECURITY_HEADERS`; assert both in the HTTP header test and on redirects.
+  Acceptance: tests green.
+- [ ] **H5. Trim feed item URLs.** Trim whitespace around URLs in
+  `parse_feed` (RSS `<link>`, Atom `href`, JSON Feed `url`) and in `Story`
+  creation; add a whitespace-feed test. Acceptance: tests green.
+- [ ] **H6. URL canonicalization proposal (identity-adjacent, evaluate
+  first).** Same article sometimes appears with `utm_*`, `fbclid`, or a
+  trailing slash, creating extra rows/revisions. Write a proposal evaluating
+  stripping tracking parameters and normalizing trailing slashes for *dedupe
+  comparison only* (never rewrite stored URLs), risks (two real URLs
+  colliding) and tests; only implement after a decision entry. Acceptance:
+  proposal + decision.
+
 ## Blocked / owner decisions (document only; do not silently implement)
 
 - **Significance scorer direction**: existing evaluation in
@@ -894,6 +931,8 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 D3: added 6 verified feeds (BBC Health, KFF Health News, Math
   with Bad Drawings, Guardian Science, The Marginalian, Literary Hub);
   starter pack 45->51, live roster 58->64; gates green (195 unit + 41 e2e).
+- 2026-12-30 url_decode panic fix + follow-up review; Phase H (H1-H6)
+  added.
 - 2026-12-30 G2/G4: feed-pass link collapse guard + RSS empty-link test;
   gates green (193 unit + 41 e2e).
 - 2026-12-30 Atom identity fix `e413aa5` (critical, see

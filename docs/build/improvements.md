@@ -9,6 +9,11 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Reliability/security: fixed `url_decode` panic when a `%`
+  is followed by a multibyte UTF-8 character (str slicing at non-char
+  boundaries); decodes bytes with an ASCII hex helper and adds test
+  `url_decode_handles_multibyte_percent_without_panicking`. Follow-up review
+  in `docs/reviews/followup-review-2026-12-30.md`; Phase H tasks H1-H6 added.
 - 2026-12-30 Ingest: `collapse_feed_items` now keeps one story per link
   per feed pass and skips items without an http(s) link, logging a warning
   when a feed repeats or omits links; RSS empty-link test added. Gates
