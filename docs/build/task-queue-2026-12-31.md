@@ -84,7 +84,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T64 | P2 | 5 | Validate `story_id` in `/api/feedback` | — | — | done |
 | T65 | P2 | 5 | ASCII-safe error truncation in Sources page | — | — | done |
 | T66 | P2 | 5 | Decode entities in JSON Feed `content_html` | — | — | done |
-| T67 | P2 | 5 | Timezone-aware feed date parsing | — | — | queued |
+| T67 | P2 | 5 | Timezone-aware feed date parsing | — | — | done |
 | T68 | P2 | 5 | Budget accounting dedupe (evaluation + decision first) | — | T61 | blocked |
 | T69 | P2 | 5 | Avoid article-body reads in summary enqueue | — | — | queued |
 | T70 | P2 | 5 | Per-peer rate limits | — | — | queued |

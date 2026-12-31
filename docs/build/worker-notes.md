@@ -41,6 +41,7 @@ This is the shared notebook for small models working through
 | T64 | host-opencode | 2026-12-31 21:23 | see note below | done |
 | T65 | host-opencode | 2026-12-31 21:25 | see note below | done |
 | T66 | host-opencode | 2026-12-31 21:27 | see note below | done |
+| T67 | host-opencode | 2026-12-31 21:29 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -550,6 +551,39 @@ This is the shared notebook for small models working through
   validate_build ok (46 packets); check_public ok; check_packet full suite ok.
 - End-to-end: covered by the unit test (parse_feed is a pure function); no
   read-path change.
+- Follow-ups noticed: none.
+
+### T67 — Timezone-aware feed date parsing (done)
+- Files: `crates/rainbow-core/src/lib.rs` (`parse_date`, new `tz_offset_secs`),
+  inline `#[cfg(test)]` module in the same file.
+- What changed: `parse_date` now subtracts the timezone offset so the stored
+  epoch is UTC.
+  - ISO branch: peels a trailing `Z` or `±hh[:]mm` / `±hhmm` offset off the
+    time part and subtracts it (`2026-12-31T04:00:00+02:00` == `…T02:00:00Z`).
+  - RFC 1123 branch: reads the token after the time as the zone and maps the
+    US abbreviations (GMT/UTC 0, EST/CDT −5, EDT −4, CST/MDT −6, MST/PDT −7,
+    PST −8) plus numeric `±hhmm` offsets.
+  - Unrecognised zones and out-of-range (±14h) offsets fall back to UTC (0),
+    as before, so a weird feed never misdates a story or overflows the math.
+- Decision / deviation from card: the card lists `tests/misc.rs` and
+  `tests/ingest.rs`, but `parse_date` is a pure function in rainbow-core whose
+  existing unit tests live in that crate's inline `#[cfg(test)]` module, so the
+  new `parse_date_applies_timezone_offsets` test went there, next to the
+  function. The existing `cdata_and_dates` (rainbow-cli) and
+  `parse_date_short_month_inputs_return_none_without_panicking` tests are
+  unchanged and still pass. Clippy's `match_same_arms` required grouping the
+  abbreviation arms by identical offset value (GMT/UTC fold into the 0
+  wildcard).
+- Tests: new `parse_date_applies_timezone_offsets` covers ISO `+02:00`,
+  `−05:00`, `+0200`, `+05:30` (prior-day roll), RFC 1123 EST/PDT, GMT/UTC,
+  an unrecognised zone, and an out-of-range offset. Offset math cross-checked
+  against Python `datetime`.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 431 pass;
+  validate_build ok (46 packets); check_public ok; check_packet full suite ok.
+- End-to-end: parse_date is a pure function; the existing `cdata_and_dates`
+  test exercises it through `parse_feed` with a `pubDate`. Live impact is
+  limited to future ingests of feeds carrying explicit non-zero offsets (most
+  feeds use GMT/+0000/Z, which are unchanged).
 - Follow-ups noticed: none.
 
 ## Task note template

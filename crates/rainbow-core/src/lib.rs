@@ -243,6 +243,52 @@ pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 pub const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
+/// T67: seconds to subtract from a local civil timestamp to reach UTC, from
+/// a timezone suffix. `Z`/empty and the numeric `±hh[:]mm` offsets are exact;
+/// the US abbreviations map to their standard/daylight offsets. Anything
+/// unrecognised, or outside the sane ±14h range, falls back to UTC (0), as
+/// before, so a weird feed never misdates a story or overflows the arithmetic.
+fn tz_offset_secs(z: &str) -> i64 {
+    let z = z.trim();
+    if z.is_empty() || z.eq_ignore_ascii_case("z") {
+        return 0;
+    }
+    let sign = match z.as_bytes().first() {
+        Some(b'+') => 1_i64,
+        Some(b'-') => -1_i64,
+        _ => 0,
+    };
+    if sign != 0 {
+        let body = &z[1..];
+        let (hh, mm) = if let Some((h, m)) = body.split_once(':') {
+            (h.parse().unwrap_or(0), m.parse().unwrap_or(0))
+        } else if body.len() >= 2 {
+            // +hhmm (e.g. +0000, +0530): first two digits are hours.
+            let (h, m) = body.split_at(2);
+            (h.parse().unwrap_or(0), m.parse().unwrap_or(0))
+        } else {
+            (body.parse().unwrap_or(0), 0)
+        };
+        let off = sign * (hh * 3_600 + mm * 60);
+        if off.unsigned_abs() <= 14 * 3_600 {
+            off
+        } else {
+            0
+        }
+    } else {
+        // US zone abbreviations (the card's list), grouped by offset. GMT and
+        // UTC are UTC, and anything unrecognised falls back to UTC too, so
+        // they all share the 0 wildcard arm.
+        match z.to_ascii_uppercase().as_str() {
+            "EST" | "CDT" => -18_000, // -5h
+            "EDT" => -14_400,         // -4h
+            "CST" | "MDT" => -21_600, // -6h
+            "MST" | "PDT" => -25_200, // -7h
+            "PST" => -28_800,         // -8h
+            _ => 0,
+        }
+    }
+}
 /// Parse "Mon 02 Dec 2026 10:30:00 GMT" / "2026-12-02T10:30:00Z" / "Dec 2, 2026".
 #[allow(clippy::many_single_char_names)]
 pub fn parse_date(s: &str) -> Option<i64> {
@@ -262,24 +308,31 @@ pub fn parse_date(s: &str) -> Option<i64> {
         if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
             return None;
         }
-        let (hh, mm, _ss) = match rest.split_once(':') {
+        // T67: peel the trailing timezone (Z or ±hh[:]mm) off the time part
+        // and subtract its offset so the stored epoch is UTC.
+        let (time_part, tz) = match rest.find(['+', '-', 'Z', 'z']) {
+            Some(idx) => rest.split_at(idx),
+            None => (rest, ""),
+        };
+        let (hh, mm) = match time_part.split_once(':') {
             Some((h, r)) => (
                 h.parse().unwrap_or(0),
                 r.split(':').next().unwrap_or("0").parse().unwrap_or(0),
-                (),
             ),
-            None => (0, 0, ()),
+            None => (0, 0),
         };
-        return Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60);
+        return Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 - tz_offset_secs(tz));
     }
     let tokens: Vec<&str> = s.split_whitespace().collect();
     let mi = tokens.iter().position(|x| MONTHS.contains(x))?;
-    let (mon, day, year, time) = if mi > 0 {
+    // T67: the token after the time is the timezone (GMT/EST/… or ±hhmm).
+    let (mon, day, year, time, zone) = if mi > 0 {
         (
             tokens[mi],
             tokens[mi - 1].trim_end_matches(','),
             tokens.get(mi + 1).copied().unwrap_or(""),
             tokens.get(mi + 2).copied().unwrap_or(""),
+            tokens.get(mi + 3).copied().unwrap_or(""),
         )
     } else {
         (
@@ -287,6 +340,7 @@ pub fn parse_date(s: &str) -> Option<i64> {
             tokens.get(1)?.trim_end_matches(','),
             *tokens.get(2)?,
             tokens.get(3).copied().unwrap_or(""),
+            tokens.get(4).copied().unwrap_or(""),
         )
     };
     let m = i64::try_from(MONTHS.iter().position(|x| *x == mon)? + 1).ok()?;
@@ -301,7 +355,7 @@ pub fn parse_date(s: &str) -> Option<i64> {
             r.split(':').next().unwrap_or("0").parse().unwrap_or(0),
         )
     });
-    Some(days_from_civil(year, m, day) * 86_400 + hh * 3_600 + mm * 60)
+    Some(days_from_civil(year, m, day) * 86_400 + hh * 3_600 + mm * 60 - tz_offset_secs(zone))
 }
 
 #[derive(Clone)]
@@ -525,6 +579,53 @@ mod tests {
         assert!(parse_date("Dec 2, 2026").is_some());
         assert!(parse_date("Mon, 02 Dec 2026 10:30:00 GMT").is_some());
         assert!(parse_date("2026-12-02T10:30:00Z").is_some());
+    }
+
+    #[test]
+    fn parse_date_applies_timezone_offsets() {
+        // T67: ISO offsets and RFC 1123 zone abbreviations are subtracted so
+        // the stored epoch is UTC. 2026-12-31 is a Thursday.
+        assert_eq!(
+            parse_date("2026-12-31T04:00:00+02:00"),
+            parse_date("2026-12-31T02:00:00Z")
+        );
+        assert_eq!(
+            parse_date("2026-12-31T04:00:00-05:00"),
+            parse_date("2026-12-31T09:00:00Z")
+        );
+        // Compact +hhmm form and a half-hour offset (rolls to the prior day).
+        assert_eq!(
+            parse_date("2026-12-31T04:00:00+0200"),
+            parse_date("2026-12-31T02:00:00Z")
+        );
+        assert_eq!(
+            parse_date("2026-12-31T04:00:00+05:30"),
+            parse_date("2026-12-30T22:30:00Z")
+        );
+        // RFC 1123: EST is UTC-5, PDT is UTC-7.
+        assert_eq!(
+            parse_date("Thu, 31 Dec 2026 04:00:00 EST"),
+            parse_date("2026-12-31T09:00:00Z")
+        );
+        assert_eq!(
+            parse_date("Thu, 31 Dec 2026 04:00:00 PDT"),
+            parse_date("2026-12-31T11:00:00Z")
+        );
+        // GMT/UTC are unchanged; an unrecognised zone falls back to UTC
+        // rather than failing, and an out-of-range offset is ignored, not
+        // allowed to overflow.
+        assert_eq!(
+            parse_date("Thu, 31 Dec 2026 04:00:00 GMT"),
+            parse_date("2026-12-31T04:00:00Z")
+        );
+        assert_eq!(
+            parse_date("Thu, 31 Dec 2026 04:00:00 MARS"),
+            parse_date("2026-12-31T04:00:00Z")
+        );
+        assert_eq!(
+            parse_date("2026-12-31T04:00:00+25:00"),
+            parse_date("2026-12-31T04:00:00Z")
+        );
     }
 
     #[test]
