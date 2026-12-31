@@ -67,6 +67,7 @@ This is the shared notebook for small models working through
 | T92 | host-opencode | 2026-12-31 23:24 | see note below | done |
 | T93 | host-opencode | 2026-12-31 23:28 | see note below | done |
 | T96 | host-opencode | 2026-12-31 23:33 | see note below | done |
+| T68 | host-opencode | 2026-12-31 23:35 | eval only: docs/eval-budget-retries-2026-12-31.md; owner decision pending | blocked |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
