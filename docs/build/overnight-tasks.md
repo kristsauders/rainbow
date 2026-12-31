@@ -532,19 +532,16 @@ the eval + `docs/decisions.md` entry.
   failure, stale docs) and create concrete tasks for each. Write
   `docs/reviews/system-review-YYYY-MM-DD.md` with a simple diagram, pass/fail
   per stage, and top five risks. Acceptance: review doc + follow-up tasks.
-- [ ] **R2. Security review.** Think like an attacker with feed input, URL
-  input, browser/phone access, and local files. Check: SSRF/redirect/media
-  fetch guards and caps; Host/Origin authority checks; CSRF on state-changing
-  GETs/POSTs; pairing code expiry/one-time/cookie flags; asset auth and path
-  traversal; XSS/escaping/CSP in pages, JSON, JS, OPML import/export, search
-  snippets; secret/endpoint redaction in validate/health/logs/errors; privacy
-  of reads/seen/preferences/backups/exports; rate limiting/DoS bounds
-  (body size, job count, media, model budget); SQL injection and FTS query
-  handling. Re-run `scripts/smoke_clean.sh` and security tests; add a
-  regression test for every real finding before fixing. Do not break LAN
-  phone read/write behavior; T06 remains an owner decision. Write
-  `docs/reviews/security-review-YYYY-MM-DD.md` with severity, evidence,
-  tests, and remaining owner decisions. Acceptance: doc + tests/fixes.
+- [x] **R2. Security review.** Done 2026-12-30 (second pass):
+  `docs/reviews/security-review-2026-12-30-pass2.md`. Fresh-eyes review of
+  the day's diffs (badge escaping, G1 static SQL, J1 text filters, J2 host
+  parsing fail-open analysis, J3 escaped markup): no new attack surface, no
+  new findings. Regression sweep green: redaction/pairing/cross-site/
+  POST-only/private-IP/URL-guard tests, FTS query handling re-checked
+  (keywords strip punctuation, parameterized MATCH), live CSP/referrer/
+  permissions/nosniff headers and the 403 Host gate verified, smoke_clean ok.
+  Known open issue re-observed: H7 broken-pipe panic in `doctor | grep -q`
+  (cosmetic, exit codes correct). No code changes needed.
 - [ ] **R3. UI/UX review.** Open every page (`/feed`, `/feed?page=2`,
   `/story/<id>`, `/topics`, `/topic/<t>`, `/saved`, `/search`, `/sources`,
   `/preferences`, `/settings`, `/what-changed`, `/pair`, `/design`) in a temp
@@ -1035,6 +1032,10 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   live story 2013 verified; full gates green (199 unit + 42 e2e), deployed.
 - 2026-12-30 G3: verified revision-bump re-enqueue + stale-gist suppression;
   no gap found; unit + e2e added (200 unit + 43 e2e).
+- 2026-12-30 R2 (second pass): security review written
+  (`docs/reviews/security-review-2026-12-30-pass2.md`); day's diffs reviewed,
+  regression suite + smoke re-run; no new findings; H7 broken-pipe re-observed
+  (known, open).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
