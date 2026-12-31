@@ -14,12 +14,13 @@ use crate::{
     pair_page_html, pair_rate_allowed, pairing_valid, paragraphs, params, parse_request,
     plain_text, preferences_html, prompt_for, provider_for, query_params, read_map, readable_body,
     record_feedback, related_html, related_versions_same, relative_time, remove_preference,
-    render_catchup, render_feed_cards, research_result, reset_learned_state, resolve_strategy,
-    respond, respond_not_found, respond_redirect, respond_with_extra, safe_asset_rel, safe_snippet,
-    save_story, saved_ids, scheduler_config, search_fts, search_ranked, set_preference,
-    settings_html, sources_html, stories_for_ranked_ids, story_timeline, summary_for,
-    toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story,
-    url_encode, visit_page_ids, visit_since, warm_head_jobs, why_clustered,
+    render_catchup, render_feed_cards, research_result, reset_learned_state, reset_source_backoff,
+    resolve_strategy, respond, respond_not_found, respond_redirect, respond_with_extra,
+    safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config, search_fts,
+    search_ranked, set_preference, settings_html, sources_html, stories_for_ranked_ids,
+    story_timeline, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
+    unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
+    why_clustered,
 };
 
 #[allow(clippy::too_many_lines)]
@@ -871,6 +872,20 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
                 let enabled = v.get("enabled").and_then(Value::as_bool);
                 if toggle_source(&conn, id, enabled) {
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"source not found\"}",
+                    );
+                }
+            }
+            "/api/sources/retry" => {
+                // G24: clear the backoff so the next tick retries now.
+                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                if reset_source_backoff(&conn, id) {
                     respond(stream, 200, "application/json", "{\"ok\":true}");
                 } else {
                     respond(

@@ -4830,6 +4830,15 @@ fn toggle_source(conn: &Connection, id: i64, enabled: Option<bool>) -> bool {
     )
     .is_ok()
 }
+/// G24: "Retry now" clears the exponential backoff so the next scheduler
+/// tick tries the source again immediately.
+fn reset_source_backoff(conn: &Connection, id: i64) -> bool {
+    conn.execute(
+        "UPDATE sources SET next_retry=0, fail_count=0 WHERE id=?1",
+        params![id],
+    )
+    .is_ok_and(|n| n > 0)
+}
 fn delete_source(conn: &Connection, id: i64) -> bool {
     conn.execute("DELETE FROM sources WHERE id=?1", [id])
         .is_ok_and(|n| n > 0)
@@ -4861,10 +4870,54 @@ fn remove_preference(conn: &Connection, topic: &str) {
     );
 }
 
+/// G24: source names whose newest story is over a week old. Healthy feeds
+/// can be not-modified for days, so this is a marker, not a failure.
+fn quiet_source_names(conn: &Connection, now: i64) -> HashSet<String> {
+    let mut quiet = HashSet::new();
+    if let Ok(mut st) =
+        conn.prepare("SELECT source, MAX(created) AS latest FROM stories GROUP BY source")
+        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+    {
+        for (name, latest) in rows.flatten() {
+            if now - latest > 7 * 86_400 {
+                quiet.insert(name);
+            }
+        }
+    }
+    quiet
+}
+
+/// G24: the health detail appended after the state word: last check,
+/// consecutive failures, next retry and the quiet marker.
+fn source_health_detail(fails: i64, retry_at: i64, when: &str, quiet: bool, now: i64) -> String {
+    use std::fmt::Write as _;
+    let mut detail = String::new();
+    if !when.is_empty() {
+        let _ = write!(detail, " · {when}");
+    }
+    if fails > 0 {
+        let _ = write!(detail, " · {fails} in a row");
+    }
+    if retry_at > now {
+        let secs = retry_at - now;
+        let span = if secs < 3600 {
+            format!("{}m", (secs + 59) / 60)
+        } else {
+            format!("{}h", (secs + 3659) / 3600)
+        };
+        let _ = write!(detail, " · retry in {span}");
+    }
+    if quiet {
+        detail.push_str(" · quiet 7d");
+    }
+    detail
+}
+
 fn sources_html(conn: &Connection) -> String {
     let now_ts = now();
+    let quiet = quiet_source_names(conn, now_ts);
     let rows: Vec<String> = match conn.prepare(
-        "SELECT id,name,url,topic,enabled,last_status,last_checked FROM sources ORDER BY enabled DESC, name",
+        "SELECT id,name,url,topic,enabled,last_status,last_checked,fail_count,next_retry FROM sources ORDER BY enabled DESC, name",
     ) {
         Ok(mut st) => st
             .query_map([], |r| {
@@ -4875,30 +4928,57 @@ fn sources_html(conn: &Connection) -> String {
                 let enabled: i64 = r.get(4)?;
                 let status: String = r.get::<usize, String>(5).unwrap_or_default();
                 let checked: i64 = r.get::<usize, i64>(6).unwrap_or(0);
-                let state = if enabled == 0 {
-                    "disabled".to_string()
+                let fails: i64 = r.get::<usize, i64>(7).unwrap_or(0);
+                let retry_at: i64 = r.get::<usize, i64>(8).unwrap_or(0);
+                // G24: show the last error reason, not just a status word.
+                let (state, title) = if enabled == 0 {
+                    ("disabled", String::new())
                 } else if status == "ok" {
-                    "ok".to_string()
+                    ("ok", "Last check".to_string())
                 } else if status == "not-modified" {
-                    "not modified".to_string()
+                    ("not modified", "Last check".to_string())
                 } else if status.is_empty() || status == "0" {
-                    "not checked yet".to_string()
+                    ("not checked yet", String::new())
+                } else if let Some(reason) = status.strip_prefix("error:") {
+                    (
+                        reason.trim(),
+                        if reason.trim().len() > 90 {
+                            format!("{}…", &reason.trim()[..90])
+                        } else {
+                            reason.trim().to_string()
+                        },
+                    )
                 } else {
-                    status.clone()
+                    (status.as_str(), status.clone())
                 };
                 let when = if checked > 0 {
                     relative_time(checked, now_ts)
                 } else {
                     String::new()
                 };
+                let detail = source_health_detail(
+                    fails,
+                    retry_at,
+                    &when,
+                    enabled != 0 && quiet.contains(&name),
+                    now_ts,
+                );
+                let retry_btn = if enabled != 0 && (fails > 0 || retry_at > 0) {
+                    format!(
+                        "<button class=\"ghost\" data-action=\"retry-source\" data-id=\"{id}\">Retry now</button>"
+                    )
+                } else {
+                    String::new()
+                };
                 Ok(format!(
-                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{name}</strong><span class=\"src-url\">{url}</span></div><div class=\"src-meta\"><span class=\"tag\">{topic}</span><span class=\"health{ok}\" title=\"Last check\">{state}{when_part}</span><button class=\"ghost\" data-action=\"toggle-source\" data-id=\"{id}\">{toggle}</button><button class=\"ghost danger\" data-action=\"delete-source\" data-id=\"{id}\">Remove</button></div></li>",
+                    "<li class=\"src-row\"><div class=\"src-main\"><strong>{name}</strong><span class=\"src-url\">{url}</span></div><div class=\"src-meta\"><span class=\"tag\">{topic}</span><span class=\"health{ok}\" title=\"{title}\">{state}{detail}</span>{retry_btn}<button class=\"ghost\" data-action=\"toggle-source\" data-id=\"{id}\">{toggle}</button><button class=\"ghost danger\" data-action=\"delete-source\" data-id=\"{id}\">Remove</button></div></li>",
                     name = esc(&name),
                     url = esc(&url),
                     topic = esc(&topic),
                     ok = if state == "ok" || state == "not modified" { " ok" } else { " warn" },
-                    state = esc(&state),
-                    when_part = if when.is_empty() { String::new() } else { format!(" · {when}") },
+                    state = esc(state),
+                    title = esc(&title),
+                    retry_btn = retry_btn,
                     id = id,
                     toggle = if enabled == 0 { "Enable" } else { "Disable" },
                 ))

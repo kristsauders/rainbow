@@ -2955,3 +2955,60 @@ fn g16_catchup_digest_shows_since_last_visit_and_marks_seen() {
         "the digest clears once its stories are marked seen"
     );
 }
+
+#[test]
+fn http_sources_retry_api_clears_backoff() {
+    // G24: POST /api/sources/retry clears next_retry and fail_count so the
+    // next scheduler tick tries the source again; unknown ids 404.
+    let srv = start();
+    let id: i64 = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let now = i64::try_from(now).unwrap_or(0);
+        conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_status,fail_count,next_retry) VALUES('Broken','https://broken.example/f.xml',1,'error: connection refused',3,?1)",
+            rusqlite::params![now + 600],
+        )
+        .unwrap();
+        conn.query_row("SELECT id FROM sources", [], |r| r.get(0))
+            .unwrap()
+    };
+    // The page shows the reason and offers Retry now.
+    let page = req(&srv.base, "GET", "/sources", &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("connection refused"));
+    assert!(page.body.contains("data-action=\"retry-source\""));
+    // Retry clears the backoff.
+    let body = format!("{{\"id\":{id}}}");
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/sources/retry",
+        &[("Content-Type", "application/json")],
+        Some(&body),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200);
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    let (fails, retry): (i64, i64) = conn
+        .query_row(
+            "SELECT fail_count, next_retry FROM sources WHERE id=?1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((fails, retry), (0, 0), "backoff cleared by the API");
+    // Unknown id is a 404, not a silent success.
+    let missing = req(
+        &srv.base,
+        "POST",
+        "/api/sources/retry",
+        &[("Content-Type", "application/json")],
+        Some("{\"id\":99999}"),
+    )
+    .unwrap();
+    assert_eq!(missing.status, 404);
+}

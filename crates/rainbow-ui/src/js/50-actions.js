@@ -46,6 +46,10 @@ async function addSource(e){
   }catch(err){toast('Could not add source');return false;}
 }
 async function toggleSource(id){if(await postJson('/api/sources/toggle',{id:id}))location.reload();else toast('Could not update');}
+async function retrySource(id){
+  if(await postJson('/api/sources/retry',{id:id})){toast('Will retry on the next check');location.reload();}
+  else toast('Could not retry');
+}
 async function deleteSource(id){
   if(!confirm('Remove this source? Stories already stored stay.'))return;
   if(await postJson('/api/sources/delete',{id:id}))location.reload();else toast('Could not remove');

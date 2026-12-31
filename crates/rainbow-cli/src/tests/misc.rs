@@ -2987,3 +2987,86 @@ fn g23_sweep_removes_orphaned_derived_rows_and_keeps_live_ones() {
         "second sweep is a no-op"
     );
 }
+
+#[test]
+fn g24_sources_page_shows_reason_fails_retry_and_quiet_marker() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now_ts = now();
+    conn.execute(
+        "INSERT INTO sources(name,url,topic,enabled,last_status,last_checked,fail_count,next_retry) VALUES('Broken','https://broken.example/f.xml','world',1,'error: connection refused',?1,3,?2)",
+        params![now_ts - 60, now_ts + 600],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sources(name,url,topic,enabled,last_status,last_checked) VALUES('Quiet','https://quiet.example/f.xml','world',1,'ok',?1)",
+        params![now_ts - 60],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sources(name,url,topic,enabled,last_status,last_checked) VALUES('Good','https://good.example/f.xml','world',1,'ok',?1)",
+        params![now_ts - 60],
+    )
+    .unwrap();
+    // A story from 10 days ago makes Quiet quiet; Good has a fresh one.
+    conn.execute(
+        "INSERT INTO stories(url,title,source,topic,published,created) VALUES('https://quiet.example/old','Old','Quiet','world',?1,?1)",
+        params![now_ts - 10 * 86_400],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,source,topic,published,created) VALUES('https://good.example/new','New','Good','world',?1,?1)",
+        params![now_ts - 60],
+    )
+    .unwrap();
+
+    let html = sources_html(&conn);
+    assert!(
+        html.contains("connection refused"),
+        "the error reason, not just a status word"
+    );
+    assert!(html.contains("3 in a row"), "consecutive failure count");
+    assert!(html.contains("retry in"), "next retry time");
+    assert!(html.contains("quiet 7d"), "quiet marker for the stale feed");
+    assert!(
+        html.contains("data-action=\"retry-source\""),
+        "Retry now button for the broken source"
+    );
+    assert_eq!(
+        html.matches("data-action=\"retry-source\"").count(),
+        1,
+        "only the source in backoff offers Retry now"
+    );
+    assert!(
+        !html.contains("quiet 7d</span> · quiet 7d"),
+        "marker not duplicated"
+    );
+}
+
+#[test]
+fn g24_reset_source_backoff_clears_retry_state() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now_ts = now();
+    conn.execute(
+        "INSERT INTO sources(name,url,enabled,last_status,fail_count,next_retry) VALUES('Broken','https://broken.example/f.xml',1,'error: x',5,?1)",
+        params![now_ts + 300],
+    )
+    .unwrap();
+    let id: i64 = conn
+        .query_row("SELECT id FROM sources", [], |r| r.get(0))
+        .unwrap();
+    assert!(reset_source_backoff(&conn, id));
+    let (fails, retry): (i64, i64) = conn
+        .query_row(
+            "SELECT fail_count, next_retry FROM sources WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((fails, retry), (0, 0), "backoff cleared");
+    assert!(
+        !reset_source_backoff(&conn, 9999),
+        "unknown id reports false"
+    );
+}

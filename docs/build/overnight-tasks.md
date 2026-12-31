@@ -894,7 +894,7 @@ dated line in the progress log.
   whose URLs no longer exist, expired pairings and listen cache rows for
   missing stories; report counts in `maintain audit`. Tests with orphans.
   Acceptance: tests.
-- [ ] **G24. Source health UX.** On `/sources` show the last error reason
+- [x] **G24. Source health UX.** On `/sources` show the last error reason
   (not just a status word), consecutive failure count, next retry time and
   a "Retry now" button (POST `/api/sources/retry` clearing `next_retry`
   and `fail_count`); add a "quiet for 7 days" marker. Tests for the API and
@@ -1340,6 +1340,17 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   a guess. Live audit: judgments=0 listen_cache=0 expired_pairings=0.
   New test in tests/misc.rs. Full gates green (219 unit + 51 e2e), suite +
   check_packet pass.
+- 2026-12-30 G24: source health UX. `/sources` now shows the last error
+  reason (the `error:` prefix stripped, full text in the title attribute),
+  the consecutive failure count ("3 in a row"), the next retry time ("retry
+  in 10m") and a "quiet 7d" marker for enabled feeds whose newest story is
+  over a week old. Sources in backoff get a "Retry now" button (POST
+  `/api/sources/retry` clears `next_retry` and `fail_count` via
+  `reset_source_backoff`; unknown id 404s). New JS `retrySource` wired into
+  the click delegation. Tests: page markup + backoff reset (tests/misc.rs),
+  e2e API + page (tests/http.rs), headless screenshot of a temp home with a
+  broken, quiet and healthy feed. Full gates green (221 unit + 52 e2e),
+  suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
