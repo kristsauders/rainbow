@@ -1267,6 +1267,15 @@ decision entry.
   (update/accounts/www.google.com) refused and audited; an off-list navigation
   still exits 1 with no browser launched and no log row. Gates: fmt, clippy
   -D warnings, 379 tests, validate_build, check_packet.
+- 2026-12-31 Testing: concurrent intake is covered (self-found). The server
+  is thread-per-connection with a 64-connection cap (503 when full) and
+  per-request SQLite connections, but nothing exercised it. New e2e
+  `http_concurrent_requests_are_served_and_intake_is_capped`: 8 concurrent
+  reads plus 4 concurrent idempotent saves all return 200, then connections
+  holding partial request lines exhaust the slots and a probe request is
+  shed with 503 (the loop finds the cap whatever its size). Mutation-proven:
+  raising the cap threshold reddens the 503 assertion. Gates: fmt, clippy
+  -D warnings, 380 tests, validate_build, check_packet.
 
 ## Open
 

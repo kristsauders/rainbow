@@ -4685,3 +4685,38 @@ already pruned by retention.
 Gates: fmt OK, clippy -D warnings clean, 379 tests 0 fail (was 377),
 validate_build ok (46 packets), check_packet full suite. Release binary
 rebuilt with the change (deploy still owner-gated).
+
+## Concurrent intake is covered, and the session's audits (2026-12-31)
+
+Self-found gap: the server is thread-per-connection with a 64-connection cap
+(503 when full, `MAX_CONNECTIONS`) and per-request SQLite connections, but no
+test exercised concurrency. New e2e
+`http_concurrent_requests_are_served_and_intake_is_capped` (tests/http.rs):
+8 concurrent `/feed` reads plus 4 concurrent idempotent `/api/save` writes
+all return 200 over real sockets; then connections holding a partial request
+line (handler blocks on its bounded read) exhaust the slots and a probe
+request is shed with 503. The hold-and-probe loop finds the cap whatever its
+size, so the test pins the behaviour, not the constant. Mutation-proven:
+raising the cap threshold (`MAX_CONNECTIONS * 1000`) reddens the 503
+assertion; restored, zero residue. Gates: fmt, clippy -D warnings, 380 tests
+0 fail (was 379), validate_build ok, check_packet.
+
+Same session, audits with no code change needed:
+- Rendering pipeline (committed cca3db5): every untrusted-data path escapes
+  (bodies via plain_text+esc, model panels via esc/esc_md, client JS via
+  textContent/esc); server `esc()` omits the apostrophe but no single-quoted
+  attribute interpolates escaped values. No XSS found.
+- Session tokens: 16 bytes from /dev/urandom, hex, fail-closed when the
+  source is unavailable, stored hashed, one-time pairing codes, rate-limited.
+  Sound.
+- `/api/trends` is the L03 API surface the brief asks for (trends/anomalies),
+  not dead code, even though the bundled UI does not call it.
+- Listen uses the browser's own speechSynthesis with resume, so it is honest
+  without server TTS (E03 stays deferred).
+- Ops verification on the current release binary: `smoke_clean.sh` passed
+  (init x2, sources, doctor, serve 200, backup/restore); `perf_scale_check.sh`
+  at 5,000 stories matches earlier numbers (/feed 5.5 ms, /feed?page=2 3.3,
+  /story 3.3, /api/story 3.4, all inside the 10 ms budget; the 88.7 ms figure
+  is the one-time first-visit head build). Live service read-only check:
+  healthz ok, unit active, 2464 stories, 0 queued/leased jobs, 0 browser_log
+  rows (browser harvesting has not fired live). Deploy still owner-gated.

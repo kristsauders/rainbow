@@ -4919,3 +4919,89 @@ fn http_story_byline_carries_reading_time() {
         "thin stories carry no estimate"
     );
 }
+
+/// Read just the status line of a response (up to the first CRLF).
+fn status_line(mut s: TcpStream) -> String {
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut buf = Vec::new();
+    let mut b = [0u8; 128];
+    loop {
+        match s.read(&mut b) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&b[..n]);
+                if buf.windows(2).any(|w| w == b"\r\n") {
+                    break;
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[test]
+fn http_concurrent_requests_are_served_and_intake_is_capped() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    // Mixed concurrent load: reads and an idempotent write share the
+    // thread-per-connection intake and the WAL; every request must finish.
+    let base = srv.base.clone();
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let base = base.clone();
+        handles.push(std::thread::spawn(move || {
+            req(&base, "GET", "/feed", &[], None).unwrap().status
+        }));
+    }
+    for _ in 0..4 {
+        let base = base.clone();
+        handles.push(std::thread::spawn(move || {
+            req(
+                &base,
+                "POST",
+                "/api/save",
+                &[("Origin", &base)],
+                Some(&format!(r#"{{"story_id":{id}}}"#)),
+            )
+            .unwrap()
+            .status
+        }));
+    }
+    for h in handles {
+        assert_eq!(h.join().unwrap(), 200, "concurrent requests are served");
+    }
+    // Intake cap: connections holding a partial request line keep their
+    // handler busy (the bounded read waits), so once the connection slots
+    // are exhausted a new full request is shed with 503 instead of spawning
+    // unbounded threads. The loop finds the cap whatever its size.
+    let port: u16 = srv.base.rsplit(':').next().unwrap().parse().unwrap();
+    let mut held = Vec::new();
+    let mut saw_cap = false;
+    for _ in 0..120 {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        // Partial request line: no newline yet, the handler blocks on read.
+        s.write_all(b"GET ").unwrap();
+        held.push(s);
+        std::thread::sleep(Duration::from_millis(5));
+        let mut probe = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _ = probe.write_all(
+            format!("GET /feed HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        );
+        let status = status_line(probe);
+        if status.starts_with("HTTP/1.1 503") {
+            saw_cap = true;
+            break;
+        }
+        assert!(
+            status.starts_with("HTTP/1.1 2"),
+            "under-cap probe is served, not refused: {status}"
+        );
+    }
+    assert!(
+        saw_cap,
+        "the connection cap sheds over-cap requests with 503"
+    );
+}
