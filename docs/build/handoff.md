@@ -5074,3 +5074,19 @@ deploy makes the next failure readable. The live DB is on the pre-v7 schema
 (stories still carries full_text, no gist column) - full version skew, as
 documented. Deploy (cargo build --release && systemctl --user restart
 rainbow) closes the gap and is owner-gated; nothing was restarted.
+
+## Dependency trim: rusqlite without the wasm backend (2026-12-31)
+
+rusqlite 0.41's default features include `ffi-sqlite-wasm-rs` (a wasm FFI
+backend) - dead weight on a Linux server. Both manifests now use
+`default-features = false` with `bundled` (+ `backup` for rainbow-cli, the
+backup API) and keep `cache` (rusqlite's statement cache; repeated queries
+earn it). Lock tree 49 -> 45 crates: sqlite-wasm-rs, rsqlite-vfs and
+thiserror left; cargo audit stays exit 0 with a smaller surface. Zero code
+change, zero API surface change (the core API never needed the defaults).
+
+Evidence: fmt, clippy -D warnings, 404 tests 0 fail, validate_build,
+check_packet, temp-home smoke (init seeded 12 stories, backup verified,
+drill restored, health ran). The 2026-12-31 SQLite ADR's "49 deps" stays
+as written (decisions.md is append-only history); this entry records the
+trim.

@@ -18,13 +18,13 @@ rainbow-store = { path = "../rainbow-store" }
 rainbow-llm = { path = "../rainbow-llm" }
 rainbow-enrich = { path = "../rainbow-enrich" }
 rainbow-intel = { path = "../rainbow-intel" }
-rusqlite = { version = "0.41", features = ["bundled", "backup"] }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }
 serde_json = "1"
 signal-hook = "0.3"
 rainbow-ui = { path = "../rainbow-ui" }
 
 [dev-dependencies]
-rusqlite = { version = "0.41", features = ["bundled", "backup"] }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }
 
 [lints]
 workspace = true

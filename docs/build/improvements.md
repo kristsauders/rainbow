@@ -1458,6 +1458,17 @@ decision entry.
   zero residue. Gates: fmt, clippy -D warnings, 404 tests 0 fail,
   validate_build, check_packet.
 
+- 2026-12-31 Dependency hygiene (self-found, "tiny" direction): rusqlite
+  0.41 ships `default = ["cache", "ffi-sqlite-wasm-rs"]`; the wasm FFI
+  backend is dead weight on a Linux server. Both manifests now pin
+  `default-features = false` with the features actually used (`bundled`,
+  `backup` where the backup API is used, and `cache` kept - the statement
+  cache earns its place on repeated queries). The lock tree shrank 49 -> 45
+  crates (sqlite-wasm-rs, rsqlite-vfs and thiserror left), `cargo audit`
+  stays exit 0, and the audit surface shrank with it. No code change.
+  Gates: fmt, clippy -D warnings, 404 tests 0 fail, validate_build,
+  check_packet, temp-home smoke (init/backup/drill/health).
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation
