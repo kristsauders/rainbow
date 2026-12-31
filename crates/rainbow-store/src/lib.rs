@@ -60,6 +60,9 @@ pub fn ensure_indexes(conn: &Connection) {
          CREATE INDEX IF NOT EXISTS idx_story_revisions_story ON story_revisions(story_id);
          CREATE INDEX IF NOT EXISTS idx_feedback_story ON feedback(story_id,created);
          CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status,lease_until);
+         CREATE INDEX IF NOT EXISTS idx_jobs_kind_payload ON jobs(kind,payload,status);
+         CREATE INDEX IF NOT EXISTS idx_assets_story ON assets(story_id,licensed);
+         CREATE INDEX IF NOT EXISTS idx_saved_at ON saved(saved_at DESC);
          CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);",
     );
 }

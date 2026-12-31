@@ -14435,6 +14435,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn c3_hot_query_indexes_are_created_on_old_db_and_idempotent() {
+        let dir = std::env::temp_dir().join(format!("rb-c3idx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("old.sqlite3");
+        let conn = Connection::open(&path).unwrap();
+        migrate(&path, &conn).unwrap();
+        // Simulate a DB migrated before these indexes existed.
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_jobs_kind_payload;
+             DROP INDEX IF EXISTS idx_assets_story;
+             DROP INDEX IF EXISTS idx_saved_at;",
+        )
+        .unwrap();
+        migrate(&path, &conn).unwrap();
+        migrate(&path, &conn).unwrap();
+        for idx in ["idx_jobs_kind_payload", "idx_assets_story", "idx_saved_at"] {
+            let n: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?1",
+                    [idx],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "index {idx} recreated on migrate");
+        }
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload='1' AND status='queued'",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("idx_jobs_kind_payload"),
+            "job-active query uses the new index: {plan}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn b8_reader_resilience_handles_scroll_seen_and_speech_failures() {
         assert!(
             JS.contains("Retry loading more")
