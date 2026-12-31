@@ -8297,7 +8297,7 @@ fn main() {
         Some("ranking") => cmd_ranking(&args[1..]),
         _ => {
             println!(
-                "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow fetch-article <id>       # full text for one story (guarded)\n  rainbow doctor | validate | backup [path] | restore <path>"
+                "Rainbow 0.1.0 (local v1)\n\nUsage:\n  rainbow init\n  rainbow serve [bind]            # default 127.0.0.1:8181\n  rainbow ingest [url ...]        # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow add-source <name> <url> [topic]\n  rainbow sources install|list|export|import <file>\n  rainbow ask <question>          # extractive, cited\n  rainbow fetch-article <id>       # full text for one story (guarded)\n  rainbow doctor | health | validate | backup [path] | restore <path> | drill\n  rainbow maintain | reindex | drift | budget | enqueue | worker\n  rainbow prefer | worth-it | diary | learning | ranking\n  rainbow scout | pair | browse | media\n  rainbow export-data | bench | eval | experiment"
             );
         }
     }

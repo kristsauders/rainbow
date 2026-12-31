@@ -3975,3 +3975,16 @@ Recorded for the owner (improvements.md ## Open): /api/ask ignores the story_id
 the UI sends (ask() is global by design, scoring all stored stories), while the
 sheet input is labelled "Question about this story". Not broken, but a story-
 scoped ask would be a behaviour/ranking change needing an eval + owner decision.
+
+## CLI usage text completed (2026-12-31, polish)
+
+The no-args usage string listed 11 of the 32 commands main() dispatches. The
+other 21 (health, drill, maintain, reindex, drift, budget, enqueue, worker,
+prefer, worth-it, diary, learning, ranking, scout, pair, browse, media,
+export-data, bench, eval, experiment) were undiscoverable from the help. The
+usage now lists every command, grouping the additions in the existing
+pipe-separated style (ops/jobs, reading-memory, sources/devices, data/eval).
+No test pins the usage string (grepped src/tests and tests/). Verified the
+rendered output by running the freshly built release binary with no args.
+Gates: fmt OK, clippy clean (-D warnings), 363 tests 0 fail, validate_build ok
+(46 packets), check_packet full suite passed. Release binary rebuilt to match.
