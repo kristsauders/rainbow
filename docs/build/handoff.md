@@ -4233,3 +4233,34 @@ ground the pending deploy recommendation:
 
 No code changed; the live DB was read only (`mode=ro`). This is all deploy
 evidence, not new work.
+
+## E2E coverage for the source-export route (2026-12-31, proactive)
+
+Mapped the route surface against the e2e suite (http.rs, 156 tests). Every
+route had coverage except `/sources/export` (0 references), even though the
+source list is the owner's most valuable data and that route is its
+portability path. Export was only tested at CLI level
+(`cli_sources_opml_export_import_roundtrip`) and import in isolation
+(`http_sources_import_validates_and_counts`); the HTTP route itself was
+untested.
+
+Added `http_sources_export_round_trips_back_through_import` (tests/http.rs):
+add two hermetic sources, GET `/sources/export` (200, `text/x-opml`, OPML
+2.0, carries both URLs), delete both, then POST the served document back
+into `/api/sources/import` and assert both restore (added=2, rejected=0,
+listed again). That is a backup/restore cycle over the wire, which is what
+the route is for.
+
+Hermeticity: the route's export carries whatever is in `sources`, including
+the synthetic "Fixture Wire (synthetic)" row init seeds
+(`https://fixture.rainbow.local/feed.xml`). Importing that would make
+`check_url` resolve a hostname (its DNS branch), so the test deletes the
+fixture source first and works purely in public IP literals — the same
+reason the other source tests use `PROBE_FEED` instead of a real domain.
+Each test gets its own temp home (dropped on cleanup), so removing the
+fixture here does not affect other tests.
+
+Proven red -> green by making the route serve an empty OPML (the "export
+carries" assertion then fails); restored via edit, `git diff` on router.rs
+clean. Test-only change; gates green (fmt, clippy -D warnings, 366 tests
+0 fail, validate_build, check_packet full suite).

@@ -820,6 +820,119 @@ fn http_sources_import_validates_and_counts() {
 }
 
 #[test]
+fn http_sources_export_round_trips_back_through_import() {
+    // The source list is the owner's most valuable data and
+    // /sources/export is its portability path. The CLI round-trip covers
+    // export/import through the binary; this covers the HTTP route
+    // itself (previously untested): it serves OPML 2.0 under the OPML
+    // content type, and the very document it serves can be fed back into
+    // /api/sources/import to restore the subscription set after a delete
+    // — a backup/restore cycle over the wire.
+    let srv = start();
+    // Hermetic like the rest of the source tests: public IP literals pass
+    // the URL guard without DNS. Drop the synthetic fixture source first
+    // so the export carries only these two and the import never has to
+    // resolve a hostname.
+    let fixture = listed_source_id(&srv.base, "https://fixture.rainbow.local/feed.xml");
+    if fixture > 0 {
+        let del = req(
+            &srv.base,
+            "POST",
+            "/api/sources/delete",
+            &[("Origin", &srv.base)],
+            Some(&format!(r#"{{"id":{fixture}}}"#)),
+        )
+        .unwrap();
+        assert_eq!(del.status, 200, "{}", del.body);
+    }
+    let second = "https://8.8.8.8/feed.xml";
+    for (name, url) in [("Export Probe", PROBE_FEED), ("Export Probe 2", second)] {
+        let add = req(
+            &srv.base,
+            "POST",
+            "/api/sources/add",
+            &[("Origin", &srv.base)],
+            Some(&format!(
+                r#"{{"name":"{name}","url":"{url}","topic":"world"}}"#
+            )),
+        )
+        .unwrap();
+        assert_eq!(add.status, 200, "{}", add.body);
+    }
+
+    // The route serves OPML 2.0 under the OPML content type, carrying
+    // both sources.
+    let export = req(&srv.base, "GET", "/sources/export", &[], None).unwrap();
+    assert_eq!(export.status, 200, "{}", export.body);
+    assert!(
+        export.headers.to_lowercase().contains("text/x-opml"),
+        "export is served as OPML: {}",
+        export.headers
+    );
+    assert!(
+        export.body.contains("<opml version=\"2.0\">"),
+        "export is OPML 2.0: {}",
+        export.body
+    );
+    for url in [PROBE_FEED, second] {
+        assert!(
+            export.body.contains(url),
+            "export carries {url}: {}",
+            export.body
+        );
+    }
+
+    // Delete both, confirm they are gone, then restore from exactly the
+    // document the route served.
+    for url in [PROBE_FEED, second] {
+        let id = listed_source_id(&srv.base, url);
+        assert!(id > 0, "{url} is listed before delete");
+        let del = req(
+            &srv.base,
+            "POST",
+            "/api/sources/delete",
+            &[("Origin", &srv.base)],
+            Some(&format!(r#"{{"id":{id}}}"#)),
+        )
+        .unwrap();
+        assert_eq!(del.status, 200, "{}", del.body);
+        assert_eq!(listed_source_id(&srv.base, url), 0, "{url} is gone");
+    }
+
+    let import = req(
+        &srv.base,
+        "POST",
+        "/api/sources/import",
+        &[("Origin", &srv.base)],
+        Some(&format!(
+            r#"{{"opml":{}}}"#,
+            serde_json::to_string(&export.body).unwrap()
+        )),
+    )
+    .unwrap();
+    assert_eq!(import.status, 200, "{}", import.body);
+    let d: serde_json::Value = serde_json::from_str(&import.body).unwrap();
+    assert_eq!(
+        d["added"].as_i64(),
+        Some(2),
+        "both sources restore from the served document: {}",
+        import.body
+    );
+    assert_eq!(
+        d["rejected"].as_array().map(Vec::len),
+        Some(0),
+        "nothing is rejected: {}",
+        import.body
+    );
+    for url in [PROBE_FEED, second] {
+        assert!(
+            listed_source_id(&srv.base, url) > 0,
+            "{url} is back after the round-trip"
+        );
+    }
+}
+
+#[test]
 fn http_preference_remove_round_trip() {
     let srv = start();
     // Raise a topic, confirm it is learned, then remove it.

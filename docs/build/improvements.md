@@ -1102,6 +1102,19 @@ decision entry.
   light/dark desktop + mobile show dividers and controls; story light/dark
   show gist, coverage comparison and quotes). No Rust changed; gates green
   (fmt, clippy -D warnings, 365 tests, validate_build, check_packet).
+- 2026-12-31 Tests: `/sources/export` — the source-list portability route,
+  the owner's most valuable data — had zero end-to-end coverage (export was
+  only tested at CLI level and import in isolation). Added
+  `http_sources_export_round_trips_back_through_import`: add two hermetic
+  sources, GET the route (200, `text/x-opml`, OPML 2.0, carries both),
+  delete them, then feed the served document back into `/api/sources/import`
+  and assert both restore (added=2, rejected=0, listed again) — a backup /
+  restore cycle over the wire. The synthetic fixture source is dropped first
+  so the export carries only IP literals and the import never resolves a
+  hostname (matching the hermetic pattern the other source tests use).
+  Proven red -> green by making the route serve an empty OPML. Test-only;
+  gates green (fmt, clippy -D warnings, 366 tests, validate_build,
+  check_packet).
 
 ## Open
 
