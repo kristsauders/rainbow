@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Sources: starter pack 45 -> 51 and live roster 58 -> 64.
+  Six curl-probed and temp-home-ingested feeds added: BBC Health (49
+  stories, 10 sig>0), KFF Health News (10/5), Math with Bad Drawings
+  (10/3), Guardian Science (26/8), The Marginalian (20/12), Literary Hub
+  (10/8). Rejected with evidence: Nature Medicine (8/0 sig>0), CDC
+  Newsroom (26/2), Science News (20/2); probe rejects Guardian Health/Books
+  (HTML), MAA/AMS (403), plus.maths/LiveScience/Public Domain Review
+  (redirect), MedicalXpress (400), Eurekalert (404). Tests updated
+  (`opml_roundtrip` 51 sources). Gates green (195 unit + 41 e2e).
 - 2026-12-30 Process: added Phase R (R1-R11) standing review tasks to
   `docs/build/overnight-tasks.md`: whole-system, security, UI/UX, code
   quality, story-page product, operations/performance, test coverage,

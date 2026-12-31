@@ -334,14 +334,17 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   rev1 article text no longer stored) and abbreviation splitting (`Jan. 24`
   becomes dangling `(Jan.` in comparison 812). Follow-ups added as F10/F11
   below; no prompt change.
-- [ ] **D3. Source expansion research for thin topics.** Probe candidate
-  feeds for math/health/culture/science following the existing rule: curl
-  probe AND real ingest in a temp home, under the 1 MB guard, real excerpts,
-  not duplicates, scored significance > 0 on enough items. Add only verified
-  sources to the starter pack/live roster (record provenance/license) and
-  record rejects with dates in `docs/build/improvements.md`. Never retry
-  listed rejects without a new reason. Acceptance: probe + temp-home re-fetch
-  evidence for each added feed.
+- [x] **D3. Source expansion research for thin topics.** Probed 18 candidate
+  feeds and ran a temp-home ingest of 9 promising ones; added 6 verified feeds
+  to STARTER_OPML (45 -> 51) and the live roster (58 -> 64): BBC Health
+  (49 stories, 10 sig>0), KFF Health News (10/5), Math with Bad Drawings
+  (10/3), Guardian Science (26/8), The Marginalian (20/12), Literary Hub
+  (10/8). Rejected with evidence: Nature Medicine (8 stories, 0 sig>0),
+  CDC Newsroom (26/2), Science News (20/2); HTML/403/404/redirect probes
+  (Guardian Health/Books, MAA, plus.maths, AMS, MedicalXpress, LiveScience,
+  EurekAlert, Public Domain Review) and MathOverflow etc. remain listed in
+  improvements.md. Tests updated (`opml_roundtrip`, 51 sources). Gates green
+  (195 unit + 41 e2e).
 - [ ] **D4. Owner decision briefs.** Keep the open owner-decision list current
   and small: significance scorer direction (link the existing eval),
   LAN mutation auth (T06, include the current 0.0.0.0 phone tradeoff), TTS
@@ -705,6 +708,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   20/20 comparisons citations valid; 2 follow-ups -> F10/F11).
 - 2026-12-30 F1: removed correction explanation card + description-only
   notice from page/sheet/API/CSS; tests updated; deployed.
+- 2026-12-30 D3: added 6 verified feeds (BBC Health, KFF Health News, Math
+  with Bad Drawings, Guardian Science, The Marginalian, Literary Hub);
+  starter pack 45->51, live roster 58->64; gates green (195 unit + 41 e2e).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

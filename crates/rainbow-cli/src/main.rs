@@ -6171,6 +6171,12 @@ const STARTER_OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <outline text="BBC Sport" title="BBC Sport" type="rss" xmlUrl="https://feeds.bbci.co.uk/sport/rss.xml" topic="sports"/>
 <outline text="Universe Today" title="Universe Today" type="rss" xmlUrl="https://www.universetoday.com/feed/" topic="astronomy"/>
 <outline text="Healthcare Dive" title="Healthcare Dive" type="rss" xmlUrl="https://www.healthcaredive.com/feeds/news/" topic="health"/>
+<outline text="BBC Health" title="BBC Health" type="rss" xmlUrl="https://feeds.bbci.co.uk/news/health/rss.xml" topic="health"/>
+<outline text="KFF Health News" title="KFF Health News" type="rss" xmlUrl="https://kffhealthnews.org/feed/" topic="health"/>
+<outline text="Math with Bad Drawings" title="Math with Bad Drawings" type="rss" xmlUrl="https://mathwithbaddrawings.com/feed/" topic="math"/>
+<outline text="Guardian Science" title="Guardian Science" type="rss" xmlUrl="https://www.theguardian.com/science/rss" topic="science"/>
+<outline text="The Marginalian" title="The Marginalian" type="rss" xmlUrl="https://www.themarginalian.org/feed/" topic="culture"/>
+<outline text="Literary Hub" title="Literary Hub" type="rss" xmlUrl="https://lithub.com/feed/" topic="culture"/>
 </body></opml>"#;
 
 fn opml_attr(tag: &str, key: &str) -> Option<String> {
@@ -13444,7 +13450,7 @@ mod tests {
                 .iter()
                 .any(|(n, u, _)| n == "BBC World News" && u.contains("bbci"))
         );
-        assert_eq!(sources.len(), 45);
+        assert_eq!(sources.len(), 51);
         assert!(
             sources
                 .iter()
@@ -13462,6 +13468,12 @@ mod tests {
             ("BBC Sport", "sport"),
             ("Universe Today", "universetoday"),
             ("Healthcare Dive", "healthcaredive"),
+            ("BBC Health", "bbci.co.uk/news/health"),
+            ("KFF Health News", "kffhealthnews"),
+            ("Math with Bad Drawings", "mathwithbaddrawings"),
+            ("Guardian Science", "theguardian.com/science"),
+            ("The Marginalian", "themarginalian"),
+            ("Literary Hub", "lithub.com"),
         ] {
             assert!(
                 sources
