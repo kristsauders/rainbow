@@ -2409,3 +2409,52 @@ fn http_corrected_story_shows_notice_and_preserved_prior_version() {
         "API carries the sheet asset slot for parity"
     );
 }
+
+#[test]
+fn h7_broken_pipe_exits_quietly() {
+    // H7: a reader that closes the pipe early (`doctor | head -1`) must
+    // end the process quietly (the out_line! helper exits 0 on a broken
+    // pipe, or the run simply finishes if the race never bites) and never
+    // with a Rust panic.
+    let Ok(_) = Command::new("bash").arg("-c").arg("true").status() else {
+        return; // bash unavailable; nothing to assert
+    };
+    let dir = std::env::temp_dir().join(format!("rb-h7-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_rainbow");
+    assert!(
+        Command::new(bin)
+            .args(["init"])
+            .env("RAINBOW_HOME", &dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let err = dir.join("err");
+    let script = format!(
+        "set -o pipefail; {} doctor 2>{} | head -1 >/dev/null",
+        bin,
+        err.display()
+    );
+    let mut saw_quiet_death = false;
+    for _ in 0..5 {
+        let status = Command::new("bash")
+            .args(["-c", &script])
+            .env("RAINBOW_HOME", &dir)
+            .status()
+            .unwrap();
+        let stderr = std::fs::read_to_string(&err).unwrap_or_default();
+        assert!(
+            !stderr.contains("panicked") && !stderr.contains("Broken pipe"),
+            "no panic noise on a closed pipe: {stderr}"
+        );
+        match status.code() {
+            Some(0) => {}
+            Some(141) => saw_quiet_death = true, // 128 + SIGPIPE
+            other => panic!("unexpected exit status {other:?}, stderr: {stderr}"),
+        }
+    }
+    let _ = saw_quiet_death; // the race may or may not bite; the invariant is no panic
+    let _ = std::fs::remove_dir_all(&dir);
+}

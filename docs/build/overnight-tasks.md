@@ -860,12 +860,16 @@ From `docs/reviews/followup-review-2026-12-30.md`.
   comparison only* (never rewrite stored URLs), risks (two real URLs
   colliding) and tests; only implement after a decision entry. Acceptance:
   proposal + decision.
-- [ ] **H7. Broken-pipe-safe CLI output.** `rainbow doctor | grep -q` closes
-  stdout early and Rust's `println!` panics with "failed printing to stdout:
-  Broken pipe" (seen during E2 smoke while still exiting ok). Use a small
-  output helper that exits quietly on `ErrorKind::BrokenPipe` (or reset
-  SIGPIPE handling on Unix) for doctor/health/validate long output. Test
-  via a closed-pipe subprocess. Acceptance: no panic line, same exit codes.
+- [x] **H7. Broken-pipe-safe CLI output.** Done: `out_line!` macro (same
+  syntax as `println!`) exits quietly on `ErrorKind::BrokenPipe` and reports
+  any other write error; `cmd_doctor`, `cmd_health` and `cmd_validate` write
+  through it (19 sites). The workspace forbids unsafe code, so the SIGPIPE
+  reset variant was rejected in favour of the helper. E2e
+  `h7_broken_pipe_exits_quietly` (in `tests/http.rs`, where the binary path
+  is available) runs `doctor | head -1` five times and asserts no panic
+  noise. Live: `doctor | grep -q` and `| head -1` produce empty stderr;
+  `smoke_clean.sh` no longer prints the panic line. Full gates green (201
+  unit + 44 e2e), deployed.
 - [x] **H8. Actionable failed-job health summary.** Done: the `>20 failed in
   24h` warning now breaks down by kind, counts numeric payloads whose story
   no longer exists ("N reference removed stories"), and names the newest
@@ -1043,6 +1047,10 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 H8: failed-job health warning broken down by kind with orphaned
   payload count and newest-3 detail; unit test + live output verified against
   the E3 triage; full gates green (201 unit + 43 e2e), deployed.
+- 2026-12-30 H7: `out_line!` broken-pipe-safe output for doctor/health/
+  validate (unsafe SIGPIPE reset rejected: workspace forbids unsafe code);
+  e2e closed-pipe test; smoke_clean now panic-free; full gates green (201
+  unit + 44 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

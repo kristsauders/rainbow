@@ -60,6 +60,25 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// H7: Rust ignores SIGPIPE at startup, so writing to a closed pipe
+/// (`rainbow doctor | grep -q ...`, `| head -1`) panics with "failed
+/// printing to stdout". Long-output commands write through this macro
+/// instead: a closed pipe exits quietly, like any normal Unix tool; any
+/// other write error is reported. Same syntax as `println!`.
+macro_rules! out_line {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        if let Err(e) = writeln!(out, $($arg)*) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                std::process::exit(0);
+            }
+            eprintln!("output failed: {e}");
+            std::process::exit(1);
+        }
+    }};
+}
+
 const PAGE_SIZE: usize = 20;
 // T05: bounded HTTP intake. Lines above these limits are rejected before
 // the reader can buffer them; connections are capped and timed out.
@@ -5551,14 +5570,14 @@ fn cmd_validate() {
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let (entries, unknown) = parse_config(&text);
     if text.is_empty() {
-        println!("ok: no config.toml yet; defaults apply (init writes one).");
+        out_line!("ok: no config.toml yet; defaults apply (init writes one).");
         return;
     }
     for (k, v) in &entries {
-        println!("{k} = {}", redact_secret(k, v));
+        out_line!("{k} = {}", redact_secret(k, v));
     }
     for pr in providers_from_config(&entries) {
-        println!(
+        out_line!(
             "provider {}: {} ({}, {})",
             pr.task,
             redact_secret("endpoint", &pr.endpoint),
@@ -5581,7 +5600,7 @@ fn cmd_validate() {
         if let Some((v, _)) = prompt_for(task) {
             let model_on =
                 strategy_for(&entries, task) == "model" && provider_available(&entries, task);
-            println!(
+            out_line!(
                 "prompt {task}: {v} (provider {}; strategy {} => {})",
                 if provider_available(&entries, task) {
                     "available"
@@ -5605,7 +5624,7 @@ fn cmd_validate() {
         }
         std::process::exit(2);
     }
-    println!(
+    out_line!(
         "ok: config valid ({} known keys, secrets redacted)",
         entries.len()
     );
@@ -5622,7 +5641,7 @@ fn cmd_doctor() {
             r.get::<usize, i64>(0)
         })
         .unwrap_or(0);
-    println!(
+    out_line!(
         "db={} stories={n} sources={s} fts5={}",
         db_path().display(),
         conn.query_row::<String, _, _>("SELECT sqlite_version()", [], |r| r
@@ -5663,13 +5682,13 @@ fn cmd_doctor() {
             model_tasks.push(task);
         }
     }
-    println!("schema_version={ver}");
-    println!("sources_healthy={ok_sources}/{s} errors={err_sources}");
-    println!(
+    out_line!("schema_version={ver}");
+    out_line!("sources_healthy={ok_sources}/{s} errors={err_sources}");
+    out_line!(
         "scheduler={} interval_secs={iv} visit_refresh_secs={rf}",
         if sched_on { "on" } else { "off" }
     );
-    println!(
+    out_line!(
         "model_tasks={}",
         if model_tasks.is_empty() {
             "none (extractive)".to_string()
@@ -5678,11 +5697,11 @@ fn cmd_doctor() {
         }
     );
     if !unknown.is_empty() {
-        println!("config_unknown={}", unknown.join(","));
+        out_line!("config_unknown={}", unknown.join(","));
     }
     let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
-    println!("disk_free_mb={free_mb}");
-    println!("ok: local server needs no credentials; model providers are optional.");
+    out_line!("disk_free_mb={free_mb}");
+    out_line!("ok: local server needs no credentials; model providers are optional.");
 }
 
 /// Health telemetry (owner 2026-12-30): one deterministic detection pass
@@ -6002,17 +6021,17 @@ fn cmd_health() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap_or((0, 0));
-    println!("rainbow health @ {}", relative_time(now, now));
-    println!(
+    out_line!("rainbow health @ {}", relative_time(now, now));
+    out_line!(
         "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} leased={jobs_leased} disk_free_mb={free_mb} revisions={rev_rows} rev_body_bytes={rev_bytes}"
     );
     if issues.is_empty() {
-        println!("issues: none");
+        out_line!("issues: none");
         return;
     }
-    println!("issues ({}):", issues.len());
+    out_line!("issues ({}):", issues.len());
     for i in &issues {
-        println!("  [{}] {}: {}", i.severity, i.area, i.message);
+        out_line!("  [{}] {}: {}", i.severity, i.area, i.message);
     }
     if issues.iter().any(|i| i.severity == "error") {
         std::process::exit(1);
