@@ -1173,12 +1173,7 @@ fn figures_source(entries: &[(String, String)], conn: &Connection, now: i64) -> 
     {
         return "extractive";
     }
-    let limit = entries
-        .iter()
-        .find(|(k, _)| k == "model.figures.daily_limit")
-        .and_then(|(_, v)| v.parse::<i64>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(10);
+    let limit = task_daily_limit(entries, "figures");
     if claim_budget(conn, "figures", limit, now).is_some() {
         "model"
     } else {
@@ -4390,6 +4385,67 @@ fn cmd_init() {
     );
 }
 
+/// The daily model budget for a task: `model.{task}.daily_limit` when
+/// configured positive, else the code default. Single source of truth —
+/// `resolve_strategy`, `task_budget_remaining`, the figures seam and the
+/// health checks all read the same key, so a limit can never be parsed
+/// two different ways.
+fn task_daily_limit(entries: &[(String, String)], task: &str) -> i64 {
+    entries
+        .iter()
+        .find(|(k, _)| k == &format!("model.{task}.daily_limit"))
+        .and_then(|(_, v)| v.parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(10)
+}
+
+/// Units of a task's daily budget claimed so far (UTC day boundary,
+/// mirroring `claim_budget`). Read-only; never charges.
+fn task_budget_used(conn: &Connection, task: &str, now: i64) -> i64 {
+    let day = now.div_euclid(86_400);
+    conn.query_row(
+        "SELECT used FROM budget_claims WHERE task=?1 AND day=?2",
+        params![task, day],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// Today's model budget usage per task ("task=used/limit"), for the
+/// health line. An exhausted budget already warns via
+/// `health_budget_issues`; this shows headroom while budgets are still
+/// live, so a task approaching its cap is visible before stories fall
+/// back to extractive gists for the rest of the day. Tasks with no
+/// configured limit and no usage are left out.
+fn health_budget_line(conn: &Connection, entries: &[(String, String)], now: i64) -> Option<String> {
+    let mut parts = Vec::new();
+    for task in [
+        "ask",
+        "research",
+        "figures",
+        "summary",
+        "comparison",
+        "cluster",
+    ] {
+        let configured = entries
+            .iter()
+            .any(|(k, _)| k == &format!("model.{task}.daily_limit"));
+        let used = task_budget_used(conn, task, now);
+        if configured || used > 0 {
+            parts.push(format!(
+                "{task}={}/{}",
+                used,
+                task_daily_limit(entries, task)
+            ));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
 /// E04: resolve the strategy actually used for a request. A model
 /// request claims one unit of the task's daily budget (default 10);
 /// when the budget is exhausted the request falls back to extractive
@@ -4403,12 +4459,7 @@ fn resolve_strategy(
     if effective_strategy(entries, task) != "model" {
         return ("extractive", None);
     }
-    let limit = entries
-        .iter()
-        .find(|(k, _)| k == &format!("model.{task}.daily_limit"))
-        .and_then(|(_, v)| v.parse::<i64>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(10);
+    let limit = task_daily_limit(entries, task);
     match claim_budget(conn, task, limit, now) {
         Some(_) => ("model", None),
         None => ("extractive", Some("daily budget exhausted")),
@@ -4499,20 +4550,8 @@ fn task_budget_remaining(
     entries: &[(String, String)],
     now: i64,
 ) -> i64 {
-    let limit = entries
-        .iter()
-        .find(|(k, _)| k == &format!("model.{task}.daily_limit"))
-        .and_then(|(_, v)| v.parse::<i64>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(10);
-    let day = now.div_euclid(86_400);
-    let used: i64 = conn
-        .query_row(
-            "SELECT used FROM budget_claims WHERE task=?1 AND day=?2",
-            params![task, day],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let limit = task_daily_limit(entries, task);
+    let used = task_budget_used(conn, task, now);
     (limit - used).max(0)
 }
 
@@ -4986,24 +5025,12 @@ fn health_budget_issues(
     entries: &[(String, String)],
 ) -> Vec<HealthIssue> {
     let mut issues = Vec::new();
-    let day = now.div_euclid(86_400);
     for task in ["ask", "research", "summary", "comparison", "cluster"] {
         if strategy_for(entries, task) != "model" {
             continue;
         }
-        let limit = entries
-            .iter()
-            .find(|(k, _)| k == &format!("model.{task}.daily_limit"))
-            .and_then(|(_, v)| v.parse::<i64>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(10);
-        let used: i64 = conn
-            .query_row(
-                "SELECT used FROM budget_claims WHERE task=?1 AND day=?2",
-                params![task, day],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
+        let limit = task_daily_limit(entries, task);
+        let used = task_budget_used(conn, task, now);
         if used >= limit {
             issues.push(HealthIssue {
                 severity: "warn",
@@ -5310,6 +5337,11 @@ fn cmd_health() {
         "db_mb={db_mb} wal_mb={wal_mb} newest_backup={backup_txt} model_endpoint={}",
         model_reachability(&entries)
     );
+    // Today's model budget usage per task (used/limit); an exhausted
+    // budget already warns via health_budget_issues, this shows headroom.
+    if let Some(line) = health_budget_line(&conn, &entries, now) {
+        out_line!("model budgets today: {line}");
+    }
     // H1: per-source feed anomalies (shared/missing item links) also show
     // here; they clear on the next clean fetch of each source.
     if let Ok(mut st) =

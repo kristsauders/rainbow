@@ -1814,3 +1814,18 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   exist (no hook, no CI step) — rewritten to the real practice (staged-diff
   check, data-folder locality). Gates: fmt OK, clippy clean, 342 tests
   0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 Ops/simplification: model budget visibility and one limit
+  parser. `task_daily_limit`/`task_budget_used` are now the single source
+  for the `model.{task}.daily_limit` parse (four duplicate sites replaced:
+  resolve_strategy, task_budget_remaining, figures_source,
+  health_budget_issues). `rainbow health` gains a `model budgets today:
+  task=used/limit` line (configured-or-used tasks only) next to the
+  existing exhaustion warning, so headroom is visible before gists start
+  falling back. Risk-5 diagnosis on the live DB (read-only): 715 summary
+  jobs / 661 stories one day, 464 model + 193 extractive gists, budget
+  fully spent; extractive gists are terminal for their revision (no
+  upgrade path) — recorded as owner-decision item 6 with an upgrade-path
+  proposal. New test for the helpers and the health line; e2e temp home:
+  `model budgets today: summary=500/500` + exhaustion warning. Gates:
+  fmt OK, clippy clean, 343 tests 0 fail, validate_build ok,
+  check_packet pass.

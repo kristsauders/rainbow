@@ -101,3 +101,35 @@ under the documented defaults.
 - **Recommendation:** B as a small optional hardening after owner approval;
   no phone or plain-loopback behavior change.
 - **Blocked:** secure-cookie work; T06 can reuse the same session cookie.
+
+## 6. Model summary budget and extractive-gist upgrade (added 2026-12-31)
+
+- **Decision needed:** whether stories that received an extractive gist
+  because the daily model budget ran out should be offered a model gist
+  later, and whether 500 model summaries per day is the right cap.
+- **Evidence (2026-12-31, live DB read-only):** 715 summary jobs for 661
+  distinct stories in one day (churn is small: 54 re-runs), 657 gists
+  written — 464 model, 193 extractive. The summary budget (500/day in the
+  live config) was fully spent; ~36 claims went to model failures or guard
+  rejects. A story whose gist was written extractive is never re-enqueued
+  for that revision (`enqueue_head_summaries` skips any story that has a
+  summary), so late-day budget exhaustion keeps those gists extractive
+  until a revision or retention drops them. R1 review risk 5.
+- **Options:**
+  - A. Status quo: extractive is terminal for the revision; the owner can
+    raise `model.summary.daily_limit` in the live config (the documented
+    Qwen4 value is 500; one day's demand was ~660 stories).
+  - B. Upgrade path: when a summary job finds an existing extractive gist
+    and budget is available, regenerate with the model, significance-ordered
+    so big stories upgrade first. Same daily cap, so it does not raise GPU
+    use beyond the configured budget — it only reallocates it away from
+    first-come-first-served.
+  - C. Raise the cap and add the upgrade path together.
+- **Cost/risk:** B changes model-usage behaviour (same cap, spread across
+  the day); needs a `docs/decisions.md` entry and an eval of gist-coverage
+  before/after, including whether upgrade order starves fresh stories.
+- **Recommendation:** B, keeping the cap at 500 until an eval shows the
+  upgrade path still exhausts it early.
+- **Blocked:** the upgrade path itself; `rainbow health` now shows
+  `model budgets today: task=used/limit` plus the existing exhaustion
+  warning, so headroom is visible while the decision is open.

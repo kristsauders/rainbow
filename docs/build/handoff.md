@@ -3401,3 +3401,17 @@ every run, 14 newest kept); the repo-safety paragraph no longer claims a
 non-existent secret scanner and states the real staged-diff practice.
 No code changes. Gates: fmt OK, clippy clean, 342 tests 0 fail,
 validate_build ok, check_packet pass.
+
+Model budget work (2026-12-31): `rainbow health` now prints
+`model budgets today: task=used/limit` (tasks with a configured limit or
+any usage) alongside the existing exhaustion warning; e2e verified on a
+temp home. The `model.{task}.daily_limit` parse was duplicated in four
+places and is now one helper (`task_daily_limit` + `task_budget_used`),
+unit-tested. Risk-5 diagnosis (live DB, read-only): one day ran 715
+summary jobs for 661 stories, wrote 464 model + 193 extractive gists, and
+spent the 500/day summary budget; extractive gists are terminal for their
+revision because enqueue skips any story that has one. The upgrade-path
+question (and the cap itself) is owner-decision item 6 in
+docs/owner-decisions-2026-12-30.md — do not build it without an answer.
+Gates: fmt OK, clippy clean, 343 tests 0 fail, validate_build ok,
+check_packet pass. Release binary rebuilt (undeployed).

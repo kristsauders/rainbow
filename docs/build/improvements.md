@@ -1071,6 +1071,11 @@ decision entry.
   - Feed uses Previous/Next links while ui.md says one endless feed; decide
     infinite scroll vs an explicit interim pagination decision (no ranking
     change either way).
+  - Extractive gists are terminal for their revision: when the daily model
+    budget runs out late in the day, affected stories keep extractive gists
+    (2026-12-31 live data: 193 of 657 gists that day). An upgrade path is
+    an owner decision; recorded as item 6 in
+    `docs/owner-decisions-2026-12-30.md`.
 - Security audit remaining items (fixed above: exact host parsing, full
   authority Origin check, media download cap and streaming, one-time pairing
   codes, SameSite=Strict cookie, stronger token fallback, endpoint redaction):

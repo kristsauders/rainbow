@@ -2004,6 +2004,53 @@ fn e04_budget_claims_are_atomic_and_per_task() {
 }
 
 #[test]
+fn task_budget_helpers_share_one_limit_parser() {
+    // One source of truth for the daily cap: a configured positive value
+    // wins; missing, zero or unparseable values fall back to the code
+    // default. The used query counts only the current UTC day's claims,
+    // matching claim_budget's day boundary.
+    let entries = vec![
+        ("model.summary.daily_limit".to_string(), "500".to_string()),
+        ("model.ask.daily_limit".to_string(), "0".to_string()),
+        ("model.research.daily_limit".to_string(), "oops".to_string()),
+    ];
+    assert_eq!(task_daily_limit(&entries, "summary"), 500);
+    assert_eq!(task_daily_limit(&entries, "ask"), 10);
+    assert_eq!(task_daily_limit(&entries, "research"), 10);
+    assert_eq!(task_daily_limit(&entries, "cluster"), 10);
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 20_818 * 86_400 + 43_200;
+    let day = now.div_euclid(86_400);
+    assert_eq!(task_budget_used(&conn, "summary", now), 0);
+    conn.execute(
+        "INSERT INTO budget_claims(task,day,used) VALUES('summary',?1,7)",
+        [day],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO budget_claims(task,day,used) VALUES('summary',?1,99)",
+        [day - 1],
+    )
+    .unwrap();
+    assert_eq!(task_budget_used(&conn, "summary", now), 7);
+    assert_eq!(task_budget_remaining(&conn, "summary", &entries, now), 493);
+    // The health line shows configured-or-used tasks as used/limit and
+    // omits the rest; a DB with no claims and no config has no line.
+    let line = health_budget_line(&conn, &entries, now).unwrap();
+    assert!(line.contains("summary=7/500"), "{line}");
+    assert!(line.contains("ask=0/10"), "{line}");
+    assert!(line.contains("research=0/10"), "{line}");
+    assert!(
+        !line.contains("cluster"),
+        "unconfigured, unused tasks omitted: {line}"
+    );
+    let empty = Connection::open_in_memory().unwrap();
+    empty.execute_batch(SCHEMA).unwrap();
+    assert!(health_budget_line(&empty, &[], now).is_none());
+}
+
+#[test]
 fn f3_quiet_grounding_line_replaces_aggregate_passages_list() {
     // F3: the aggregate "Passages it rests on" details confused readers
     // (the article is right below the gist panel). The quiet line keeps
