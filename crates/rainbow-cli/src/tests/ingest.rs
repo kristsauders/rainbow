@@ -1002,3 +1002,48 @@ fn h1_feed_anomaly_is_recorded_per_source_shown_and_cleared() {
     assert_eq!(stored, "", "clean fetch clears the note");
     assert!(!sources_html(&conn).contains(&note), "cleared note gone");
 }
+
+#[test]
+fn f17_volatile_feed_reingest_leaves_no_revision_on_disk() {
+    // F17 end-to-end (R1 finding 1): a Lemmy-style feed whose vote/comment
+    // counts change on every fetch must not churn stored stories. Two
+    // fetches with different counts parse to byte-identical bodies, so the
+    // second ingest is a metadata refresh: no revision, no snapshot, on a
+    // real on-disk database through the actual store pipeline.
+    let dir = std::env::temp_dir().join(format!("rainbow-f17-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rainbow.sqlite3");
+    let feed = |points: &str, comments: &str| {
+        format!(
+            "<rss version=\"2.0\"><channel><title>Lemmy</title><link>https://lemmy.world</link><description>d</description>\
+<item><title>Reactor trip</title><link>https://lemmy.world/post/1</link><pubDate>Wed, 30 Dec 2026 10:00:00 +0000</pubDate>\
+<description>submitted by alice to !c@lemmy.world {points} points | {comments} comments\nThe plant tripped as planned and backup systems performed as designed.</description></item>\
+</channel></rss>"
+        )
+    };
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for (points, comments) in [("5", "3"), ("12", "7"), ("40", "21")] {
+        let stories = parse_feed(&feed(points, comments), "Lemmy", "world");
+        assert_eq!(stories.len(), 1);
+        for s in &stories {
+            insert_story(&conn, s).unwrap();
+        }
+    }
+    let (rev, snaps, body): (i64, i64, String) = conn
+        .query_row(
+            "SELECT s.revision, (SELECT COUNT(*) FROM story_revisions r WHERE r.story_id=s.id), s.body FROM stories s WHERE s.url='https://lemmy.world/post/1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(rev, 1, "three fetches with different counts: one revision");
+    assert_eq!(snaps, 0, "no snapshot for volatile-count churn");
+    assert!(
+        body.starts_with("The plant tripped"),
+        "the real text is stored, counts stripped: {body:?}"
+    );
+    assert!(!body.contains("lemmy.world"), "the bare link drops");
+    let _ = std::fs::remove_dir_all(&dir);
+}

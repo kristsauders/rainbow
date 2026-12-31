@@ -3303,3 +3303,31 @@ S06/visit e2e green. Item removed from improvements.md Open. Gates: fmt OK,
 clippy clean, 252 unit + 64 e2e + rest 0 fail, validate_build ok,
 check_packet pass. Live service not restarted (release binary rebuilt).
 Next: F17 ingest hygiene (the R1 weakest link).
+
+F17 ingest hygiene (2026-12-31, R1 follow-up, the weakest link). Volatile
+feed text no longer storms URL-keyed revisions. (a) Parse-time normalization
+in rainbow-extract (`normalize_feed_text`, wired into both RSS and JSON feed
+branches): the Reddit/Lemmy "submitted by ... N points | M comments" lead-in
+drops with its changing counts plus the bare link, and a bare "Comments"
+placeholder (HN/Lobsters link-only items) becomes empty, so volatile text
+never reaches storage. `readable_body` now reuses the same shared functions
+(`is_comments_placeholder`, `strip_submitted_by_lead_in`), so display is
+unchanged and older rows keep rendering clean. (b) Revision regression guard
+in `insert_story` (THIN_BODY_CHARS=160): a far-thinner incoming body (under
+the line AND less than half the stored length) is feed degradation, not a
+correction — stored substance + its summary win, no revision/snapshot,
+corrected flag untouched (story 1741's 459-char-vs-"Comments" flip can't
+storm). Real corrections (>= half the old length, or either side under the
+line) still revise. (c) FTS indexes the kept text, not the rejected stub.
+Evidence: 3 rainbow-extract unit tests (volatile feed -> byte-identical
+bodies across counts; placeholder + look-alikes; feed items store clean
+text), 2 misc tests (thin stub can't overwrite substance; real
+corrections/thin-to-substance/mild-trim still revise), 1 on-disk e2e (three
+fetches with different vote counts -> 1 revision, 0 snapshots). Binary e2e
+temp home: seed 12 stories, /feed 200 in 15 ms, /story/1 200. Item removed
+from improvements.md Open. Gates: fmt OK, clippy clean, 255 unit + 64 e2e +
+rest 0 fail, validate_build ok, check_packet pass. Live churn stops after
+the next deploy (release rebuilt, service NOT restarted). Registry queue is
+empty (only E03 TTS deferred + R03 phone remain, both owner-gated); next
+work is owner decisions (T06 LAN auth, significance broadening, Secure
+cookie, EarthSky split) or new self-found improvements.

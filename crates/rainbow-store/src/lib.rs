@@ -322,6 +322,11 @@ pub fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
     result
 }
 
+/// The codebase's thin-text line: below it a story carries no usable
+/// article text (no gist, no model work). F17 uses it to tell a real
+/// correction from feed degradation.
+const THIN_BODY_CHARS: usize = 160;
+
 fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
     let summary = if s.summary.is_empty() {
         s.body.chars().take(280).collect::<String>()
@@ -333,6 +338,11 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
     let mut corrected = s.corrected;
     let mut body_changed = false;
     let mut existed = false;
+    // F17: the stored text wins when the incoming body is a far-thinner
+    // stub (feed degradation, not a correction); filled in below and used
+    // by the upsert instead of the incoming body/summary.
+    let mut final_body = s.body.clone();
+    let mut final_summary = summary.clone();
     // I05: independence is uncertain by default for copies. A distinct
     // URL carrying the same normalized body as a stored story is a
     // syndicated copy, not a second independent source; record 0 so
@@ -379,6 +389,20 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
         // correction flag, because the publisher changed nothing.
         let no_ws = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
         body_changed = no_ws(&old.5) != no_ws(&s.body);
+        // F17: a far-thinner incoming body is feed degradation (a
+        // link-only re-submission or a bot-check page replacing real
+        // text), not a correction: keep the stored substance instead of
+        // overwriting it with a stub. A mild trim — at least half the old
+        // length, or either side under the thin line — still revises.
+        if body_changed {
+            let old_len = old.5.chars().count();
+            let new_len = s.body.trim().chars().count();
+            if old_len >= THIN_BODY_CHARS && new_len < THIN_BODY_CHARS && 2 * new_len < old_len {
+                body_changed = false;
+                final_body.clone_from(&old.5);
+                final_summary.clone_from(&old.4);
+            }
+        }
         if body_changed {
             // Drop the stale FTS entry now, while stories still holds
             // the old body (see the FTS insert below).
@@ -396,7 +420,7 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
         }
     }
     conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=CASE WHEN ?14 THEN stories.revision+1 ELSE stories.revision END,corrected=CASE WHEN ?14 THEN excluded.corrected ELSE stories.corrected END",
-        params![s.url, s.title, summary, s.body, s.source, s.topic, s.lang, s.published, s.significance, independent, s.revision, i64::from(corrected), now(), body_changed])
+        params![s.url, s.title, final_summary, final_body, s.source, s.topic, s.lang, s.published, s.significance, independent, s.revision, i64::from(corrected), now(), body_changed])
         .map_err(|e| e.to_string())?;
     // External-content FTS: index by the real story rowid, looked up by
     // URL after the upsert. last_insert_rowid() is unreliable on an
@@ -416,7 +440,7 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
         // Unchanged re-ingests skip this entirely: the entry is current.
         let _ = conn.execute(
             "INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,?2,?3,?4)",
-            params![rowid, s.title, summary, s.body],
+            params![rowid, s.title, final_summary, final_body],
         );
     }
     Ok(())

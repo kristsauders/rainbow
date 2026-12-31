@@ -1394,6 +1394,102 @@ fn i04_same_url_revises_and_distinct_urls_stay_separate() {
     );
 }
 
+fn f17_story(url: &str, body: &str) -> Story {
+    Story {
+        id: 0,
+        url: url.into(),
+        title: "Story".into(),
+        summary: "s".into(),
+        body: body.into(),
+        source: "Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    }
+}
+
+fn f17_rev(conn: &Connection, url: &str) -> (i64, i64) {
+    conn.query_row(
+        "SELECT revision, corrected FROM stories WHERE url=?1",
+        params![url],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+fn f17_body(conn: &Connection, url: &str) -> String {
+    conn.query_row("SELECT body FROM stories WHERE url=?1", params![url], |r| {
+        r.get(0)
+    })
+    .unwrap()
+}
+
+#[test]
+fn f17_thin_stub_cannot_overwrite_a_substantive_body() {
+    // F17 (R1 finding 1): story 1741 flipped between a 459-char article
+    // and the link-only "Comments" description 25 times. A far-thinner
+    // incoming body is feed degradation, not a correction: the stored
+    // substance wins and no revision is recorded.
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let url = "https://ex.com/churn";
+    let substantive = "a ".repeat(300); // 600 chars, well over the thin line
+    insert_story(&conn, &f17_story(url, &substantive)).unwrap();
+    // Link-only re-submission: thin stub, stored substance kept, no
+    // revision, no snapshot, corrected flag untouched.
+    insert_story(&conn, &f17_story(url, "")).unwrap();
+    insert_story(&conn, &f17_story(url, "Comments")).unwrap();
+    assert_eq!(f17_rev(&conn, url), (1, 0));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM story_revisions", [], |r| r
+            .get::<usize, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(f17_body(&conn, url), substantive);
+    // The summary is kept alongside the retained body (here the explicit "s").
+    let summary: String = conn
+        .query_row(
+            "SELECT summary FROM stories WHERE url=?1",
+            params![url],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(summary, "s");
+}
+
+#[test]
+fn f17_real_changes_still_revise() {
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let url = "https://ex.com/churn";
+    insert_story(&conn, &f17_story(url, &"a ".repeat(300))).unwrap();
+    // A real correction keeps substance (at least half the old length)
+    // and still revises; a far-thinner body would not (that is the guard).
+    let correction = "b ".repeat(200); // 400 chars, half of 600
+    insert_story(&conn, &f17_story(url, &correction)).unwrap();
+    assert_eq!(f17_rev(&conn, url), (2, 1));
+    assert_eq!(f17_body(&conn, url), correction);
+    // The reverse direction: a thin stored body (link-only item) is
+    // replaced by substance when the publisher later posts the text.
+    let thin = "https://ex.com/thin";
+    insert_story(&conn, &f17_story(thin, "Comments")).unwrap();
+    let real = "full text of the story ".repeat(20);
+    insert_story(&conn, &f17_story(thin, &real)).unwrap();
+    assert_eq!(f17_body(&conn, thin), real);
+    // A mild trim (320 chars from 400) still revises.
+    insert_story(&conn, &f17_story(url, &"a ".repeat(160))).unwrap();
+    assert_eq!(
+        f17_rev(&conn, url).0,
+        3,
+        "a 320-char trim from 400 chars still revises"
+    );
+}
+
 #[test]
 fn g1_bound_revisions_keeps_newest_five_and_stubs_older() {
     let conn = Connection::open(":memory:").unwrap();

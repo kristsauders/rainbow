@@ -1726,3 +1726,30 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   S06 and visit e2e tests pass. Item removed from improvements.md Open.
   Gates: fmt OK, clippy clean, 252 unit + 64 e2e + rest 0 fail,
   validate_build ok, check_packet pass.
+- 2026-12-31 R1 follow-up F17: ingest hygiene stops revision storms. Three
+  fixes. (a) Parse-time normalization in rainbow-extract (`normalize_feed_text`,
+  applied to stored bodies and summaries in both the RSS and JSON feed
+  branches): the Reddit/Lemmy "submitted by <user> to <c> N points | M
+  comments" lead-in drops with its changing counts plus the bare link, and a
+  bare "Comments" placeholder (HN/Lobsters link-only items) becomes empty —
+  so volatile feed text no longer reaches storage (the R1 churn: 45 Lemmy
+  stories revision > 5, 131 stories carrying body "Comments"). The render
+  path (`readable_body`) now reuses the same shared functions, so display is
+  unchanged and older rows keep rendering clean. (b) A revision regression
+  guard in `insert_story`: a far-thinner incoming body (under THIN_BODY_CHARS
+  160 and less than half the stored length) is feed degradation, not a
+  correction — the stored substance and its summary win, no revision, no
+  snapshot, corrected flag untouched (story 1741's 459-char-vs-"Comments"
+  flip can no longer storm). Real corrections (at least half the old length,
+  or either side under the thin line) still revise. (c) FTS indexes the kept
+  text, not the rejected stub. Tests: 3 in rainbow-extract (volatile feed
+  normalizes to byte-identical bodies across different counts; placeholder +
+  look-alikes; end-to-end feed items store clean text), 2 in misc (thin stub
+  cannot overwrite substance; real corrections/thin-to-substance/mild trim
+  still revise), 1 on-disk e2e in ingest (three fetches with different vote
+  counts -> one revision, zero snapshots, real text stored). Binary-level
+  e2e on a temp home: seed 12 stories, /feed 200 in 15 ms, /story/1 200.
+  Item removed from improvements.md Open. Gates: fmt OK, clippy clean, 255
+  unit + 64 e2e + rest 0 fail, validate_build ok, check_packet pass. Live
+  churn stops after the next deploy (release binary rebuilt, service not
+  restarted).

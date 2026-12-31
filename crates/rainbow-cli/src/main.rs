@@ -12,7 +12,7 @@ use rainbow_core::{
     plain_text,
 };
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
-use rainbow_extract::extract_article;
+use rainbow_extract::{extract_article, is_comments_placeholder, strip_submitted_by_lead_in};
 use rainbow_fetch::{FetchError, FetchOutcome, check_url, fetch_conditional, fetch_url};
 use rainbow_intel::{build_report, compare_reports, detect_trends};
 use rainbow_llm::{
@@ -3479,13 +3479,10 @@ fn strip_trailing_read_more_at(b: &str) -> String {
 
 fn readable_body(body: &str, title: &str) -> String {
     let mut b = strip_attr_residue(body).trim().to_string();
-    // Hacker News and Lobsters describe a link submission with a bare
-    // "Comments" placeholder (a link to the discussion, no article text);
-    // strip_tags leaves just the word, which used to render as junk prose
-    // above the "Open original" button. Treat it as empty so the story
-    // shows the clean link-only state. Exact match only, so legitimate
-    // sentences that merely contain the word "comments" are untouched.
-    if b.eq_ignore_ascii_case("comments") {
+    // F17: the bare "Comments" placeholder (HN/Lobsters link submissions)
+    // renders as the clean link-only state; the shared parse-time rule
+    // keeps newly stored text identical, this covers rows stored before.
+    if is_comments_placeholder(&b) {
         return String::new();
     }
     // Politico video items store "<title> lead image" (the item's h3 plus
@@ -3495,24 +3492,11 @@ fn readable_body(body: &str, title: &str) -> String {
     if !title.trim().is_empty() && b.eq_ignore_ascii_case(&format!("{} lead image", title.trim())) {
         return String::new();
     }
-    // Reddit/HN-style lead-in: "submitted by x to y 5 points | 0 comments".
-    if b.to_lowercase().starts_with("submitted by")
-        && let Some(i) = b.to_lowercase().find(" comments")
-        && i < 250
-    {
-        b = b[i + 9..].trim_start().to_string();
-        // The boilerplate carries the article link; the story page already
-        // offers "Open original", so the bare URL drops too, whether it
-        // leads real text or is the entire remainder (link-only posts like
-        // Lemmy submissions would otherwise render as a raw link block).
-        // Lemmy image posts lead with the URL in www. form; same boilerplate.
-        if b.starts_with("http") || b.starts_with("www.") {
-            b = match b.find(char::is_whitespace) {
-                Some(j) => b[j..].trim_start().to_string(),
-                None => String::new(),
-            };
-        }
-    }
+    // Reddit/HN-style lead-in: the shared parse-time rule drops the
+    // volatile "submitted by x to y N points | M comments" boilerplate
+    // and its bare link; newly stored text is already clean, this keeps
+    // older rows rendering the same.
+    b = strip_submitted_by_lead_in(&b);
     // Trailing placeholder link labels on an otherwise real body.
     b = strip_trailing_placeholder(&b);
     // Trailing WordPress/Feedburner publisher credit ("The post <title>

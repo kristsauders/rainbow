@@ -94,6 +94,56 @@ pub fn score_significance(title: &str, body: &str) -> i64 {
     score.clamp(0, 100)
 }
 
+/// F17: the bare "Comments" placeholder Hacker News and Lobsters use to
+/// describe a link submission (a link to the discussion, no article
+/// text): `strip_tags` leaves just the word. Exact match only, so
+/// legitimate sentences that merely contain the word are untouched.
+pub fn is_comments_placeholder(b: &str) -> bool {
+    b.eq_ignore_ascii_case("comments")
+}
+
+/// F17: the Reddit/Lemmy feed lead-in "submitted by <user> to <community>
+/// N points | M comments ..." is volatile boilerplate — the counts change
+/// on every fetch, and storing them raw made every re-fetch a revision.
+/// Drops everything through the " comments" label (within the first 250
+/// chars, matching the render-time rule) plus a bare leading URL, which
+/// the story page already offers as "Open original". Text without the
+/// shape is returned unchanged.
+pub fn strip_submitted_by_lead_in(b: &str) -> String {
+    let trimmed = b.trim_start();
+    let low = trimmed.to_lowercase();
+    if !low.starts_with("submitted by") {
+        return b.to_string();
+    }
+    let Some(i) = low.find(" comments") else {
+        return b.to_string();
+    };
+    if i >= 250 {
+        return b.to_string();
+    }
+    let mut rest = trimmed[i + 9..].trim_start().to_string();
+    if rest.starts_with("http") || rest.starts_with("www.") {
+        rest = match rest.find(char::is_whitespace) {
+            Some(j) => rest[j..].trim_start().to_string(),
+            None => String::new(),
+        };
+    }
+    rest
+}
+
+/// F17: parse-time feed-boilerplate normalization applied to stored
+/// bodies and summaries so the stored text stays stable across fetches:
+/// the volatile lead-in drops with its changing counts, and the bare
+/// "Comments" placeholder becomes empty. Title-dependent shapes (the
+/// Politico "lead image" item) stay render-time only.
+pub fn normalize_feed_text(text: &str) -> String {
+    let stripped = strip_submitted_by_lead_in(text);
+    if is_comments_placeholder(&stripped) {
+        return String::new();
+    }
+    stripped
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
     let mut out = vec![];
@@ -127,10 +177,10 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                 // Sentence-aware cap: a long body ends at a sentence
                 // boundary, not mid-word (a bare char cut left the tail
                 // of every capped story dangling mid-clause).
-                let content = truncate_lead(&content, 8000);
-                let summary = plain_text(&strip_read_more_anchors(
+                let content = truncate_lead(&normalize_feed_text(&content), 8000);
+                let summary = normalize_feed_text(&plain_text(&strip_read_more_anchors(
                     it.get("summary").and_then(Value::as_str).unwrap_or(""),
-                ));
+                )));
                 let lang = it
                     .get("language")
                     .and_then(Value::as_str)
@@ -202,17 +252,18 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
             .or_else(|| tag_inner(b, "description"))
             .or_else(|| tag_inner(b, "summary"))
             .unwrap_or_default();
-        let body_text: String = truncate_lead(&strip_tags(&decode(&raw_body)), 8000);
+        let body_text: String =
+            truncate_lead(&normalize_feed_text(&strip_tags(&decode(&raw_body))), 8000);
         let published = tag_inner(b, "pubDate")
             .or_else(|| tag_inner(b, "published"))
             .or_else(|| tag_inner(b, "updated"))
             .and_then(|d| parse_date(&d))
             .unwrap_or_else(now);
-        let summary = plain_text(
+        let summary = normalize_feed_text(&plain_text(
             &tag_inner(b, "description")
                 .or_else(|| tag_inner(b, "summary"))
                 .unwrap_or_default(),
-        );
+        ));
         let lang = b
             .split("xml:lang=\"")
             .nth(1)
@@ -649,6 +700,82 @@ mod tests {
             atom_entry_link("<entry><linked href=\"https://ex.com/z\"/></entry>"),
             None,
             "a look-alike tag is not a link element"
+        );
+    }
+
+    #[test]
+    fn f17_volatile_boilerplate_normalizes_to_stable_text() {
+        // The Lemmy/Reddit feed lead-in carries counts that change on
+        // every fetch (R1: 45 stories churned on vote-count boilerplate
+        // alone). After normalization two fetches with different counts
+        // produce byte-identical bodies.
+        let feed = |points: &str, comments: &str| {
+            format!(
+                "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Src</title><link>https://ex.com</link><description>d</description><item><title>Post</title><link>https://ex.com/p/1</link><pubDate>Wed, 30 Dec 2026 10:00:00 +0000</pubDate><description>submitted by alice to !c@lemmy.world {points} points | {comments} comments\nhttps://lemmy.world/post/1\nThe reactor trip was planned and the backup systems performed as designed.</description></item></channel></rss>"
+            )
+        };
+        let a = parse_feed(&feed("5", "3"), "Src", "world");
+        let b = parse_feed(&feed("12", "7"), "Src", "world");
+        assert_eq!(a.len(), 1);
+        assert_eq!(b.len(), 1);
+        assert_eq!(a[0].body, b[0].body, "counts must not reach stored text");
+        assert!(
+            a[0].body.starts_with("The reactor trip"),
+            "the real text survives: {:?}",
+            a[0].body
+        );
+        assert!(!a[0].body.contains("lemmy.world"), "the bare link drops");
+        assert_eq!(a[0].summary, b[0].summary);
+    }
+
+    #[test]
+    fn f17_comments_placeholder_and_look_alikes() {
+        assert!(is_comments_placeholder("Comments"));
+        assert!(is_comments_placeholder("comments"));
+        assert!(!is_comments_placeholder("Comments: read the thread"));
+        assert!(!is_comments_placeholder(""));
+        // The lead-in only drops when the shape is present near the start.
+        assert_eq!(
+            strip_submitted_by_lead_in("submitted by x to y 1 points | 2 comments"),
+            ""
+        );
+        assert_eq!(
+            strip_submitted_by_lead_in("No lead-in here"),
+            "No lead-in here"
+        );
+        assert_eq!(
+            strip_submitted_by_lead_in(&format!(
+                "submitted by x to y {} comments",
+                "z".repeat(300)
+            )),
+            format!("submitted by x to y {} comments", "z".repeat(300)),
+            "a far-away ' comments' label is not the boilerplate"
+        );
+        // Link-only submission: the whole remainder is the bare URL.
+        assert_eq!(
+            strip_submitted_by_lead_in(
+                "submitted by x to y 0 points | 0 comments\nhttps://ex.com/p"
+            ),
+            ""
+        );
+    }
+
+    #[test]
+    fn f17_feed_items_store_clean_text_end_to_end() {
+        // A link-only HN-style item ("Comments" description) stores an
+        // empty body, and an RSS item whose description is exactly the
+        // placeholder normalizes the same way.
+        let xml = "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>HN</title><link>https://ex.com</link><description>d</description>\
+<item><title>Link only</title><link>https://news.ycombinator.com/item?id=1</link><pubDate>Wed, 30 Dec 2026 10:00:00 +0000</pubDate><description>Comments</description></item>\
+<item><title>Real</title><link>https://ex.com/r</link><pubDate>Wed, 30 Dec 2026 10:00:00 +0000</pubDate><description>Some substantive reporting about the event.</description></item>\
+</channel></rss>";
+        let stories = parse_feed(xml, "HN", "world");
+        assert_eq!(stories.len(), 2);
+        assert_eq!(stories[0].body, "", "the placeholder stores empty");
+        assert_eq!(stories[0].summary, "");
+        assert_eq!(
+            stories[1].body,
+            "Some substantive reporting about the event."
         );
     }
 }
