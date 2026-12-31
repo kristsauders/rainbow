@@ -689,6 +689,114 @@ fn http_topic_weight_adjust_round_trips() {
 }
 
 #[test]
+fn http_preference_topics_are_bounded_and_trimmed() {
+    let srv = start();
+    // Preference topics are learned labels, not free text. The request
+    // body cap is ~1 MB and repeatable, so the API bounds the topic itself:
+    // overlong and empty topics are refused on every preference endpoint
+    // instead of being stored in preferences/diary.
+    let long = "x".repeat(201);
+    let prefer = req(
+        &srv.base,
+        "POST",
+        "/api/prefer",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"topic":"{long}","weight":1}}"#)),
+    )
+    .unwrap();
+    assert_eq!(
+        prefer.status, 400,
+        "overlong topic refused: {}",
+        prefer.body
+    );
+    let adjust = req(
+        &srv.base,
+        "POST",
+        "/api/topic/adjust",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"topic":"{long}","delta":1}}"#)),
+    )
+    .unwrap();
+    assert_eq!(
+        adjust.status, 400,
+        "overlong topic refused: {}",
+        adjust.body
+    );
+    let remove = req(
+        &srv.base,
+        "POST",
+        "/api/preference/remove",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"topic":"{long}"}}"#)),
+    )
+    .unwrap();
+    assert_eq!(
+        remove.status, 400,
+        "overlong topic refused: {}",
+        remove.body
+    );
+
+    // Empty names nothing and is refused too.
+    let empty = req(
+        &srv.base,
+        "POST",
+        "/api/prefer",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"","weight":1}"#),
+    )
+    .unwrap();
+    assert_eq!(empty.status, 400, "empty topic refused: {}", empty.body);
+
+    // The bound itself (200 chars) is accepted, and surrounding whitespace
+    // is trimmed so "  padded  " learns as "padded".
+    let ok_topic = "y".repeat(200);
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/prefer",
+        &[("Origin", &srv.base)],
+        Some(&format!(r#"{{"topic":"{ok_topic}","weight":2}}"#)),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    let padded = req(
+        &srv.base,
+        "POST",
+        "/api/topic/adjust",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"  padded  ","delta":1}"#),
+    )
+    .unwrap();
+    assert_eq!(padded.status, 200, "{}", padded.body);
+    let prefs = req(&srv.base, "GET", "/api/preferences", &[], None).unwrap();
+    let d: serde_json::Value = serde_json::from_str(&prefs.body).unwrap();
+    assert_eq!(
+        pref_weight(&d, &ok_topic),
+        Some(2),
+        "the bound-length topic is learned: {}",
+        prefs.body
+    );
+    assert_eq!(
+        pref_weight(&d, "padded"),
+        Some(1),
+        "whitespace is trimmed: {}",
+        prefs.body
+    );
+    assert!(
+        !prefs.body.contains(&long),
+        "the overlong topic is never stored: {}",
+        prefs.body
+    );
+
+    // The preferences form enforces the same bound client-side.
+    let page = req(&srv.base, "GET", "/preferences", &[], None).unwrap();
+    assert!(
+        page.body.contains(r#"id="pref-topic""#) && page.body.contains(r#"maxlength="200""#),
+        "the topic input carries the API bound as maxlength"
+    );
+}
+
+#[test]
 fn http_sources_add_guard_rejects_private_and_empty() {
     let srv = start();
     // Empty name is rejected before any network/DNS work.

@@ -5862,6 +5862,13 @@ const MAX_SOURCE_TOPIC: usize = 60;
 const MAX_SOURCE_URL: usize = 2048;
 const MAX_IMPORT_SOURCES: usize = 500;
 
+/// Learned preference topics are short labels too, but they name story
+/// topics (which feeds set), so the bound is more generous than
+/// `MAX_SOURCE_TOPIC`. It keeps a client from storing arbitrarily large
+/// strings in preferences/diary: the request body cap is ~1 MB and
+/// repeatable across requests.
+const MAX_PREFERENCE_TOPIC: usize = 200;
+
 /// Validate one source's fields, returning Err(reason) on the first
 /// problem. An empty topic is allowed (callers default it to "world").
 fn validate_source_fields(name: &str, url: &str, topic: &str) -> Result<(), String> {
@@ -6353,7 +6360,7 @@ fn preferences_html(conn: &Connection) -> String {
         );
     }
     format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel panel-flush\"><h2>Set a topic weight</h2><form class=\"inline-form\" data-action=\"add-preference\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>. Learned nudges from feedback can be reset without losing explicit weights: <button class=\"ghost\" data-action=\"reset-learning\">Reset learned state</button></p></div><ul class=\"sources-list\">{rows}</ul>{worth}",
+        "<div class=\"page-head\"><h1 class=\"page-title\">Preferences</h1><p>Explicit topic weights dominate learned nudges</p></div><div class=\"panel panel-flush\"><h2>Set a topic weight</h2><form class=\"inline-form\" data-action=\"add-preference\"><input id=\"pref-topic\" placeholder=\"Topic (e.g. world)\" aria-label=\"Topic\" maxlength=\"200\" required><select id=\"pref-weight\" aria-label=\"Weight\">{options}</select><button>Save weight</button></form><p class=\"note\">Every change and removal is recorded on <a href=\"/what-changed\">What changed</a>. Learned nudges from feedback can be reset without losing explicit weights: <button class=\"ghost\" data-action=\"reset-learning\">Reset learned state</button></p></div><ul class=\"sources-list\">{rows}</ul>{worth}",
         rows = if rows.is_empty() {
             "<li class=\"empty\">No explicit preferences yet.</li>".to_string()
         } else {

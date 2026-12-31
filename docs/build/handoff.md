@@ -4501,3 +4501,35 @@ single `router::handle` call site. No mutation residue
 Gates: fmt OK, clippy -D warnings clean, 374 tests 0 fail (was 373),
 validate_build ok (46 packets), check_packet full suite. Release binary
 needs a rebuild to carry these (deploy still owner-gated).
+
+## Preference topics are bounded at the API (2026-12-31, security/robustness)
+
+Found auditing client-input surfaces after the overflow fix. The three
+preference endpoints took unbounded strings: `/api/prefer`,
+`/api/topic/adjust` and `/api/preference/remove` stored whatever `topic`
+the client sent. The request body cap is ~1 MB and repeatable, so a
+client could park arbitrarily large topics in `preferences` (and a diary
+row per change), which the preferences page then renders. Not XSS (the
+page escapes), but unbounded store growth and junk labels in the diary.
+
+Fix: `MAX_PREFERENCE_TOPIC = 200` (main.rs, next to the source caps).
+200 rather than the 60-char `MAX_SOURCE_TOPIC` because preference topics
+name story topics, which feeds set and are only practically short. All
+three endpoints now trim then validate via `preference_topic_ok`;
+overlong and empty topics get a 400 with
+`topic must be 1-200 characters`. Trim-then-validate also makes
+`/api/topic/adjust` consistent with `/api/preference/remove`, which
+already trimmed. The preferences form input carries the same bound as
+`maxlength="200"` so the browser enforces it before submit.
+
+Test `http_preference_topics_are_bounded_and_trimmed`: overlong topic
+refused on all three endpoints, empty refused, the 200-char bound
+accepted and learned, `"  padded  "` learns as `padded`, the overlong
+topic never appears in stored preferences, and the input carries the
+maxlength pin. Proven red by disabling the bound (always-true mutation);
+the maxlength pin proven red by removing the attribute. Clippy forced
+two `if_not_else` reflows and one doc backtick; all fixed.
+
+Gates: fmt OK, clippy -D warnings clean, 375 tests 0 fail (was 374),
+validate_build ok (46 packets), check_packet full suite. Release binary
+needs a rebuild (deploy still owner-gated).

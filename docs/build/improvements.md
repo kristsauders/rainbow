@@ -1211,6 +1211,18 @@ decision entry.
   clamp. E2e seeds weight 5 then adds `i64::MAX` (the sum genuinely
   overflows only when cur>0); proven red against `cur + delta`. Gates:
   fmt, clippy -D warnings, 374 tests, validate_build, check_packet.
+- 2026-12-31 Security/robustness: preference topics are bounded at the
+  API. `/api/prefer`, `/api/topic/adjust` and `/api/preference/remove`
+  took unbounded client strings: the ~1 MB body cap is repeatable, so a
+  client could store arbitrarily large topics in preferences/diary (and
+  the preferences page renders them). New `MAX_PREFERENCE_TOPIC` (200
+  chars, more generous than the 60-char source-topic cap because story
+  topics come from feeds) with trim-then-validate on all three endpoints;
+  overlong and empty topics get a 400. The preferences form input carries
+  the same bound as `maxlength="200"`. E2e covers overlong/empty on all
+  three endpoints, the bound-length accept, whitespace trimming, and the
+  input pin; proven red by disabling the bound. Gates: fmt, clippy
+  -D warnings, 375 tests, validate_build, check_packet.
 
 ## Open
 

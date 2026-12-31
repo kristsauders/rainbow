@@ -1,29 +1,40 @@
 //! HTTP routing: the request dispatch and route handlers (G19 step 2, moved
 //! verbatim out of main.rs).
 use crate::{
-    CSS, DESIGN_CSS, DESIGN_JS, DESIGN_STUDY, EMBEDDING_MODEL, HEAD_ONLY, JS, MAX_QUESTION_CHARS,
-    PAGE_SIZE, PAIR_RATE, Read, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP, SECURITY_HEADERS, Story,
-    TcpStream, Value, Write, active_visit, add_source_packs, add_source_row, anchor_page, ask,
-    assets_html, background_html, card_inner, catchup_stories, changed_since_read, chat_completion,
-    comparison_for, comparison_html, config_entries, consume_pairing, correction_notice, data_dir,
-    deck_summary, delete_source, detect_trends, diary_html, discover_source_feeds, display_body,
-    enqueue_research, ensure_visit, esc, exhaustion_state, figures_html_for_story, get_story,
-    gist_html, gists_for, has_full_article, head_only, host_without_port, install_opml,
-    is_local_host, issue_session, json, keywords, layout_script, listen_cache_key, listen_segments,
-    load_stories, load_stories_by_ids, mark_read, mark_seen, media_content_type, model_same_set,
-    now, open_db, open_original_button, opml_export, page, pager_html, pair_page_html,
-    pair_rate_allowed, pairing_valid, paragraphs, params, parse_request, plain_text,
-    preferences_html, prompt_for, provider_for, query_params, quotes_for, quotes_html_for,
-    read_map, read_next_html, readable_body, reading_time, record_feedback, related_html,
-    related_versions_same, relative_time, remove_preference, render_catchup, render_feed_cards,
-    research_result, reset_learned_state, reset_source_backoff, resolve_strategy, respond,
-    respond_not_found, respond_redirect, respond_with_extra, safe_asset_rel, safe_snippet,
-    save_story, saved_ids, scheduler_config, search_fts, search_ranked, set_preference,
-    settings_html, sources_html, stories_for_ranked_ids, story_timeline, summary_for,
-    toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story,
-    url_encode, visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html, what_changed_html,
-    why_clustered,
+    CSS, DESIGN_CSS, DESIGN_JS, DESIGN_STUDY, EMBEDDING_MODEL, HEAD_ONLY, JS, MAX_PREFERENCE_TOPIC,
+    MAX_QUESTION_CHARS, PAGE_SIZE, PAIR_RATE, Read, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP,
+    SECURITY_HEADERS, Story, TcpStream, Value, Write, active_visit, add_source_packs,
+    add_source_row, anchor_page, ask, assets_html, background_html, card_inner, catchup_stories,
+    changed_since_read, chat_completion, comparison_for, comparison_html, config_entries,
+    consume_pairing, correction_notice, data_dir, deck_summary, delete_source, detect_trends,
+    diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit, esc,
+    exhaustion_state, figures_html_for_story, get_story, gist_html, gists_for, has_full_article,
+    head_only, host_without_port, install_opml, is_local_host, issue_session, json, keywords,
+    layout_script, listen_cache_key, listen_segments, load_stories, load_stories_by_ids, mark_read,
+    mark_seen, media_content_type, model_same_set, now, open_db, open_original_button, opml_export,
+    page, pager_html, pair_page_html, pair_rate_allowed, pairing_valid, paragraphs, params,
+    parse_request, plain_text, preferences_html, prompt_for, provider_for, query_params,
+    quotes_for, quotes_html_for, read_map, read_next_html, readable_body, reading_time,
+    record_feedback, related_html, related_versions_same, relative_time, remove_preference,
+    render_catchup, render_feed_cards, research_result, reset_learned_state, reset_source_backoff,
+    resolve_strategy, respond, respond_not_found, respond_redirect, respond_with_extra,
+    safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config, search_fts,
+    search_ranked, set_preference, settings_html, sources_html, stories_for_ranked_ids,
+    story_timeline, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
+    unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
+    welcome_panel_html, what_changed_html, why_clustered,
 };
+
+/// Preference topics are learned labels, not free text: the API bounds
+/// them (after trimming) so a client cannot store arbitrarily large
+/// strings in preferences/diary.
+fn preference_topic_ok(topic: &str) -> bool {
+    !topic.is_empty() && topic.chars().count() <= MAX_PREFERENCE_TOPIC
+}
+
+fn preference_topic_error() -> String {
+    json!({"error": format!("topic must be 1-{MAX_PREFERENCE_TOPIC} characters")}).to_string()
+}
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn handle(stream: &mut TcpStream) {
@@ -1025,8 +1036,13 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             }
             "/api/preference/remove" => {
                 if let Some(topic) = v.get("topic").and_then(Value::as_str) {
-                    remove_preference(&conn, topic.trim());
-                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                    let topic = topic.trim();
+                    if preference_topic_ok(topic) {
+                        remove_preference(&conn, topic);
+                        respond(stream, 200, "application/json", "{\"ok\":true}");
+                    } else {
+                        respond(stream, 400, "application/json", &preference_topic_error());
+                    }
                 } else {
                     respond(
                         stream,
@@ -1127,15 +1143,20 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     v.get("topic").and_then(Value::as_str),
                     v.get("delta").and_then(Value::as_i64),
                 ) {
-                    let cur: i64 = conn
-                        .query_row(
-                            "SELECT weight FROM preferences WHERE topic=?1",
-                            [topic],
-                            |r| r.get(0),
-                        )
-                        .unwrap_or(0);
-                    set_preference(&conn, topic, cur.saturating_add(delta).clamp(-5, 5));
-                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                    let topic = topic.trim();
+                    if preference_topic_ok(topic) {
+                        let cur: i64 = conn
+                            .query_row(
+                                "SELECT weight FROM preferences WHERE topic=?1",
+                                [topic],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        set_preference(&conn, topic, cur.saturating_add(delta).clamp(-5, 5));
+                        respond(stream, 200, "application/json", "{\"ok\":true}");
+                    } else {
+                        respond(stream, 400, "application/json", &preference_topic_error());
+                    }
                 } else {
                     respond(
                         stream,
@@ -1195,8 +1216,13 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     v.get("topic").and_then(Value::as_str),
                     v.get("weight").and_then(Value::as_i64),
                 ) {
-                    set_preference(&conn, topic, weight);
-                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                    let topic = topic.trim();
+                    if preference_topic_ok(topic) {
+                        set_preference(&conn, topic, weight);
+                        respond(stream, 200, "application/json", "{\"ok\":true}");
+                    } else {
+                        respond(stream, 400, "application/json", &preference_topic_error());
+                    }
                     return;
                 }
                 respond(
