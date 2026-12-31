@@ -24,6 +24,7 @@ This is the shared notebook for small models working through
 | T45 | host-opencode | 2026-12-31 15:10 | see note below | done |
 | T46 | host-opencode | 2026-12-31 15:25 | see note below | done |
 | T47 | host-opencode | 2026-12-31 15:40 | see note below | done |
+| T50 | host-opencode | 2026-12-31 16:05 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -103,6 +104,24 @@ This is the shared notebook for small models working through
   (pipeline score kept on insert, marker title recomputes up, plain re-ingest
   recomputes down, no revision bump or snapshot); extended
   `i04_fts_matches_after_insert_and_revision` (title-only reindex).
+- Follow-ups noticed: none.
+
+### T50 — Canonical loopback-only model endpoint check (done)
+- Files: `crates/rainbow-llm/src/lib.rs`, `crates/rainbow-cli/src/tests/misc.rs`,
+  `docs/architecture.md` §8.
+- What changed: `is_local_endpoint` now parses the endpoint instead of
+  matching string prefixes: http scheme only, no userinfo/whitespace/control/
+  percent characters, host must be 127.0.0.0/8, `::1`, or exactly
+  "localhost" (case-insensitive), port 1-65535 (80 when omitted). The old
+  prefix test accepted `127.attacker.example`, `localhost.attacker.example`,
+  and the LAN ranges; all are refused now. `docs/architecture.md` §8 records
+  the canonical check and that LAN servers are a separate owner decision.
+- Decision / deviation from card: none.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 415 pass
+  (e04 extended inline); validate_build ok; check_public ok.
+- End-to-end: extended `e04_providers_local_only_and_versioned_prompts`
+  with the card's bypass hosts (refused) and loopback forms including
+  `[::1]`, `LOCALHOST`, and 127/8 addresses (allowed); smoke_clean ok.
 - Follow-ups noticed: none.
 
 ## Task note template

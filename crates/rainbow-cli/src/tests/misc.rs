@@ -1079,9 +1079,30 @@ fn e04_providers_local_only_and_versioned_prompts() {
     assert_eq!(prompt_for("ask").map(|(v, _)| v), Some("ask@1"));
     assert_eq!(prompt_for("nope"), None);
     assert!(
-        is_local_endpoint("http://192.168.1.50:9292")
-            && !is_local_endpoint("https://api.example.com")
+        is_local_endpoint("http://127.0.0.1:9292") && !is_local_endpoint("https://api.example.com")
     );
+    // T50/F6: the prefix test's lookalike bypasses and LAN ranges are refused.
+    for bad in [
+        "http://localhost.attacker.example/v1",
+        "http://127.attacker.example/v1",
+        "http://10.evil.example/v1",
+        "http://192.168.1.50:9292/v1",
+        "https://127.0.0.1",
+        "http://user@127.0.0.1",
+        "http://127.0.0.1:0/v1",
+        "http://127.0.0.1:99999/v1",
+    ] {
+        assert!(!is_local_endpoint(bad), "refused: {bad}");
+    }
+    for good in [
+        "http://127.0.0.1:9292/v1",
+        "http://localhost/v1",
+        "http://[::1]:9292/v1",
+        "http://LOCALHOST:9292/v1",
+        "http://127.42.7.3/v1",
+    ] {
+        assert!(is_local_endpoint(good), "loopback allowed: {good}");
+    }
 }
 
 #[test]

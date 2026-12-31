@@ -3,6 +3,7 @@
 //! Config-driven local provider adapters and strategy resolution (E04/E06).
 
 use serde_json::{Value, json};
+use std::net::IpAddr;
 use std::process::Command;
 
 /// E04: provider adapters are config-driven; no default remote endpoint.
@@ -120,12 +121,55 @@ pub fn chat_completion(endpoint: &str, model: &str, system: &str, user: &str) ->
         Some(text.trim().to_string())
     }
 }
+/// T50/F6: canonical loopback-only endpoint check. The old string-prefix
+/// test accepted lookalike hosts (`127.attacker.example`,
+/// `localhost.attacker.example`) and the LAN ranges. This parses the URL:
+/// http scheme only, no userinfo/whitespace/control/percent characters, the
+/// host must be 127.0.0.0/8, `::1`, or exactly "localhost", and the port must
+/// be 1-65535 (80 when omitted). LAN model servers would be a separate
+/// owner decision (docs/architecture.md §8).
 pub fn is_local_endpoint(ep: &str) -> bool {
-    ep.starts_with("http://localhost")
-        || ep.starts_with("http://127.")
-        || ep.starts_with("http://[::1]")
-        || ep.starts_with("http://192.168.")
-        || ep.starts_with("http://10.")
+    let Some(rest) = ep.strip_prefix("http://") else {
+        return false;
+    };
+    // The authority runs to the end of the URL; anything that could smuggle
+    // credentials, whitespace, or control characters past the check fails.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '%')
+    {
+        return false;
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(without_bracket) => {
+            let Some((h, tail)) = without_bracket.split_once(']') else {
+                return false;
+            };
+            if !tail.is_empty() && !tail.starts_with(':') {
+                return false;
+            }
+            (h, tail.strip_prefix(':').unwrap_or(""))
+        }
+        None => match authority.rsplit_once(':') {
+            Some((h, p)) => (h, p),
+            None => (authority, ""),
+        },
+    };
+    let port_ok = if port.is_empty() {
+        true
+    } else {
+        port.parse::<u16>().is_ok_and(|p| p >= 1)
+    };
+    if !port_ok {
+        return false;
+    }
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 /// G18: (host, port) from an http endpoint URL; port 80 when omitted.
 /// Bracketed IPv6 hosts are accepted; anything unparseable is None so

@@ -66,7 +66,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T45 | P0 | 1 | Unicode-safe offsets in feed and HTML parsers | — | — | done |
 | T46 | P0 | 1 | WAL-safe pre-migration backup | — | — | done |
 | T47 | P0 | 1 | Refresh FTS and significance on re-ingest | — | — | done |
-| T50 | P1 | 2 | Canonical loopback-only model endpoint check | — | T63 | queued |
+| T50 | P1 | 2 | Canonical loopback-only model endpoint check | — | T63 | done |
 | T53 | P1 | 2 | Private file permissions (0700/0600) + repair | — | — | queued |
 | T54 | P1 | 2 | Security headers on 503 overload response | — | — | queued |
 | T55 | P2 | 4 | Fast-path health/assets and once-per-process migrate | — | T54 | queued |

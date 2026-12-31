@@ -251,7 +251,11 @@ comparison and promotion per role: compare runs are version-pinned end to end
 With no suitable model, Rainbow uses extractive evidence and says so.
 
 There is no Ollama client and no remote provider. Loopback-only is a security
-property, not a limitation to fix.
+property, not a limitation to fix. The check is canonical, not a string
+prefix: the endpoint must parse as `http://` with a host of 127.0.0.0/8,
+`::1`, or exactly `localhost` (no userinfo, whitespace, or control
+characters), so lookalike hosts such as `localhost.attacker.example` are
+refused. LAN model servers would be a separate owner decision.
 
 ## 9. Looking after itself
 
