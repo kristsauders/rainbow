@@ -1502,6 +1502,18 @@ decision entry.
   history means a destructive filter-repo + force-push. Awaiting the owner
   (see `docs/owner-decisions-2026-12-30.md` item 7); agents will not rewrite
   history or push without an explicit instruction.
+- 2026-12-31 Performance (self-found, "insanely fast" direction): the
+  trend endpoint and the ranking-compare CLI no longer load full article
+  bodies. `/api/trends` called `load_stories` (every body, ~2500 rows on
+  the live DB) but `detect_trends` reads only topic and source; same for
+  `rainbow ranking compare`, which only extracts ids. Both now use the T20
+  lite loader (identical ranking inputs: significance, published, id,
+  topic); `load_stories_control` keeps the full `feed_order` pass on the
+  lite rows, and the now-dead full-body `load_stories_learned` wrapper was
+  removed. The search fallback and reindex still load bodies, as they must.
+  Gates: fmt, clippy -D warnings, 405 tests 0 fail, validate_build,
+  check_packet, temp-home /api/trends smoke.
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

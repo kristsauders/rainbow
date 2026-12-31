@@ -652,10 +652,6 @@ fn load_stories_sorted(conn: &Connection) -> Vec<Story> {
         .ok();
     rows.map_or_default(|it| it.filter_map(Result::ok).collect())
 }
-fn load_stories_learned(conn: &Connection) -> Vec<Story> {
-    let deltas = topic_deltas(conn);
-    feed_order_with(load_stories_sorted(conn), |t| *deltas.get(t).unwrap_or(&0))
-}
 /// T20: feed composition and anchor lookup never need full bodies.
 fn load_stories_lite(conn: &Connection) -> Vec<Story> {
     let Ok(mut stmt) = conn.prepare("SELECT id,url,title,summary,source,topic,lang,published,significance,independent,revision,corrected FROM stories ORDER BY significance DESC, published DESC, id DESC") else { return vec![] };
@@ -708,7 +704,7 @@ fn exhaustion_state(story_count: usize, ids_len: usize) -> &'static str {
 /// deltas. `rainbow ranking compare` diffs this against the
 /// learned ranking so preference effects stay inspectable.
 fn load_stories_control(conn: &Connection) -> Vec<Story> {
-    feed_order(load_stories_sorted(conn))
+    feed_order(load_stories_lite(conn))
 }
 
 fn cmd_ranking(args: &[String]) {
@@ -721,7 +717,7 @@ fn cmd_ranking(args: &[String]) {
         .take(10)
         .map(|s| s.id)
         .collect();
-    let learned: Vec<i64> = load_stories_learned(&conn)
+    let learned: Vec<i64> = load_stories_learned_lite(&conn)
         .iter()
         .take(10)
         .map(|s| s.id)

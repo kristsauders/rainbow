@@ -5136,3 +5136,17 @@ subnet and one host) unless the owner wants the history clean. Agents will
 not rewrite history or push without an explicit instruction. Everything else
 in this session proceeded as normal. Gates: fmt, clippy -D warnings, 405
 tests 0 fail, validate_build, check_packet (now including the scan).
+
+## Lite loads where bodies are never read (2026-12-31, perf, self-found)
+
+Audit of the read paths found two callers loading every article body
+without needing one: `/api/trends` (detect_trends reads only topic and
+source) and `rainbow ranking compare` (ids only, after the full feed_order
+pass). Both now use the T20 lite loader; `load_stories_control` keeps its
+feed_order pass over lite rows (feed_order reads only significance,
+published, id, topic, so the ranking is identical), and the dead
+full-body `load_stories_learned` wrapper was removed. The remaining
+`load_stories` callers genuinely need bodies: the search term-scan
+fallback and reindex. On the live DB that is ~2500 body reads per trends
+request saved. Gates: fmt, clippy -D warnings, 405 tests 0 fail,
+validate_build, check_packet, temp-home trends smoke.

@@ -11,19 +11,20 @@ use crate::{
     diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit, esc,
     exhaustion_state, figures_html_for_story, get_story, gist_html, gists_for, has_full_article,
     head_only, host_without_port, install_opml, is_local_host, issue_session, json, keywords,
-    layout_script, listen_cache_key, listen_segments, load_stories, load_stories_by_ids, mark_read,
-    mark_seen, media_content_type, model_same_set, now, open_db, open_original_button, opml_export,
-    page, pager_html, pair_page_html, pairing_valid, paragraphs, params, parse_byte_range,
-    parse_request, plain_text, preferences_html, prompt_for, provider_for, query_params,
-    quotes_for, quotes_html_for, read_map, read_next_html, readable_body, reading_time,
-    record_feedback, related_html, related_versions_same, relative_time, remove_preference,
-    render_catchup, render_feed_cards, research_result, reset_learned_state, reset_source_backoff,
-    resolve_strategy, respond, respond_not_found, respond_redirect, respond_with_extra,
-    safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config, search_fts,
-    search_ranked, set_preference, settings_html, sources_html, stories_for_ranked_ids,
-    story_timeline, stream_bounded, summary_for, toggle_source, topic_feed_html, topic_tiles,
-    undo_diary, unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since,
-    warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered, window_rate_allowed,
+    layout_script, listen_cache_key, listen_segments, load_stories, load_stories_by_ids,
+    load_stories_lite, mark_read, mark_seen, media_content_type, model_same_set, now, open_db,
+    open_original_button, opml_export, page, pager_html, pair_page_html, pairing_valid, paragraphs,
+    params, parse_byte_range, parse_request, plain_text, preferences_html, prompt_for,
+    provider_for, query_params, quotes_for, quotes_html_for, read_map, read_next_html,
+    readable_body, reading_time, record_feedback, related_html, related_versions_same,
+    relative_time, remove_preference, render_catchup, render_feed_cards, research_result,
+    reset_learned_state, reset_source_backoff, resolve_strategy, respond, respond_not_found,
+    respond_redirect, respond_with_extra, safe_asset_rel, safe_snippet, save_story, saved_ids,
+    scheduler_config, search_fts, search_ranked, set_preference, settings_html, sources_html,
+    stories_for_ranked_ids, story_timeline, stream_bounded, summary_for, toggle_source,
+    topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode,
+    visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html, what_changed_html,
+    why_clustered, window_rate_allowed,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -842,7 +843,8 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             return;
         }
         if path == "/api/trends" {
-            let stories = load_stories(&conn);
+            // detect_trends reads only topic and source; never load bodies.
+            let stories = load_stories_lite(&conn);
             let trends: Vec<Value> = detect_trends(&stories)
                 .iter()
                 .map(|(t, n, srcs)| json!({"topic": t, "stories": n, "sources": srcs}))
