@@ -1591,6 +1591,21 @@ decision entry.
   clippy -D warnings, 407 tests 0 fail, validate_build, check_packet,
   check_public.
 
+- 2026-12-31 Seam stress-test (roadmap §8: post-release work stresses
+  the seams before new domains): new `scripts/stress_check.py` serves a
+  temp home on a read-only backup copy of the live corpus (2546 stories,
+  old schema; the HEAD binary migrates it at startup, which is exactly
+  the deploy path) while 12-16 workers hammer the routes the UI really
+  uses (feed pages, story pages, /api/story, search, trends, topics,
+  saved, what-changed). Result: 960 requests, all 200, zero errors,
+  zero server panics, p50 28-37 ms, p95 53-62 ms on the debug build
+  (366 req/s). The first run's only non-200s were probes of a
+  nonexistent /api/feed: there is no feed JSON endpoint by design (the
+  pages are the API; infinite scroll lifts cards from /feed?page=N), so
+  the script documents that and does not probe it. Exit 1 on any 5xx,
+  connection error or panic line. Gates: syntax check, live run, fmt /
+  clippy / 407 tests unchanged (no Rust touched).
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

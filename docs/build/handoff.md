@@ -5274,3 +5274,15 @@ visible), Astronomy Magazine (1/10 visible, sky-guide columns), space.com
 Sky & Telescope .com (403). Stereogum turned out to be already in the
 roster. The improvements.md item is rewritten with the round; roster is
 now 64 real sources.
+
+## Concurrency stress on the real corpus (2026-12-31)
+
+Roadmap §8 says post-release work stresses the seams. New
+`scripts/stress_check.py`: temp home on a SQLite-backup copy of the live
+DB (old schema, HEAD binary migrates it = the deploy path), 12-16
+workers, the routes the UI actually uses. 960 requests all 200, zero
+errors, zero panics, p50 28-37 ms, p95 53-62 ms (debug build, 366
+req/s). Finding recorded: there is no /api/feed endpoint by design (the
+feed pages are the API; infinite scroll lifts cards from /feed?page=N),
+so the script documents that instead of probing it. The tool is
+on-demand, not wired into CI (CI has no real corpus).
