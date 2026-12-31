@@ -12,6 +12,12 @@ function rbAborted(e){ return e && e.name === 'AbortError'; }
 
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
   .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+// Only http(s) URLs are safe to render as a clickable link. Mirrors the
+// server-side is_linkable_url: feed item URLs can carry any scheme
+// (javascript:, data:, ...), and CSP script-src 'self' blocks execution
+// from those, but they should not be links at all.
+function isLinkableUrl(u){var s=String(u==null?'':u).toLowerCase();
+  return s.indexOf('http://')===0||s.indexOf('https://')===0;}
 function toast(msg){
   var t=document.getElementById('toast');
   if(!t){t=document.createElement('div');t.id='toast';t.setAttribute('role','status');document.body.appendChild(t);}

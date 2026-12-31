@@ -63,7 +63,7 @@ function readerHtml(d){
     (d.notice||'')+(d.assets||'')+(d.gist_html||'')+(d.comparison_html||'')+(d.timeline||'')+
     '<div class="reader-body">'+blocks(d.paragraphs)+'</div>'+(d.figures||'')+(d.quotes_html||'')+(d.background_html||'')+
     others+
-    '<div class="reader-actions"><a class="btn primary" href="'+esc(d.url)+'" target="_blank" rel="noopener">Open original <span aria-hidden="true">↗</span></a>'+
+    '<div class="reader-actions">'+(isLinkableUrl(d.url)?'<a class="btn primary" href="'+esc(d.url)+'" target="_blank" rel="noopener">Open original <span aria-hidden="true">↗</span></a>':'')+
     '<button class="btn" data-action="save" data-id="'+d.id+'">Save</button>'+
     '<button class="btn" data-action="listen" data-id="'+d.id+'">Listen</button>'+
     '<a class="btn" href="/story/'+d.id+'">Full page</a></div>'+

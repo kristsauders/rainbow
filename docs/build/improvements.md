@@ -1173,6 +1173,18 @@ decision entry.
   byte-identically. Two e2e tests (button + citation), both proven red by
   mutating `is_linkable_url` to always-true, green after restore. Gates:
   fmt, clippy -D warnings, 371 tests, validate_build, check_packet.
+- 2026-12-31 Security: the mobile sheet had the same un-gated story-URL
+  link the server-side fix just closed. `readerHtml` (35-sheet.js) built
+  "Open original" as `href="'+esc(d.url)+'"` — esc stops attribute
+  breakout but not the scheme, so a `javascript:` URL was a live link in
+  the sheet. Added a JS `isLinkableUrl` (http(s) allowlist, mirrors the
+  Rust helper) and gated the anchor; non-http stories keep Save/Listen/
+  Full page but lose the external link. Ask/research answers were checked
+  in the same pass and already render via textContent (safe), and
+  `linkify` is only ever called as `linkify(esc(p))` (escaped first, so a
+  URL quote cannot break its href). Bundle syntax verified with
+  `node --check`; a bundle test pins the helper and the gate. Gates: fmt,
+  clippy -D warnings, 372 tests, validate_build, check_packet.
 
 ## Open
 

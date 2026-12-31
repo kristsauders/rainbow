@@ -970,3 +970,19 @@ fn ui_sheet_getting_back_gestures_are_in_the_bundle() {
         "the drag animation respects reduced motion"
     );
 }
+
+#[test]
+fn ui_sheet_open_original_checks_url_scheme() {
+    // The sheet's "Open original" must only link http(s) URLs, mirroring
+    // the server-side is_linkable_url gate (render.rs). A javascript:
+    // feed URL must not become a live link in the mobile sheet; the helper
+    // and the gate ship in the bundle so a refactor cannot drop them.
+    assert!(
+        JS.contains("function isLinkableUrl"),
+        "the scheme helper ships in the bundle"
+    );
+    assert!(
+        JS.contains("isLinkableUrl(d.url)?"),
+        "the sheet gates Open original on the URL scheme"
+    );
+}

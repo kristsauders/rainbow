@@ -4400,3 +4400,32 @@ verified clean vs HEAD, no MUTATION-TEST residue).
 Gates: fmt OK, clippy clean, 371 tests 0 fail (was 369), validate_build
 ok (46 packets), check_packet full suite. Release binary needs a rebuild
 to carry this fix (deploy still owner-gated).
+
+## Mobile sheet: Open original also needed the scheme gate (2026-12-31, security)
+
+Follow-up to the server-side story-URL scheme fix (58b86eb). The mobile
+sheet renders the story client-side from /api/story via readerHtml
+(35-sheet.js). Its "Open original" was `href="'+esc(d.url)+'"`: esc stops
+attribute breakout but not the scheme, so a javascript:/data: feed URL
+was still a live link in the sheet even after the server page was gated.
+
+Fix: JS `isLinkableUrl` in 00-util.js (http(s) allowlist, lowercased,
+mirrors the Rust is_linkable_url) and readerHtml now emits the anchor
+only when isLinkableUrl(d.url); non-http stories keep Save/Listen/Full
+page. The helper is a hoisted function declaration in the concatenated
+IIFE, so 35-sheet.js can call it. Bundle syntax verified with
+`node --check` on the concatenated src/js/*.js.
+
+Same pass checked the other dynamic-JS surfaces: ask and research answers
+render via textContent (35-sheet.js:114-115/132, 50-actions.js:129-130)
+— safe; feed-discovery results render via esc() into data-url attributes
+(50-actions.js:81), and those URLs pass check_url when the owner adds the
+source; linkify is only used as linkify(esc(p)) (00-util.js:29), escaped
+before URL matching, so a quote in a URL cannot break its href.
+
+Test: ui_sheet_open_original_checks_url_scheme (bundle test, matching the
+sheet-gesture pattern) pins the helper and the gate in the shipped bundle.
+
+Gates: fmt OK, clippy clean, 372 tests 0 fail (was 371), validate_build
+ok (46 packets), check_packet full suite. Release binary needs a rebuild
+to carry the new bundle (deploy still owner-gated).
