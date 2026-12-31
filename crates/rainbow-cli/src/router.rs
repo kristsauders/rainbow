@@ -129,7 +129,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 200,
                 "text/javascript; charset=utf-8",
                 &layout_script(),
-                "Cache-Control: public, max-age=300\r\n",
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
             );
             return;
         }

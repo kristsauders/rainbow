@@ -34,6 +34,7 @@ This is the shared notebook for small models working through
 | T55 | host-opencode | 2026-12-31 18:40 | see note below | done |
 | T56 | host-opencode | 2026-12-31 19:05 | see note below | done |
 | T57 | host-opencode | 2026-12-31 19:25 | see note below | done |
+| T58 | host-opencode | 2026-12-31 21:09 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -358,6 +359,30 @@ This is the shared notebook for small models working through
   prior assertion (seen, head rotation, position restore, hide, keyboard skip)
   still passes. Bundle assertions pin the research status guard and the
   popstate abort in `tests/render.rs`.
+- Follow-ups noticed: none.
+
+### T58 — Content-version `boot.js` (done)
+- Files: `crates/rainbow-cli/src/render.rs` (new `boot_version`, `page`),
+  `router.rs` (boot.js cache header), `src/tests/media.rs`, `tests/http.rs`.
+- What changed: `boot_version()` is a `OnceLock` over
+  `asset_version(&layout_script())`, so the pre-paint boot script is
+  content-versioned like css/js. `page()` now emits
+  `<script src="/assets/boot.js?v={boot_version()}">` and the router serves
+  `/assets/boot.js` with `max-age=31536000, immutable` (was `max-age=300`).
+  The router already strips the query before matching the asset path, so the
+  versioned URL resolves.
+- Decision / deviation from card: the card lists `tests/media.rs`, but the
+  e2e assertion in `tests/http.rs` pinned boot.js to the old `max-age=300`,
+  so it was updated to the immutable header to match.
+- Gate: fmt ok (after `cargo fmt` reflowed one long assertion); clippy -D
+  warnings ok; cargo test --workspace 426 pass; validate_build ok (46
+  packets); check_public ok; check_packet full suite ok.
+- End-to-end: temp-home server — `/feed` references
+  `/assets/boot.js?v=d653abc13fe37358`; `GET /assets/boot.js` returns
+  `cache-control: public, max-age=31536000, immutable`;
+  `GET /assets/boot.js?v=xyz` returns 200 (the query-stripped path still
+  serves). A deploy now changes the boot URL immediately instead of leaving
+  phones on the old pre-paint script for 5 minutes.
 - Follow-ups noticed: none.
 
 ## Task note template

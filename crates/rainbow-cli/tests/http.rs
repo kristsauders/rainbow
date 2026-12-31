@@ -1675,7 +1675,8 @@ fn http_feed_whole_card_opens_and_assets_cached() {
             .contains("<link rel=\"icon\" href=\"data:image/svg+xml,"),
         "favicon inlined as a data URI"
     );
-    // Static assets are immutably cached; the dynamic boot script revalidates.
+    // Static assets are immutably cached; the boot script is now
+    // content-versioned (?v=) so it is immutable too (T58/F26).
     let css = req(&srv.base, "GET", "/assets/ui.css", &[], None).unwrap();
     assert!(
         css.headers
@@ -1685,8 +1686,9 @@ fn http_feed_whole_card_opens_and_assets_cached() {
     );
     let boot = req(&srv.base, "GET", "/assets/boot.js", &[], None).unwrap();
     assert!(
-        boot.headers.contains("cache-control: public, max-age=300"),
-        "boot.js has a short cache: {}",
+        boot.headers
+            .contains("cache-control: public, max-age=31536000, immutable"),
+        "boot.js is content-versioned and immutably cached: {}",
         boot.headers
     );
 }

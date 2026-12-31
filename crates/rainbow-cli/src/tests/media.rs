@@ -2,7 +2,7 @@
 //! main.rs (G19 step 1).
 use super::*;
 use crate::media::{encode_args, media_kind_for, register_local_asset, valid_dimensions};
-use crate::render::{asset_version, css_version, js_version};
+use crate::render::{asset_version, boot_version, css_version, js_version};
 use rainbow_store::SCHEMA;
 
 #[test]
@@ -154,14 +154,16 @@ fn ui_assets_are_content_versioned_and_favicon_inlined() {
     assert_ne!(v1, asset_version("hello!"));
     assert_eq!(css_version(), asset_version(CSS));
     assert_eq!(js_version(), asset_version(JS));
-    // The page links content-versioned css/js (so a deploy is picked up
-    // immediately) and inlines a data-URI favicon (no extra request, no
-    // 404). boot.js stays external for the no-inline CSP.
+    // T58: the generated boot script is content-versioned too.
+    assert_eq!(boot_version(), asset_version(&layout_script()));
+    // The page links content-versioned css/js and boot.js (so a deploy is
+    // picked up immediately) and inlines a data-URI favicon (no extra
+    // request, no 404). boot.js stays external for the no-inline CSP.
     let html = page("Feed", "<p>x</p>");
     assert!(html.contains(&format!("/assets/ui.css?v={}", css_version())));
     assert!(html.contains(&format!("/assets/ui.js?v={}", js_version())));
+    assert!(html.contains(&format!("/assets/boot.js?v={}", boot_version())));
     assert!(html.contains("<link rel=\"icon\" href=\"data:image/svg+xml,"));
-    assert!(html.contains("/assets/boot.js"));
 }
 
 #[test]

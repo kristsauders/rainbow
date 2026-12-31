@@ -77,7 +77,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T61 | P2 | 3 | Budget retry telemetry and honest health wording | — | — | queued |
 | T56 | P2 | 4 | Semantic `<time>` matches local day dividers | — | — | done |
 | T57 | P2 | 4 | Infinite-scroll day markers, research errors, popstate abort | — | — | done |
-| T58 | P2 | 4 | Content-version `boot.js` | — | — | queued |
+| T58 | P2 | 4 | Content-version `boot.js` | — | — | done |
 | T59 | P2 | 4 | Reject duplicate Host/Origin and bad HTTP version | — | — | queued |
 | T60 | P2 | 5 | Correct doc drift and wire hermetic checks into CI | — | T45–T59 | queued |
 | T62 | P2 | 5 | Verify the lower-severity fix bundle | — | T64–T71 | queued |
