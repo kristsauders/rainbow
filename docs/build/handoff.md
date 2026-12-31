@@ -2621,6 +2621,9 @@ budget -> extractive).
 Deploy 2026-12-30 (f5a7d31): release rebuilt and rainbow restarted;
 service active, /feed 200, reading-reset control live.
 
+Deploy 2026-12-30 (d10ab21): release rebuilt and rainbow restarted;
+service active, /feed 200; listen POST-only and cross-site refresh guard live.
+
 Security follow-up 2 (2026-12-30): /api/listen/<id> moved from GET to
 POST (client updated; Same-Origin enforced; GET 404) and GET /feed?refresh=1
 now rejects Sec-Fetch-Site: cross-site browsers with 403; normal refresh
