@@ -12,7 +12,7 @@ use rainbow_core::{
 };
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
 use rainbow_extract::extract_article;
-use rainbow_fetch::{FetchError, FetchOutcome, check_url, fetch_url};
+use rainbow_fetch::{FetchError, FetchOutcome, check_url, fetch_conditional, fetch_url};
 use rainbow_intel::{build_report, compare_reports, detect_trends};
 use rainbow_llm::{
     chat_completion, effective_strategy, endpoint_host_port, is_local_endpoint, prompt_for,
@@ -4913,6 +4913,97 @@ fn source_health_detail(fails: i64, retry_at: i64, when: &str, quiet: bool, now:
     detail
 }
 
+/// G25: one quoted or bare attribute value out of a tag body.
+fn tag_attr(tag: &str, name: &str) -> Option<String> {
+    let pat = format!("{name}=");
+    let lower = tag.to_lowercase();
+    let start = lower.find(&pat)? + pat.len();
+    let bytes = tag.as_bytes();
+    if start >= bytes.len() {
+        return None;
+    }
+    if bytes[start] == b'"' || bytes[start] == b'\'' {
+        let q = bytes[start];
+        let end = tag[start + 1..].find(q as char)? + start + 1;
+        Some(tag[start + 1..end].to_string())
+    } else {
+        let end = tag[start..]
+            .find([' ', '>', '\t', '\n', '\r'])
+            .unwrap_or(tag[start..].len());
+        Some(tag[start..start + end].to_string())
+    }
+}
+
+/// G25: resolve a link href against the page URL (absolute kept, protocol
+/// relative and root-relative get the base scheme/host, bare paths replace
+/// the last segment). std-only, no url crate.
+fn resolve_against(base: &str, href: &str) -> String {
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return href.to_string();
+    }
+    let Some(scheme_end) = base.find("://") else {
+        return href.to_string();
+    };
+    let scheme = &base[..scheme_end];
+    let rest = &base[scheme_end + 3..];
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if href.starts_with("//") {
+        return format!("{scheme}:{href}");
+    }
+    if href.starts_with('/') {
+        return format!("{scheme}://{host}{href}");
+    }
+    match rest.rfind('/') {
+        Some(i) => format!("{scheme}://{}/{href}", &rest[..i]),
+        None => format!("{scheme}://{host}/{href}"),
+    }
+}
+
+/// G25: feed declarations out of an HTML page: `<link rel="alternate">`
+/// tags whose type is a feed. Returns (resolved href, title, type); the
+/// caller never auto-subscribes. Pure over the page text, fixture-tested.
+fn discover_feeds(html: &str, base: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find("<link") {
+        let after = &rest[i + 5..];
+        let Some(end) = after.find('>') else { break };
+        let tag = &after[..end];
+        rest = &after[end + 1..];
+        let rel = tag_attr(tag, "rel").unwrap_or_default().to_lowercase();
+        if !rel.split_whitespace().any(|v| v == "alternate") {
+            continue;
+        }
+        let ftype = tag_attr(tag, "type").unwrap_or_default().to_lowercase();
+        if !matches!(
+            ftype.as_str(),
+            "application/rss+xml"
+                | "application/atom+xml"
+                | "application/feed+json"
+                | "application/json"
+        ) {
+            continue;
+        }
+        let Some(href) = tag_attr(tag, "href").filter(|h| !h.trim().is_empty()) else {
+            continue;
+        };
+        let title = tag_attr(tag, "title").unwrap_or_default();
+        out.push((resolve_against(base, &href), title, ftype));
+    }
+    out
+}
+
+/// G25: guarded fetch (SSRF rules, 1 MB cap via the shared fetch path) plus
+/// the link parser. Never subscribes; returns the suggestions or an error.
+fn discover_source_feeds(url: &str) -> Result<Vec<(String, String, String)>, String> {
+    check_url(url)?;
+    match fetch_conditional(url, "", "", 10) {
+        Ok(FetchOutcome::Fresh(body, _, _)) => Ok(discover_feeds(&body, url)),
+        Ok(FetchOutcome::NotModified) => Err("page did not return a body".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn sources_html(conn: &Connection) -> String {
     let now_ts = now();
     let quiet = quiet_source_names(conn, now_ts);
@@ -4988,7 +5079,7 @@ fn sources_html(conn: &Connection) -> String {
     };
     let count = rows.len();
     format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Sources</h1><p>{count} configured</p></div><div class=\"panel panel-flush\"><h2>Add a source</h2><form class=\"inline-form\" data-action=\"add-source\"><input id=\"src-name\" placeholder=\"Name\" aria-label=\"Source name\" required><input id=\"src-url\" placeholder=\"https://example.com/feed.xml\" aria-label=\"Feed URL\" required><input id=\"src-topic\" placeholder=\"Topic (world)\" aria-label=\"Topic\"><button>Add source</button></form><p class=\"note\">Feeds are checked before saving: only public http(s) URLs are accepted.</p></div><ul class=\"sources-list\">{rows}</ul><div class=\"pager\"><a class=\"btn\" href=\"/sources/export\">Export OPML</a><label class=\"btn\">Import OPML<input type=\"file\" id=\"opml-file\" accept=\".opml,.xml,text/xml\" hidden data-action=\"import-opml\"></label></div>",
+        "<div class=\"page-head\"><h1 class=\"page-title\">Sources</h1><p>{count} configured</p></div><div class=\"panel panel-flush\"><h2>Add a source</h2><form class=\"inline-form\" data-action=\"add-source\"><input id=\"src-name\" placeholder=\"Name\" aria-label=\"Source name\" required><input id=\"src-url\" placeholder=\"https://example.com/feed.xml\" aria-label=\"Feed URL\" required><input id=\"src-topic\" placeholder=\"Topic (world)\" aria-label=\"Topic\"><button>Add source</button><button class=\"btn ghost\" type=\"button\" data-action=\"discover-feeds\">Find feeds</button></form><p class=\"note\">Feeds are checked before saving: only public http(s) URLs are accepted. Paste a site URL and press Find feeds to see the feeds it declares.</p><div id=\"discover-out\" role=\"status\"></div></div><ul class=\"sources-list\">{rows}</ul><div class=\"pager\"><a class=\"btn\" href=\"/sources/export\">Export OPML</a><label class=\"btn\">Import OPML<input type=\"file\" id=\"opml-file\" accept=\".opml,.xml,text/xml\" hidden data-action=\"import-opml\"></label></div>",
         rows = if rows.is_empty() {
             "<li class=\"empty\">No sources yet. Add one above or import an OPML file.</li>"
                 .to_string()

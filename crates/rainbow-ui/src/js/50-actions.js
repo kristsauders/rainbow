@@ -46,6 +46,23 @@ async function addSource(e){
   }catch(err){toast('Could not add source');return false;}
 }
 async function toggleSource(id){if(await postJson('/api/sources/toggle',{id:id}))location.reload();else toast('Could not update');}
+// G25: suggest feeds a site declares; fills the form, never subscribes.
+async function discoverFeeds(btn){
+  var url=document.getElementById('src-url').value.trim();
+  if(!url){toast('Enter a site URL first');return;}
+  btn.disabled=true;btn.textContent='Looking…';
+  var out=document.getElementById('discover-out');
+  try{
+    var r=await fetch('/api/sources/discover',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:url})});
+    var d=await r.json().catch(function(){return {};});
+    if(!r.ok){out.innerHTML='';toast(d.error||'Could not look for feeds');return;}
+    if(!d.feeds||!d.feeds.length){out.innerHTML='<p class="note">No feed links found on that page.</p>';return;}
+    out.innerHTML=d.feeds.map(function(f){
+      return '<button type="button" class="btn ghost" data-action="use-discovered" data-url="'+esc(f.url)+'" data-title="'+esc(f.title||'')+'">'+esc(f.title||f.url)+' <span class="src-url">'+esc(f.url)+'</span></button>';
+    }).join(' ');
+  }catch(e){out.innerHTML='';toast('Could not look for feeds');}
+  finally{btn.disabled=false;btn.textContent='Find feeds';}
+}
 async function retrySource(id){
   if(await postJson('/api/sources/retry',{id:id})){toast('Will retry on the next check');location.reload();}
   else toast('Could not retry');

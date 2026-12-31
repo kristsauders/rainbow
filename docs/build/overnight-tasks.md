@@ -899,7 +899,7 @@ dated line in the progress log.
   a "Retry now" button (POST `/api/sources/retry` clearing `next_retry`
   and `fail_count`); add a "quiet for 7 days" marker. Tests for the API and
   page markup. Acceptance: tests + screenshot.
-- [ ] **G25. Feed autodiscovery for adding a source.** Given a site URL,
+- [x] **G25. Feed autodiscovery for adding a source.** Given a site URL,
   fetch it with the same guarded fetch (SSRF rules, 1 MB cap) and read
   `<link rel="alternate" type="application/rss+xml">` to suggest feed URLs
   and titles in the Add form. No auto-subscribe. Tests with a fixture page;
@@ -1351,6 +1351,17 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   e2e API + page (tests/http.rs), headless screenshot of a temp home with a
   broken, quiet and healthy feed. Full gates green (221 unit + 52 e2e),
   suite + check_packet pass.
+- 2026-12-30 G25: feed autodiscovery. `/api/sources/discover` takes a site
+  URL, fetches it through the same guarded path (`check_url` SSRF rules,
+  1 MB cap, 10 s timeout) and parses `<link rel="alternate">` feed
+  declarations (`tag_attr` + `resolve_against` + `discover_feeds`, pure and
+  fixture-tested; root-relative, protocol-relative and bare-path hrefs all
+  resolve). The Add form gains a "Find feeds" button; suggestions render
+  into `#discover-out` and clicking one fills the form, never subscribing.
+  Tests: parser fixtures + URL resolution (tests/misc.rs), SSRF guard
+  e2e (localhost/127.0.0.1/10.x refused) and a live probe against a public
+  page that skips offline (tests/http.rs). Headless screenshot of the Add
+  form. Full gates green (223 unit + 54 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

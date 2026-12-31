@@ -49,6 +49,14 @@ document.addEventListener('click',function(ev){
   else if(a==='topic-weight'){topicWeight(el.getAttribute('data-topic'),parseInt(el.getAttribute('data-delta'),10));}
   else if(a==='toggle-source'){toggleSource(id);} else if(a==='delete-source'){deleteSource(id);}
   else if(a==='retry-source'){retrySource(id);}
+  else if(a==='discover-feeds'){discoverFeeds(el);}
+  else if(a==='use-discovered'){
+    document.getElementById('src-url').value=el.getAttribute('data-url')||'';
+    var t=el.getAttribute('data-title')||'';
+    var name=document.getElementById('src-name');
+    if(t&&!name.value)name.value=t;
+    toast('Feed URL filled in');
+  }
   else if(a==='remove-preference'){removePreference(el.getAttribute('data-topic'));}
   else if(a==='reset-learning'){resetLearning();}
   else if(a==='reset-reading'){resetReading();}

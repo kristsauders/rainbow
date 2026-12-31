@@ -3012,3 +3012,53 @@ fn http_sources_retry_api_clears_backoff() {
     .unwrap();
     assert_eq!(missing.status, 404);
 }
+
+#[test]
+fn http_sources_discover_keeps_the_ssrf_guard() {
+    // G25: discovery uses the same guarded fetch, so private targets are
+    // refused exactly like ingest; no auto-subscribe happens either way.
+    let srv = start();
+    for url in [
+        "http://127.0.0.1/feed",
+        "http://localhost/feed",
+        "http://10.0.0.5/feed",
+    ] {
+        let body = format!("{{\"url\":\"{url}\"}}");
+        let r = req(
+            &srv.base,
+            "POST",
+            "/api/sources/discover",
+            &[("Content-Type", "application/json")],
+            Some(&body),
+        )
+        .unwrap();
+        assert_eq!(r.status, 400, "{url} must be refused");
+        assert!(r.body.contains("error"), "{url}: {body}");
+    }
+}
+
+#[test]
+fn http_sources_discover_live_probe_skips_offline() {
+    // G25: against a real public page the endpoint returns the feed list;
+    // with no network the probe skips cleanly instead of failing.
+    let reachable = std::net::TcpStream::connect_timeout(
+        &"9.9.9.9:53".parse().unwrap(),
+        std::time::Duration::from_secs(2),
+    )
+    .is_ok();
+    if !reachable {
+        eprintln!("skip: no network for the discovery live probe");
+        return;
+    }
+    let srv = start();
+    let r = req(
+        &srv.base,
+        "POST",
+        "/api/sources/discover",
+        &[("Content-Type", "application/json")],
+        Some("{\"url\":\"https://example.com/\"}"),
+    )
+    .unwrap();
+    assert_eq!(r.status, 200, "public page fetch: {}", r.body);
+    assert!(r.body.contains("\"feeds\""), "{}", r.body);
+}

@@ -3070,3 +3070,45 @@ fn g24_reset_source_backoff_clears_retry_state() {
         "unknown id reports false"
     );
 }
+
+#[test]
+fn g25_discover_feeds_parses_fixture_page() {
+    let page = r#"<!doctype html><html><head>
+<link rel="alternate" type="application/rss+xml" title="Old RSS" href="/feed.xml">
+<link rel="alternate" type="application/atom+xml" href="https://cdn.example.org/atom">
+<link rel="alternate" type="text/html" href="/not-a-feed">
+<link rel="stylesheet" href="/style.css">
+<link rel="alternate" type="APPLICATION/RSS+XML" href="//example.com/rss">
+</head><body>hi</body></html>"#;
+    let feeds = discover_feeds(page, "https://news.example.com/world/index.html");
+    assert_eq!(feeds.len(), 3, "only feed-type alternate links");
+    assert_eq!(
+        feeds[0],
+        (
+            "https://news.example.com/feed.xml".to_string(),
+            "Old RSS".to_string(),
+            "application/rss+xml".to_string()
+        ),
+        "root-relative href resolved against the page host"
+    );
+    assert_eq!(feeds[1].0, "https://cdn.example.org/atom");
+    assert_eq!(feeds[2].0, "https://example.com/rss", "protocol-relative");
+    assert_eq!(feeds[2].2, "application/rss+xml", "type lowercased");
+}
+
+#[test]
+fn g25_resolve_against_handles_base_forms() {
+    assert_eq!(
+        resolve_against("https://ex.com/a/b/page", "feed.xml"),
+        "https://ex.com/a/b/feed.xml"
+    );
+    assert_eq!(
+        resolve_against("https://ex.com", "/feed.xml"),
+        "https://ex.com/feed.xml"
+    );
+    assert_eq!(
+        resolve_against("http://ex.com:8080/x", "//cdn.example/f.xml"),
+        "http://cdn.example/f.xml"
+    );
+    assert_eq!(resolve_against("not a url", "x.xml"), "x.xml");
+}
