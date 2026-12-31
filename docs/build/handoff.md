@@ -4923,3 +4923,31 @@ the stderr journal names the key), then with the same config cleaned (no
 warning at all). Mutation-proven: dropping the warning loop reddens the
 test; restored, zero residue. Gates: fmt, clippy -D warnings, 390 tests 0
 fail (was 389), validate_build ok, check_packet.
+
+## Architecture doc rewritten to describe the real system (2026-12-31, docs)
+
+Self-found while reviewing the whole system: `docs/architecture.md` had drifted
+far from the implementation. It claimed a Tokio/axum stack, UUIDv7 ids, sealed
+feed pages with feed handles, job dedupe keys/priorities/dead-letter states, a
+JSON error envelope with request ids, Ollama/remote providers, `cargo deny` in
+CI, and a dozen other things the code never had. For a public repo this is
+worse than stale: it misrepresents the system. Rewrote it (rewrite, not
+append) to describe only what is pinned by code and tests, with a §11
+"deliberately not built" list so the gaps are honest rather than hidden.
+
+Every claim was re-verified against the source before it went in, and four
+were caught wrong during self-review and fixed: the prune cascade (keeps
+`story_revisions` on purpose, I had said it deletes them), the `maintain`
+command (takes explicit subcommands, not a bare "run now"), the error bodies
+(mixed plain-text/JSON, not uniform), and the fetch caps (curl `--max-filesize`
+1 MB / `--max-time` / 3 hops; `Accept-Encoding: identity` means there is no
+decompression surface to cap). Also documented two real facts the old doc
+missed: fetching delegates to a `curl` subprocess (no Rust HTTP client among
+the three deps), and `listen_cache` is a lazily-created table outside the main
+SCHEMA.
+
+Two genuine gaps the audit surfaced are now open tasks in
+`docs/build/improvements.md`: honor robots.txt (the fetch path ignores it
+entirely) and add `cargo audit` to CI. Docs-only change; no code touched.
+Gates: fmt, clippy -D warnings, 390 tests 0 fail, validate_build ok,
+check_packet.

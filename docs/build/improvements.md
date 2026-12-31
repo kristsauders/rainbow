@@ -1397,6 +1397,20 @@ decision entry.
 
 ## Open
 
+- Honor robots.txt (security/etiquette, 2026-12-31, found during the
+  architecture-doc audit): the fetch path does not read or honor robots.txt
+  at all. Feeds are read as offered and opt-in article fetch ignores robots.
+  The honest fix is a guard in rainbow-fetch: fetch/parse robots.txt per host
+  (bounded, cached, fail-closed on parse errors), honour disallow for article
+  fetch and Scout, and pin it with a hostile-server e2e. Feeds the publisher
+  offers stay readable (that is an explicit offer); the gap is article pages
+  and Scout wandering.
+- cargo audit in CI (supply chain, 2026-12-31, found during the
+  architecture-doc audit): CI runs fmt/clippy/tests/validate_build but never
+  checks dependencies for known vulnerabilities. Add `cargo audit` (or
+  `cargo deny check`) to .github/workflows/ci.yml; dependencies are few
+  (rusqlite, serde_json, signal-hook) so the audit surface is small and the
+  step should be cheap.
 - Ask scope (product question, 2026-12-31, found during the input-validation
   audit): `/api/ask` ignores the `story_id` the sheet and story page send.
   `ask()` is global by design: it scores every stored story and cites the best
