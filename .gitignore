@@ -10,3 +10,4 @@ node_modules/
 .DS_Store
 rainbow-release.tar.gz
 /config.toml
+public-scan-deny

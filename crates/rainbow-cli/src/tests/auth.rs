@@ -12,7 +12,7 @@ fn i07_status_reasons_and_local_host_gate() {
     assert_eq!(status_reason(500), "Internal Server Error");
     assert!(is_local_host("127.0.0.1"));
     assert!(is_local_host("localhost"));
-    assert!(is_local_host("192.168.202.132"));
+    assert!(is_local_host("192.168.1.50"));
     assert!(is_local_host("172.16.5.4"));
     assert!(!is_local_host("172.32.5.4"));
     assert!(!is_local_host("8.8.8.8"));

@@ -140,3 +140,29 @@ under the documented defaults.
 - **Blocked:** the upgrade path itself; `rainbow health` now shows
   `model budgets today: task=used/limit` plus the existing exhaustion
   warning, so headroom is visible while the decision is open.
+## 7. The pushed public history contains the home LAN IP (found 2026-12-31)
+
+- **Decision needed:** rewrite the pushed public history to remove the home
+  LAN IP, or accept the exposure. (The IP is redacted here on purpose; it
+  lives in already-pushed commits - e.g. a262ecb, 8ce6078, e722280 - and in
+  the gitignored `public-scan-deny` file.)
+- **Evidence:** found in the 2026-12-31 privacy sweep. The tree is clean:
+  three test lines and four handoff lines were sanitized the same day, and
+  `scripts/check_public.sh` (now in the packet gate and CI) blocks the IP
+  and other personal details from re-entering. But `origin/main` on GitHub
+  already contains it; local main is 177 commits ahead and unpushed. An
+  RFC1918 address is not routable from the internet - what leaks is the home
+  subnet and one host, bounded but real (it aids targeted LAN attacks) -
+  and the standing rule is that this IP never appears.
+- **Options:**
+  - A. Rewrite the public history (git filter-repo or BFG, then force-push).
+    Destructive and hard to undo; anything already cloned or mirrored keeps
+    a copy. Check for clones/mirrors and open PRs before choosing it.
+  - B. Accept the exposure; rely on the new scan to prevent recurrence;
+    treat the IP as burned (the home subnet can be changed at the router if
+    it ever causes trouble).
+- **Recommendation:** B unless the owner wants the history clean - the
+  address is not reachable from outside the home network, and a rewrite of
+  public history carries its own risks.
+- **Blocked:** agents will not rewrite history or push without an explicit
+  owner instruction.

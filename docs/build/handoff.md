@@ -13,7 +13,7 @@ sessions. The owner noticed a stop after the first shell and asked for this note
 
 # Current handoff
 
-- Working v1 running: `rainbow serve 0.0.0.0:8181` (RAINBOW_HOME=~/rainbow/data, seeded fixture corpus, 8 stories). Verified 200 on http://192.168.202.132:8181/ on 2026-12-29.
+- Working v1 running: `rainbow serve 0.0.0.0:8181` (RAINBOW_HOME=~/rainbow/data, seeded fixture corpus, 8 stories). Verified 200 on the LAN address (redacted) on 2026-12-29.
 - Implemented in crates/rainbow-cli (std-only HTTP + rusqlite + serde_json, curl subprocess for HTTPS): init/serve/ingest/doctor/backup/restore/ask, RSS/Atom/JSON Feed with SSRF guards, sealed feed pages, Reading/Index layouts, System/Light/Dark, story sheet, search, saved, Why, extractive Ask/Research.
 - Next: W01 and W06 (prerequisites satisfied). Gaps: offline speech is browser speechSynthesis only; model-backed Ask/Research not yet wired; real feeds need add-source.
 - Live feeds, benchmark routes and private artifacts are runtime inputs, not fixtures to commit. Runtime DB in data/ is gitignored.
@@ -23,7 +23,7 @@ sessions. The owner noticed a stop after the first shell and asked for this note
 Starter pack of 10 verified feeds (BBC, Guardian, NPR, NYT, MIT TR, Wired,
 Hacker News, arXiv API, Quanta, ScienceDaily) via `rainbow sources
 install|list|export|import` + OPML fixture. Live server on
-http://192.168.202.132:8181/ serves 173 stories (165 real + 8 labelled
+the LAN address (redacted) serves 173 stories (165 real + 8 labelled
 fixtures), ingest dedupes by URL. Fixes: CDATA stripping, real pubDate
 parsing (RFC 1123 / ISO 8601), FTS indexed by story rowid, HTML bodies
 sanitized/capped, fixture source skipped, seed significance lowered so
@@ -1059,8 +1059,7 @@ during deploys, per the owner's request (phone loads over the LAN):
   boot (linger is already on). Installed to ~/.config/systemd/user/ and
   started. Commit aa4fa33.
 - Verified: active (running), listening on 0.0.0.0:8181, /feed returns 200.
-  LAN address this boot: 192.168.202.132 (phone loads
-  http://192.168.202.132:8181).
+  LAN address this boot (redacted; phone loads the feed on it).
 - The scheduler sleeps a full interval (10 min) before its first ingest, so an
   initial `rainbow ingest` was run once by hand to pull the new sources in
   immediately; after that the service's own scheduler keeps it fresh.
@@ -5110,3 +5109,30 @@ Audited alongside and found already safe: parse_byte_range (fully pinned
 by g39), cookie parsing (hashed comparison), /api/seen (.take(200) bound),
 read_limited_line (bounded, EOF-safe). Gates: fmt, clippy -D warnings, 405
 tests 0 fail (was 404), validate_build, check_packet.
+
+## Privacy sweep: home LAN IP sanitized; pushed history needs an owner call (2026-12-31)
+
+The Host-header audit turned up a privacy leak: the owner's real home LAN IP
+appeared in three test lines (auth.rs, misc.rs x2) and four handoff lines -
+and, worse, in commits already pushed to the public GitHub remote (the local
+branch is 177 commits ahead, but origin/main contains it, e.g. a262ecb,
+8ce6078, e722280). The standing rule is that this IP never appears.
+
+Done this session: the tree is clean (tests now use the generic 192.168.1.50
+literal, which is_local_host accepts identically; handoff lines redacted);
+`scripts/check_public.sh` scans tracked files for home paths, private-key
+material and token shapes (built in, safe to publish) plus site-specific
+patterns from the gitignored `public-scan-deny` file (which holds the IP
+regex); wired into check_packet.sh (so every packet gate runs it) and CI.
+Proven by planting the IP in the handoff and watching the scan fail, then
+restore. No home-path or username leaks exist in tracked files.
+
+NOT done, owner-gated: the pushed history still contains the IP. Removing it
+means git filter-repo/BFG + force-push - destructive, hard to undo, and any
+existing clone/mirror keeps a copy. Recorded as item 7 in
+`docs/owner-decisions-2026-12-30.md` with a recommendation to accept (an
+RFC1918 address is not routable from the internet; what leaks is the home
+subnet and one host) unless the owner wants the history clean. Agents will
+not rewrite history or push without an explicit instruction. Everything else
+in this session proceeded as normal. Gates: fmt, clippy -D warnings, 405
+tests 0 fail, validate_build, check_packet (now including the scan).

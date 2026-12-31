@@ -11,6 +11,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 python3 scripts/validate_build.py
+bash scripts/check_public.sh
 
 case "${1:-}" in
   I01)

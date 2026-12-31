@@ -1484,6 +1484,24 @@ decision entry.
   mechanical; the router path is unchanged). Gates: fmt, clippy -D warnings,
   405 tests 0 fail, validate_build, check_packet.
 
+- 2026-12-31 Privacy (self-found, audit sweep): the owner's home LAN IP
+  appeared in three test lines and four handoff lines, and - worse - in
+  already-pushed public history. The tree is now clean (tests use a generic
+  RFC1918 literal; handoff lines redacted) and `scripts/check_public.sh`
+  blocks recurrence: generic patterns (home paths, private keys, token
+  shapes) built in, site-specific patterns in a gitignored `public-scan-deny`
+  file; wired into the packet gate and CI. The scan was proven by planting
+  the IP and watching it fail. The pushed history itself needs an owner
+  decision (item 7 in `docs/owner-decisions-2026-12-30.md`): rewrite (force
+  -push, destructive) or accept. Gates: fmt, clippy -D warnings, 405 tests 0
+  fail, validate_build, check_packet (which now runs the scan).
+
+- Owner decision 7 (privacy, 2026-12-31): the home LAN IP is in already-
+  pushed public history (`origin/main`); the tree is clean and the new
+  `scripts/check_public.sh` prevents recurrence, but removing it from
+  history means a destructive filter-repo + force-push. Awaiting the owner
+  (see `docs/owner-decisions-2026-12-30.md` item 7); agents will not rewrite
+  history or push without an explicit instruction.
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

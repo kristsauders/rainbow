@@ -1076,7 +1076,7 @@ fn e04_providers_local_only_and_versioned_prompts() {
     assert_eq!(prompt_for("ask").map(|(v, _)| v), Some("ask@1"));
     assert_eq!(prompt_for("nope"), None);
     assert!(
-        is_local_endpoint("http://192.168.202.132:9292")
+        is_local_endpoint("http://192.168.1.50:9292")
             && !is_local_endpoint("https://api.example.com")
     );
 }
@@ -1256,7 +1256,7 @@ fn i07_local_host_policy() {
         is_local_host("localhost")
             && is_local_host("LOCALHOST")
             && is_local_host("127.0.0.1")
-            && is_local_host("192.168.202.132")
+            && is_local_host("192.168.1.50")
             && is_local_host("10.1.2.3")
             && is_local_host("172.16.0.1")
             && is_local_host("::1")

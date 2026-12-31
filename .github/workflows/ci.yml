@@ -14,6 +14,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: python3 scripts/validate_build.py && cargo test --workspace
+      - name: Public-repo safety scan
+        run: bash scripts/check_public.sh
       - name: Supply-chain audit
         run: |
           cargo install cargo-audit --locked
