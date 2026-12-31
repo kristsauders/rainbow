@@ -5970,3 +5970,81 @@ fn t72_scheduled_ingest_prunes_old_story_but_manual_does_not() {
     drop(conn);
     std::fs::remove_dir_all(&manual).unwrap();
 }
+
+#[test]
+fn cli_backup_drill_includes_uncheckpointed_wal_commits() {
+    // T75/F2, companion to T46: `rainbow backup` + `rainbow drill` must
+    // fold in committed frames that live only in the -wal file. A writer
+    // with wal_autocheckpoint=0 holds WAL-only commits (the story and its
+    // referenced asset) while the backup runs; the archive must carry the
+    // WAL-only story in its count and the asset sidecar the paired bytes.
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-t75-wal-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(home.join("assets")).unwrap();
+    run(&home, &["init"]);
+    let db = home.join("rainbow.sqlite3");
+    let base_count: i64 = {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    // A separate writer with autocheckpoint off: its commits stay in the
+    // -wal file and never reach the main DB file, and the connection is
+    // held open across the whole backup+drill.
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    writer
+        .execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) \
+             VALUES('https://wal.example/t75','WAL-only story','summary for the wal-only story','body text long enough for a feed card in the backup drill check','Wal Wire','world','en',1,5,1,1,0,1)",
+            [],
+        )
+        .unwrap();
+    let wal_story: i64 = writer
+        .query_row(
+            "SELECT id FROM stories WHERE url='https://wal.example/t75'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    writer
+        .execute(
+            "INSERT INTO assets(story_id,kind,path,width,height,credit,origin_url,licensed,created) VALUES(?1,'still','t75-still.jpg',800,450,'credit','',1,1)",
+            rusqlite::params![wal_story],
+        )
+        .unwrap();
+    std::fs::write(home.join("assets/t75-still.jpg"), b"t75jpegdata").unwrap();
+    // The uncheckpointed state: a non-empty -wal file exists next to the
+    // main DB while the writer holds it open.
+    let wal = home.join("rainbow.sqlite3-wal");
+    assert!(wal.exists(), "the writer left a WAL file");
+    assert!(
+        std::fs::metadata(&wal).unwrap().len() > 0,
+        "the WAL file is not empty"
+    );
+
+    let backup = home.join("backup.sqlite3");
+    let out = run(&home, &["backup", backup.to_str().unwrap()]);
+    assert!(out.contains("(verified, 1 asset(s))"), "{out}");
+    assert_eq!(
+        std::fs::read(home.join("backup.assets/t75-still.jpg")).unwrap(),
+        b"t75jpegdata",
+        "the backup sidecar carries the paired asset bytes"
+    );
+    let drill = run(&home, &["drill", backup.to_str().unwrap()]);
+    assert!(
+        drill.contains(&format!("kept {} stories", base_count + 1)),
+        "the drill restored the WAL-only story too: {drill}"
+    );
+    assert!(drill.contains("1 assets"), "{drill}");
+    drop(writer);
+    let _ = std::fs::remove_dir_all(&home);
+}

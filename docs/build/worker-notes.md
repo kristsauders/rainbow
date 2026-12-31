@@ -47,6 +47,7 @@ This is the shared notebook for small models working through
 | T71 | host-opencode | 2026-12-31 21:42 | see note below | done |
 | T72 | host-opencode | 2026-12-31 21:46 | see note below | done |
 | T74 | host-opencode | 2026-12-31 22:00 | see note below | done |
+| T75 | host-opencode | 2026-12-31 22:04 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -815,6 +816,38 @@ This is the shared notebook for small models working through
 - Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 437 pass;
   validate_build ok (46 packets); check_packet full suite ok. No binary
   change, so no deploy step for this task.
+- Follow-ups noticed: none.
+
+### T75 — Backup/drill with uncheckpointed WAL writer (done)
+- Files: `crates/rainbow-cli/tests/http.rs` (new test), `crates/rainbow-cli/src/main.rs`
+  (one-line hardening of the drill scratch dir, see deviations).
+- What changed:
+  - New `cli_backup_drill_includes_uncheckpointed_wal_commits`: temp-home
+    DB, a writer connection with `PRAGMA wal_autocheckpoint=0` held open
+    across the whole run, commits a story plus a referenced asset row and
+    asset file. Asserts the `-wal` file exists and is non-empty (the
+    uncheckpointed state), then `rainbow backup` publishes with
+    `(verified, 1 asset(s))` and the sidecar carries the asset bytes, and
+    `rainbow drill <archive>` reports `kept {base+1} stories` — the count
+    includes the WAL-only row — and `1 assets`. If the backup missed WAL
+    frames the count assertion fails (base count only), so the test is
+    discriminating.
+- Decisions / deviations from card:
+  - `run_drill_archive` used a PID-only scratch dir
+    (`rb-drill-archive-{pid}`); the suite already had two archive-drill
+    tests racing on it, and this test adds a third. Made the dir unique per
+    invocation (PID + epoch nanos). Behavior-preserving (the dir is created
+    and removed inside the call); fixes a latent parallel-test flake and
+    also two concurrent `rainbow drill` runs on one host.
+  - Asset pairing asserted via the backup sidecar bytes + drill's asset
+    count, mirroring the existing `cli_backup_restore_and_drill_include_referenced_assets`
+    test; the card's "assets are paired" needs no restore step.
+- Tests: new test passes in the workspace run (438 total). The two
+  pre-existing archive-drill tests still pass alongside it.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 438 pass;
+  validate_build ok (46 packets); check_packet full suite ok.
+- Deploy: binary changed (main.rs drill dir) — release rebuilt, service
+  restarted, healthz/feed 200.
 - Follow-ups noticed: none.
 
 ## Task note template

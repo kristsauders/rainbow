@@ -5504,7 +5504,14 @@ fn run_drill(conn: &Connection) -> Result<i64, String> {
 fn run_drill_archive(path: &str) -> Result<(i64, usize), String> {
     verify_db(path)?;
     let asset_paths = verify_backup_assets(path)?;
-    let dir = std::env::temp_dir().join(format!("rb-drill-archive-{}", std::process::id()));
+    // Unique per invocation: parallel drills (tests or two rainbows on one
+    // host) must never share the scratch directory.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("rb-drill-archive-{}-{}", std::process::id(), nanos));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let restored = dir.join("restored.sqlite3");
