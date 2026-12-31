@@ -47,15 +47,16 @@ fn atom_entry_link(entry: &str) -> Option<String> {
         let Some(href) = attr("href=\"") else {
             continue;
         };
+        let href = decode(&href).trim().to_string();
         if !(href.starts_with("http://") || href.starts_with("https://")) {
             continue;
         }
         let rel = attr("rel=\"").unwrap_or_default();
         if rel == "alternate" {
-            return Some(decode(&href));
+            return Some(href);
         }
         if rel.is_empty() && plain.is_none() {
-            plain = Some(decode(&href));
+            plain = Some(href);
         }
     }
     plain
@@ -112,7 +113,7 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
                 let url = it
                     .get("url")
                     .and_then(Value::as_str)
-                    .unwrap_or("")
+                    .map_or("", str::trim)
                     .to_string();
                 let content = it.get("content_html").and_then(Value::as_str).map_or_else(
                     || {
@@ -193,6 +194,9 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
         let url = tag_inner(b, "link")
             .or_else(|| atom_entry_link(b))
             .unwrap_or_default();
+        // Trim surrounding whitespace (feeds sometimes pad the link); the
+        // identity key must be the exact URL the publisher gave.
+        let url = url.trim().to_string();
         let raw_body = cdata(b, "content:encoded")
             .or_else(|| tag_inner(b, "content"))
             .or_else(|| tag_inner(b, "description"))
@@ -604,6 +608,28 @@ mod tests {
         );
         assert!(stories[0].body.contains("Gretchen Whitmer"));
         assert!(!stories[0].body.contains("google.com/preferences"));
+    }
+
+    #[test]
+    fn feed_urls_are_trimmed_in_all_three_formats() {
+        let rss = parse_feed(
+            "<rss><channel><item><title>RSS</title><link>  https://ex.com/rss  </link><description>Body text.</description></item></channel></rss>",
+            "S",
+            "world",
+        );
+        assert_eq!(rss[0].url, "https://ex.com/rss");
+        let atom = parse_feed(
+            "<feed><entry><title>Atom</title><link href=\"  https://ex.com/atom  \"/><content>Body text.</content></entry></feed>",
+            "S",
+            "world",
+        );
+        assert_eq!(atom[0].url, "https://ex.com/atom");
+        let json = parse_feed(
+            r#"{"items":[{"title":"JSON","url":"  https://ex.com/json  ","content_text":"Body text."}]}"#,
+            "S",
+            "world",
+        );
+        assert_eq!(json[0].url, "https://ex.com/json");
     }
 
     #[test]

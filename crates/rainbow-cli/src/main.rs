@@ -1560,7 +1560,10 @@ fn timeline_html(text: &str) -> String {
 }
 
 fn timeline_list_html(entries: &[String]) -> String {
-    if entries.is_empty() {
+    // One stray date (a year on a book list, an opinion aside) is noise, not
+    // a timeline. Show a timeline only when at least two distinct dated
+    // sentences make an actual sequence (owner feedback 2026-12-30).
+    if entries.len() < 2 {
         return String::new();
     }
     let items: Vec<String> = entries
@@ -3892,7 +3895,7 @@ fn status_reason(status: u16) -> &'static str {
 /// CSS/JS are external assets under /assets/, all actions use
 /// data-action delegation in ui.js, and the pre-paint boot script is
 /// served from /assets/boot.js.
-const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\n";
+const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\n";
 
 fn respond_redirect(stream: &mut TcpStream, location: &str) {
     let header = format!(
@@ -6152,16 +6155,16 @@ fn cmd_add_source(args: &[String]) {
         err_exit("usage: rainbow add-source <name> <url> [topic]");
     }
     let conn = open_db();
-    conn.execute(
-        "INSERT OR IGNORE INTO sources(name,url,topic) VALUES(?1,?2,?3)",
-        params![
-            args[0],
-            args[1],
-            args.get(2).map_or("world", String::as_str)
-        ],
-    )
-    .unwrap_or_else(|e| err_exit(&format!("{e}")));
-    println!("Added source {}", args[0]);
+    match add_source_row(
+        &conn,
+        &args[0],
+        &args[1],
+        args.get(2).map_or("world", String::as_str),
+    ) {
+        Ok(true) => println!("Added source {}", args[0]),
+        Ok(false) => println!("Source already exists: {}", args[0]),
+        Err(e) => err_exit(&format!("add-source refused: {e}")),
+    }
 }
 
 const STARTER_OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -10825,7 +10828,7 @@ mod tests {
             url: "https://example.invalid/1".into(),
             title: "T".into(),
             summary: "Output hit 55 percent.".into(),
-            body: "Fighting lasted 40 days in March 2026. Sales rose $1.2 million.".into(),
+            body: "Fighting lasted 40 days in March 2026. Sales rose $1.2 million. In April 2026 talks resumed.".into(),
             source: "s".into(),
             topic: "t".into(),
             lang: "en".into(),
@@ -11313,9 +11316,17 @@ mod tests {
         // timeline entry.
         let body = "Launches pick up over the holiday. The post Top Spaceflight Missions to Watch in 2027 appeared first on Sky & Telescope.";
         assert_eq!(timeline_html(body), "", "credit sentence not mined");
-        // A genuine dated sentence still produces a timeline.
-        let dated = "On Dec 2, 2026 the council voted. The post X appeared first on Y.";
+        // Two genuine dated sentences produce a timeline; a single stray
+        // date is hidden (F7).
+        let one = "On Dec 2, 2026 the council voted.";
+        assert_eq!(
+            timeline_html(one),
+            "",
+            "one dated sentence is not a timeline"
+        );
+        let dated = "On Dec 2, 2026 the council voted. On Dec 9, 2026 the budget passed. The post X appeared first on Y.";
         assert!(timeline_html(dated).contains("Dec 2, 2026"));
+        assert!(timeline_html(dated).contains("Dec 9, 2026"));
     }
     #[test]
     fn placeholder_only_stories_get_no_figures_or_timeline() {
@@ -11348,7 +11359,7 @@ mod tests {
             url: "https://example.invalid/2".into(),
             title: "T".into(),
             summary: "Exports hit 40 percent of output.".into(),
-            body: "Sales rose $1.2 million last year. On Dec 2, 2026 the council voted.".into(),
+            body: "Sales rose $1.2 million last year. On Dec 2, 2026 the council voted. On Dec 9, 2026 the budget passed.".into(),
             source: "s".into(),
             topic: "t".into(),
             lang: "en".into(),
@@ -11753,6 +11764,8 @@ mod tests {
         assert!(!is_local_host("example.com"));
         assert!(SECURITY_HEADERS.contains("Content-Security-Policy"));
         assert!(SECURITY_HEADERS.contains("object-src 'none'"));
+        assert!(SECURITY_HEADERS.contains("Referrer-Policy: no-referrer"));
+        assert!(SECURITY_HEADERS.contains("Permissions-Policy:"));
     }
     #[test]
     fn correction_propagation_marks_changed_body_and_drops_listen_cache() {

@@ -192,6 +192,14 @@ fn http_route_table_statuses_and_csp() {
             r.headers.contains("x-content-type-options: nosniff"),
             "{path} missing nosniff"
         );
+        assert!(
+            r.headers.contains("referrer-policy: no-referrer"),
+            "{path} missing referrer policy"
+        );
+        assert!(
+            r.headers.contains("permissions-policy:"),
+            "{path} missing permissions policy"
+        );
     }
     assert_eq!(
         req(&srv.base, "GET", "/no-such-page", &[], None)
@@ -500,6 +508,25 @@ fn http_sources_add_guard_rejects_private_and_empty() {
     assert!(page.body.contains("data-action=\"add-source\""));
     assert!(page.body.contains("Export OPML") && page.body.contains("Import OPML"));
     assert!(page.body.contains("class=\"health"));
+    // The CLI path shares the same URL guard: a private URL must be refused.
+    let cli = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["add-source", "Evil", "http://192.168.1.9/feed.xml", "world"])
+        .env("RAINBOW_HOME", &srv.home)
+        .output()
+        .unwrap();
+    assert!(
+        !cli.status.success(),
+        "CLI add-source must refuse a private URL: {}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&cli.stderr)
+            .to_string()
+            .to_lowercase()
+            .contains("private"),
+        "CLI names the guard: {}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
 }
 
 #[test]
