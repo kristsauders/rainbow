@@ -4623,15 +4623,28 @@ fn handle(stream: &mut TcpStream) {
         }
         if path == "/search" {
             let q = query_params(&target).get("q").cloned().unwrap_or_default();
+            let terms = keywords(&q);
             let results: Vec<Story> = if q.trim().is_empty() {
                 vec![]
             } else {
                 let ranked = match search_fts(&conn, &q, 20) {
                     fts if !fts.is_empty() => fts,
-                    _ => search_ranked(&conn, &q, EMBEDDING_MODEL, 20),
+                    _ => search_ranked(&conn, &q, EMBEDDING_MODEL, 20)
+                        .into_iter()
+                        .filter(|id| {
+                            // Hashed embeddings can share a random bucket with
+                            // an unrelated query and return junk "matches" when
+                            // FTS found nothing. Keep an embedding fallback hit
+                            // only when the story actually contains a query term.
+                            get_story(&conn, *id).is_some_and(|s| {
+                                let hay =
+                                    format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
+                                terms.iter().any(|t| hay.contains(t))
+                            })
+                        })
+                        .collect(),
                 };
                 if ranked.is_empty() {
-                    let terms = keywords(&q);
                     load_stories(&conn)
                         .into_iter()
                         .filter(|s| {
@@ -4644,7 +4657,6 @@ fn handle(stream: &mut TcpStream) {
                     stories_for_ranked_ids(&conn, &ranked)
                 }
             };
-            let terms = keywords(&q);
             let now_ts = now();
             let result_ids: Vec<i64> = results.iter().map(|s| s.id).collect();
             let gists = gists_for(&conn, &result_ids);
@@ -4684,12 +4696,10 @@ fn handle(stream: &mut TcpStream) {
         }
         if path == "/saved" {
             let ids = saved_ids(&conn);
-            let stories = load_stories(&conn);
-            let by_id: HashMap<i64, &Story> = stories.iter().map(|s| (s.id, s)).collect();
-            let saved_stories: Vec<Story> = ids
-                .iter()
-                .filter_map(|id| by_id.get(id).map(|s| (*s).clone()))
-                .collect();
+            // Saved stories are kept regardless of feed filler filtering
+            // (significance 0 stories can be saved from search) and stay in
+            // saved order (newest saved first).
+            let saved_stories: Vec<Story> = load_stories_by_ids(&conn, &ids);
             let cards = if saved_stories.is_empty() {
                 "<p class=\"empty\">Nothing saved yet. Open a story and press Save, or press <kbd>s</kbd> on a card.</p>".to_string()
             } else {

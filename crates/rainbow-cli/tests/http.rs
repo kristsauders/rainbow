@@ -357,6 +357,24 @@ fn http_search_returns_matches_and_zero_state() {
 }
 
 #[test]
+fn http_search_zero_state_survives_embedding_fallback_collisions() {
+    let srv = start();
+    run(&srv.home, &["reindex"]);
+    let hit = req(&srv.base, "GET", "/search?q=lunar", &[], None).unwrap();
+    assert_eq!(hit.status, 200);
+    assert!(
+        hit.body.contains("/story/"),
+        "real term still finds stories"
+    );
+    let miss = req(&srv.base, "GET", "/search?q=zzzxxynomatch", &[], None).unwrap();
+    assert_eq!(miss.status, 200);
+    assert!(
+        miss.body.contains("0 result(s)") && !miss.body.contains("class=\"card\""),
+        "unrelated query must not surface hashed-embedding collision matches"
+    );
+}
+
+#[test]
 fn http_host_header_enforced() {
     let srv = start();
     // A non-local Host is rejected before any routing (I07).
@@ -1825,6 +1843,48 @@ fn http_seen_api_validates_input_and_ignores_unknown_ids() {
         .filter_map(Result::ok)
         .collect();
     assert_eq!(seen, vec![story_id], "only existing ids are stored");
+}
+
+#[test]
+fn http_saved_page_keeps_low_significance_stories() {
+    let srv = start();
+    let id: i64 = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://example.com/saved-filler','Quiet local notice','s','A low-significance notice saved from search should remain on /saved.','Local Wire','world',3200,0,0)",
+            [],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let save = req(
+        &srv.base,
+        "POST",
+        "/api/save",
+        &[("Origin", &srv.base)],
+        Some(&format!("{{\"story_id\":{id}}}")),
+    )
+    .unwrap();
+    assert_eq!(save.status, 200, "{}", save.body);
+    let page = req(&srv.base, "GET", "/saved", &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains(&format!("id=\"story-{id}\"")),
+        "saved low-significance story is listed: {}",
+        page.body
+    );
+    assert!(page.body.contains("<span id=\"saved-count\">1</span>"));
+    let unsave = req(
+        &srv.base,
+        "POST",
+        "/api/unsave",
+        &[("Origin", &srv.base)],
+        Some(&format!("{{\"story_id\":{id}}}")),
+    )
+    .unwrap();
+    assert_eq!(unsave.status, 200);
+    let empty = req(&srv.base, "GET", "/saved", &[], None).unwrap();
+    assert!(empty.body.contains("Nothing saved yet"));
 }
 
 #[test]
