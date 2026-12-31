@@ -1223,6 +1223,19 @@ decision entry.
   three endpoints, the bound-length accept, whitespace trimming, and the
   input pin; proven red by disabling the bound. Gates: fmt, clippy
   -D warnings, 375 tests, validate_build, check_packet.
+- 2026-12-31 Robustness: pagination offsets no longer overflow. A page
+  value that parses as usize but whose offset math overflows
+  (`/feed?page=1e18`: `(pg-1)*PAGE_SIZE > usize::MAX`) panicked the
+  request thread in debug builds and wrapped in release. Five raw
+  multiplies/adds became saturating: the visit-feed slice (visit.rs),
+  the topic-feed slice and its has_next (render.rs), the main-feed
+  has_next and the search slice end (router.rs; the search start was
+  already saturating). Huge pages now serve the honest empty page;
+  `pager_html`'s `pg+1` is unreachable at overflow because both callers
+  compute has_next with saturating math. E2e hits /feed, the topic feed
+  and /search with a huge page and asserts 200 plus a normal page after;
+  proven red by reverting the visit.rs fix. Gates: fmt, clippy
+  -D warnings, 376 tests, validate_build, check_packet.
 
 ## Open
 

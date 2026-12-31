@@ -4533,3 +4533,34 @@ two `if_not_else` reflows and one doc backtick; all fixed.
 Gates: fmt OK, clippy -D warnings clean, 375 tests 0 fail (was 374),
 validate_build ok (46 packets), check_packet full suite. Release binary
 needs a rebuild (deploy still owner-gated).
+
+## Pagination offsets no longer overflow (2026-12-31, robustness)
+
+Found sweeping for raw `* PAGE_SIZE` after the preference-bound work.
+A `page` value that parses as usize but whose offset math overflows
+panicked the request thread in debug builds and wrapped in release.
+`/feed?page=1000000000000000000` (1e18) is the trigger: it parses, but
+`(pg-1)*PAGE_SIZE` exceeds `usize::MAX`. Five sites fixed with
+saturating arithmetic:
+
+- visit.rs `visit_page_ids`: the visit-feed slice offset.
+- render.rs `topic_feed_html`: the topic-feed slice offset and its
+  `has_next` (`total > pg*PAGE_SIZE`).
+- router.rs: the main-feed `has_next` and the search slice end
+  (`start + SEARCH_PAGE_SIZE`; the search `start` was already
+  saturating from G14).
+
+Huge pages now serve the honest empty page (skip past the end) instead
+of panicking or wrapping. `pager_html`'s `pg+1` Next link is unreachable
+at overflow values because both callers compute `has_next` with
+saturating math, so no change was needed there.
+
+Test `http_huge_page_values_serve_empty_pages_without_overflow` hits
+/feed, /feed?topic=world and /search?q=the with a huge page, asserts 200
+on each, then a normal /feed?page=1. Proven red by reverting the
+visit.rs fix (the /feed assertion fails); green after restore. Clippy
+forced two doc backticks in the test comment; fixed.
+
+Gates: fmt OK, clippy -D warnings clean, 376 tests 0 fail (was 375),
+validate_build ok (46 packets), check_packet full suite. Release binary
+needs a rebuild (deploy still owner-gated).

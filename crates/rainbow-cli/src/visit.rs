@@ -93,7 +93,7 @@ pub(crate) fn active_visit(conn: &Connection) -> Option<(Vec<i64>, i64)> {
 pub(crate) fn visit_page_ids(visit: &[i64], pg: usize) -> Vec<i64> {
     visit
         .iter()
-        .skip((pg - 1) * PAGE_SIZE)
+        .skip((pg - 1).saturating_mul(PAGE_SIZE))
         .take(PAGE_SIZE)
         .copied()
         .collect()

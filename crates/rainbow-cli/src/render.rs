@@ -53,7 +53,7 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
     let mut cards = String::new();
     for (i, s) in ordered
         .iter()
-        .skip((pg - 1) * PAGE_SIZE)
+        .skip((pg - 1).saturating_mul(PAGE_SIZE))
         .take(PAGE_SIZE)
         .enumerate()
     {
@@ -80,7 +80,7 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
     );
     format!(
         "{head}{cards}{}",
-        pager_html(pg, total > pg * PAGE_SIZE, topic)
+        pager_html(pg, total > pg.saturating_mul(PAGE_SIZE), topic)
     )
 }
 

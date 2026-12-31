@@ -2454,6 +2454,41 @@ fn http_topic_feed_pagination_keeps_the_topic() {
     );
 }
 
+/// A page value that parses as usize but whose offset math overflows must
+/// serve an honest empty page, not panic the request thread (debug builds)
+/// or wrap into a bogus pager (release builds). 1e18 parses, but
+/// (pg-1)*`PAGE_SIZE` exceeds `usize::MAX`.
+#[test]
+fn http_huge_page_values_serve_empty_pages_without_overflow() {
+    let srv = start();
+    let huge = "1000000000000000000";
+    let feed = req(&srv.base, "GET", &format!("/feed?page={huge}"), &[], None).unwrap();
+    assert_eq!(feed.status, 200, "huge page on /feed");
+    // The topic feed multiplies twice (slice offset and has_next).
+    let topic = req(
+        &srv.base,
+        "GET",
+        &format!("/feed?topic=world&page={huge}"),
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(topic.status, 200, "huge page on the topic feed");
+    // Search's slice end also adds the page size.
+    let search = req(
+        &srv.base,
+        "GET",
+        &format!("/search?q=the&page={huge}"),
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(search.status, 200, "huge page on /search");
+    // Normal pages still serve on the same instance.
+    let ok = req(&srv.base, "GET", "/feed?page=1", &[], None).unwrap();
+    assert_eq!(ok.status, 200);
+}
+
 #[test]
 fn cli_backup_restore_roundtrip_keeps_stories() {
     // Data-safety guard for the commands the scheduled backup script and

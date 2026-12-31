@@ -262,7 +262,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             };
             let next = pager_html(
                 pg,
-                ids.len() == PAGE_SIZE && pg * PAGE_SIZE < visit_ids.len(),
+                ids.len() == PAGE_SIZE && pg.saturating_mul(PAGE_SIZE) < visit_ids.len(),
                 "",
             );
             // G26: first run (no real sources yet; serve seeds only the
@@ -593,7 +593,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let total_pages = total.div_ceil(SEARCH_PAGE_SIZE);
             let start = (page_num - 1).saturating_mul(SEARCH_PAGE_SIZE);
             let page_ids: &[i64] = if start < total {
-                &ranked[start.min(total)..total.min(start + SEARCH_PAGE_SIZE)]
+                &ranked[start.min(total)..total.min(start.saturating_add(SEARCH_PAGE_SIZE))]
             } else {
                 &[]
             };
