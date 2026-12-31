@@ -5202,3 +5202,29 @@ commands.rs imports `health_budget_line` the same way. Live perf spot
 check while at it (read-only): /feed 16-21 ms, home 21 ms, healthz 10 ms
 on the live service. Gates: fmt, clippy -D warnings, 405 tests 0 fail,
 validate_build, check_packet, temp-home health smoke.
+
+## Ask-scope eval + the T34 seam judgment (2026-12-31)
+
+Ask scope (open owner decision): evaluated read-only on a throwaway copy
+of the live corpus - 80 deterministically sampled substantial stories, two
+synthetic question variants each, extractive ask path. Title questions hit
+the source story 93% of the time (title+body-fragment questions 98%), and
+3 of the 4 misses still cite the source story as related. Eval doc:
+`docs/eval-ask-scope-2026-12-31.md`; recommendation is to keep the global
+ask. The improvements.md item is rewritten with the result; the owner still
+confirms.
+
+T34 seam judgment: the remaining main.rs bulk (handle entry, job queue,
+maintenance_tick, ask/research/comparison orchestration, the analysis
+helpers) stays in rainbow-cli. `docs/architecture.md` §1 says the stub
+crates are "deliberate thin seams, kept near-empty until a split earns
+them. A crate stays empty rather than holding code in the wrong place,"
+and no split earns them yet: the handlers already take `&Connection`
+explicitly, per-request `open_db()` is a deliberate decision, and moving
+the coupled core into rainbow-server/-engine would be splitting for the
+sake of splitting. This session's T34 steps stayed inside rainbow-cli
+(commands.rs, health.rs, render.rs seams; main.rs 10.8k -> 6.4k lines
+across the two days). If a future need appears (a second binary reusing
+the engine, independent testability of the job pipeline), the seam design
+starts from `run_one_job(conn, owner, now)` and the handlers' existing
+explicit-connection signatures.
