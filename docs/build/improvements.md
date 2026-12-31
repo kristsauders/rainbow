@@ -1361,6 +1361,14 @@ decision entry.
   ffmpeg). Mutation-proven both ways: restoring the `< 4` gate reddens the
   three-arg case, dropping the guard reddens the refusal loop. Gates: fmt,
   clippy -D warnings, 388 tests, validate_build, check_packet.
+- 2026-12-31 Testing: HEAD on media is pinned (self-found). The HEAD test
+  covered /feed, /story and /assets but not /media/, where the body-skip
+  is a per-connection `head_only()` check inside the streaming branch.
+  x02 (which already imports the fixtures) now asserts HEAD /media/2 keeps
+  status, content type and Content-Length with an empty body.
+  Mutation-proven: making the media handler ignore `head_only()` reddens
+  the empty-body assertion. Gates: fmt, clippy -D warnings, 388 tests,
+  validate_build, check_packet.
 
 ## Open
 

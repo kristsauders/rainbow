@@ -4868,3 +4868,16 @@ alone, the three-arg case pins the gate fix alone. Mutation-proven both
 ways: restoring the `< 4` gate reddens the three-arg case, dropping the
 guard reddens the refusal loop; restored, zero residue. Gates: fmt, clippy
 -D warnings, 388 tests 0 fail (was 387), validate_build ok, check_packet.
+
+## HEAD on media is pinned (2026-12-31, testing)
+
+Self-found gap: the HEAD test covered /feed, /story/{id} and /assets but
+not /media/, where the body-skip is a per-connection `head_only()` check
+inside the streaming branch (a different code path from the shared
+`respond_with_extra` HEAD handling). x02, which already imports both
+fixtures, now asserts HEAD /media/2 keeps the status, the video/mp4
+content type and Content-Length with an empty body, so a browser or link
+checker probing the asset before downloading it gets the honest headers.
+Mutation-proven: making the media handler ignore `head_only()` reddens the
+empty-body assertion; restored, zero residue. Gates: fmt, clippy -D
+warnings, 388 tests 0 fail, validate_build ok, check_packet.

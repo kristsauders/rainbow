@@ -2347,6 +2347,16 @@ fn x02_local_media_fixtures_import_reencode_and_serve() {
         "content type: {}",
         media.headers
     );
+    // HEAD on media keeps the status, content type and length but carries
+    // no body (the stream skip is per-connection, not per-route).
+    let head = req(&srv.base, "HEAD", "/media/2", &[], None).unwrap();
+    assert_eq!(head.status, 200, "HEAD media: {}", head.body);
+    assert!(head.body.is_empty(), "HEAD media carries no body");
+    assert!(
+        head.headers.to_lowercase().contains("content-length:"),
+        "HEAD media keeps Content-Length: {}",
+        head.headers
+    );
 }
 
 #[test]
