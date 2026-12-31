@@ -1672,3 +1672,12 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   e2e (400 words renders "2 min", thin story carries none). docs/ui.md
   section 6 mentions it. Gates: fmt OK, clippy clean, 248 unit + 64 e2e +
   rest 0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 improvements follow-up: client-side ask/research cancellation.
+  The shipped bundle now carries real AbortController wiring (rbAbortAsk /
+  rbAbortRes in 00-util.js): one in-flight ask and one research poll at a
+  time, aborted by a new question, a new research run or a closed sheet;
+  AbortError is swallowed instead of showing a false error. The server's
+  bounded work is unchanged. Test asserts the wiring against the shipped
+  bundle (the vacuous E02 pattern is gone); the item was removed from
+  improvements.md Open. Gates: fmt OK, clippy clean, 249 unit + 64 e2e +
+  rest 0 fail, validate_build ok, check_packet pass.
