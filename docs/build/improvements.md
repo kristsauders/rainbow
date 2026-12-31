@@ -9,6 +9,12 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Product/UX: owner control over read memory. Settings now has a
+  "Reading memory" row with Reset reading history, and the caught-up feed
+  note offers "Show all stories again". POST /api/reading/reset clears
+  `reads` and restarts the visit so every story is available again; e2e
+  `http_reading_reset_clears_memory_and_restarts_fresh_head` covers mark,
+  rotation, reset and return. Full gates green (182 unit + 35 e2e).
 - 2026-12-30 Operations/backup: backups now include referenced media. `backup`
   publishes a verified SQLite snapshot plus a `<backup>.assets/` sidecar
   containing every referenced asset file, failing closed if one is missing;

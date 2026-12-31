@@ -4115,7 +4115,7 @@ fn handle(stream: &mut TcpStream) {
                 ),
                 "past-end" if pg == 1 && visit_ids.is_empty() => (
                     String::new(),
-                    "<p class=\"note\">You are caught up. New stories will appear here as they arrive.</p>".to_string(),
+                    "<p class=\"note\">You are caught up. New stories will appear here as they arrive. <button class=\"ghost\" data-action=\"reset-reading\">Show all stories again</button></p>".to_string(),
                 ),
                 "past-end" => (
                     String::new(),
@@ -4848,6 +4848,11 @@ fn handle(stream: &mut TcpStream) {
             }
             "/api/learning/reset" => {
                 reset_learned_state(&conn);
+                respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/reading/reset" => {
+                let _ = conn.execute("DELETE FROM reads", []);
+                let _ = conn.execute("DELETE FROM feed_visit", []);
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
             "/api/prefer" => {
@@ -6213,7 +6218,7 @@ fn settings_html() -> String {
     let (sched_on, iv, rf) = scheduler_config(&entries);
     let (enabled, max_articles) = article_fetch_config(&entries);
     format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Settings</h1><p>Everything is local and editable</p></div><ul class=\"sources-list\"><li class=\"src-row\"><div class=\"src-main\"><strong>Appearance</strong><span class=\"src-url\">Default theme {theme}, layout {layout}. Switch anytime in the top bar; changes are stored in this browser.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Sources</strong><span class=\"src-url\">Choose feeds, see health, add by URL, import or export OPML.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/sources\">Open sources</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Preferences</strong><span class=\"src-url\">Topic weights and the diary of changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/preferences\">Open preferences</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Scheduler</strong><span class=\"src-url\">Ingest every {iv} seconds ({mode}); head refresh window {rf} seconds.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Article fetch</strong><span class=\"src-url\">Opt-in full text: {articles}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Phone pairing</strong><span class=\"src-url\">Enter a 15-minute pairing code to allow LAN media on this browser for 30 days.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/pair\">Pair device</a></div></li>\
+        "<div class=\"page-head\"><h1 class=\"page-title\">Settings</h1><p>Everything is local and editable</p></div><ul class=\"sources-list\"><li class=\"src-row\"><div class=\"src-main\"><strong>Appearance</strong><span class=\"src-url\">Default theme {theme}, layout {layout}. Switch anytime in the top bar; changes are stored in this browser.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Sources</strong><span class=\"src-url\">Choose feeds, see health, add by URL, import or export OPML.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/sources\">Open sources</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Preferences</strong><span class=\"src-url\">Topic weights and the diary of changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/preferences\">Open preferences</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Reading memory</strong><span class=\"src-url\">Stories you open are remembered locally so fresh heads do not repeat them.</span></div><div class=\"src-meta\"><button class=\"ghost\" data-action=\"reset-reading\">Reset reading history</button></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Scheduler</strong><span class=\"src-url\">Ingest every {iv} seconds ({mode}); fresh-head window {rf} seconds.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Article fetch</strong><span class=\"src-url\">Opt-in full text: {articles}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Phone pairing</strong><span class=\"src-url\">Enter a 15-minute pairing code to allow LAN media on this browser for 30 days.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/pair\">Pair device</a></div></li>\
 <li class=\"src-row\"><div class=\"src-main\"><strong>Design study</strong><span class=\"src-url\">Compare the three interface directions.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/design\">Open design study</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>What changed</strong><span class=\"src-url\">Diary of preferences, feedback and learned changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/what-changed\">Open diary</a></div></li></ul>",
         iv = iv,
         rf = rf,
@@ -11829,7 +11834,12 @@ mod tests {
             .unwrap();
         assert_eq!(pref, 2);
         assert!(JS.contains("function feedback") && JS.contains("function topicWeight"));
-        assert!(JS.contains("function undoDiary") && JS.contains("function resetLearning"));
+        assert!(
+            JS.contains("function undoDiary")
+                && JS.contains("function resetLearning")
+                && JS.contains("function resetReading")
+                && JS.contains("reset-reading")
+        );
         let html = diary_html(&conn);
         assert!(
             html.contains("undoDiary(") || html.contains("diary"),

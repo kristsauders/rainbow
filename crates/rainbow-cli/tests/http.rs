@@ -1700,6 +1700,56 @@ fn cli_restore_pre_restore_copy_includes_wal_commits() {
 }
 
 #[test]
+fn http_reading_reset_clears_memory_and_restarts_fresh_head() {
+    let srv = start();
+    let first = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    let id = first_story_id(&first.body);
+    let marked = req(
+        &srv.base,
+        "POST",
+        "/api/read",
+        &[("Origin", &srv.base)],
+        Some(&format!("{{\"story_id\":{id}}}")),
+    )
+    .unwrap();
+    assert_eq!(marked.status, 200);
+    {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "UPDATE feed_visit SET created = created - 3600 WHERE singleton=1",
+            [],
+        )
+        .unwrap();
+    }
+    let rotated = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert!(
+        !rotated.body.contains(&format!("href=\"/story/{id}\"")),
+        "read story leaves the fresh head"
+    );
+    let reset = req(
+        &srv.base,
+        "POST",
+        "/api/reading/reset",
+        &[("Origin", &srv.base)],
+        Some("{}"),
+    )
+    .unwrap();
+    assert_eq!(reset.status, 200, "{}", reset.body);
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    let reads: i64 = conn
+        .query_row("SELECT COUNT(*) FROM reads", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(reads, 0, "reading memory cleared");
+    let again = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert!(
+        again.body.contains(&format!("href=\"/story/{id}\"")),
+        "cleared reading history brings the story back"
+    );
+    let settings = req(&srv.base, "GET", "/settings", &[], None).unwrap();
+    assert!(settings.body.contains("data-action=\"reset-reading\""));
+}
+
+#[test]
 fn cli_backup_restore_and_drill_include_referenced_assets() {
     let home = std::env::temp_dir().join(format!(
         "rainbow-backup-assets-{}-{}",
