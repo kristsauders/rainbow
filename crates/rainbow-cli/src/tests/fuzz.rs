@@ -201,3 +201,24 @@ fn g27_url_and_proxy_policy_survive_deterministic_fuzz() {
         );
     }
 }
+
+#[test]
+fn g27_attr_residue_stripping_is_panic_free_on_multibyte_junk() {
+    // strip_attr_residue runs over untrusted story bodies and slices at
+    // computed byte offsets, so multibyte UTF-8 next to attribute-like runs
+    // must never panic (char boundaries) and the output stays bounded. The
+    // pool mixes attribute punctuation with 2-, 3- and 4-byte UTF-8 sequences
+    // whose continuation bytes could be mistaken for ASCII if an offset were
+    // ever computed wrong.
+    let mut rng = Rng(0x2026_1232);
+    let mut pool: Vec<u8> =
+        b"src=\" alt= class= width= height= data-x= \" />[]\t\n 0123456789abc".to_vec();
+    pool.extend_from_slice(&[0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80]);
+    for _ in 0..400 {
+        let s = fuzz_text(&mut rng, &pool, 200);
+        let out = strip_attr_residue(&s);
+        assert!(out.len() <= s.len(), "stripping never grows the text");
+        // The full readable path (which chains this) must also be panic-free.
+        let _ = readable_body(&s, "title");
+    }
+}

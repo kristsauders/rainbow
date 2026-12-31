@@ -4776,3 +4776,17 @@ before any lookup. The allow entry ("fuzz.invalid.never.matches") uses letters
 the fuzz pool cannot spell, so the loop is hermetic (no DNS). Gates: fmt,
 clippy -D warnings, 384 tests 0 fail (was 383), validate_build ok,
 check_packet.
+
+## Attr-residue stripping is fuzz-covered (2026-12-31, testing)
+
+Self-found gap: `strip_attr_residue` runs over untrusted story bodies and
+slices at computed byte offsets (attribute name ends, quote runs, `/>`
+closers), but the chain had no fuzz coverage against multibyte junk. New
+`g27_attr_residue_stripping_is_panic_free_on_multibyte_junk` feeds 400 inputs
+mixing attribute punctuation (`src="`, `alt=`, `data-x=`, `/>`) with 2-, 3-
+and 4-byte UTF-8 sequences (whose continuation bytes could be mistaken for
+ASCII if an offset were ever computed wrong) through `strip_attr_residue` and
+the chained `readable_body`. Asserts no panic and output never grows. The
+chain is char-boundary safe by construction (ASCII-only advances), and the
+fuzz confirms it. Gates: fmt, clippy -D warnings, 385 tests 0 fail (was 384),
+validate_build ok, check_packet.

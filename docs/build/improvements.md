@@ -1311,6 +1311,14 @@ decision entry.
   refused before any DNS (the allow entry uses letters the fuzz pool cannot
   spell, so the loop is hermetic). Gates: fmt, clippy -D warnings, 384 tests,
   validate_build, check_packet.
+- 2026-12-31 Testing: attr-residue stripping is fuzz-covered (self-found).
+  `strip_attr_residue` runs over untrusted story bodies and slices at
+  computed byte offsets; the chain was untested against multibyte junk. New
+  `g27_attr_residue_stripping_is_panic_free_on_multibyte_junk`: 400 inputs
+  mixing attribute punctuation with 2/3/4-byte UTF-8 sequences through
+  `strip_attr_residue` and the chained `readable_body` — no panic, output
+  never grows. Gates: fmt, clippy -D warnings, 385 tests, validate_build,
+  check_packet.
 
 ## Open
 
