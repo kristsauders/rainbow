@@ -1282,6 +1282,13 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   re-export trimmed to the names root code uses; tests/jobs.rs and
   tests/misc.rs got explicit `use crate::jobs::{...}` for the rest. Full
   gates green (214 unit + 51 e2e), suite + check_packet pass.
+- 2026-12-30 G19 step 5: media seam extracted. media_kind_for,
+  valid_dimensions, encode_args, media_content_type, register_local_asset,
+  probe_dimensions, safe_asset_rel, assets_html, cmd_media moved verbatim to
+  `crates/rainbow-cli/src/media.rs`. main.rs 7481 -> 7212 lines. Four names
+  only tests used got explicit test imports instead of re-exports;
+  probe_dimensions stayed internal. Full gates green (214 unit + 51 e2e),
+  suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

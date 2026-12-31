@@ -1,6 +1,7 @@
 //! media area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
+use crate::media::{encode_args, media_kind_for, register_local_asset, valid_dimensions};
 use crate::render::{asset_version, css_version, js_version};
 
 #[test]
