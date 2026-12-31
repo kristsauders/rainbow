@@ -993,3 +993,16 @@ fn ui_sheet_open_original_checks_url_scheme() {
         "the sheet gates Open original on the URL scheme"
     );
 }
+
+#[test]
+fn ui_research_sheet_surfaces_a_refused_post() {
+    // The research POST can be refused (429 rate limit, 404 unknown story).
+    // The sheet must surface the server's error instead of polling for 25 s
+    // and then claiming "no research result" for a job that never queued.
+    assert!(
+        JS.contains(
+            "if(!pr.ok){var pd=await pr.json().catch(function(){return{};});el.textContent=pd.error||'Could not start research.';return;}"
+        ),
+        "a refused research POST shows the error immediately"
+    );
+}

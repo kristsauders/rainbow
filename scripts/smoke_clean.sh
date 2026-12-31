@@ -28,6 +28,33 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/")
 [ "$code" = 200 ] || { echo "FAIL: home $code"; exit 1; }
 curl -s "http://127.0.0.1:$PORT/feed" | grep -q 'class="card' || { echo "FAIL: first stories"; exit 1; }
 
+# Rate limits: the expensive endpoints refuse past their 60 s window (ask
+# 20/min, research 20/min, discover 6/min). A fresh serve process means
+# fresh windows. The first request must pass (the gate must not overfire)
+# and request limit+1 must get 429. ask/research use fast paths on a fresh
+# home: extractive ask over the fixture corpus, research with story_id 0
+# (refused 404 after the gate), discover against a loopback URL the SSRF
+# guard rejects without any network.
+post() { curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:$PORT$1"; }
+first=$(post /api/ask '{"question":"rate smoke"}')
+[ "$first" = 200 ] || { echo "FAIL: ask first $first"; exit 1; }
+i=2
+while [ "$i" -le 21 ]; do post /api/ask '{"question":"rate smoke"}' >/dev/null; i=$((i + 1)); done
+code=$(post /api/ask '{"question":"rate smoke"}')
+[ "$code" = 429 ] || { echo "FAIL: ask rate limit $code"; exit 1; }
+first=$(post /api/research '{"story_id":0}')
+[ "$first" != 429 ] || { echo "FAIL: research gated too early"; exit 1; }
+i=2
+while [ "$i" -le 21 ]; do post /api/research '{"story_id":0}' >/dev/null; i=$((i + 1)); done
+code=$(post /api/research '{"story_id":0}')
+[ "$code" = 429 ] || { echo "FAIL: research rate limit $code"; exit 1; }
+first=$(post /api/sources/discover '{"url":"http://127.0.0.1:1/"}')
+[ "$first" != 429 ] || { echo "FAIL: discover gated too early"; exit 1; }
+i=2
+while [ "$i" -le 7 ]; do post /api/sources/discover '{"url":"http://127.0.0.1:1/"}' >/dev/null; i=$((i + 1)); done
+code=$(post /api/sources/discover '{"url":"http://127.0.0.1:1/"}')
+[ "$code" = 429 ] || { echo "FAIL: discover rate limit $code"; exit 1; }
+
 kill "$PID"; wait "$PID" 2>/dev/null || true; PID=
 # Portable: back up, move to a second home, restore, re-serve.
 "$BIN" backup "$HOME_DIR/backup.sqlite3" >/dev/null

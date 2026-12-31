@@ -5004,3 +5004,44 @@ stories, health ran, backup + drill round-tripped them, WAL confirmed (the
 system sqlite3 CLI is 3.45.1; Rainbow's bundled engine is 3.54.1, verified
 from the libsqlite3-sys source). Note: cargo-audit now lives in
 ~/.cargo/bin on the host as a dev tool; no service was touched.
+
+## Rate limits on the expensive endpoints (2026-12-31, security, self-found)
+
+Security review after the robots.txt and cargo-audit packets: the live bind
+is 0.0.0.0 (phone access), and three expensive endpoints were unthrottled -
+`/api/ask` (full corpus scan, may call the model and spend the shared daily
+budget), `/api/research` (enqueues a model job per POST), and
+`/api/sources/discover` (outbound fetch per request, 20 s timeout). A
+hammering client could degrade feed latency or exhaust the budget meant for
+legitimate nightly jobs. The panic-surface sweep that preceded this found
+nothing: zero unwrap/expect/panic in non-test code (one provably-safe
+`unreachable!` in a dead-code seam), and query-string handling is defensive.
+
+The pairing limiter generalised to `window_rate_allowed(state, now_ts,
+limit)` (fixed 60 s window, per process; limit 0 = off) and now gates ask
+(20/min), research (20/min) and discover (6/min); `/api/pair` keeps its
+10/min unchanged. Over the window is a 429 with a JSON error. Gates sit
+before the expensive work (ask: after question-length validation, before
+the scan; research: before the story lookup; discover: before the fetch).
+researchSheet now shows a refused POST's error immediately instead of
+polling 25 s and claiming "no research result" for a job that never queued;
+ask and discover already surfaced `error` fields.
+
+Why process-global and not per-IP/per-connection: per-connection resets on
+reconnect (curl-per-request passes freely), a per-IP map needs eviction and
+bounds for marginal gain at single-user LAN scale; the global window holds
+across reconnects and matches the existing pairing pattern. Recorded as an
+ADR (docs/decisions.md): abuse mitigation, not a ranking change - no story
+order changes; limits are constants, tunable if a legitimate user ever hits
+one. T06 (mutation auth) remains the open owner decision; rate limits are
+complementary, not a substitute.
+
+Evidence: unit tests (boundary, per-endpoint independence, limit-0), bundle
+test for the researchSheet fix, smoke_clean.sh now pins all three 429 paths
+over HTTP on a temp home (first request passes, limit+1 gets 429; ask/research
+use fast paths, discover hits the SSRF guard with a loopback URL - no
+network). Mutation-proven twice: `count >= limit` -> `count > limit` reddens
+the unit test; removing the ask gate reddens the hammer (22x200 instead of
+20x200+429); restored, zero residue. architecture.md access section updated.
+Gates: fmt, clippy -D warnings, 404 tests 0 fail (was 403), validate_build
+ok, check_packet, smoke_clean ok.

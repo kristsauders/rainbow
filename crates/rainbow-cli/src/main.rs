@@ -101,8 +101,8 @@ pub(crate) use media::{assets_html, cmd_media, media_content_type, safe_asset_re
 /// G19: auth seam re-exported so the rest of the crate keeps
 /// resolving these names from the crate root.
 pub(crate) use auth::{
-    cmd_pair, consume_pairing, issue_session, pair_page_html, pair_rate_allowed, pairing_valid,
-    session_token_from, sha256_hex,
+    cmd_pair, consume_pairing, issue_session, pair_page_html, pairing_valid, session_token_from,
+    sha256_hex, window_rate_allowed,
 };
 
 /// G19: ingest seam re-exported so the rest of the crate keeps
@@ -7614,6 +7614,16 @@ fn sanitized_export(conn: &Connection) -> String {
 }
 
 static PAIR_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
+// Fixed-window rate limits for the expensive endpoints (see window_rate_allowed).
+// Generous for human use on a home LAN, bounded against hammering: ask scans
+// the corpus (and may call the model), research enqueues a model job,
+// discover performs an outbound fetch per request.
+static ASK_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
+static RESEARCH_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
+static DISCOVER_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
+pub(crate) const ASK_RATE_LIMIT: u32 = 20;
+pub(crate) const RESEARCH_RATE_LIMIT: u32 = 20;
+pub(crate) const DISCOVER_RATE_LIMIT: u32 = 6;
 
 fn issue_pairing(conn: &Connection, label: &str) -> (i64, String) {
     let nanos = std::time::SystemTime::now()

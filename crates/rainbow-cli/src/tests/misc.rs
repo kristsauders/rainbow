@@ -1806,18 +1806,42 @@ fn i01_fetch_policy_blocks_private() {
 }
 
 #[test]
-fn t27_sha256_and_pair_rate_limit() {
+fn t27_sha256_and_window_rate_limit() {
     assert_eq!(
         sha256_hex("abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
     assert_eq!(sha256_hex("").len(), 64);
+    // The window limiter (pairing, ask, research, discover all ride it):
+    // exactly `limit` requests pass per 60 s window, the next is refused
+    // and not counted, and a fresh window starts again.
     let mut state = None;
-    for i in 0..10 {
-        assert!(pair_rate_allowed(&mut state, 1000), "attempt {i}");
+    for i in 0..3 {
+        assert!(window_rate_allowed(&mut state, 1000, 3), "attempt {i}");
     }
-    assert!(!pair_rate_allowed(&mut state, 1000), "11th attempt blocked");
-    assert!(pair_rate_allowed(&mut state, 1000 + 61), "window resets");
+    assert!(
+        !window_rate_allowed(&mut state, 1000, 3),
+        "4th attempt blocked"
+    );
+    assert!(
+        !window_rate_allowed(&mut state, 1059, 3),
+        "still blocked at 59 s"
+    );
+    assert!(
+        window_rate_allowed(&mut state, 1061, 3),
+        "window resets at 61 s"
+    );
+    // Limits are per endpoint: a full ask window does not block research.
+    let mut ask_state = None;
+    for _ in 0..20 {
+        assert!(window_rate_allowed(&mut ask_state, 2000, 20));
+    }
+    assert!(!window_rate_allowed(&mut ask_state, 2000, 20));
+    let mut research_state = None;
+    assert!(window_rate_allowed(&mut research_state, 2000, 20));
+    // A limit of 0 refuses everything (used to mutation-prove the wiring).
+    let mut zero = None;
+    assert!(!window_rate_allowed(&mut zero, 3000, 0));
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
     let (_, code) = issue_pairing(&conn, "phone");

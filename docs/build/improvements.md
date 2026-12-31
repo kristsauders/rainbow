@@ -1430,6 +1430,21 @@ decision entry.
   temp-home smoke (init/health/backup/drill round-trip 12 stories, WAL
   confirmed).
 
+- 2026-12-31 Security (self-found, post-robots/audit review): the
+  expensive endpoints are rate-limited. The live bind is 0.0.0.0 for phone
+  access, but `/api/ask` (corpus scan, may call the model), `/api/research`
+  (enqueues a model job) and `/api/sources/discover` (outbound fetch per
+  request) were unthrottled - a hammering client could degrade feed latency
+  or exhaust the shared daily model budget. The pairing limiter generalised
+  to `window_rate_allowed(state, now, limit)` and now gates ask (20/min),
+  research (20/min) and discover (6/min) with a 429 over the window; pair
+  keeps its 10/min. researchSheet shows the refusal immediately instead of
+  polling 25 s and claiming "no research result". Pinned by unit tests
+  (boundary, independence, limit-0), a bundle test, and smoke_clean.sh over
+  HTTP on a temp home; mutation-proven twice (boundary flip, gate removal).
+  ADR in docs/decisions.md. Gates: fmt, clippy -D warnings, 404 tests 0
+  fail, validate_build, check_packet, smoke_clean ok.
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

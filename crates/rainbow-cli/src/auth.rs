@@ -91,10 +91,19 @@ pub(crate) fn sha256_hex(input: &str) -> String {
     out
 }
 
-pub(crate) fn pair_rate_allowed(state: &mut Option<(i64, u32)>, now_ts: i64) -> bool {
+/// Fixed 60 s window rate limiter for endpoints that are expensive or have
+/// external side effects (pairing codes, ask, research, feed discovery).
+/// `state` holds `(window_start, count)` and is process-global: at home-LAN
+/// scale that is the honest granularity - it holds across reconnects, which
+/// per-connection state cannot. `limit` is the per-window allowance; the
+/// request that would exceed it is refused (not counted).
+pub(crate) fn window_rate_allowed(state: &mut Option<(i64, u32)>, now_ts: i64, limit: u32) -> bool {
+    if limit == 0 {
+        return false; // an explicit "off" switch refuses everything
+    }
     match *state {
         Some((start, count)) if now_ts - start < 60 => {
-            if count >= 10 {
+            if count >= limit {
                 false
             } else {
                 *state = Some((start, count + 1));

@@ -1195,3 +1195,40 @@ answer. The first four change what he will experience or something he decided.
   fail; temp-home smoke (init/health/backup/drill round-trip 12 stories,
   WAL confirmed). ADR recorded here because the upgrade changes the data
   layer's engine version.
+## 2026-12-31 — Rate limits on the expensive endpoints
+- **Decision:** fixed 60 s window rate limiting, per process, on the four
+  endpoints with external cost: `/api/pair` 10/min (existing, unchanged),
+  `/api/ask` 20/min, `/api/research` 20/min, `/api/sources/discover` 6/min.
+  Over the window is a 429 with a JSON error. The existing pairing limiter
+  generalised to `window_rate_allowed(state, now_ts, limit)`; limit 0 means
+  "off".
+- **Why:** found in the security review after robots.txt and cargo audit:
+  the live bind is 0.0.0.0 (phone access) and these endpoints were
+  unthrottled. Ask scans the corpus and may call the model (spending the
+  shared daily budget); research enqueues a model job per POST; discover
+  performs an outbound fetch per request. A hammering client could degrade
+  feed latency or exhaust the budget meant for legitimate jobs. The limits
+  are generous for human use on a home LAN and bound sustained abuse.
+- **Evaluation:** this is abuse mitigation, not a ranking/prompt/content
+  threshold change - no story's order changes. The numbers come from
+  reasoning about human use rates versus per-request cost, not a ranking
+  eval; if a legitimate user ever hits a 429, the limits are constants in
+  main.rs, tunable without a rebuild of policy.
+- **Why not per-IP or per-connection:** per-connection state resets on
+  reconnect, so a curl-per-request abuser passes freely; a per-IP map needs
+  eviction and a bound for marginal gain at single-user LAN scale. The
+  process-wide fixed window is what the pairing limiter already does and it
+  holds across reconnects.
+- **Alternatives considered:** no rate limit (rejected: the 0.0.0.0 bind
+  makes CPU and budget exhaustion reachable from the LAN); auth-gating the
+  endpoints (that is T06, owner decision pending - rate limits are
+  complementary, not a substitute); a Retry-After header (deferred: clients
+  show the error text, and 429 suffices at this scale).
+- **Status:** accepted. Evidence: unit tests (window boundary, per-endpoint
+  independence, limit-0), a bundle test pinning researchSheet's immediate
+  error display, and smoke_clean.sh pinning the 429 path for all three new
+  endpoints over HTTP on a temp home (first request passes, limit+1 gets
+  429). Mutation-proven twice: the boundary flip reddens the unit test;
+  removing the ask gate reddens the hammer (22x200 instead of 20x200+429).
+  Gates: fmt, clippy -D warnings, 404 tests 0 fail, validate_build,
+  check_packet, smoke_clean ok.

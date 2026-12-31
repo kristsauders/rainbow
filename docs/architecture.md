@@ -208,6 +208,12 @@ account is out of scope.
   (hashed in the database, expires in 15 minutes, rate-limited to 10/min). The
   device presents a `rainbow_pair` session cookie (`HttpOnly`) or a bearer
   token for `/media/` from non-loopback peers.
+- The expensive endpoints are rate-limited by a fixed 60 s window per
+  process: `/api/pair` 10/min, `/api/ask` and `/api/research` 20/min,
+  `/api/sources/discover` 6/min; over the limit is a 429. This is abuse
+  mitigation for a LAN-exposed bind (ask scans the corpus and may call the
+  model, research enqueues model jobs, discover fetches a page), not
+  authentication — that remains the open T06 gap.
 - There is no TLS in the binary. LAN-over-HTTPS is the decided route: run
   behind a configured trusted local proxy (X01). Do not change host networking
   to fake it. The cookie's `Secure` attribute waits on that decision.
