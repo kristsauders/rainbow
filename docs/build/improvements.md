@@ -9,6 +9,19 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Performance/storage: added hot-query indexes
+  `idx_assets_story(story_id,licensed)` (asset lookup 0.253 -> 0.005 ms on
+  a synthetic 10k-asset store), `idx_jobs_kind_payload(kind,payload,status)`
+  (job-active check 2.651 -> 0.003 ms on 20k jobs) and
+  `idx_saved_at(saved_at DESC)` (saved list 0.064 -> 0.048 ms); migration
+  test recreates them on an old DB and verifies the query plan. Live DB
+  confirmed after deploy. Gates green (193 unit + 41 e2e).
+- 2026-12-30 Operations/tests: worker lease/retry contract audited and
+  documented (60s lease, atomic claim, 3 attempts, owner-checked commit and
+  fail, failed job records done_at). New test
+  `c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job` covers reclaim,
+  stale fail rejection and attempt exhaustion. Gates green (193 unit + 41
+  e2e).
 - 2026-12-30 Performance: added `rainbow bench [n]` and
   `scripts/perf_scale_check.sh` for a repeatable 5,000-story scale check.
   Baseline (5,012 stories, 10% same-event pairs): load_stories_learned_lite

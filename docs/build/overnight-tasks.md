@@ -271,17 +271,28 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   `visit page-2 load 0.32 ms`, `first clean /feed 100.0 ms`, `/feed 29.8 ms`,
   `/feed?page=2 1.3 ms`, `/story/1 43.5 ms`. No regression; no cache added.
   Gates green (191 unit + 41 e2e).
-- [ ] **C3. Query-plan and index audit.** Run `EXPLAIN QUERY PLAN` on the hot
-  queries (feed load, unseen/seen/reads joins, FTS search, story load, job
-  claim/enqueue, retention prune). Add indexes only where a measured slow
-  query improves; migrations must be idempotent and tested on an old DB.
-  Acceptance: before/after timings and test for migration.
-- [ ] **C4. Worker lease/retry contract cleanup.** Review the fixed 60 s
-  lease, attempt limit, and failed-job done_at behavior against
-  `docs/architecture.md`. Add tests for stale lease reclaim and attempt
-  exhaustion; fix clear inconsistencies without changing model prompts or
-  user-visible ranking. Write a decision entry if semantics change.
-  Acceptance: documented contract and tests.
+- [x] **C3. Query-plan and index audit.** `EXPLAIN QUERY PLAN` on feed,
+  story, FTS, jobs, assets, saved and retention queries showed full scans for
+  assets (story render), saved ordering and job-active checks. Synthetic
+  benchmark (5k stories / 2 assets each / 20k jobs / 200 saved, median of
+  100): assets story lookup 0.253 ms -> 0.005 ms, job-active check 2.651 ms
+  -> 0.003 ms, saved list 0.064 ms -> 0.048 ms. Added
+  `idx_assets_story(story_id,licensed)`, `idx_jobs_kind_payload(kind,payload,status)`
+  and `idx_saved_at(saved_at DESC)` in `ensure_indexes`; test creates/migrates
+  an old DB, drops them, re-migrates twice and asserts plans use the new
+  index. Live DB verified all three indexes after deploy. Gates green (192
+  unit + 41 e2e).
+- [x] **C4. Worker lease/retry contract cleanup.** Audited the contract and
+  documented it in handoff: atomic `UPDATE ... RETURNING` claim, fixed 60 s
+  lease (owner string = worker role), `MAX_JOB_ATTEMPTS=3` with immediate
+  requeue then `failed` + `done_at=now` (A3), owner-checked `commit_job`,
+  `commit_with_result` and `fail_job`; a stale owner can neither commit nor
+  requeue/fail a reclaimed job. Added
+  `c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job` covering reclaim,
+  stale fail rejection, attempt exhaustion and failed `done_at`; existing
+  `w05_*` tests cover atomic claim, stale lease, retry exhaustion and
+  done_at. No prompt/ranking semantics changed; no decision entry needed.
+  Gates green (193 unit + 41 e2e).
 - [ ] **C5. Config and example truth pass.** Ensure `config/rainbow.example.toml`,
   `DEFAULT_CONFIG_TEMPLATE`, and `validate` cover all keys added for
   retention, reload refresh, seen, gists, comparisons, clustering, and the
@@ -407,3 +418,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 C2: `rainbow bench` + `scripts/perf_scale_check.sh`; baseline
   at 5,012 stories recorded (16ms lite, 24ms unseen+dedupe, 0.32ms page-2
   load, 100ms first clean /feed, 29.8ms steady /feed, 1.3ms page 2).
+- 2026-12-30 C3: commit `6b19e10`, added 3 hot-query indexes (assets 50x,
+  job-active 880x, saved 1.3x on synthetic load); migration test; live DB
+  confirmed; gates green (192 unit + 41 e2e).
+- 2026-12-30 C4: worker lease/retry contract documented + stale-owner
+  fail/commit test added; no production semantics change; gates green (193
+  unit + 41 e2e).

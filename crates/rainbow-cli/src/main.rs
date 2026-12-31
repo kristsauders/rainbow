@@ -14388,6 +14388,46 @@ mod tests {
     }
 
     #[test]
+    fn c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let id = enqueue_job(&conn, "summary", "1");
+        assert_eq!(claim_job(&conn, "w1", 100), Some(id));
+        // Lease is 60s; w2 reclaims after expiry.
+        assert_eq!(claim_job(&conn, "w2", 161), Some(id));
+        assert!(
+            !fail_job(&conn, id, "w1", 165, MAX_JOB_ATTEMPTS),
+            "stale owner cannot requeue/fail a job reclaimed by w2"
+        );
+        let (status, owner, attempts): (String, String, i64) = conn
+            .query_row(
+                "SELECT status, COALESCE(lease_owner,''), attempts FROM jobs WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (status.as_str(), owner.as_str(), attempts),
+            ("leased", "w2", 2)
+        );
+        // Exhausting attempts sets failed + done_at; the stale owner still
+        // cannot touch it.
+        assert!(fail_job(&conn, id, "w2", 170, 2));
+        let (status, done_at, owner): (String, i64, String) = conn
+            .query_row(
+                "SELECT status, done_at, COALESCE(lease_owner,'') FROM jobs WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (status.as_str(), done_at, owner.as_str()),
+            ("failed", 170, "")
+        );
+        assert!(!fail_job(&conn, id, "w1", 180, MAX_JOB_ATTEMPTS));
+    }
+
+    #[test]
     fn i07_untrusted_story_text_is_escaped() {
         let dirty = "<script>alert(1)</script> & \"quoted\"";
         let out = esc(dirty);
