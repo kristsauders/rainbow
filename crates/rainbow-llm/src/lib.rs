@@ -214,6 +214,15 @@ pub fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
             "figures@1",
             "List sentences from the supplied text that contain a number and a unit, one per line, copied verbatim. Add nothing that is not in the text.",
         )),
+        // T84: the chart-row contract for feature.charts. Every row must
+        // be grounded verbatim in the supplied text, and the code
+        // re-checks each row (sentence in the body, label/value/unit in
+        // the sentence) before it is stored, so the model can only pass
+        // through what the article already says.
+        "figures-chart" => Some((
+            "figures-chart@1",
+            "Reply with a JSON array only, no prose. Each element is one chart row: {\"type\": \"bars\" or \"timeline\", \"label\": \"a short name that appears in the text\", \"value\": \"a number or date exactly as written in the text\", \"unit\": \"the unit as written in the text, or an empty string\", \"sentence\": \"one sentence copied verbatim from the text that contains the label, the value and the unit\"}. Include a row only if its sentence appears verbatim in the text and contains its label, value and unit. Never invent a number, date or name. If nothing in the text qualifies, reply with [ ].",
+        )),
         // F2: wording identical to the prompt evaluated in
         // docs/eval-timeline-2026-12-30.md. summary@1 asked for plain
         // text only; @2 adds the grounded timeline contract.

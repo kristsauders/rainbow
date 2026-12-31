@@ -56,6 +56,7 @@ This is the shared notebook for small models working through
 | T81 | host-opencode | 2026-12-31 22:42 | see note below | done |
 | T82 | host-opencode | 2026-12-31 22:46 | see note below | done |
 | T83 | host-opencode | 2026-12-31 22:49 | see note below | done |
+| T84 | host-opencode | 2026-12-31 22:53 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1196,6 +1197,48 @@ This is the shared notebook for small models working through
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed
   200.
 - Follow-ups noticed: none.
+
+### T84 — Structured figure_spec extraction + verbatim check (done)
+- Files: `crates/rainbow-core/src/lib.rs` (`SpecFigure`),
+  `crates/rainbow-enrich/src/lib.rs` (`extract_figure_spec` + helpers,
+  `serde_json` dep), `crates/rainbow-llm/src/lib.rs` (`figures-chart@1`),
+  `crates/rainbow-store/src/lib.rs` (`spec` column + idempotent migration),
+  `crates/rainbow-cli/src/main.rs` (`generate_figures`, `write_figures`),
+  `crates/rainbow-cli/src/jobs.rs` (call site), `src/tests/jobs.rs` (2
+  tests), `docs/decisions.md` (prompt registry entry).
+- What changed (all behind `feature.charts`, default off):
+  - `story_figures` gains `spec TEXT NOT NULL DEFAULT '[]'` via an
+    idempotent migration (`add_story_figures_spec_column`) wired into both
+    migrate paths; new databases get it from the CREATE TABLE. The column
+    rides the existing row-level retention cascade (no cascade change).
+  - `generate_figures` returns `(figures_json, spec_json, model)`. With the
+    flag on it makes a second `figures-chart@1` model call and keeps only
+    rows whose `sentence` appears verbatim in `display_body` and whose
+    `label`/`value` (and non-empty `unit`) each appear in that sentence.
+    Validated rows are stored in `spec`; malformed JSON or no accepted row
+    leaves `spec` empty and the extractive `figures` JSON stays the
+    fallback. The model never authors a drawing.
+  - `extract_figure_spec` (rainbow-enrich) is the pure grounding check:
+    tolerates a code fence and surrounding prose, stringifies numeric
+    values, and rejects rows that fail any grounding condition.
+- No model-authored SVG or ungrounded values; the figures path is otherwise
+  unchanged.
+- Tests: 2 new (457 total). `figure_spec_rejects_ungrounded_rows`: grounded
+  bars+timeline rows kept, numeric value kept, and sentence/label/value/
+  unit/type/empty-label failures plus malformed JSON all rejected.
+  `t84_figures_spec_column_migration`: an old database gains the column
+  idempotently with the `'[]'` default, and a fresh schema has it.
+- Experiment: none for T84 (the card has no experiment line; the registered
+  `charts` experiment belongs to T85, which draws from the spec).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 457 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; reading_flow_check.py passes end-to-end (voices_font_split=yes,
+  console_errors=0).
+- Deploy: binary changed — release rebuilt, service restarted (runs the
+  spec-column migration on the live DB), healthz/feed 200.
+- Follow-ups noticed: T85 draws code-side SVG bars/timeline from the
+  validated `spec` rows; it should read `spec` via a pure current-revision
+  lookup like `figures_for_story` and never re-call the model.
 
 ## Task note template
 

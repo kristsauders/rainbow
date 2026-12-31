@@ -101,7 +101,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T81 | P2 | 6 | "Earlier than this morning" quiet marker | `quiet_marker` | T63 | done |
 | T82 | P2 | 6 | Two-voices metadata in API and HTML | `voices` | T63 | done |
 | T83 | P2 | 6 | Computed-font e2e check for two voices | `voices` | T82, T74 | done |
-| T84 | P2 | 6 | Structured figure_spec extraction + verbatim check | `charts` | T49 | queued |
+| T84 | P2 | 6 | Structured figure_spec extraction + verbatim check | `charts` | T49 | done |
 | T85 | P2 | 6 | Code-drawn SVG bars and timeline | `charts` | T84 | queued |
 | T86 | P2 | 6 | Suggested Ask questions from story gaps | `ask_questions` | T63 | queued |
 | T87 | P3 | 6 | Streamed Ask answers (SSE) | `ask_stream` | T86 | queued |

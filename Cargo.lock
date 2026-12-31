@@ -162,6 +162,7 @@ name = "rainbow-enrich"
 version = "0.1.0"
 dependencies = [
  "rainbow-core",
+ "serde_json",
 ]
 
 [[package]]

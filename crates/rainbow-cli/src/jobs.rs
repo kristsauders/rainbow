@@ -637,10 +637,17 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
             .unwrap_or_default();
         if let Ok(story_id) = payload.trim().parse::<i64>()
             && let Some(story) = get_story(conn, story_id)
-            && let Some((figures_json, model)) = generate_figures(conn, &story)
+            && let Some((figures_json, spec_json, model)) = generate_figures(conn, &story)
         {
             if !commit_with_result(conn, id, owner, now, |c| {
-                write_figures(c, story_id, story.revision, &figures_json, &model)
+                write_figures(
+                    c,
+                    story_id,
+                    story.revision,
+                    &figures_json,
+                    &spec_json,
+                    &model,
+                )
             }) {
                 fail_job(
                     conn,

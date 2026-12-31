@@ -1256,3 +1256,25 @@ answer. The first four change what he will experience or something he decided.
   (title-only reindex, no revision bump) and
   `i04_same_url_revises_and_distinct_urls_stay_separate` (baseline
   significance on insert, significance follows a marker title, no snapshot).
+
+## 2026-12-31 — Structured figure spec with verbatim grounding (T84)
+
+- **What:** `feature.charts` adds a second model call in the figures job
+  (`figures-chart@1`) that asks for chart rows as a JSON array
+  `{type: "bars"|"timeline", label, value, unit, sentence}`. A row is
+  stored only if its `sentence` appears verbatim in the story's shown body
+  and its `label`, `value` (and `unit`, when non-empty) each appear in that
+  sentence. Validated rows land in a new `story_figures.spec` column
+  (idempotent migration, default `'[]'`); malformed JSON or no accepted row
+  leaves the spec empty and the existing extractive `figures` JSON stays the
+  fallback. No model-authored SVG is stored or drawn; the code draws from
+  grounded rows (T85).
+- **Why:** charts need numbers a reader can verify. Requiring the sentence
+  verbatim and the label/value/unit inside it means every plotted value is
+  one the article already states, so a wrong or invented number cannot reach
+  the chart. The spec column is additive: the extractive figures path is
+  unchanged, and the column rides the existing row-level retention cascade.
+- **Status:** accepted. Evidence: `figure_spec_rejects_ungrounded_rows`
+  (grounded rows kept; ungrounded sentence/label/value/type and malformed
+  JSON rejected) and the existing figures retention test still passing with
+  the new column.

@@ -1,7 +1,7 @@
 #![allow(clippy::must_use_candidate)]
 //! Extractive figure enrichment (E05): number+unit sentences pulled from stored text.
 
-use rainbow_core::{Figure, esc};
+use rainbow_core::{Figure, SpecFigure, esc};
 
 /// Feed metadata and provenance never yield figures: "submitted by x to y
 /// 5 points | 0 comments", RSS provenance lines, and "Source: …" /
@@ -275,6 +275,89 @@ pub fn figures_from(figures: &[Figure]) -> String {
         );
     }
     html
+}
+
+/// T84: read a string field that may arrive as a JSON string or number.
+/// Numbers are stringified so a numeric `value` still has to appear
+/// verbatim in its sentence.
+fn spec_field(row: &serde_json::Value, key: &str) -> Option<String> {
+    let v = row.get(key)?;
+    if let Some(s) = v.as_str() {
+        return Some(s.to_string());
+    }
+    if let Some(n) = v.as_i64() {
+        return Some(n.to_string());
+    }
+    v.as_f64().map(|n| n.to_string())
+}
+
+/// T84: pull the JSON array out of a model reply, tolerating a markdown
+/// code fence and any prose before or after the array.
+fn spec_json_array(reply: &str) -> Option<Vec<serde_json::Value>> {
+    let mut text = reply.trim();
+    if let Some(rest) = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+    {
+        text = rest;
+    }
+    if let Some(rest) = text.strip_suffix("```") {
+        text = rest;
+    }
+    let start = text.find('[')?;
+    let end = text.rfind(']')?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str(&text[start..=end]).ok()
+}
+
+/// T84: parse the model's chart JSON reply and keep only fully grounded
+/// rows. A row is accepted only when:
+/// - `type` is "bars" or "timeline";
+/// - `sentence` appears verbatim in `body`; and
+/// - `label` and `value` each appear in that sentence (and `unit` too,
+///   when it is not empty).
+///
+/// Malformed JSON (or no JSON at all) yields an empty vec, so the caller
+/// falls back to the extractive sentences. No number reaches the spec
+/// unless the article itself states it, which is why the code can draw
+/// charts from these rows without ever trusting a model-authored figure.
+pub fn extract_figure_spec(reply: &str, body: &str) -> Vec<SpecFigure> {
+    let Some(arr) = spec_json_array(reply) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|row| {
+            let kind = row.get("type")?.as_str()?;
+            if kind != "bars" && kind != "timeline" {
+                return None;
+            }
+            let label = spec_field(row, "label")?;
+            let value = spec_field(row, "value")?;
+            let unit = spec_field(row, "unit").unwrap_or_default();
+            let sentence = spec_field(row, "sentence")?;
+            if label.is_empty() || value.is_empty() || sentence.is_empty() {
+                return None;
+            }
+            if !body.contains(sentence.as_str()) {
+                return None;
+            }
+            if !sentence.contains(label.as_str()) || !sentence.contains(value.as_str()) {
+                return None;
+            }
+            if !unit.is_empty() && !sentence.contains(unit.as_str()) {
+                return None;
+            }
+            Some(SpecFigure {
+                kind: kind.to_string(),
+                label,
+                value,
+                unit,
+                sentence,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

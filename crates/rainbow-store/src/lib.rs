@@ -251,6 +251,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_sentence_citation_columns(conn)?;
         add_article_fts(conn)?;
         add_story_figures_table(conn)?;
+        add_story_figures_spec_column(conn)?;
         ensure_indexes(conn);
         // Stories that predate the title-token index (or were inserted
         // outside insert_story) get their tokens here; cheap when the
@@ -278,6 +279,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_sentence_citation_columns(conn)?;
         add_article_fts(conn)?;
         add_story_figures_table(conn)?;
+        add_story_figures_spec_column(conn)?;
         ensure_indexes(conn);
         // Stories that predate the title-token index (or were inserted
         // outside insert_story) get their tokens here; cheap when the
@@ -435,9 +437,32 @@ pub fn add_article_fts(conn: &Connection) -> Result<(), String> {
 /// path only looks the row up and never calls a model itself.
 pub fn add_story_figures_table(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS story_figures(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, figures TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS story_figures(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, figures TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, spec TEXT NOT NULL DEFAULT '[]');",
     )
     .map_err(|e| format!("add story_figures: {e}"))
+}
+
+/// T84: `story_figures` predates the structured chart spec. Existing
+/// databases gain the column idempotently; new ones get it from the
+/// CREATE TABLE above. The column rides the existing row-level retention
+/// cascade (rows are deleted per `story_id`), so no cascade change is
+/// needed for it.
+pub fn add_story_figures_spec_column(conn: &Connection) -> Result<(), String> {
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(story_figures)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    if !cols.iter().any(|c| c == "spec") {
+        conn.execute(
+            "ALTER TABLE story_figures ADD COLUMN spec TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )
+        .map_err(|e| format!("add story_figures.spec: {e}"))?;
+    }
+    Ok(())
 }
 pub const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
@@ -464,7 +489,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS article_fts USING fts5(body, content='', cont
 CREATE TABLE IF NOT EXISTS research_runs(story_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'queued', answer TEXT DEFAULT '', citations TEXT DEFAULT '[]', updated INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS story_summaries(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', timeline TEXT NOT NULL DEFAULT '[]', sentence_citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS story_comparisons(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', sentence_citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS story_figures(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, figures TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS story_figures(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, figures TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, spec TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS cluster_judgments(key TEXT PRIMARY KEY, verdict INTEGER NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS maintenance(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');

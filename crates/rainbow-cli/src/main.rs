@@ -7,10 +7,10 @@ use rainbow_config::{
     config_value, feature_enabled, ingest_limits_from, parse_config, scheduler_config,
 };
 use rainbow_core::{
-    Figure, Gravity, Story, canonical_compare_key, content_keywords, esc, fnv, gravity, keywords,
-    plain_text, title_tokens,
+    Figure, Gravity, SpecFigure, Story, canonical_compare_key, content_keywords, esc, fnv, gravity,
+    keywords, plain_text, title_tokens,
 };
-use rainbow_enrich::{enrich_figures, extract_figures};
+use rainbow_enrich::{enrich_figures, extract_figure_spec, extract_figures};
 use rainbow_extract::{extract_article, is_comments_placeholder, strip_submitted_by_lead_in};
 use rainbow_fetch::{
     FetchError, FetchOutcome, check_url, fetch_conditional, fetch_url, robots::robots_allows,
@@ -1369,10 +1369,13 @@ fn stored_figures(conn: &Connection, story_id: i64, revision: i64) -> Option<Vec
 /// T49/F5: the model-enrichment half of figures generation, moved off the
 /// read path. Claims the `figures` budget, calls the local provider, and
 /// keeps only lines that appear verbatim in the stored body or summary.
-/// None means "no model row": extractive config, exhausted budget,
-/// unreachable model, or nothing accepted; the job then fails like the
-/// other model jobs and retries within the attempt bound.
-fn generate_figures(conn: &Connection, s: &Story) -> Option<(String, String)> {
+/// Returns `(figures_json, spec_json, model)`: the extractive figures JSON
+/// plus, with feature.charts on, the grounded structured spec JSON
+/// (empty when no row passes grounding). None means "no model row":
+/// extractive config, exhausted budget, unreachable model, or nothing
+/// accepted; the job then fails like the other model jobs and retries
+/// within the attempt bound.
+fn generate_figures(conn: &Connection, s: &Story) -> Option<(String, String, String)> {
     if placeholder_only(s) {
         return None;
     }
@@ -1409,20 +1412,60 @@ fn generate_figures(conn: &Connection, s: &Story) -> Option<(String, String)> {
             out.push(f);
         }
     }
-    Some((figures_to_json(&out), pr.model))
+    // T84: with feature.charts on, also ask for structured chart rows.
+    // Every row must be fully grounded (sentence verbatim in the shown
+    // body, label/value/unit inside that sentence); rows that fail the
+    // check, or malformed JSON, leave the spec empty and the extractive
+    // figures above stay the honest fallback. The model never authors a
+    // drawing here, only grounded rows for the code to draw (T85).
+    let mut spec_json = String::from("[]");
+    if feature_enabled(&config_entries(), "charts")
+        && let Some((_, chart_sys)) = prompt_for("figures-chart")
+        && let Some(reply) = chat_completion(
+            &pr.endpoint,
+            &pr.model,
+            chart_sys,
+            &format!(
+                "Story {} (revision {}): {}\n\nText:\n{}",
+                s.id, s.revision, s.title, body
+            ),
+        )
+    {
+        let rows: Vec<SpecFigure> = extract_figure_spec(&reply, &display_body(conn, s));
+        if !rows.is_empty() {
+            spec_json = serde_json::Value::Array(
+                rows.iter()
+                    .map(|r| {
+                        json!({
+                            "type": r.kind,
+                            "label": r.label,
+                            "value": r.value,
+                            "unit": r.unit,
+                            "sentence": r.sentence
+                        })
+                    })
+                    .collect(),
+            )
+            .to_string();
+        }
+    }
+    Some((figures_to_json(&out), spec_json, pr.model))
 }
 
-/// T49: persist the worker's figures result, revision-pinned.
+/// T49: persist the worker's figures result, revision-pinned. `spec` is
+/// the T84 structured chart spec (empty when the charts feature is off or
+/// no row passed grounding); it rides the same row and retention cascade.
 fn write_figures(
     conn: &Connection,
     story_id: i64,
     revision: i64,
     figures: &str,
+    spec: &str,
     model: &str,
 ) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO story_figures(story_id,revision,figures,model,created) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,figures=excluded.figures,model=excluded.model,created=excluded.created",
-        params![story_id, revision, figures, model, now()],
+        "INSERT INTO story_figures(story_id,revision,figures,spec,model,created) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,figures=excluded.figures,spec=excluded.spec,model=excluded.model,created=excluded.created",
+        params![story_id, revision, figures, spec, model, now()],
     )
     .map(|_| ())
     .map_err(|e| e.to_string())
