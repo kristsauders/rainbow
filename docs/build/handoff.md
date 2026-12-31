@@ -4564,3 +4564,75 @@ forced two doc backticks in the test comment; fixed.
 Gates: fmt OK, clippy -D warnings clean, 376 tests 0 fail (was 375),
 validate_build ok (46 packets), check_packet full suite. Release binary
 needs a rebuild (deploy still owner-gated).
+
+## Browser harvesting now goes through a rules-enforcing proxy (2026-12-31, security, R01 child)
+
+Closed the gap the R01 status row itself named: "live proxy-backed
+navigation not run (no rules-enforcing proxy component yet)."
+Architecture §6 requires the browser adapter to go through a proxy applying
+the same fetch rules, because headless chromium does its own DNS lookups and
+follows redirects. Before, the allow-list and SSRF guard were checked once
+against the target URL before launch; the browser could then cascade to a
+non-allow-listed host or a private address through a redirect or subresource
+and nothing stopped it. The `fetch.browser.proxy` key pointed at an external
+proxy rainbow could not verify.
+
+New `crates/rainbow-cli/src/proxy.rs` is a loopback-only (127.0.0.1) proxy:
+- `browser_request_ok(entries, target)` is the single strict policy: parse
+  (scheme/credentials/userinfo/localhost, no DNS), allow-list (host or
+  subdomain) checked *before* any lookup so denials are hermetic, then the
+  shared SSRF guard `resolve_public_target` fail-closed on private/loopback/
+  link-local and pins the resolved public IP (no rebinding between check and
+  connect).
+- `BrowserProxy` binds an ephemeral 127.0.0.1 port, serves until stopped.
+  `CONNECT` tunnels HTTPS to the pinned IP; absolute-form `GET`/`HEAD` over
+  `http://` is forwarded (request line rewritten to origin-form). Mutating
+  methods and anything else are refused by closing (harvesting is read-only,
+  "submits nothing"). Bounded request lines (8 KB), 15 s IO timeout, panic-
+  safe bidirectional pump that shuts both halves down so a stuck tunnel
+  cannot pin a thread. The proxy never touches the database.
+
+`browser_policy` now delegates to `browser_request_ok` (returns `()`); the
+external-proxy requirement is gone. `browser_fetch` starts the built-in
+proxy, points chromium at `--proxy-server=http://127.0.0.1:{port}`, and stops
+it after the navigation. Removed `fetch.browser.proxy` from KNOWN_KEYS (an
+external proxy would bypass rainbow's enforcement — the exact gap); a stray
+key now fails `rainbow config` closed with a clear message, and the live
+config never set it. `browser_log` (navigation audit) joined the retention
+prune (`DELETE ... WHERE created < cutoff`) so it cannot grow without bound.
+architecture.md §6 Browser/SSRF rewritten to describe the built-in proxy.
+
+Evidence:
+- `r01_browser_is_opt_in_isolated_and_no_fallback` rewritten: opt-in default
+  off, allow-list denial, credentials refused, SSRF rejects an allow-listed
+  private IP, localhost refused, non-http refused, subdomain matcher, and a
+  hermetic allow (IP literal 93.184.216.34 resolves without DNS). Added an
+  isolation assertion: a *public* host outside the allow-list (8.8.8.8) is
+  refused — it passes the SSRF guard yet is still denied by the allow-list.
+- `r01_proxy_enforces_allowlist_and_ssrf_per_request` (new): starts the real
+  listener, raw `CONNECT`/`GET` to non-allow-listed and private hosts get 403,
+  a `POST` never leaves the proxy. Hermetic (denials precede any connect).
+- Mutation-proven: disabling the allow-list check turns the 8.8.8.8 assertion
+  red; stubbing the SSRF guard turns the 127.0.0.1 assertion red. Both
+  restored, zero residue.
+- Live e2e in a temp home (release binary): `browse https://example.com/`
+  with `fetch.browser.allow = "example.com"` returned the rendered DOM
+  through the proxy and logged `browser_log ok=1`; `browse
+  https://www.rust-lang.org/` (not allow-listed) was refused cleanly with
+  exit 1, no browser launched, no log row. Chromium headless runs without
+  `--no-sandbox` here.
+
+Self-review findings (recorded, not changed): `origin_form` drops a query on
+a path-less URL, but chromium always sends a path, so it is unreachable and
+an untested-code change adds risk; CONNECT ports are not restricted to
+80/443 because the allow-list + public-IP pin is the real boundary and a port
+check would break legitimate 8443 sites for negligible gain. The upstream
+(`up`) stream has no explicit read timeout but is bounded by the browser-side
+15 s timeout and chromium's `--virtual-time-budget=15000`. Proxy *denial*
+audit logging is deferred (a follow-up task): keeping the proxy DB-free avoids
+test pollution and connection-thread lifecycle complexity; top-level
+navigations are still logged by `browser_fetch`.
+
+Gates: fmt OK, clippy -D warnings clean, 377 tests 0 fail (was 376),
+validate_build ok (46 packets), check_packet full suite. Release binary
+rebuilt with the change (deploy still owner-gated).

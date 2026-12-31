@@ -4,6 +4,7 @@ use super::tests_common::*;
 use super::*;
 use crate::ingest::{browser_fetch, browser_policy};
 use crate::jobs::{claim_job, commit_with_result};
+use crate::proxy::{BrowserProxy, browser_request_ok, host_allowed};
 use crate::render::{local_offset_secs, parse_z_offset};
 use rainbow_extract::{is_boilerplate_paragraph, score_significance};
 use rainbow_fetch::{
@@ -2731,47 +2732,119 @@ fn x01_pairing_expiry_revocation_and_hash_only_storage() {
 #[test]
 fn r01_browser_is_opt_in_isolated_and_no_fallback() {
     // Off by default: nothing runs, nothing is logged.
-    let entries: Vec<(String, String)> = vec![];
-    assert!(browser_policy(&entries, "https://news.example.com/").is_err());
+    let off: Vec<(String, String)> = vec![];
+    assert!(browser_policy(&off, "https://news.example.com/").is_err());
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
-    assert!(browser_fetch(&conn, &entries, "https://news.example.com/").is_err());
+    assert!(browser_fetch(&conn, &off, "https://news.example.com/").is_err());
     let logged: i64 = conn
         .query_row("SELECT COUNT(*) FROM browser_log", [], |r| r.get(0))
         .unwrap();
     assert_eq!(logged, 0, "denied navigations are never attempted");
-    // Enabled but not allow-listed, and no proxy: denied, no fallback.
-    let mut on = vec![("fetch.browser.enabled".to_string(), "true".to_string())];
-    assert!(browser_policy(&on, "https://news.example.com/").is_err());
-    on.push(("fetch.browser.allow".to_string(), "news.example.com".into()));
+
+    let on = |allow: &str| {
+        vec![
+            ("fetch.browser.enabled".to_string(), "true".to_string()),
+            ("fetch.browser.allow".to_string(), allow.to_string()),
+        ]
+    };
+    // Enabled but not allow-listed: denied before any lookup, no fallback.
+    assert!(browser_policy(&on("news.example.com"), "https://evil.example.org/").is_err());
     // Credentials in the URL are never sent.
-    assert!(browser_policy(&on, "https://user:pass@news.example.com/").is_err());
-    // The shared SSRF guard still applies even to allow-listed hosts.
-    on.push((
-        "fetch.browser.allow".to_string(),
-        "news.example.com,127.0.0.1".into(),
+    assert!(
+        browser_policy(
+            &on("news.example.com"),
+            "https://user:pass@news.example.com/"
+        )
+        .is_err()
+    );
+    // The shared SSRF guard rejects a private address even when allow-listed.
+    assert!(browser_policy(&on("news.example.com,127.0.0.1"), "https://127.0.0.1/x").is_err());
+    // localhost is never allowed, even if listed.
+    assert!(browser_policy(&on("localhost"), "https://localhost/").is_err());
+    // A non-http(s) URL is refused.
+    assert!(browser_policy(&on("news.example.com"), "ftp://news.example.com/").is_err());
+    // The allow-list matcher takes the host or any subdomain, nothing else.
+    assert!(host_allowed("news.example.com", "news.example.com"));
+    assert!(host_allowed("news.example.com", "www.news.example.com"));
+    assert!(host_allowed("news.example.com", "a.b.news.example.com"));
+    assert!(!host_allowed("news.example.com", "notnews.example.com"));
+    assert!(!host_allowed(
+        "news.example.com",
+        "news.example.com.evil.org"
     ));
-    assert!(browser_policy(&on, "https://127.0.0.1/x").is_err());
-    // No proxy configured: denied.
-    on.pop();
-    assert!(browser_policy(&on, "https://news.example.com/").is_err());
-    // A valid http(s) proxy plus an allow-listed public site: allowed.
-    on.push((
-        "fetch.browser.proxy".to_string(),
-        "http://127.0.0.1:8888".into(),
-    ));
-    assert!(browser_policy(&on, "https://news.example.com/").is_ok());
-    // Subdomains of an allowed site are allowed.
-    assert!(browser_policy(&on, "https://www.news.example.com/a").is_ok());
-    // A site that is not listed stays denied.
-    assert!(browser_policy(&on, "https://evil.example.org/").is_err());
-    // A non-http proxy scheme is refused.
-    let bad_proxy = vec![
+    // An allow-listed public site passes the strict policy. An IP literal
+    // resolves without DNS, so this is hermetic; the built-in proxy enforces
+    // the same rules live (see r01_proxy_enforces_allowlist_and_ssrf).
+    let (host, port, ip) =
+        browser_request_ok(&on("93.184.216.34"), "http://93.184.216.34/feed.xml").unwrap();
+    assert_eq!(host, "93.184.216.34");
+    assert_eq!(port, 80);
+    assert_eq!(ip.to_string(), "93.184.216.34");
+    // A public host *outside* the allow-list is refused. 8.8.8.8 is an IP
+    // literal (no DNS), so this isolates the allow-list: it passes the SSRF
+    // guard yet is still denied because it is not listed.
+    assert!(
+        browser_request_ok(&on("93.184.216.34"), "http://8.8.8.8/").is_err(),
+        "a public host outside the allow-list is refused"
+    );
+}
+
+#[test]
+fn r01_proxy_enforces_allowlist_and_ssrf_per_request() {
+    // Allow-list a public IP literal. Every denial below happens before any
+    // lookup or connect, so the test never touches the network.
+    let entries = vec![
         ("fetch.browser.enabled".to_string(), "true".to_string()),
-        ("fetch.browser.allow".to_string(), "news.example.com".into()),
-        ("fetch.browser.proxy".to_string(), "socks5://x".into()),
+        (
+            "fetch.browser.allow".to_string(),
+            "93.184.216.34".to_string(),
+        ),
     ];
-    assert!(browser_policy(&bad_proxy, "https://news.example.com/").is_err());
+    let proxy = BrowserProxy::start(entries).unwrap();
+    let addr = format!("127.0.0.1:{}", proxy.port());
+    // CONNECT to a host that is not allow-listed: 403, no upstream connect.
+    let resp = raw_proxy(
+        &addr,
+        "CONNECT evil.example.org:443 HTTP/1.1\r\nHost: evil.example.org:443\r\n\r\n",
+    );
+    assert!(
+        resp.starts_with("HTTP/1.1 403"),
+        "CONNECT denied host: {resp}"
+    );
+    // CONNECT to a private address: 403 (not allow-listed; SSRF would block too).
+    let resp = raw_proxy(
+        &addr,
+        "CONNECT 127.0.0.1:80 HTTP/1.1\r\nHost: 127.0.0.1:80\r\n\r\n",
+    );
+    assert!(resp.starts_with("HTTP/1.1 403"), "CONNECT private: {resp}");
+    // absolute-form GET to a host that is not allow-listed: 403.
+    let resp = raw_proxy(
+        &addr,
+        "GET http://evil.example.org/ HTTP/1.1\r\nHost: evil.example.org\r\n\r\n",
+    );
+    assert!(resp.starts_with("HTTP/1.1 403"), "GET denied host: {resp}");
+    // A mutating method never leaves the proxy: the connection closes with no
+    // success response (harvesting is read-only).
+    let resp = raw_proxy(
+        &addr,
+        "POST http://93.184.216.34/ HTTP/1.1\r\nHost: 93.184.216.34\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(!resp.starts_with("HTTP/1.1 2"), "POST refused: {resp}");
+    proxy.stop();
+}
+
+/// Send raw bytes to a proxy and read everything it answers before closing.
+fn raw_proxy(addr: &str, req: &str) -> String {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(req.as_bytes()).unwrap();
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 #[test]

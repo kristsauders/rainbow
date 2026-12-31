@@ -1236,8 +1236,34 @@ decision entry.
   and /search with a huge page and asserts 200 plus a normal page after;
   proven red by reverting the visit.rs fix. Gates: fmt, clippy
   -D warnings, 376 tests, validate_build, check_packet.
+- 2026-12-31 Security: browser harvesting now goes through a rules-enforcing
+  loopback proxy (R01 child). Architecture §6 requires the browser adapter to
+  use a proxy applying the same fetch rules, since headless chromium does its
+  own lookups and follows redirects; before, the allow-list and SSRF guard were
+  checked once against the target URL and a redirect or subresource could
+  cascade off-list or to a private address. New `proxy.rs`: `browser_request_ok`
+  (allow-list before DNS, then the shared SSRF guard, pinning the public IP)
+  and a 127.0.0.1-only `BrowserProxy` that tunnels `CONNECT` and forwards
+  absolute-form `GET`/`HEAD`, refusing everything else (read-only, bounded
+  reads/timeouts, panic-safe pump). `browser_fetch` starts it and points
+  chromium at it; the unverifiable external `fetch.browser.proxy` key is
+  removed; `browser_log` joined the retention prune; architecture §6 rewritten.
+  Tests: rewritten R01 policy test + a new live-proxy enforcement test, both
+  mutation-proven (allow-list and SSRF); live temp-home e2e (example.com
+  renders through the proxy and logs ok=1; a non-allow-listed host is refused
+  with no browser launched). Gates: fmt, clippy -D warnings, 377 tests,
+  validate_build, check_packet.
 
 ## Open
+
+- Browser proxy denial audit (found 2026-12-31, R01 child follow-up): the
+  built-in proxy enforces the allow-list/SSRF rules per request but does not
+  log denials, to keep it database-free (avoids test pollution and
+  connection-thread lifecycle complexity). Top-level navigations are still
+  logged by `browser_fetch`. A follow-up could record blocked redirect or
+  subresource attempts (through the caller's connection or a bounded audit
+  file with retention) so the owner can see what the browser tried to reach and
+  was refused. Not urgent: a denial already fails the navigation.
 
 - Ask scope (product question, 2026-12-31, found during the input-validation
   audit): `/api/ask` ignores the `story_id` the sheet and story page send.

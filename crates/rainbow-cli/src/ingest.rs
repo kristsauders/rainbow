@@ -8,7 +8,7 @@ use crate::{
 };
 use rainbow_core::strip_tags;
 use rainbow_extract::parse_feed;
-use rainbow_fetch::{check_url, fetch_conditional};
+use rainbow_fetch::fetch_conditional;
 use rainbow_store::insert_story;
 use rusqlite::{Connection, params};
 use std::process::Command;
@@ -19,7 +19,10 @@ use std::sync::{Arc, Mutex};
 /// switching paths would hide a refusal the owner is entitled to see.
 /// - opt-in: off unless `fetch.browser.enabled = true`
 /// - no credentials: URLs with userinfo are refused, nothing is submitted
-pub(crate) fn browser_policy(entries: &[(String, String)], url: &str) -> Result<String, String> {
+/// - enforcement: the request must also pass [`crate::proxy::browser_request_ok`]
+///   (allow-list + the shared SSRF guard), which the built-in loopback proxy
+///   re-applies to every request the browser makes, not just this one.
+pub(crate) fn browser_policy(entries: &[(String, String)], url: &str) -> Result<(), String> {
     let enabled = entries
         .iter()
         .any(|(k, v)| k == "fetch.browser.enabled" && v == "true");
@@ -28,38 +31,7 @@ pub(crate) fn browser_policy(entries: &[(String, String)], url: &str) -> Result<
             "browser harvesting is off by default (opt-in via fetch.browser.enabled)".into(),
         );
     }
-    let u = url.trim();
-    let rest = u
-        .strip_prefix("http://")
-        .or_else(|| u.strip_prefix("https://"))
-        .ok_or("only http/https URLs")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
-        return Err("credentials in URLs are never sent".into());
-    }
-    // Same SSRF guard as every other fetch path.
-    check_url(u)?;
-    let host = authority.split(':').next().unwrap_or("");
-    let allow = entries
-        .iter()
-        .find(|(k, _)| k == "fetch.browser.allow")
-        .map_or_default(|(_, v)| v.clone());
-    let allowed = allow.split(',').any(|a| {
-        let a = a.trim().trim_start_matches('.');
-        !a.is_empty() && (host == a || host.ends_with(&format!(".{a}")))
-    });
-    if !allowed {
-        return Err(format!("{host} is not in fetch.browser.allow"));
-    }
-    let proxy = entries
-        .iter()
-        .find(|(k, _)| k == "fetch.browser.proxy")
-        .map(|(_, v)| v.clone())
-        .ok_or("browser harvesting requires fetch.browser.proxy")?;
-    if !(proxy.starts_with("http://") || proxy.starts_with("https://")) {
-        return Err("fetch.browser.proxy must be an http(s) URL".into());
-    }
-    Ok(proxy)
+    crate::proxy::browser_request_ok(entries, url.trim()).map(|_| ())
 }
 
 pub(crate) fn browser_binary() -> Option<String> {
@@ -87,13 +59,16 @@ pub(crate) fn browser_fetch(
     entries: &[(String, String)],
     url: &str,
 ) -> Result<String, String> {
-    let proxy = browser_policy(entries, url)?;
+    browser_policy(entries, url)?;
     let Some(bin) = browser_binary() else {
         return Err(
             "no chromium/google-chrome binary found; browser harvesting unavailable (no fallback)"
                 .into(),
         );
     };
+    // The built-in loopback proxy enforces the allow-list and SSRF rules on
+    // every request the browser makes (architecture §6), not just this URL.
+    let proxy = crate::proxy::BrowserProxy::start(entries.to_vec())?;
     let profile = std::env::temp_dir().join(format!("rb-browser-{}-{}", std::process::id(), now()));
     let _ = std::fs::create_dir_all(&profile);
     let _ = conn.execute(
@@ -112,11 +87,12 @@ pub(crate) fn browser_fetch(
             "--disable-sync",
             "--virtual-time-budget=15000",
             &format!("--user-data-dir={}", profile.to_string_lossy()),
-            &format!("--proxy-server={proxy}"),
+            &format!("--proxy-server=http://127.0.0.1:{}", proxy.port()),
             "--dump-dom",
             url,
         ])
         .output();
+    proxy.stop();
     let _ = std::fs::remove_dir_all(&profile);
     let out = out.map_err(|e| format!("browser navigation failed: {e}; no fallback"))?;
     let ok = out.status.success() && !out.stdout.is_empty();

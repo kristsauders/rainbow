@@ -24,7 +24,6 @@ pub const KNOWN_KEYS: &[&str] = &[
     "fetch.articles.backlog_per_tick",
     "fetch.browser.enabled",
     "fetch.browser.allow",
-    "fetch.browser.proxy",
 ];
 
 /// T03: scheduler config with safe defaults (10-minute conditional ingest

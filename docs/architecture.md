@@ -252,14 +252,19 @@ Mastodon, Lemmy, Wikimedia and `browser` as follow-ups. Reddit is out for now.
 guard, with its own small request budget.
 
 **Browser.** For pages that need JavaScript and permit automated reading. It uses its own
-empty profile, opens only listed sites, submits nothing, and logs each navigation. It is
-off by default and has **no logged-in sessions in v1**. Terms often forbid automating an
-account, and a live session is the most dangerous thing we could hold.
+empty profile, submits nothing, and logs each navigation. It is off by default and has **no
+logged-in sessions in v1**. Terms often forbid automating an account, and a live session is
+the most dangerous thing we could hold. Because the browser does its own lookups and follows
+redirects, it is pointed at a built-in loopback proxy that re-applies the allow-list and the
+SSRF rules below to *every* request the browser makes, not just the first URL, pins the
+resolved public IP, and refuses everything else. The proxy binds to 127.0.0.1 only, so nothing
+off this machine can reach it.
 
 **SSRF.** HTTP and HTTPS only. Resolve the name, reject private, loopback, link-local,
 carrier-grade NAT and IPv6 equivalents, then connect to that exact address. Repeat for each
-redirect. Cap redirects, bytes, decompressed bytes and time. The browser adapter must go
-through a proxy applying the same rules, since it does its own lookups.
+redirect. Cap redirects, bytes, decompressed bytes and time. The browser adapter goes through
+the built-in loopback proxy above, which applies these same rules to every request, since the
+browser does its own lookups.
 
 ## 7. Security
 

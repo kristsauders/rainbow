@@ -24,6 +24,7 @@ mod auth;
 mod ingest;
 mod jobs;
 mod media;
+mod proxy;
 mod render;
 mod router;
 mod visit;
@@ -7237,6 +7238,10 @@ fn try_prune_old_at(conn: &Connection, days: i64, at: i64) -> Result<i64, String
         )
         .map_err(|e| format!("prune {table}: {e}"))?;
     }
+    // R01: browser navigation audit rows are not story-linked, so bound them by
+    // the same retention window instead of the story cascade.
+    tx.execute("DELETE FROM browser_log WHERE created < ?1", [cutoff])
+        .map_err(|e| format!("prune browser_log: {e}"))?;
     tx.execute(
         "DELETE FROM feedback WHERE story_id IS NOT NULL AND story_id NOT IN (SELECT id FROM stories)",
         [],
