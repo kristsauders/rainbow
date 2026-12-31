@@ -5520,9 +5520,56 @@ fn resolve_strategy(
         None => ("extractive", Some("daily budget exhausted")),
     }
 }
+/// G8: `config.toml` is re-read at ~19 call sites, some per card or per
+/// job. Parsing the same file over and over is pure waste, so the parsed
+/// entries are cached keyed by (path, mtime, len); any change to the file
+/// invalidates the cache on the next call.
+struct CachedConfig {
+    path: PathBuf,
+    mtime: SystemTime,
+    len: u64,
+    entries: Vec<(String, String)>,
+}
+
+/// Pure cache logic, testable with a counting loader: an unchanged file
+/// (same path/mtime/len) is never re-loaded, a changed file is.
+fn cached_config_load(
+    cache: &mut Option<CachedConfig>,
+    path: &Path,
+    load: impl FnOnce() -> Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let (mtime, len) = match std::fs::metadata(path) {
+        Ok(m) => (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()),
+        Err(_) => (SystemTime::UNIX_EPOCH, 0),
+    };
+    if let Some(c) = cache.as_ref()
+        && c.path == path
+        && c.mtime == mtime
+        && c.len == len
+    {
+        return c.entries.clone();
+    }
+    let entries = load();
+    *cache = Some(CachedConfig {
+        path: path.to_path_buf(),
+        mtime,
+        len,
+        entries: entries.clone(),
+    });
+    entries
+}
+
+static CONFIG_CACHE: Mutex<Option<CachedConfig>> = Mutex::new(None);
+
 fn config_entries() -> Vec<(String, String)> {
-    let text = std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default();
-    parse_config(&text).0
+    let path = data_dir().join("config.toml");
+    let mut guard = CONFIG_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cached_config_load(&mut guard, &path, || {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        parse_config(&text).0
+    })
 }
 
 /// E04: atomically claim one unit of a task's daily model-call budget.
@@ -9866,6 +9913,39 @@ mod tests {
                 .any(|i| i.message.contains("failed in the last 24h")),
             "the threshold is unchanged"
         );
+    }
+
+    #[test]
+    fn g8_config_cache_reuses_unchanged_file_and_picks_up_changes() {
+        let dir = std::env::temp_dir().join(format!("rb-g8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "agent.ask.strategy = \"model\"\n").unwrap();
+        let mut cache: Option<CachedConfig> = None;
+        let mut loads = 0;
+        // First call loads the file once.
+        let a = cached_config_load(&mut cache, &path, || {
+            loads += 1;
+            parse_config(&std::fs::read_to_string(&path).unwrap()).0
+        });
+        assert_eq!(loads, 1, "first call reads the file");
+        // Unchanged file: served from the cache, loader never runs.
+        let b = cached_config_load(&mut cache, &path, || {
+            loads += 1;
+            parse_config(&std::fs::read_to_string(&path).unwrap()).0
+        });
+        assert_eq!(loads, 1, "unchanged file is not re-read");
+        assert_eq!(a, b, "cached entries match a fresh parse");
+        // Changed file: the cache is invalidated and the change is picked up.
+        std::fs::write(&path, "agent.ask.strategy = \"extractive\"\n").unwrap();
+        let c = cached_config_load(&mut cache, &path, || {
+            loads += 1;
+            parse_config(&std::fs::read_to_string(&path).unwrap()).0
+        });
+        assert_eq!(loads, 2, "changed file is re-read");
+        assert_ne!(a, c, "the config change is visible");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

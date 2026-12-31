@@ -706,10 +706,16 @@ dated line in the progress log.
   `/search?q=climate` 7.7 -> 1.4 ms, `?election` 7.6 -> 1.6 ms, `?the` 8.6 ->
   2.7 ms; 20 results for "climate", honest count line, 200. Full gates green
   (202 unit + 44 e2e), deployed.
-- [ ] **G8. Cache `config_entries()` by mtime.** 19 call sites re-read
-  `config.toml`; some run per card or per job. Add a small cache keyed by
-  (path, mtime, len) with a test that a config change is picked up and an
-  unchanged file is read once. Acceptance: test + no behavior change.
+- [x] **G8. Cache `config_entries()` by mtime.** Done: parsed config is
+  cached in a `Mutex<Option<CachedConfig>>` keyed by (path, mtime, len); an
+  unchanged file is served from the cache (no re-read/parse), any change is
+  picked up on the next call. Pure `cached_config_load` helper is unit-tested
+  with a counting loader: first call reads once, unchanged file is not
+  re-read, changed file is re-read and the change is visible
+  (`g8_config_cache_reuses_unchanged_file_and_picks_up_changes`). Config is
+  only written at init, so no in-process write-then-read path can go stale.
+  No behavior change: all 203 unit + 44 e2e green, live feed/story 200,
+  health unchanged. Full gates green, deployed.
 - [ ] **G9. Request cap tests.** In `crates/rainbow-cli/tests/http.rs`: a
   1 MB+ body is refused (400/413), `Transfer-Encoding: chunked` is refused
   explicitly (400), a 9 KB header line and 101 headers are refused, and a
@@ -1080,6 +1086,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   whole-store body map), rank order preserved; live /search 3-5x faster
   (climate 7.7->1.4 ms); 20 results + honest count; full gates green
   (202 unit + 44 e2e), deployed.
+- 2026-12-30 G8: config_entries cached by (path,mtime,len); counting-loader
+  test proves unchanged file read once + change picked up; no behavior
+  change; full gates green (203 unit + 44 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
