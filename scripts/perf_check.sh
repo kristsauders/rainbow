@@ -11,7 +11,20 @@ BIN="${RAINBOW_BIN:-./target/release/rainbow}"
 HOME_DIR="${TMPDIR:-/tmp}/rainbow-perf-$$"
 PORT="${PERF_PORT:-8391}"
 mkdir -p "$HOME_DIR"
-cleanup() { kill "$SRV_PID" 2>/dev/null || true; rm -rf "$HOME_DIR"; }
+cleanup() {
+  # Wait for the G13 drain to finish before removing the home, or the
+  # shutting-down server rewrites its WAL mid-rm (see perf_scale_check.sh).
+  if [ -n "${SRV_PID:-}" ]; then
+    kill "$SRV_PID" 2>/dev/null || true
+    i=0
+    while kill -0 "$SRV_PID" 2>/dev/null && [ "$i" -lt 40 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill -9 "$SRV_PID" 2>/dev/null || true
+  fi
+  rm -rf "$HOME_DIR"
+}
 trap cleanup EXIT INT TERM
 
 RAINBOW_HOME="$HOME_DIR" "$BIN" init >/dev/null
@@ -50,5 +63,5 @@ time_url() {
 }
 
 time_url "/feed" "feed" 10
-time_url "/story/1" "story/1"
-time_url "/api/story/1" "api/story/1"
+time_url "/story/1" "story/1" 10
+time_url "/api/story/1" "api/story/1" 10

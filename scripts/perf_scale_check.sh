@@ -11,7 +11,22 @@ N="${PERF_STORIES:-5000}"
 HOME_DIR="${TMPDIR:-/tmp}/rainbow-perf-scale-$$"
 PORT="${PERF_PORT:-8392}"
 mkdir -p "$HOME_DIR"
-cleanup() { [ -n "${SRV_PID:-}" ] && kill "$SRV_PID" 2>/dev/null || true; rm -rf "$HOME_DIR"; }
+cleanup() {
+  # G13 drains on SIGTERM (up to ~1 s) and SQLite rewrites its WAL on the
+  # way out, so removing the home immediately raced the still-shutting-down
+  # server ("rm: cannot remove ...: Directory not empty"). Wait for the
+  # process to exit, then force-kill as a backstop, then remove.
+  if [ -n "${SRV_PID:-}" ]; then
+    kill "$SRV_PID" 2>/dev/null || true
+    i=0
+    while kill -0 "$SRV_PID" 2>/dev/null && [ "$i" -lt 40 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill -9 "$SRV_PID" 2>/dev/null || true
+  fi
+  rm -rf "$HOME_DIR"
+}
 trap cleanup EXIT INT TERM
 
 RAINBOW_HOME="$HOME_DIR" "$BIN" init >/dev/null

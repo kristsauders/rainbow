@@ -3485,3 +3485,17 @@ backfill like migrate does. Migration verified on a read-only copy of
 the live DB (server served real content on a temp home). Gates: fmt
 OK, clippy clean, 349 tests 0 fail, validate_build ok. Release binary
 rebuilt (undeployed); live service untouched.
+
+Perf-script cleanup race (2026-12-31, self-found, shell-only): the
+story-page perf work kept hitting "rm: cannot remove /tmp/rainbow-perf-
+scale-*: Directory not empty". Cause: perf_scale_check.sh and
+perf_check.sh killed the server and immediately rm -rf'd the temp home,
+but the G13 graceful drain takes ~1 s and SQLite rewrites its WAL on the
+way out, so the rm raced a still-shutting-down server. Both cleanups now
+wait for the process to exit (poll kill -0, ~4 s cap, SIGKILL backstop)
+before removing. perf_check.sh also pins the 10 ms budget on /story/1
+and /api/story/1 (they were measured unflagged; the budget is the same
+server-produced-feed budget ui.md §9 names). Verified: fresh runs leave
+no temp dir, 5k medians /feed 5.9 /story 4.0 /api/story 3.5 ms, 500
+medians all < 2.5 ms, no breach. Gates: fmt OK, clippy clean, 349 tests
+0 fail, validate_build ok. Live service untouched.
