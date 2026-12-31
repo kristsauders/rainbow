@@ -476,7 +476,7 @@ evaluation result plus a `docs/decisions.md` entry.
   `docs/decisions.md` entry and versioned prompt. Keep every numeric/quote
   guard; fall back to the current gist when the brief is insufficient.
   Acceptance: evaluation + decision (implementation only if approved).
-- [ ] **F10. Comparison evidence pinning when a cluster member revises.**
+- [x] **F10. Comparison evidence pinning when a cluster member revises.**
   From D2: comparison 598 (story revision 1) cites story 505 revision 1
   fetched article text that was later overwritten by 505 rev2's article
   fetch; the excerpt can no longer be re-verified from the store. Decide
@@ -1574,6 +1574,13 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   tools details last, balanced tags for empty d.why, node-checked).
   Screenshots light/dark desktop + 390px mobile in
   docs/shots/story-tools/. Full gates green (244 unit + 60 e2e).
+- 2026-12-30 F10: comparison evidence pinning. A stored comparison renders
+  only while every cited member still verifies (present, same revision,
+  excerpt re-verifiable at exact offsets against display_body); stale
+  comparisons are hidden on the read path and dropped by a scheduler sweep
+  so they re-qualify for regeneration. Decision entry records the choice
+  over snapshotting. Unit test covers fresh/revision-bump/same-revision-
+  overwrite/sweep. Full gates green (244 unit + 60 e2e).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

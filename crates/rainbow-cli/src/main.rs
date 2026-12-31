@@ -1888,6 +1888,78 @@ fn comparison_for(conn: &Connection, story_id: i64, revision: i64) -> Option<Val
         },
     )
     .ok()
+    .filter(|v| !comparison_stale(conn, &v["citations"]))
+}
+
+/// F10: a stored comparison is grounded only while every cited member
+/// still says what the citation quoted. When a cited story is revised
+/// (a correction, or a later article fetch overwriting the body) the
+/// offsets can no longer be re-verified from the store, so the comparison
+/// is stale and must not render (grounded or absent). The scheduler
+/// sweep drops stale rows so the story re-qualifies for a fresh
+/// comparison; the read path never mutates.
+fn comparison_stale(conn: &Connection, citations: &Value) -> bool {
+    let Some(arr) = citations.as_array() else {
+        return false;
+    };
+    for c in arr {
+        let Some(sid) = c["story_id"].as_i64() else {
+            return true;
+        };
+        let Some(crev) = c["revision"].as_i64() else {
+            return true;
+        };
+        let Some(excerpt) = c["excerpt"].as_str() else {
+            return true;
+        };
+        let (Some(start), Some(end)) = (c["start"].as_u64(), c["end"].as_u64()) else {
+            return true;
+        };
+        let Ok(start) = usize::try_from(start) else {
+            return true;
+        };
+        let Ok(end) = usize::try_from(end) else {
+            return true;
+        };
+        let Some(story) = get_story(conn, sid) else {
+            return true; // cited story pruned or gone
+        };
+        if story.revision != crev {
+            return true;
+        }
+        let ev = EvidencePassage {
+            story_id: sid,
+            revision: crev,
+            start,
+            end,
+            excerpt: excerpt.to_string(),
+        };
+        if !validate_evidence(&display_body(conn, &story), &ev) {
+            return true;
+        }
+    }
+    false
+}
+
+/// F10: drop stored comparisons whose cited evidence no longer verifies,
+/// so `enqueue_visit_comparisons` can re-queue them on the same tick.
+/// Bounded by the table size; runs once per scheduler tick.
+fn sweep_stale_comparisons(conn: &Connection) -> i64 {
+    let mut rows: Vec<(i64, String)> = Vec::new();
+    if let Ok(mut st) = conn.prepare("SELECT story_id,citations FROM story_comparisons")
+        && let Ok(m) = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    {
+        rows = m.filter_map(Result::ok).collect();
+    }
+    let mut dropped = 0;
+    for (sid, cj) in rows {
+        let v: Value = serde_json::from_str(&cj).unwrap_or(Value::Array(Vec::new()));
+        if comparison_stale(conn, &v) {
+            let _ = conn.execute("DELETE FROM story_comparisons WHERE story_id=?1", [sid]);
+            dropped += 1;
+        }
+    }
+    dropped
 }
 
 /// S03: enqueue comparison jobs for head stories that have an eligible
@@ -3945,6 +4017,9 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             let pruned = auto_prune_if_due(&conn, now());
             let (rev_stubbed, rev_dropped) = bound_revisions_if_due(&conn, now());
             let gists = enqueue_visible_summaries(&conn, 30);
+            // F10: drop comparisons whose cited evidence no longer
+            // verifies before the queue pass, so they re-qualify today.
+            let cmp_dropped = sweep_stale_comparisons(&conn);
             let comparisons = enqueue_visit_comparisons(&conn, 20);
             let saved_gists = enqueue_saved_summaries(&conn, 5);
             let clusters = enqueue_cluster_judgments(&conn, 10);
@@ -3970,7 +4045,7 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
                 );
             }
             println!(
-                "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, rev_stubbed={rev_stubbed}, rev_orphans_dropped={rev_dropped}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
+                "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, rev_stubbed={rev_stubbed}, rev_orphans_dropped={rev_dropped}, gist_jobs={gists}, comparison_jobs={comparisons}, cmp_dropped={cmp_dropped}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
             );
         }
     });

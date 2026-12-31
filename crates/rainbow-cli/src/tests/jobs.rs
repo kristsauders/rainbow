@@ -891,7 +891,21 @@ fn s03_comparison_job_runs_and_pins_revision() {
     conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [a])
         .unwrap();
     assert!(comparison_for(&conn, a, 2).is_none());
-    assert!(comparison_for(&conn, a, 1).is_some());
+    // F10: the old row stays pinned as data, but comparison_for hides it
+    // because the main story's own revision moved (its citation no
+    // longer verifies against the store).
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM story_comparisons WHERE story_id=?1 AND revision=1",
+            [a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 1, "the old comparison stays pinned as data");
+    assert!(
+        comparison_for(&conn, a, 1).is_none(),
+        "hidden once a cited member revises"
+    );
 }
 
 #[test]
@@ -1859,7 +1873,7 @@ fn f3_quiet_grounding_line_replaces_aggregate_passages_list() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
     conn.execute(
-        "INSERT INTO stories(url,title,topic,significance,published,revision) VALUES('https://ex.com/f3','F3','world',5,1,1)",
+        "INSERT INTO stories(url,title,topic,body,significance,published,revision) VALUES('https://ex.com/f3','F3','world','F3 body text',5,1,1)",
         [],
     )
     .unwrap();
@@ -1939,7 +1953,7 @@ fn f3_quiet_grounding_line_replaces_aggregate_passages_list() {
         1,
         "Alpha: one framing. Beta: another.",
         "extractive",
-        r#"[{"story_id":1,"revision":1,"start":0,"end":3,"excerpt":"F3","checked":true}]"#,
+        r#"[{"story_id":1,"revision":1,"start":0,"end":2,"excerpt":"F3","checked":true}]"#,
     );
     let html = comparison_html(&conn, &s, &[s.clone(), b.clone()]);
     assert!(
@@ -1957,4 +1971,86 @@ fn f3_quiet_grounding_line_replaces_aggregate_passages_list() {
         !html.contains("checked-line"),
         "no line without citations: {html}"
     );
+}
+
+#[test]
+fn f10_comparison_hides_when_cited_member_revises() {
+    // F10: a comparison is grounded only while its cited evidence still
+    // verifies. A cited member that revises (or whose body is overwritten
+    // at the same revision) makes the stored comparison stale: it must
+    // not render, and the sweep must drop it so it re-qualifies.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let body_a = "The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region. The debate covered cost and safety for many months.";
+    let body_b = "The bridge finally opened, ending a debate that lasted many months. Local officials framed the crossing as a fresh start for the region. Critics noted that the cost grew during the debate.";
+    conn.execute(
+        "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/a','Bridge opens after long crossing debate','Alpha',?1,'world',1,10,1)",
+        params![body_a],
+    )
+    .unwrap();
+    let a = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/b','Bridge opens after long crossing debate ends','Beta',?1,'world',1,9,1)",
+        params![body_b],
+    )
+    .unwrap();
+    let b = conn.last_insert_rowid();
+    let sa = get_story(&conn, a).unwrap();
+    let (body, model, cites) = generate_comparison(&conn, &sa).unwrap();
+    write_comparison(&conn, a, 1, &body, &model, &cites).unwrap();
+    let fresh = comparison_for(&conn, a, 1).expect("fresh comparison renders");
+    assert!(
+        !comparison_stale(&conn, &fresh["citations"]),
+        "fresh is grounded"
+    );
+    // A cited member revises (correction): stale, hidden, sweep drops it.
+    conn.execute(
+        "UPDATE stories SET revision=2, corrected=1 WHERE id=?1",
+        [b],
+    )
+    .unwrap();
+    let raw: String = conn
+        .query_row(
+            "SELECT citations FROM story_comparisons WHERE story_id=?1",
+            [a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert!(comparison_stale(&conn, &v), "revision bump makes it stale");
+    assert!(
+        comparison_for(&conn, a, 1).is_none(),
+        "stale comparison never renders"
+    );
+    assert_eq!(
+        sweep_stale_comparisons(&conn),
+        1,
+        "sweep drops the stale row"
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM story_comparisons", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    // Body overwritten at the same revision also breaks the offsets.
+    write_comparison(&conn, a, 1, &body, &model, &cites).unwrap();
+    conn.execute(
+        "UPDATE stories SET body=?1 WHERE id=?2",
+        params![format!("PREFIX {body_b}"), b],
+    )
+    .unwrap();
+    let raw: String = conn
+        .query_row(
+            "SELECT citations FROM story_comparisons WHERE story_id=?1",
+            [a],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert!(
+        comparison_stale(&conn, &v),
+        "overwritten body at same revision is stale"
+    );
+    assert!(comparison_for(&conn, a, 1).is_none());
 }

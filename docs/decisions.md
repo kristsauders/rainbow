@@ -1121,3 +1121,30 @@ answer. The first four change what he will experience or something he decided.
   e2e (fixture served; page shows the quiet line and disclosure, no
   aggregate list).
 - **Status:** accepted.
+
+## 2026-12-30 — Comparison evidence pinning when a cited member revises (F10)
+
+- **What (F10, 2026-12-30):** a stored comparison renders only while every
+  cited member's citation still verifies against the current store: cited
+  story present, its revision equal to the citation's, and the excerpt
+  re-verifiable at exact offsets against `display_body`. Any failure makes
+  the comparison stale: `comparison_for` returns None (hidden), and a
+  scheduler sweep (`sweep_stale_comparisons`, once per tick, before the
+  comparison queue pass) drops the stale row so the story re-qualifies for
+  a fresh comparison. The read path never mutates.
+- **Why:** D2 found comparison 598 (story revision 1) citing story 505
+  revision 1 whose fetched article text was later overwritten by 505 rev2's
+  fetch; the excerpt could no longer be re-verified from the store. Two
+  options: snapshot cited evidence text with the citation row, or hide and
+  re-queue. Hide/re-queue chosen: a snapshot would keep the audit trail but
+  still render comparison lines that may contradict the updated source;
+  hiding matches how the gist handles revision bumps (G3: a stale gist is
+  hidden, never rendered), and the queue pass regenerates from current
+  text.
+- **How:** `comparison_stale` checks each citation; `comparison_for`
+  filters through it; `sweep_stale_comparisons` drops stale rows in the
+  tick with `cmp_dropped` telemetry.
+- **Status:** accepted. Tests:
+  `f10_comparison_hides_when_cited_member_revises` (fresh grounded;
+  revision bump stale+hidden+swept; body overwritten at same revision
+  stale).

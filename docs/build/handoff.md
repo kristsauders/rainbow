@@ -3139,3 +3139,22 @@ homes with the release binary. Gates: fmt OK, clippy clean, 244 unit +
 60 e2e + rest 0 fail, validate_build ok, check_packet pass. Live service
 not restarted. Next: F9 (structured brief eval, after F4 review) or the
 improvements.md follow-ups (jobs.last_error, client-side cancellation).
+
+F10: comparison evidence pinning (2026-12-30). A stored comparison renders
+only while every cited member still verifies: cited story present, its
+revision equal to the citation's, and the excerpt re-verifiable at exact
+offsets against display_body. Stale comparisons are hidden on the read
+path (comparison_for filters through comparison_stale) and a scheduler
+sweep (sweep_stale_comparisons, once per tick before the comparison queue
+pass, with cmp_dropped telemetry) drops the rows so they re-qualify for
+regeneration. Decision entry records the hide/re-queue choice over
+snapshotting. Two existing tests needed honest updates: the s03 pin test
+now asserts the old row stays pinned as data but is hidden once the main
+story revises (its own citation no longer verifies), and the f3 test seeds
+a body + valid offsets for its comparison citation. Unit test
+f10_comparison_hides_when_cited_member_revises covers fresh / revision
+bump / same-revision overwrite / sweep. Temp-home e2e: panel renders, then
+hides after a cited member's revision bump. Gates: fmt OK, clippy clean,
+245 unit + 60 e2e + rest 0 fail, validate_build ok, check_packet pass.
+Live service not restarted. Next: F11 (abbreviation-safe sentence
+splitting) or F12 (regression + screenshot pack).
