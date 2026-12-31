@@ -118,9 +118,11 @@ pub fn scheduler_config(entries: &[(String, String)]) -> (bool, u64, u64) {
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|v| *v > 0)
         .map_or(600, |v| v as u64);
+    // Clean-visit head recomposition is immediate by default so an ordinary
+    // reload picks up unseen content; a positive value restores a minimum gap.
     let refresh = config_value(entries, "ingest.head_refresh_secs")
         .and_then(|v| v.parse::<i64>().ok())
-        .filter(|v| *v > 0)
-        .map_or(600, |v| v as u64);
+        .filter(|v| *v >= 0)
+        .map_or(0, |v| v as u64);
     (enabled, interval, refresh)
 }

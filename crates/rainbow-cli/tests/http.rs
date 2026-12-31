@@ -1465,8 +1465,8 @@ fn http_head_refreshes_on_clean_visit_and_explicit_refresh() {
         .collect();
     assert!(!before_ids.is_empty(), "seeded head has stories");
 
-    // A newer story arrives while the window is still open: the pinned head
-    // must not change under the reader.
+    // A newer story arrives: with the default immediate fresh head, an
+    // ordinary reload picks it up right away; a second reload is stable.
     let new_id: i64 = {
         let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
         conn.execute(
@@ -1477,43 +1477,23 @@ fn http_head_refreshes_on_clean_visit_and_explicit_refresh() {
         conn.query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
             .unwrap()
     };
-    let pinned = req(&srv.base, "GET", "/feed", &[], None).unwrap();
-    assert!(
-        !pinned.body.contains(&format!("href=\"/story/{new_id}\"")),
-        "head stays pinned inside the refresh window"
-    );
-    assert_eq!(pinned.body, first.body, "pinned head is unchanged");
-
-    // Backdate the visit past the window: a clean visit recomposes the head.
-    {
-        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
-        conn.execute(
-            "UPDATE feed_visit SET created = created - 3600 WHERE singleton=1",
-            [],
-        )
-        .unwrap();
-    }
     let refreshed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
     assert_eq!(refreshed.status, 200);
     assert_eq!(
         first_story_id(&refreshed.body),
         new_id,
-        "newest significant story leads the recomposed head"
+        "newest significant story leads the reloaded head"
     );
     assert!(
         refreshed
             .body
             .contains(&format!("href=\"/story/{new_id}\"")),
-        "new story appears on the clean visit"
+        "new story appears on a clean reload"
     );
     let again = req(&srv.base, "GET", "/feed", &[], None).unwrap();
-    assert_eq!(
-        again.body, refreshed.body,
-        "the recomposed head is sealed again"
-    );
+    assert_eq!(again.body, refreshed.body, "the fresh head is stable");
 
-    // Explicit refresh forces an immediate recomposition even inside the
-    // window and redirects to the plain feed URL.
+    // Explicit refresh forces a fresh visit and redirects to the clean URL.
     let second_id: i64 = {
         let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
         conn.execute(
@@ -1602,10 +1582,8 @@ fn http_read_memory_rotates_head_and_visit_pages_stay_frozen() {
     )
     .unwrap();
     assert_eq!(marked.status, 200, "{}", marked.body);
-    let pinned = req(&srv.base, "GET", "/feed", &[], None).unwrap();
-    assert_eq!(pinned.body, first.body, "visit stays frozen inside window");
-
-    // A new story inside the window does not shift page 2 either.
+    // A new story recorded without a fresh page-1 request leaves the frozen
+    // page 2 untouched until the visit changes.
     let new_id: i64 = {
         let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
         conn.execute(
@@ -1619,29 +1597,20 @@ fn http_read_memory_rotates_head_and_visit_pages_stay_frozen() {
     let page2_again = req(&srv.base, "GET", "/feed?page=2", &[], None).unwrap();
     assert_eq!(page2_again.body, page2.body, "later pages stay frozen");
 
-    // After the window, the clean visit drops the read story and includes the
-    // newer one; pages all slice the same new visit generation.
-    {
-        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
-        conn.execute(
-            "UPDATE feed_visit SET created = created - 3600 WHERE singleton=1",
-            [],
-        )
-        .unwrap();
-    }
+    // A clean reload recomposes: read story out, new story in, pages disjoint.
     let refreshed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
     assert_eq!(refreshed.status, 200);
     assert!(
         !refreshed
             .body
             .contains(&format!("href=\"/story/{read_id}\"")),
-        "read story leaves the fresh head"
+        "read story leaves the fresh head on reload"
     );
     assert!(
         refreshed
             .body
             .contains(&format!("href=\"/story/{new_id}\"")),
-        "new story enters the fresh head"
+        "new story enters the fresh head on reload"
     );
     let new_page1 = ids_of(&refreshed.body);
     let new_page2 = req(&srv.base, "GET", "/feed?page=2", &[], None).unwrap();
@@ -1734,6 +1703,79 @@ fn http_listen_cache_is_post_only_and_refresh_rejects_cross_site() {
     assert_eq!(cross_refresh.status, 403);
     let refresh = req(&srv.base, "GET", "/feed?refresh=1", &[], None).unwrap();
     assert_eq!(refresh.status, 302);
+}
+
+#[test]
+fn http_seen_downgrades_visible_story_until_reading_reset() {
+    let srv = start();
+    {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        for i in 0..25 {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES(?1,?2,'s','body long enough for a feed card','TestWire','world',?3,20,0)",
+                rusqlite::params![
+                    format!("https://example.com/seen/{i}"),
+                    format!("Seen test {i}"),
+                    3000 + i
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    let ids = |body: &str| -> Vec<i64> {
+        let mut out = Vec::new();
+        for (i, _) in body.match_indices("href=\"/story/") {
+            let rest = &body[i + "href=\"/story/".len()..];
+            if let Some(n) = rest
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|s| s.parse::<i64>().ok())
+                && !out.contains(&n)
+            {
+                out.push(n);
+            }
+        }
+        out
+    };
+    let top = ids(&feed.body)[0];
+    let seen = req(
+        &srv.base,
+        "POST",
+        "/api/seen",
+        &[("Origin", &srv.base)],
+        Some(&format!("{{\"ids\":[{top}]}}")),
+    )
+    .unwrap();
+    assert_eq!(seen.status, 200, "{}", seen.body);
+    assert!(seen.body.contains("\"marked\":1"));
+    let reloaded = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert!(
+        !ids(&reloaded.body).contains(&top),
+        "seen story drops off the fresh head while unseen stories remain"
+    );
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    let seen_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM seen WHERE story_id=?1", [top], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(seen_count, 1);
+    drop(conn);
+    let reset = req(
+        &srv.base,
+        "POST",
+        "/api/reading/reset",
+        &[("Origin", &srv.base)],
+        Some("{}"),
+    )
+    .unwrap();
+    assert_eq!(reset.status, 200);
+    let fresh = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert!(
+        ids(&fresh.body).contains(&top),
+        "resetting reading history also clears seen memory"
+    );
 }
 
 #[test]

@@ -120,10 +120,12 @@ pub fn enrich_figures(body: &str, summary: &str) -> Vec<Figure> {
 pub fn figures_from(figures: &[Figure]) -> String {
     use std::fmt::Write as _;
     let mut html = String::new();
-    for f in figures {
+    // Up to four source sentences, always visible so a number is never a
+    // meaningless row of digits detached from what it describes.
+    for f in figures.iter().take(4) {
         let _ = write!(
             html,
-            "<p class=\"figure\"><strong>{}</strong> {} <span class=\"sr\">Figure from source: {}</span></p>",
+            "<p class=\"figure\"><strong>{}</strong> {} <span class=\"figure-src\">{}</span></p>",
             esc(&f.value),
             if f.unit.is_empty() {
                 String::new()

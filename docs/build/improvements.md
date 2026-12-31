@@ -9,6 +9,19 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Reading flow: reload now gives a fresh head by default
+  (`ingest.head_refresh_secs` default 0; any positive value restores a
+  window), infinite scroll appends frozen-visit pages via an
+  IntersectionObserver sentinel with the pager as no-JS fallback, visible
+  cards (>=50% viewport) POST `/api/seen`, seen-but-unread stories rank
+  below unseen stories while read revisions leave the head, and reading
+  reset clears seen too. Story page/sheet order now puts gist, coverage
+  comparison and timeline above the prose; gists also lead feed cards (320
+  chars) and scheduler enqueues visible-story gists (30/tick) plus
+  three-page comparison jobs (20/tick). Figures show their full verbatim
+  source sentence (max 4) instead of bare number rows. Audit in
+  `docs/ui-audit-2026-12-30.md`; overnight queue in
+  `docs/build/overnight-tasks.md`. Full gates green (183 unit + 37 e2e).
 - 2026-12-30 UX: Listen now shows the sentence script in a compact panel:
   the current sentence is marked with `aria-current` and accent styling,
   tapping a sentence jumps there, Stop cancels and saves the resume point,

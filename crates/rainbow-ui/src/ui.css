@@ -114,8 +114,9 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 .reader img,.reader video,.article img,.article video{max-width:100%;height:auto;display:block;border-radius:6px}
 figure{margin:1.5rem 0}
 .credit{font-size:.78rem;color:var(--mut);margin:.4rem 0 0}
-.figure{display:flex;flex-wrap:wrap;align-items:baseline;gap:.45rem;background:var(--card);border-left:3px solid var(--accent);border-radius:0 7px 7px 0;padding:.65rem .9rem;margin:.6rem 0;font:500 1rem/1.45 var(--sans);max-width:66ch}
-.figure strong{font:600 1.35rem/1 var(--serif);color:var(--fg)}
+.figure{display:block;background:var(--card);border-left:3px solid var(--accent);border-radius:0 7px 7px 0;padding:.65rem .9rem;margin:.6rem 0;font:500 1rem/1.45 var(--sans);max-width:66ch}
+.figure strong{font:600 1.15rem/1.2 var(--serif);color:var(--fg);margin-right:.25rem}
+.figure-src{display:block;margin-top:.25rem;font:400 .92rem/1.5 var(--sans);color:var(--mut)}
 .timeline{list-style:none;padding:0;margin:.4rem 0 1.2rem;border-left:2px solid var(--line);max-width:66ch}
 .timeline li{position:relative;padding:.2rem 0 .7rem 1.1rem;font-size:.95rem;line-height:1.5;color:var(--fg)}
 .timeline li:before{content:"";position:absolute;left:-5px;top:.62rem;width:8px;height:8px;border-radius:50%;background:var(--accent)}
@@ -161,6 +162,7 @@ figure{margin:1.5rem 0}
 #sheet-help .box{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:1.5rem;max-width:420px;width:100%}
 #sheet-help h2{font:600 1.2rem/1.25 var(--serif);margin:0 0 .6rem}
 #sheet-help p{color:var(--mut);line-height:1.55}
+#feed-sentinel{height:1px}
 #listen-panel{position:fixed;right:1rem;bottom:1rem;left:1rem;max-width:430px;margin-left:auto;z-index:55;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:.75rem;max-height:45vh;display:flex;flex-direction:column;gap:.4rem}
 .listen-bar{display:flex;align-items:center;justify-content:space-between;gap:.5rem}
 .listen-list{display:flex;flex-direction:column;gap:.15rem;overflow-y:auto}

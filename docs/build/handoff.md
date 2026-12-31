@@ -2621,6 +2621,26 @@ budget -> extractive).
 Deploy 2026-12-30 (f5a7d31): release rebuilt and rainbow restarted;
 service active, /feed 200, reading-reset control live.
 
+Reading-flow audit and overnight queue (2026-12-30, owner live review):
+- Reload freshness: default `ingest.head_refresh_secs` is now 0 so a clean
+  reload recomposes immediately when unseen/seen order changed; default
+  window was why the head stayed stale within 10 minutes.
+- Infinite scroll: JS IntersectionObserver loads frozen-visit next pages
+  and removes the pager; no-JS pager fallback remains. `a.next` class added.
+- Seen memory (SCHEMA v6): client marks cards >=50% visible via POST
+  `/api/seen` (batch ids); seen-but-unread stories rank below unseen in
+  fresh visits, read revisions still leave; reset clears seen; retention
+  cascades it.
+- Story page/sheet order now: assets/gist, coverage comparison, timeline,
+  prose, figures, other sources. Figures show full source sentence (max 4)
+  instead of bare number rows. Cards prefer current gist lede (320 chars).
+- Coverage: scheduler enqueues visible gists (30/tick) and first-three-page
+  visit comparisons (20/tick) with 500/day model budget; live audit found
+  exact clusters merged and 12/20 cached SAME judgments; comparison/gist
+  placement + generation was the visibility gap.
+- Docs: `docs/ui-audit-2026-12-30.md` and a clear overnight task queue in
+  `docs/build/overnight-tasks.md` (11 prioritized actionable tasks).
+
 Deploy 2026-12-30 (d10ab21): release rebuilt and rainbow restarted;
 service active, /feed 200; listen POST-only and cross-site refresh guard live.
 

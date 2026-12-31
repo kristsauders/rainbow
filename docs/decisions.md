@@ -793,6 +793,26 @@ answer. The first four change what he will experience or something he decided.
 - **Evidence:** S06 tests and e2e in status.tsv; full gates green.
 - **Status:** accepted (owner direction 2026-12-30).
 
+## 2026-12-30 — Reload gives a fresh head; seen-but-unread ranks down
+- **Decision:** Default `ingest.head_refresh_secs` changed from 600 to 0, so
+  an ordinary clean reload recomposes the head immediately whenever the
+  unseen/seen ordering changed; a positive config value restores a minimum
+  window. Add `seen` memory (SCHEMA v6) updated by the client only when a
+  card is at least half visible on screen (IntersectionObserver threshold
+  0.5, POST `/api/seen`). Fresh-visit ordering excludes read current
+  revisions and ranks seen-but-unread current revisions below all unseen
+  stories, preserving significance order inside each group. Reading history
+  reset clears reads, seen and the visit; retention cascades seen.
+- **Why:** Owner live feedback: reload still showed previously seen cards,
+  endless scrolling is wanted instead of paging, and stories merely seen in
+  the feed (not opened) should not keep dominating the next reload. Only
+  actually visible cards are marked, never rendered-but-unseen cards.
+- **UI order:** story page and sheet put gist and how-coverage-differs above
+  the full text and timeline before the prose, matching `docs/ui.md` §6;
+  figures render their verbatim source sentence (max 4); scheduler enqueues
+  visible-story gists and visit comparisons broadly within the daily budget.
+- **Status:** accepted (owner direction 2026-12-30).
+
 ## 2026-12-30 — Local LLM budgets raised for the live owner config (owner)
 - **Decision:** Raise `model.<task>.daily_limit` to 500 for each model-backed
   live task (ask, research, summary, comparison, cluster) in

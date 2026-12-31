@@ -856,15 +856,43 @@ fn changed_since_read(reads: &HashMap<i64, i64>, s: &Story) -> bool {
     reads.get(&s.id).is_some_and(|r| *r < s.revision)
 }
 
-/// Ranked unseen stories for a fresh visit (read current revisions excluded,
-/// then conservative dedupe so read wire copies cannot hide an unread one).
+fn seen_map(conn: &Connection) -> HashMap<i64, i64> {
+    let mut out = HashMap::new();
+    if let Ok(mut st) = conn.prepare("SELECT story_id, revision FROM seen")
+        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+    {
+        out.extend(rows.filter_map(Result::ok));
+    }
+    out
+}
+
+fn is_seen(seen: &HashMap<i64, i64>, s: &Story) -> bool {
+    seen.get(&s.id).is_some_and(|r| *r >= s.revision)
+}
+
+fn mark_seen(conn: &Connection, story_id: i64, revision: i64, at: i64) -> bool {
+    conn.execute(
+        "INSERT INTO seen(story_id,revision,last_at) VALUES(?1,?2,?3) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,last_at=excluded.last_at",
+        params![story_id, revision, at],
+    )
+    .is_ok()
+}
+
+/// Ranked stories for a fresh visit: read current revisions are excluded,
+/// stories merely seen on screen keep their order but move below unseen
+/// stories, and dedupe runs after that so seen copies cannot hide unseen ones.
 fn unseen_stories(conn: &Connection) -> Vec<Story> {
     let reads = read_map(conn);
+    let seen = seen_map(conn);
     let fresh: Vec<Story> = load_stories_learned_lite(conn)
         .into_iter()
         .filter(|s| !is_read(&reads, s))
         .collect();
-    dedupe_versions(conn, fresh)
+    let (primary, secondary): (Vec<Story>, Vec<Story>) =
+        fresh.into_iter().partition(|s| !is_seen(&seen, s));
+    let mut ordered = primary;
+    ordered.extend(secondary);
+    dedupe_versions(conn, ordered)
 }
 
 fn unseen_ids(conn: &Connection) -> Vec<i64> {
@@ -2072,6 +2100,42 @@ fn enqueue_head_summaries(conn: &Connection, cap: usize) -> i64 {
     i64::try_from(enqueued).unwrap_or(0)
 }
 
+/// Broaden gists beyond the current head: every visible story can lead its
+/// feed card with a grounded gist once the job worker processes it. Bounded
+/// per tick; model daily budget still gates actual model calls.
+fn enqueue_visible_summaries(conn: &Connection, cap: usize) -> i64 {
+    let Ok(mut st) = conn.prepare(
+        "SELECT id FROM stories WHERE significance > 0 AND source <> 'Fixture Wire (synthetic)' ORDER BY significance DESC, published DESC, id DESC LIMIT 1000",
+    ) else {
+        return 0;
+    };
+    let ids: Vec<i64> = match st.query_map([], |r| r.get::<_, i64>(0)) {
+        Ok(rows) => rows.filter_map(Result::ok).collect(),
+        Err(_) => return 0,
+    };
+    let mut enqueued = 0;
+    for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if summary_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if display_body(conn, &story).chars().count() < 160 {
+            continue;
+        }
+        if job_active_or_failed_today(conn, "summary", &id.to_string(), now()) {
+            continue;
+        }
+        enqueue_job(conn, "summary", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
 /// Saved stories are the ones the owner chose to keep, so they get a gist
 /// too: newest first, bounded per run, skipping stories that already have a
 /// current-revision summary or a pending job.
@@ -2287,6 +2351,36 @@ fn enqueue_head_comparisons(conn: &Connection, cap: usize) -> i64 {
     let ids = visit_head_ids(conn);
     let mut enqueued = 0;
     for id in ids {
+        if enqueued >= cap {
+            break;
+        }
+        let Some(story) = get_story(conn, id) else {
+            continue;
+        };
+        if comparison_for(conn, id, story.revision).is_some() {
+            continue;
+        }
+        if comparison_cluster(conn, &story).is_none() {
+            continue;
+        }
+        if job_active_or_failed_today(conn, "comparison", &id.to_string(), now()) {
+            continue;
+        }
+        enqueue_job(conn, "comparison", &id.to_string());
+        enqueued += 1;
+    }
+    i64::try_from(enqueued).unwrap_or(0)
+}
+
+/// Enqueue multi-source comparisons across the first three pages of the
+/// active visit, not only the head: a clustered event lower on the feed
+/// should also get its neutral coverage note ready for the reader.
+fn enqueue_visit_comparisons(conn: &Connection, cap: usize) -> i64 {
+    let Some((visit_ids, _)) = active_visit(conn) else {
+        return 0;
+    };
+    let mut enqueued = 0;
+    for id in visit_ids.into_iter().take(PAGE_SIZE * 3) {
         if enqueued >= cap {
             break;
         }
@@ -3625,7 +3719,7 @@ fn card_inner(
     let lede = if let Some(g) = gist.filter(|g| !g.trim().is_empty()) {
         // Sentence-aware: the card shows whole thoughts, not a clipped
         // phrase with an ellipsis (owner feedback 2026-12-30).
-        format!("<p class=\"lede\">{}</p>", esc(&truncate_lead(g, 220)))
+        format!("<p class=\"lede\">{}</p>", esc(&truncate_lead(g, 320)))
     } else {
         let summary = truncate_lead(&clean_summary(s), 320);
         if summary.trim().is_empty() {
@@ -3754,7 +3848,7 @@ fn pager_html(pg: usize, has_next: bool) -> String {
     }
     if has_next {
         links.push(format!(
-            "<a class=\"btn\" href=\"/feed?page={}\">Next page</a>",
+            "<a class=\"btn next\" href=\"/feed?page={}\">Next page</a>",
             pg + 1
         ));
     }
@@ -4339,7 +4433,7 @@ fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}<div class=\"prose\">{paras}</div>{assets}{figures}{timeline}{related}{comparison}{gist}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">Weight up</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}{assets}{gist}{comparison}{timeline}<div class=\"prose\">{paras}</div>{figures}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">Weight up</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -4901,8 +4995,31 @@ fn handle(stream: &mut TcpStream) {
             }
             "/api/reading/reset" => {
                 let _ = conn.execute("DELETE FROM reads", []);
+                let _ = conn.execute("DELETE FROM seen", []);
                 let _ = conn.execute("DELETE FROM feed_visit", []);
                 respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/seen" => {
+                let mut marked = 0;
+                if let Some(ids) = v.get("ids").and_then(Value::as_array) {
+                    for id in ids.iter().filter_map(Value::as_i64).take(200) {
+                        if let Some(s) = get_story(&conn, id) {
+                            mark_seen(&conn, id, s.revision, now());
+                            marked += 1;
+                        }
+                    }
+                } else if let Some(id) = v.get("story_id").and_then(Value::as_i64)
+                    && let Some(s) = get_story(&conn, id)
+                {
+                    mark_seen(&conn, id, s.revision, now());
+                    marked = 1;
+                }
+                respond(
+                    stream,
+                    200,
+                    "application/json",
+                    &json!({"ok": true, "marked": marked}).to_string(),
+                );
             }
             "/api/prefer" => {
                 if let (Some(topic), Some(weight)) = (
@@ -5209,8 +5326,8 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             // the scheduler: a visit's pages must stay frozen underfoot.
             let upkeep = maintenance_tick(&conn, now());
             let pruned = auto_prune_if_due(&conn, now());
-            let gists = enqueue_head_summaries(&conn, 10);
-            let comparisons = enqueue_head_comparisons(&conn, 10);
+            let gists = enqueue_visible_summaries(&conn, 30);
+            let comparisons = enqueue_visit_comparisons(&conn, 20);
             let saved_gists = enqueue_saved_summaries(&conn, 5);
             let clusters = enqueue_cluster_judgments(&conn, 10);
             let articles = if articles_enabled {
@@ -6285,10 +6402,14 @@ fn settings_html() -> String {
     let (sched_on, iv, rf) = scheduler_config(&entries);
     let (enabled, max_articles) = article_fetch_config(&entries);
     format!(
-        "<div class=\"page-head\"><h1 class=\"page-title\">Settings</h1><p>Everything is local and editable</p></div><ul class=\"sources-list\"><li class=\"src-row\"><div class=\"src-main\"><strong>Appearance</strong><span class=\"src-url\">Default theme {theme}, layout {layout}. Switch anytime in the top bar; changes are stored in this browser.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Sources</strong><span class=\"src-url\">Choose feeds, see health, add by URL, import or export OPML.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/sources\">Open sources</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Preferences</strong><span class=\"src-url\">Topic weights and the diary of changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/preferences\">Open preferences</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Reading memory</strong><span class=\"src-url\">Stories you open are remembered locally so fresh heads do not repeat them.</span></div><div class=\"src-meta\"><button class=\"ghost\" data-action=\"reset-reading\">Reset reading history</button></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Scheduler</strong><span class=\"src-url\">Ingest every {iv} seconds ({mode}); fresh-head window {rf} seconds.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Article fetch</strong><span class=\"src-url\">Opt-in full text: {articles}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Phone pairing</strong><span class=\"src-url\">Enter a 15-minute pairing code to allow LAN media on this browser for 30 days.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/pair\">Pair device</a></div></li>\
+        "<div class=\"page-head\"><h1 class=\"page-title\">Settings</h1><p>Everything is local and editable</p></div><ul class=\"sources-list\"><li class=\"src-row\"><div class=\"src-main\"><strong>Appearance</strong><span class=\"src-url\">Default theme {theme}, layout {layout}. Switch anytime in the top bar; changes are stored in this browser.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Sources</strong><span class=\"src-url\">Choose feeds, see health, add by URL, import or export OPML.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/sources\">Open sources</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Preferences</strong><span class=\"src-url\">Topic weights and the diary of changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/preferences\">Open preferences</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Reading memory</strong><span class=\"src-url\">Stories you open are remembered locally so fresh heads do not repeat them.</span></div><div class=\"src-meta\"><button class=\"ghost\" data-action=\"reset-reading\">Reset reading history</button></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Scheduler</strong><span class=\"src-url\">Ingest every {iv} seconds ({mode}); fresh head {fresh}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Article fetch</strong><span class=\"src-url\">Opt-in full text: {articles}.</span></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>Phone pairing</strong><span class=\"src-url\">Enter a 15-minute pairing code to allow LAN media on this browser for 30 days.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/pair\">Pair device</a></div></li>\
 <li class=\"src-row\"><div class=\"src-main\"><strong>Design study</strong><span class=\"src-url\">Compare the three interface directions.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/design\">Open design study</a></div></li><li class=\"src-row\"><div class=\"src-main\"><strong>What changed</strong><span class=\"src-url\">Diary of preferences, feedback and learned changes.</span></div><div class=\"src-meta\"><a class=\"btn\" href=\"/what-changed\">Open diary</a></div></li></ul>",
         iv = iv,
-        rf = rf,
+        fresh = if rf == 0 {
+            "recomposes on each clean reload".to_string()
+        } else {
+            format!("window {rf} seconds")
+        },
         mode = if sched_on { "on" } else { "off" },
         articles = if enabled {
             format!("on, up to {max_articles} per ingest")
@@ -7114,6 +7235,7 @@ fn try_prune_old_at(conn: &Connection, days: i64, at: i64) -> Result<i64, String
         "story_comparisons",
         "assets",
         "reads",
+        "seen",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE story_id NOT IN (SELECT id FROM stories)"),
@@ -12610,7 +12732,7 @@ mod tests {
     #[test]
     fn t03_scheduler_config_and_head_refresh_with_anchor_safe_pages() {
         let (enabled, iv, rf) = scheduler_config(&parse_config("").0);
-        assert!(enabled && iv == 600 && rf == 600);
+        assert!(enabled && iv == 600 && rf == 0);
         let (top, unknown_top) = parse_config("scheduler.enabled = \"false\"\n");
         assert!(unknown_top.is_empty(), "unknown: {unknown_top:?}");
         assert!(
@@ -12701,7 +12823,7 @@ mod tests {
     }
 
     #[test]
-    fn s06_read_memory_excludes_seen_stories_and_revision_reenters() {
+    fn s06_read_memory_excludes_stories_and_seen_ranks_down() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
         for i in 0..30 {
@@ -12752,6 +12874,15 @@ mod tests {
             correction_notice(&conn, &story).contains("Changed since you read it"),
             "the story page says it changed since the last read"
         );
+        // Seen-but-unread stories rank below unseen ones but stay available.
+        let ranked = unseen_ids(&conn);
+        let top_seen = ranked[0];
+        let top_rev = get_story(&conn, top_seen).unwrap().revision;
+        assert!(mark_seen(&conn, top_seen, top_rev, 2400));
+        let ranked2 = unseen_ids(&conn);
+        assert_eq!(ranked2.last(), Some(&top_seen));
+        assert!(!visit_page_ids(&ranked2, 1).contains(&top_seen));
+
         // Reading the new revision marks it seen again; retention prunes old
         // reads with the story cascade.
         assert!(mark_read(&conn, first, 2, 2300));
@@ -14128,6 +14259,15 @@ mod tests {
         assert!(JS.contains("function speakStory(id"));
         assert!(JS.contains("'rb-listen-'+id"));
         assert!(JS.contains("fetch('/api/listen/'+id,{method:'POST'"));
+        assert!(
+            JS.contains("function initInfiniteFeed")
+                && JS.contains("feed-sentinel")
+                && JS.contains("a.next")
+                && JS.contains("function observeSeenCards")
+                && JS.contains("/api/seen")
+                && JS.contains("threshold:0.5")
+                && CSS.contains("#feed-sentinel")
+        );
         assert!(
             JS.contains("function renderListenPanel")
                 && JS.contains("function speakSegment")

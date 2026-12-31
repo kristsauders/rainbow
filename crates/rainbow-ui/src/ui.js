@@ -17,7 +17,7 @@ async function speakStory(id,jumpIdx){if(!('speechSynthesis' in window)){toast('
 function jumpListen(id,idx){var st=__speakState[id];if(!st){speakStory(id,idx);return;}__speakSeq++;speechSynthesis.cancel();st.idx=idx;localStorage.setItem('rb-listen-'+id,idx);speakSegment(id,st);}
 function linkify(t){return t.replace(/https?:\/\/[^\s]+/g,function(u){return '<a href="'+u+'">'+u+'</a>';});}
 function blocks(paras){return (paras||[]).map(function(p){return p.indexOf('# ')===0?'<h2>'+esc(p.slice(2))+'</h2>':'<p>'+linkify(esc(p))+'</p>';}).join('');}
-function readerHtml(d){var meta=[];if(d.published_ago)meta.push(esc(d.published_ago));if(d.revision>1||d.corrected)meta.push('revision '+d.revision);var badges=d.corrected?'<span class="badge">Corrected</span>':'';return '<div class="bar"><a class="brand" href="/feed">Rainbow</a><button class="close" data-action="close-sheet">Close <span aria-hidden="true">✕</span></button></div><div class="reader" role="article"><p class="kicker"><span>'+esc(d.source)+'</span><span class="sep">·</span><span>'+esc(d.topic)+'</span></p><h1>'+esc(d.title)+'</h1>'+(d.summary?'<p class="deck">'+esc(d.summary)+'</p>':'')+'<div class="byline"><span class="src">'+esc(d.source)+'</span>'+(meta.length?'<span>'+meta.join(' · ')+'</span>':'')+badges+'</div>'+(d.full_text?'':'<p class="desc-note">Publisher description only. Open the original for the full text.</p>')+(d.notice||'')+'<div class="reader-body">'+blocks(d.paragraphs)+'</div>'+(d.assets||'')+(d.figures||'')+(d.timeline||'')+(d.comparison_html||'')+(d.gist_html||'')+'<div class="feedback-row"><span class="fb-label">Was this useful?</span><button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="useful">More like this</button><button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="not-useful">Less like this</button></div><div class="reader-actions"><a class="btn primary" href="'+esc(d.url)+'" target="_blank" rel="noopener">Open original <span aria-hidden="true">↗</span></a><button class="btn" data-action="save" data-id="'+d.id+'">Save</button><button class="btn" data-action="listen" data-id="'+d.id+'">Listen</button><a class="btn" href="/story/'+d.id+'">Full page</a></div>'+(d.others&&d.others.length?'<section class="panel"><h2>Other sources</h2><ul class="others">'+d.others.map(function(o){return '<li><a href="/story/'+o.id+'" data-action="open-sheet" data-id="'+o.id+'">'+esc(o.title)+'</a><span class="src">'+esc(o.source)+' · revision '+o.revision+(o.corrected?' · corrected':'')+'</span></li>';}).join('')+'</ul></section>':'')+(d.why?'<section class="panel"><h2>Ask about this story</h2><form data-action="ask-sheet" data-id="'+d.id+'"><input id="sheet-q" aria-label="Question about this story" placeholder="What should I know?" required><button>Ask</button></form><div id="sheet-ans"></div></section><section class="panel"><h2>Go deeper</h2><button class="btn" data-action="research-sheet" data-id="'+d.id+'">Gather related evidence</button><div id="sheet-res"></div></section><details class="panel"><summary>Why this story?</summary><p>'+esc(d.why)+'</p></details>':'')+'</div>';}
+function readerHtml(d){var meta=[];if(d.published_ago)meta.push(esc(d.published_ago));if(d.revision>1||d.corrected)meta.push('revision '+d.revision);var badges=d.corrected?'<span class="badge">Corrected</span>':'';return '<div class="bar"><a class="brand" href="/feed">Rainbow</a><button class="close" data-action="close-sheet">Close <span aria-hidden="true">✕</span></button></div><div class="reader" role="article"><p class="kicker"><span>'+esc(d.source)+'</span><span class="sep">·</span><span>'+esc(d.topic)+'</span></p><h1>'+esc(d.title)+'</h1>'+(d.summary?'<p class="deck">'+esc(d.summary)+'</p>':'')+'<div class="byline"><span class="src">'+esc(d.source)+'</span>'+(meta.length?'<span>'+meta.join(' · ')+'</span>':'')+badges+'</div>'+(d.full_text?'':'<p class="desc-note">Publisher description only. Open the original for the full text.</p>')+(d.notice||'')+(d.assets||'')+(d.gist_html||'')+(d.comparison_html||'')+(d.timeline||'')+'<div class="reader-body">'+blocks(d.paragraphs)+'</div>'+(d.figures||'')+'<div class="feedback-row"><span class="fb-label">Was this useful?</span><button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="useful">More like this</button><button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="not-useful">Less like this</button></div><div class="reader-actions"><a class="btn primary" href="'+esc(d.url)+'" target="_blank" rel="noopener">Open original <span aria-hidden="true">↗</span></a><button class="btn" data-action="save" data-id="'+d.id+'">Save</button><button class="btn" data-action="listen" data-id="'+d.id+'">Listen</button><a class="btn" href="/story/'+d.id+'">Full page</a></div>'+(d.others&&d.others.length?'<section class="panel"><h2>Other sources</h2><ul class="others">'+d.others.map(function(o){return '<li><a href="/story/'+o.id+'" data-action="open-sheet" data-id="'+o.id+'">'+esc(o.title)+'</a><span class="src">'+esc(o.source)+' · revision '+o.revision+(o.corrected?' · corrected':'')+'</span></li>';}).join('')+'</ul></section>':'')+(d.why?'<section class="panel"><h2>Ask about this story</h2><form data-action="ask-sheet" data-id="'+d.id+'"><input id="sheet-q" aria-label="Question about this story" placeholder="What should I know?" required><button>Ask</button></form><div id="sheet-ans"></div></section><section class="panel"><h2>Go deeper</h2><button class="btn" data-action="research-sheet" data-id="'+d.id+'">Gather related evidence</button><div id="sheet-res"></div></section><details class="panel"><summary>Why this story?</summary><p>'+esc(d.why)+'</p></details>':'')+'</div>';}
 var __opener=null,__helpOpener=null;
 function restoreOpener(){if(__opener&&document.contains(__opener))__opener.focus();}
 function focusables(root){return [].slice.call(root.querySelectorAll('a[href],button:not([disabled]),input,select,textarea,[tabindex]:not([tabindex="-1"])')).filter(function(x){return x.offsetParent!==null;});}
@@ -41,7 +41,57 @@ async function deleteSource(id){if(!confirm('Remove this source? Stories already
 async function importOpml(input){var f=input.files&&input.files[0];if(!f)return;var text=await f.text();if(await postJson('/api/sources/import',{opml:text})){toast('Imported');location.reload();}else toast('Could not import');}
 async function addPreference(e){e.preventDefault();var ok=await postJson('/api/prefer',{topic:document.getElementById('pref-topic').value.trim(),weight:parseInt(document.getElementById('pref-weight').value,10)});if(ok)location.reload();else toast('Could not save');return false;}
 async function removePreference(topic){if(await postJson('/api/preference/remove',{topic:topic}))location.reload();else toast('Could not remove');}
-if(location.pathname!=='/saved'){fetch('/api/saved').then(function(r){return r.ok?r.json():{ids:[]};}).then(function(d){(d.ids||[]).forEach(function(id){var c=document.getElementById('story-'+id);if(!c)return;var b=c.querySelector('button[data-action="save"]');if(b){b.textContent='Saved';b.disabled=true;}});}).catch(function(){});}
+function syncSaved(){if(location.pathname==='/saved')return;fetch('/api/saved').then(function(r){return r.ok?r.json():{ids:[]};}).then(function(d){(d.ids||[]).forEach(function(id){var c=document.getElementById('story-'+id);if(!c)return;var b=c.querySelector('button[data-action="save"]');if(b){b.textContent='Saved';b.disabled=true;}});}).catch(function(){});}
+function initInfiniteFeed(){
+ if(location.pathname!=='/'&&location.pathname!=='/feed')return;
+ if(new URLSearchParams(location.search).get('topic'))return;
+ var main=document.querySelector('main');if(!main)return;
+ var pager=main.querySelector('.pager');if(!pager)return;
+ var next=pager.querySelector('a.next');if(!next)return;
+ var nextUrl=next.getAttribute('href');pager.remove();
+ var loading=false,done=false;
+ var sentinel=document.createElement('div');sentinel.id='feed-sentinel';sentinel.setAttribute('aria-hidden','true');main.appendChild(sentinel);
+ async function loadMore(){
+  if(loading||done||!nextUrl)return;loading=true;
+  try{
+   var r=await fetch(nextUrl);if(!r.ok)throw 0;
+   var html=await r.text();var doc=new DOMParser().parseFromString(html,'text/html');
+   var cards=[].slice.call(doc.querySelectorAll('main .card'));
+   if(!cards.length){done=true;return;}
+   cards.forEach(function(c){main.insertBefore(document.importNode(c,true),sentinel);});
+   syncSaved();observeSeenCards();
+   var np=doc.querySelector('main .pager a.next');
+   nextUrl=np?np.getAttribute('href'):null;if(!nextUrl)done=true;
+  }catch(e){toast('Could not load more stories');}
+  loading=false;
+ }
+ if('IntersectionObserver' in window){
+  var io=new IntersectionObserver(function(entries){if(entries.some(function(x){return x.isIntersecting;}))loadMore();},{rootMargin:'600px'});
+  io.observe(sentinel);
+ }else{
+  window.addEventListener('scroll',function(){if(window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-800)loadMore();});
+ }
+}
+var __seenObs=null,__seenSent={};
+function observeSeenCards(){
+ if(!('IntersectionObserver' in window))return;
+ if(!__seenObs){
+  __seenObs=new IntersectionObserver(function(entries){
+   var ids=[];
+   entries.forEach(function(en){
+    if(!en.isIntersecting)return;
+    var card=en.target;var id=parseInt(card.getAttribute('data-id')||'',10);
+    if(id&&!__seenSent[id]){__seenSent[id]=1;ids.push(id);}
+    __seenObs.unobserve(card);
+   });
+   if(ids.length)postJson('/api/seen',{ids:ids}).catch(function(){});
+  },{threshold:0.5});
+ }
+ [].slice.call(document.querySelectorAll('main .card')).forEach(function(c){if(!c.__seenObserved){c.__seenObserved=1;__seenObs.observe(c);}});
+}
+syncSaved();
+initInfiniteFeed();
+observeSeenCards();
 var __pageStory=storyIdFromPath();if(__pageStory)postJson('/api/read',{story_id:__pageStory}).catch(function(){});
 document.addEventListener('keydown',function(e){var t=e.target;var help=document.getElementById('sheet-help'),sh=document.getElementById('sheet'),modal=help||sh;if(e.key==='Tab'&&modal){trapFocus(e,modal);return;}if(e.key==='Escape'&&help){e.preventDefault();closeHelp();return;}if(sh||help)return;if(t&&(t.tagName==='INPUT'||t.tagName==='SELECT'||t.tagName==='TEXTAREA'))return;if(e.metaKey||e.ctrlKey||e.altKey)return;var cards=[].slice.call(document.querySelectorAll('.card'));var cur=cards.findIndex(function(c){return c.contains(document.activeElement);});if(e.key==='j'||e.key==='k'){e.preventDefault();var n=e.key==='j'?Math.min(cards.length-1,cur+1):Math.max(0,cur-1);cards.forEach(function(c){c.classList.remove('selected');});if(cards[n]){cards[n].classList.add('selected');var a=cards[n].querySelector('h2 a');if(a)a.focus();}}else if(e.key==='Escape'&&sh){e.preventDefault();closeSheet(true);}else if(e.key==='s'&&cur>=0){save(parseInt(cards[cur].id.replace('story-',''),10),cards[cur].querySelector('button'));}else if(e.key==='l'&&cur>=0){speakStory(parseInt(cards[cur].id.replace('story-',''),10));}else if(e.key==='a'){var q=document.getElementById('q');if(q){e.preventDefault();q.focus();}}else if(e.key==='/'){e.preventDefault();location.href='/search';}else if(e.key==='?'){e.preventDefault();if(help){closeHelp();return;}__helpOpener=document.activeElement;var d=document.createElement('div');d.id='sheet-help';d.innerHTML='<div class="box" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts"><h2>Keyboard</h2><p><strong>j / k</strong> move between stories<br><strong>Enter</strong> open<br><strong>Esc</strong> close<br><strong>s</strong> save<br><strong>l</strong> listen<br><strong>a</strong> ask about this story<br><strong>/</strong> search<br><strong>?</strong> this help</p><button data-action="close-help">Close</button></div>';d.addEventListener('click',function(ev){if(ev.target===d)closeHelp();});document.body.appendChild(d);d.querySelector('button').focus();}});
 function storyIdFromPath(){var m=location.pathname.match(/^\/story\/(\d+)/);return m?parseInt(m[1],10):null;}
