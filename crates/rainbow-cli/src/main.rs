@@ -2457,14 +2457,14 @@ fn enqueue_head_comparisons(conn: &Connection, cap: usize) -> i64 {
     i64::try_from(enqueued).unwrap_or(0)
 }
 
-/// Enqueue multi-source comparisons across the first three pages of the
-/// active visit, not only the head: a clustered event lower on the feed
-/// should also get its neutral coverage note ready for the reader.
+/// Enqueue multi-source comparisons across the active visit, not only the
+/// head or first pages: a clustered event lower on the feed should also
+/// get its neutral coverage note ready for the reader.
 fn enqueue_visit_comparisons(conn: &Connection, cap: usize) -> i64 {
     let Some((visit_ids, _)) = active_visit(conn) else {
         return 0;
     };
-    let ids: Vec<i64> = visit_ids.into_iter().take(PAGE_SIZE * 3).collect();
+    let ids = visit_ids;
     let eligible = comparison_eligible_ids(conn, &ids);
     let mut enqueued = 0;
     for id in ids {
@@ -10339,6 +10339,51 @@ mod tests {
         );
         // The cap bounds a single run.
         assert_eq!(enqueue_head_comparisons(&conn, 0), 0);
+    }
+
+    #[test]
+    fn s03_visit_comparisons_cover_whole_visit_beyond_first_pages() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let insert = |url: &str, title: &str, source: &str| {
+            conn.execute(
+                "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,?2,?3,'body text long enough for the thin floor of comparisons','world',1,5,1)",
+                params![url, title, source],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let mut ids = Vec::new();
+        for i in 0..70 {
+            ids.push(insert(
+                &format!("https://ex.com/fill{i}"),
+                &format!("Z{i}word Q{i}word R{i}word S{i}word"),
+                &format!("Src{i}"),
+            ));
+        }
+        let a = insert(
+            "https://ex.com/deep-a",
+            "Harbor bridge repair finishes early",
+            "Alpha",
+        );
+        let b = insert(
+            "https://ex.com/deep-b",
+            "Harbor bridge repair finishes early",
+            "Beta",
+        );
+        ids.push(a);
+        ids.push(b);
+        start_visit(&conn, &ids, 1);
+        assert_eq!(enqueue_visit_comparisons(&conn, 10), 2);
+        // The pair sits past the old three-page cutoff and is now queued.
+        let queued: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='comparison' AND status='queued'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 2);
     }
 
     #[test]
