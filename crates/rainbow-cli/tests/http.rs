@@ -6750,3 +6750,31 @@ fn t87_ask_stream_without_flag_streams_extractive_answer() {
     assert!(d.get("ask_stream").is_none(), "API carries no stream mark");
     drop(srv);
 }
+
+/// T90: with `feature.content_visibility` on the server-rendered body
+/// carries the `rb-cv` hook (the CSS then skips drawing offscreen cards);
+/// with the flag off the body markup is unchanged.
+#[test]
+fn t90_content_visibility_body_hook() {
+    let srv = start();
+    let off = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(off.status, 200, "{}", off.body);
+    assert!(
+        !off.body.contains("rb-cv"),
+        "flag off leaves the body unchanged"
+    );
+    let cfg = std::fs::read_to_string(srv.home.join("config.toml")).unwrap();
+    std::fs::write(
+        srv.home.join("config.toml"),
+        format!("{cfg}\n[feature]\ncontent_visibility = \"on\"\n"),
+    )
+    .unwrap();
+    let on = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert!(
+        on.body.contains("<body class=\"rb-cv\">"),
+        "flag on marks the body: {}",
+        &on.body[..on.body.len().min(400)]
+    );
+    drop(srv);
+}

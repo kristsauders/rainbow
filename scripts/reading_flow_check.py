@@ -195,8 +195,10 @@ async def main():
     subprocess.run([BIN, "init"], env=env, check=True, capture_output=True)
     # T83: run the check with the two-voices feature on so the computed
     # font split (serif publisher vs sans generated) can be measured.
+    # T90: content_visibility on too, so the flow (position restore,
+    # infinite scroll, screenshots) exercises the offscreen-draw skip.
     with open(os.path.join(home, "config.toml"), "a") as f:
-        f.write('\n[feature]\nvoices = "on"\n')
+        f.write('\n[feature]\nvoices = "on"\ncontent_visibility = "on"\n')
     db = os.path.join(home, "rainbow.sqlite3")
     conn = sqlite3.connect(db)
     # T57: spread stories across local days (published ~1 day apart) so the

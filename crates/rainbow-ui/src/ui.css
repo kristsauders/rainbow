@@ -287,3 +287,8 @@ figure{margin:1.5rem 0}
 .comparison .cmp-lines{list-style:none;padding:0;margin:.5rem 0}
 .comparison .cmp-lines li{padding:.35rem 0;border-bottom:1px solid var(--line);max-width:66ch}
 .comparison .cmp-lines li:last-child{border-bottom:0}
+
+/* T90: with feature.content_visibility on, the body carries .rb-cv and
+   offscreen cards skip drawing while the intrinsic-size estimate keeps
+   scroll height (and position restore) stable. */
+.rb-cv .card{content-visibility:auto;contain-intrinsic-size:auto 180px}

@@ -62,6 +62,7 @@ This is the shared notebook for small models working through
 | T87 | host-opencode | 2026-12-31 23:10 | see note below | done |
 | T88 | host-opencode | 2026-12-31 23:12 | see note below | done |
 | T89 | host-opencode | 2026-12-31 23:15 | see note below | done |
+| T90 | host-opencode | 2026-12-31 23:18 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1435,6 +1436,41 @@ This is the shared notebook for small models working through
   `speed_desktop[...]`/`speed_mobile[...]` fields, and metrics.json was
   written with all five fields for both viewports.
 - Deploy: none needed (no binary change).
+- Follow-ups noticed: none.
+
+### T90 — `content-visibility: auto` on offscreen cards (done)
+- Files: `crates/rainbow-cli/src/render.rs` (`page()` adds the `rb-cv`
+  body class under the flag), `crates/rainbow-ui/src/ui.css` (`.rb-cv
+  .card{content-visibility:auto;contain-intrinsic-size:auto 180px}`),
+  `scripts/reading_flow_check.py` (flag on in the check config),
+  `tests/http.rs` (1 test).
+- What changed (all behind `feature.content_visibility`, default off): the
+  server-rendered body carries `class="rb-cv"` when the flag is on, and
+  the CSS gives cards `content-visibility: auto` with a 180px intrinsic
+  size estimate, so offscreen cards skip drawing while scroll height (and
+  position restore) stays stable. The infinite-scroll sentinel is a
+  separate element outside the cards, so paging is unaffected.
+- Tests: 1 new (465 total). `t90_content_visibility_body_hook`: flag off
+  leaves the body unchanged, flag on renders `<body class="rb-cv">`.
+- Behavior verification (reading_flow_check with the flag on, run twice):
+  position restore `target_visible=yes` (no layout jump), infinite scroll
+  appends and dedups, CLS 0, console errors 0.
+- Screenshots within tolerance: the two consecutive flag-on runs are
+  pixel-identical (md5). Against the flag-off baseline, desktop shots
+  differ only in subpixel text antialiasing inside text rows (0.5-1.2% of
+  pixels above a 32/255 delta, no structural or positional change);
+  mobile shots are md5-identical. Documented as within tolerance.
+- Paint time: neutral within single-sample noise, not an improvement on
+  this fixture. Desktop firstPaint 80/100 ms on vs 92 ms off; mobile 36 ms
+  both. The check seeds 55 cards on loopback, far below the hundreds where
+  the draw-skip win shows; recorded honestly as neutral.
+- Experiment: `content_visibility` runs clean; B's /feed and /feed?page=2
+  carry `class="rb-cv"`, A none (A/B differ).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 465 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean.
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
 - Follow-ups noticed: none.
 
 ## Task note template
