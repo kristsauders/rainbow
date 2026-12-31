@@ -3988,3 +3988,28 @@ No test pins the usage string (grepped src/tests and tests/). Verified the
 rendered output by running the freshly built release binary with no args.
 Gates: fmt OK, clippy clean (-D warnings), 363 tests 0 fail, validate_build ok
 (46 packets), check_packet full suite passed. Release binary rebuilt to match.
+
+## Panic-class audit closed (2026-12-31): no further str-boundary bugs
+
+After the safe_snippet fix (92771b4), audited every production site that can
+panic on a non-char-boundary slice: String::truncate, &str range slicing,
+split_at, unsafe/get_unchecked.
+
+- String::truncate: only two sites. main.rs:2319 is a Vec<Story> (no boundary
+  concern); rainbow-extract:600 truncates at a `<!--` marker found by find(),
+  always an ASCII boundary. Safe.
+- &str range slicing: rainbow-core decode_numeric/tag_inner/cdata advance by
+  whole chars or ASCII-marker finds (safe). rainbow-extract's offset-sensitive
+  functions (strip_read_more_label_blocks, strip_read_more_anchors,
+  strip_html_block, extract_article) all search a to_ascii_lowercase() copy,
+  which preserves byte length, so offsets stay aligned with the original.
+  The plain to_lowercase() uses (score_significance, strip_submitted_by_lead_in,
+  comparison text) are content comparisons, never offset mappings. Safe.
+- main.rs split_sentences builds offsets from char_indices(): exact boundaries.
+- render.rs safe_snippet split_at is the 92771b4 fix itself: floor/ceil_char_boundary
+  clamps before splitting. Safe.
+- No real `unsafe` or get_unchecked anywhere in the workspace (the two grep
+  hits are error-message strings about unsafe backup paths).
+
+No code change needed; the codebase consistently avoids the class. Gates from
+the usage-text commit (f8b9f8c) stand: fmt OK, clippy clean, 363 tests 0 fail.
