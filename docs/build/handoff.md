@@ -5250,3 +5250,12 @@ Story pages and feed cards both pinned: one unit test on `iso_day`, one
 HTTP integration test on both surfaces. Zero visual change; CSS targets
 byline children generically. Gates: fmt, clippy -D warnings, 407 tests
 0 fail, validate_build, check_packet, check_public, temp-home smoke.
+
+## Catch-up strip and background panel get semantic dates too (2026-12-31)
+
+Follow-up to the byline/card `<time>` work: the catch-up digest strip
+and the "Background from your feed" panel also rendered story dates as
+plain text; both now wrap them in `<time datetime>` with the same
+fallback. The existing g16 catch-up render test pins the markup.
+Gates: fmt, clippy -D warnings, 407 tests 0 fail, validate_build,
+check_packet, check_public.

@@ -414,6 +414,10 @@ fn g16_render_catchup_markup_and_empty() {
     assert!(html.contains("data-ids=\"7\""));
     assert!(html.contains("href=\"/story/7\""));
     assert!(html.contains("G16 Wire"));
+    assert!(
+        html.contains("<time datetime=\""),
+        "catch-up dates are semantic"
+    );
     // A title carrying markup must not inject.
     let html = render_catchup(&[mk(8, "<script>alert(1)</script>")], 12_345);
     assert!(!html.contains("<script>"), "title is escaped");

@@ -1584,6 +1584,13 @@ decision entry.
   -D warnings, 407 tests 0 fail, validate_build, check_packet,
   check_public, temp-home serve smoke.
 
+- 2026-12-31 UI/a11y (same pass, second surface): the catch-up digest
+  strip and the "Background from your feed" panel rendered story dates
+  as plain text too; both now use the same `<time datetime>` wrapper
+  (catch-up markup pinned in the existing g16 render test). Gates: fmt,
+  clippy -D warnings, 407 tests 0 fail, validate_build, check_packet,
+  check_public.
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

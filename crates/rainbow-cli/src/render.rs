@@ -154,7 +154,13 @@ pub(crate) fn render_catchup(stories: &[Story], now_ts: i64) -> String {
             let meta = if when.is_empty() {
                 esc(&s.source)
             } else {
-                format!("{} · {}", esc(&s.source), esc(&when))
+                let iso = iso_day(s.published);
+                let when_html = if iso.is_empty() {
+                    esc(&when)
+                } else {
+                    format!("<time datetime=\"{iso}\">{}</time>", esc(&when))
+                };
+                format!("{} · {}", esc(&s.source), when_html)
             };
             format!(
                 "<li><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a><span class=\"catchup-meta\">{meta}</span></li>",
@@ -520,13 +526,20 @@ pub(crate) fn background_html(conn: &Connection, s: &Story, same: &HashSet<Strin
     }
     let mut items = String::new();
     for o in &bg {
+        let ago = relative_time(o.published, now());
+        let iso = iso_day(o.published);
+        let ago_html = if iso.is_empty() {
+            esc(&ago)
+        } else {
+            format!("<time datetime=\"{iso}\">{}</time>", esc(&ago))
+        };
         let _ = write!(
             items,
             "<li><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a><span class=\"src\">{source} · {ago}</span></li>",
             id = o.id,
             title = esc(&o.title),
             source = esc(&o.source),
-            ago = relative_time(o.published, now())
+            ago = ago_html
         );
     }
     format!(
