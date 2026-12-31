@@ -1416,14 +1416,22 @@ decision entry.
   Mutation-proven three ways (no-match-allows, fail-open, integration gate).
   Gates: fmt, clippy -D warnings, 403 tests, validate_build, check_packet.
 
+- 2026-12-31 Security (supply chain, self-found while building the
+  cargo-audit CI step): the audit immediately caught a live vulnerability -
+  `cargo audit` flagged libsqlite3-sys 0.30.1 (RUSTSEC-2026-0459 /
+  CVE-2026-119375, medium): uninitialized WAL page-cache memory could be
+  disclosed to readers, and Rainbow bundles SQLite and runs WAL, exactly
+  the affected configuration. Upgraded rusqlite 0.32 -> 0.41 (bundled
+  SQLite now 3.54.1); zero API breakage, dependency tree shrank 62 -> 49,
+  and `cargo audit` now exits 0. Added a "Supply-chain audit" step to CI
+  (install cargo-audit --locked, then audit) so the class cannot regress
+  silently. ADR in docs/decisions.md. Evidence: audit exit 0, fmt, clippy
+  -D warnings, 403 tests 0 fail, validate_build, check_packet, and a
+  temp-home smoke (init/health/backup/drill round-trip 12 stories, WAL
+  confirmed).
+
 ## Open
 
-- cargo audit in CI (supply chain, 2026-12-31, found during the
-  architecture-doc audit): CI runs fmt/clippy/tests/validate_build but never
-  checks dependencies for known vulnerabilities. Add `cargo audit` (or
-  `cargo deny check`) to .github/workflows/ci.yml; dependencies are few
-  (rusqlite, serde_json, signal-hook) so the audit surface is small and the
-  step should be cheap.
 - Ask scope (product question, 2026-12-31, found during the input-validation
   audit): `/api/ask` ignores the `story_id` the sheet and story page send.
   `ask()` is global by design: it scores every stored story and cites the best

@@ -1173,3 +1173,25 @@ answer. The first four change what he will experience or something he decided.
   `w05_lease_covers_the_kind_worst_case` pins the per-kind lengths;
   `w05_job_lease_reclaim_and_stale_reject` (reclaim mechanics, now on
   the 60 s default kind) unchanged in behaviour.
+
+## 2026-12-31 — SQLite upgrade: rusqlite 0.32 -> 0.41 (RUSTSEC-2026-0459)
+- **Decision:** upgrade rusqlite 0.32 -> 0.41 (libsqlite3-sys 0.30.1 ->
+  0.39.1, bundled SQLite now 3.54.1), fixing RUSTSEC-2026-0459 /
+  CVE-2026-119375 (medium): uninitialized WAL page-cache memory could be
+  disclosed to readers. Add a "Supply-chain audit" CI step (`cargo install
+  cargo-audit --locked; cargo audit`) so dependency vulnerabilities are
+  caught on every push/PR.
+- **Why:** found while building the cargo-audit CI step (an open task from
+  the architecture-doc audit). The audit immediately flagged the bundled
+  SQLite: Rainbow bundles SQLite and runs WAL, exactly the configuration
+  the CVE describes. The fix is not available on the 0.32 line.
+- **Alternatives considered:** suppressing the advisory (rejected: the
+  vulnerable path is Rainbow's own data layer); switching to system SQLite
+  (rejected: bundled is the portability property, and system versions vary
+  per machine); cargo deny (deferred: audit covers the vulnerability
+  surface and the tree is small).
+- **Status:** accepted. Evidence: `cargo audit` exits 0 (49 deps, down
+  from 62); zero API breakage (workspace compiles unchanged); 403 tests 0
+  fail; temp-home smoke (init/health/backup/drill round-trip 12 stories,
+  WAL confirmed). ADR recorded here because the upgrade changes the data
+  layer's engine version.

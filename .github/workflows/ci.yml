@@ -14,3 +14,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: python3 scripts/validate_build.py && cargo test --workspace
+      - name: Supply-chain audit
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit

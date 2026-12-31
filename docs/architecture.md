@@ -306,5 +306,4 @@ are direction, not claims, and are tracked in `docs/build/improvements.md`.
 - **Ollama / remote providers.** Loopback-only is a security property.
 - **TTS binaries.** E03 deferred by owner decision; the browser's
   `speechSynthesis` is used meanwhile.
-- **`cargo audit` / `cargo deny` in CI.** Open task.
 - **Authenticated LAN mutations.** Known gap, owner decision pending (T06).

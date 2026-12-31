@@ -4982,3 +4982,25 @@ reddens 3, and removing the article gate reddens the e2e (after its 20 s
 network timeout); restored, zero residue. architecture.md §6 updated and the
 §11 "not built" entry removed. Gates: fmt, clippy -D warnings, 403 tests 0
 fail (was 390), validate_build ok, check_packet.
+
+## Supply chain: cargo audit in CI, and a live vulnerability it caught (2026-12-31)
+
+Built the second gap the architecture-doc audit surfaced. Installed
+cargo-audit 0.23.0 (crates.io, `--locked`) to verify the task before wiring
+it, and the audit immediately caught a real issue: RUSTSEC-2026-0459 /
+CVE-2026-119375 (medium) against libsqlite3-sys 0.30.1 - uninitialized WAL
+page-cache memory could be disclosed to readers, and Rainbow bundles SQLite
+and runs WAL, exactly the affected configuration. Upgraded rusqlite
+0.32 -> 0.41 (libsqlite3-sys 0.39.1, bundled SQLite now 3.54.1). Zero API
+breakage: the workspace compiles unchanged, the dependency tree shrank
+62 -> 49, and `cargo audit` exits 0. Added a "Supply-chain audit" step to
+.github/workflows/ci.yml (`cargo install cargo-audit --locked; cargo
+audit`) so the check runs on every push/PR. ADR appended to
+docs/decisions.md; architecture.md §11 "not built" entry removed.
+
+Evidence: cargo audit clean; fmt; clippy -D warnings; 403 tests 0 fail;
+validate_build ok; check_packet; temp-home live smoke - init seeded 12
+stories, health ran, backup + drill round-tripped them, WAL confirmed (the
+system sqlite3 CLI is 3.45.1; Rainbow's bundled engine is 3.54.1, verified
+from the libsqlite3-sys source). Note: cargo-audit now lives in
+~/.cargo/bin on the host as a dev tool; no service was touched.
