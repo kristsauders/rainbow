@@ -4076,6 +4076,14 @@ fn parse_request_from<R: BufRead>(reader: &mut R) -> Result<Option<ParsedRequest
     let Some(target) = parts.next().map(str::to_string) else {
         return Err(());
     };
+    // T59/F27: a well-formed request line is exactly three tokens and the
+    // version must be HTTP/1.0 or HTTP/1.1; anything else is a 400.
+    let Some(version) = parts.next() else {
+        return Err(());
+    };
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") || parts.next().is_some() {
+        return Err(());
+    }
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut count = 0;
     loop {
@@ -4091,7 +4099,18 @@ fn parse_request_from<R: BufRead>(reader: &mut R) -> Result<Option<ParsedRequest
         }
         let mut kv = line.splitn(2, ':');
         if let (Some(k), Some(v)) = (kv.next(), kv.next()) {
-            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+            let key = k.trim().to_lowercase();
+            let val = v.trim().to_string();
+            // T59/F27: a repeated Host or Origin is request smuggling; two
+            // Content-Length values that disagree are too. Same-value
+            // Content-Length repeats are tolerated.
+            if (key == "host" || key == "origin") && headers.contains_key(&key) {
+                return Err(());
+            }
+            if key == "content-length" && headers.get(&key).is_some_and(|p| *p != val) {
+                return Err(());
+            }
+            headers.insert(key, val);
         } else {
             return Err(());
         }

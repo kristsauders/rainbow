@@ -168,6 +168,30 @@ fn req(
     })
 }
 
+/// Sends raw request bytes and parses the response. For request shapes the
+/// `req` helper cannot produce — e.g. a single non-loopback Host header,
+/// which would otherwise need a second Host line (T59 rejects duplicates).
+fn raw_req(port: u16, raw: &str) -> std::io::Result<Resp> {
+    let mut s = TcpStream::connect(("127.0.0.1", port))?;
+    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    s.write_all(raw.as_bytes())?;
+    let mut wire = Vec::new();
+    s.read_to_end(&mut wire)?;
+    let text = String::from_utf8_lossy(&wire).into_owned();
+    let (h, b) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let status: u16 = h
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("0")
+        .parse()
+        .unwrap_or(0);
+    Ok(Resp {
+        status,
+        headers: h.to_ascii_lowercase(),
+        body: b.to_string(),
+    })
+}
+
 fn first_story_id(feed: &str) -> i64 {
     feed.split_once("/story/")
         .expect("feed has a story link")
@@ -252,6 +276,20 @@ fn http_route_table_statuses_and_csp() {
         api.body.contains("\"sources\"") || api.body.contains("sources"),
         "api/sources body: {}",
         api.body
+    );
+}
+
+#[test]
+fn http_duplicate_host_is_rejected_with_400() {
+    // T59/F27: the req helper always sends one Host header, so passing a
+    // second one makes a request-smuggling attempt. It must be a 400, not
+    // silently overwritten or honoured.
+    let srv = start();
+    let r = req(&srv.base, "GET", "/", &[("Host", "evil.example")], None).unwrap();
+    assert_eq!(
+        r.status, 400,
+        "duplicate Host must be a 400, got {} ({})",
+        r.status, r.body
     );
 }
 
@@ -654,16 +692,20 @@ fn http_search_zero_state_survives_embedding_fallback_collisions() {
 #[test]
 fn http_host_header_enforced() {
     let srv = start();
-    // A non-local Host is rejected before any routing (I07).
-    let bad = req(&srv.base, "GET", "/feed", &[("Host", "evil.example")], None).unwrap();
+    let port: u16 = srv.base.rsplit(':').next().unwrap().parse().unwrap();
+    // A non-local Host is rejected before any routing (I07). Sent as a
+    // single Host header: a duplicate Host line is a separate smuggling
+    // rejection (T59/F27), covered by http_duplicate_host_is_rejected_with_400.
+    let bad = raw_req(
+        port,
+        "GET /feed HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
     assert_eq!(bad.status, 403, "non-local Host must be forbidden");
     // Prefix look-alikes are not local hosts either.
-    let prefix = req(
-        &srv.base,
-        "GET",
-        "/feed",
-        &[("Host", "127.attacker.example")],
-        None,
+    let prefix = raw_req(
+        port,
+        "GET /feed HTTP/1.1\r\nHost: 127.attacker.example\r\nConnection: close\r\n\r\n",
     )
     .unwrap();
     assert_eq!(

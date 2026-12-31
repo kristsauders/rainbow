@@ -35,6 +35,7 @@ This is the shared notebook for small models working through
 | T56 | host-opencode | 2026-12-31 19:05 | see note below | done |
 | T57 | host-opencode | 2026-12-31 19:25 | see note below | done |
 | T58 | host-opencode | 2026-12-31 21:09 | see note below | done |
+| T59 | host-opencode | 2026-12-31 21:14 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -383,6 +384,30 @@ This is the shared notebook for small models working through
   `GET /assets/boot.js?v=xyz` returns 200 (the query-stripped path still
   serves). A deploy now changes the boot URL immediately instead of leaving
   phones on the old pre-paint script for 5 minutes.
+- Follow-ups noticed: none.
+
+### T59 — Reject duplicate Host/Origin and bad HTTP version (done)
+- Files: `crates/rainbow-cli/src/main.rs` (`parse_request_from`),
+  `src/tests/misc.rs` (`t05_http_line_limits_and_head_flag`),
+  `tests/http.rs`.
+- What changed: the request line must now be exactly three tokens with
+  `HTTP/1.0` or `HTTP/1.1` as the third; anything else is `Err(())`, which
+  the router answers with 400. Duplicate `host` or `origin` header names
+  (case-insensitive) are rejected as request smuggling, and duplicate
+  `content-length` with differing values too; same-value Content-Length
+  repeats are still tolerated.
+- Decision / deviation from card: the existing `http_host_header_enforced`
+  test sent a non-local Host by adding a second Host line, which now hits
+  the duplicate rejection (400) before the host check. Its intent is a
+  single non-local Host → 403, so it now sends that shape via a new `raw_req`
+  helper in `tests/http.rs`. The duplicate-Host 400 acceptance got its own
+  e2e test, `http_duplicate_host_is_rejected_with_400`.
+- Gate: fmt ok (after `cargo fmt` reflow); clippy -D warnings ok; cargo test
+  --workspace 427 pass (302 unit + 92 http + rest); validate_build ok (46
+  packets); check_public ok; check_packet full suite ok.
+- End-to-end: temp-home server — duplicate Host → 400, `HTTP/2` → 400,
+  missing version → 400, extra request-line token → 400, normal `GET /feed`
+  → 200.
 - Follow-ups noticed: none.
 
 ## Task note template

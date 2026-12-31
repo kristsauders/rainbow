@@ -2284,6 +2284,13 @@ fn t11_save_validates_story_and_unsave_removes() {
 #[test]
 fn t05_http_line_limits_and_head_flag() {
     use std::io::{BufReader, Cursor};
+    // T59/F27: the request line must be exactly three tokens with a
+    // supported version, and duplicate Host/Origin (or disagreeing
+    // Content-Length) headers are rejected instead of silently taking the
+    // last value (request smuggling).
+    fn parse(raw: &[u8]) -> Result<Option<ParsedRequest>, ()> {
+        parse_request_from(&mut BufReader::new(Cursor::new(raw.to_vec())))
+    }
     let mut ok = BufReader::new(Cursor::new(
         b"GET /feed HTTP/1.1\r\nHost: x\r\n\r\n".to_vec(),
     ));
@@ -2305,6 +2312,25 @@ fn t05_http_line_limits_and_head_flag() {
     assert!(head_only());
     HEAD_ONLY.with(|c| c.set(false));
     assert!(!head_only());
+    // T59/F27 fixtures: bad request lines and duplicate headers.
+    assert!(parse(b"GET / HTTP/2\r\nHost: x\r\n\r\n").is_err());
+    assert!(parse(b"GET /\r\nHost: x\r\n\r\n").is_err());
+    assert!(parse(b"GET / HTTP/1.1 extra\r\nHost: x\r\n\r\n").is_err());
+    assert!(
+        parse(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n")
+            .unwrap()
+            .is_some()
+    );
+    assert!(parse(b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n").is_err());
+    assert!(parse(b"GET / HTTP/1.1\r\nHost: a\r\nOrigin: x\r\nOrigin: y\r\n\r\n").is_err());
+    // Header names are case-insensitive: HOST and host are one header.
+    assert!(parse(b"GET / HTTP/1.1\r\nHOST: a\r\nhost: b\r\n\r\n").is_err());
+    // Duplicate Content-Length is only tolerated when the values agree.
+    assert!(parse(b"GET / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n").is_err());
+    let dup_cl = parse(b"GET / HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nab")
+        .unwrap()
+        .unwrap();
+    assert_eq!(dup_cl.2, "ab");
 }
 
 #[test]
