@@ -414,7 +414,7 @@ pub(crate) fn card_inner(
         )
     };
     format!(
-        "<article class=\"card{lead_cls}\" id=\"story-{id}\" data-action=\"open-sheet\" data-id=\"{id}\"><h2><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" data-action=\"listen\" data-id=\"{id}\">Listen</button></div></article>",
+        "<article class=\"card{lead_cls}\" id=\"story-{id}\" data-action=\"open-sheet\" data-id=\"{id}\"><h2><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" data-action=\"listen\" data-id=\"{id}\">Listen</button><button class=\"ghost\" data-action=\"hide\" data-id=\"{id}\" title=\"Mark as read without opening\">Read</button></div></article>",
         lead_cls = if lead { " lead" } else { "" },
         id = s.id,
         title = esc(&s.title),

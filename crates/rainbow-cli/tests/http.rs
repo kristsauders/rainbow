@@ -3151,3 +3151,43 @@ fn http_first_run_welcome_pack_add_and_disappear() {
         "panel gone once sources exist"
     );
 }
+
+#[test]
+fn http_hide_marks_read_without_opening_and_leaves_fresh_head() {
+    // G30: POST /api/read marks the current revision without opening the
+    // sheet; the card carries a Read control; a recomposed fresh head then
+    // excludes the story like an opened one.
+    let srv = start();
+    let id: i64 = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.query_row(
+            "SELECT id FROM stories ORDER BY published DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let page = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body
+            .contains(&format!("data-action=\"hide\" data-id=\"{id}\"")),
+        "card carries the Read control"
+    );
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/read",
+        &[("Content-Type", "application/json")],
+        Some(&format!("{{\"story_id\":{id}}}")),
+    )
+    .unwrap();
+    assert_eq!(ok.status, 200);
+    // Recompose the fresh head, then the hidden story is gone from page 1.
+    let _ = req(&srv.base, "GET", "/feed?refresh", &[], None);
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert!(
+        !feed.body.contains(&format!("id=\"story-{id}\"")),
+        "read-without-opening leaves the fresh head"
+    );
+}

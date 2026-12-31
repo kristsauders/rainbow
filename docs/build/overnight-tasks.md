@@ -925,7 +925,7 @@ dated line in the progress log.
   in `docs/decisions.md` or `docs/synthesis.md`, so a prompt bump without a
   recorded decision fails the build. Acceptance: test green today; document
   the rule in AGENTS.md notes.
-- [ ] **G30. "Mark as read without opening" (hide).** Add a per-card
+- [x] **G30. "Mark as read without opening" (hide).** Add a per-card
   `Read`/`Hide` control (and keyboard `x`) that posts `/api/read` for the
   current revision without opening the sheet; the story leaves the fresh head
   like an opened one. Update the shortcut help, tests for the API path (reuse
@@ -1411,6 +1411,19 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   comparison@1 first versions; cluster@1 evaluated in
   docs/eval-clustering-2026-12-30.md) and the rule to AGENTS.md. Full
   gates green (227 unit + 55 e2e), suite + check_packet pass.
+- 2026-12-30 G30: hide without opening. Cards carry a "Read" control
+  (`data-action="hide"`, title "Mark as read without opening"); clicking
+  it (or keyboard `x` on the selected card) POSTs `/api/read` for the
+  current revision, removes the card from the page and toasts. The reads
+  row makes the story leave the fresh head like an opened one (unseen
+  stories exclude read current revisions). Shortcut help lists `x`.
+  Tests: e2e asserts the control, the POST, and the story's absence from
+  a recomposed head (exact `id="story-N"` match after fixing an ambiguous
+  substring assert); the render study test's stale ">Read<" guard became
+  a presence assert; reading_flow_check.py gains a hide step (click,
+  card leaves, reads row written, fresh head gone) and now runs green
+  against the release binary. Full gates green (227 unit + 56 e2e),
+  suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

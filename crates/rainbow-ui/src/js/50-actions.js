@@ -46,6 +46,15 @@ async function addSource(e){
   }catch(err){toast('Could not add source');return false;}
 }
 async function toggleSource(id){if(await postJson('/api/sources/toggle',{id:id}))location.reload();else toast('Could not update');}
+// G30: mark as read without opening; the card leaves the page now and the
+// story leaves the fresh head like an opened one.
+async function hideStory(id,el){
+  if(await postJson('/api/read',{story_id:id})){
+    var card=el&&el.closest?el.closest('.card'):null;
+    if(card)card.remove();
+    toast('Marked as read');
+  }else toast('Could not mark as read');
+}
 // G26: first-run welcome: add the checked topic packs, then reload (the
 // welcome panel disappears once the store has sources).
 async function addPacks(form){

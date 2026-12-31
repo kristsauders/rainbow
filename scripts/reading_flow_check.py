@@ -255,7 +255,34 @@ async def main():
             )
             assert vis, f"story {target} not visible after reload: position not restored"
             shots.append(await shot("desktop-position-restored"))
-        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes")
+
+            # G30: hide without opening. Click Read on the first visible
+            # card: the card leaves the page immediately, a reads row is
+            # written, and a reload's fresh head no longer contains it.
+            hide_id = await cdp.ev(
+                "[].slice.call(document.querySelectorAll('main .card'))[0].getAttribute('data-id')"
+            )
+            before = await cdp.ev("document.querySelectorAll('main .card').length")
+            await cdp.ev(
+                "(function(){var el=document.querySelector('main .card [data-action=\"hide\"]');if(el)el.click();})()"
+            )
+            await poll(
+                cdp,
+                "document.querySelectorAll('main .card').length",
+                pred=lambda n: n == before - 1,
+                timeout=5,
+            )
+            c = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            reads = [r[0] for r in c.execute("SELECT story_id FROM reads")]
+            c.close()
+            assert int(hide_id) in reads, "hide did not write a reads row"
+            await cdp.send("Page.navigate", {"url": f"http://127.0.0.1:{port}/feed"})
+            await cdp.wait_load()
+            await poll(cdp, "document.querySelectorAll('main .card').length", pred=lambda n: n >= 20)
+            assert await cdp.ev(
+                "(function(){return !document.querySelector('.card[data-id=\"'+%s+'\"]');})()" % json.dumps(hide_id)
+            ), f"story {hide_id} still in the fresh head after hide"
+        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes")
         print("screenshots: " + ", ".join(shots))
     finally:
         if chrome:

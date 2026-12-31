@@ -164,7 +164,9 @@ fn ui_design_study_relative_time_compact_cards_and_fullscreen_reader() {
     assert!(lead.contains("Src") && lead.contains("3h ago"));
     assert!(!lead.contains("revision") && !lead.contains("topicname"));
     assert!(!lead.contains("Ranked by significance"));
-    assert!(!lead.contains(">Read<"));
+    // G30: the card carries the hide-without-opening control; the old
+    // "no >Read< badge" guard is superseded by the explicit button.
+    assert!(lead.contains("data-action=\"hide\""));
     assert!(lead.contains("data-action=\"open-sheet\"") && lead.contains("data-action=\"save\""));
     assert!(lead.contains("data-action=\"listen\""));
     let fixed = card_with(

@@ -19,6 +19,8 @@ document.addEventListener('keydown',function(e){
     save(parseInt(cards[cur].id.replace('story-',''),10),cards[cur].querySelector('button'));
   }else if(e.key==='l'&&cur>=0){
     speakStory(parseInt(cards[cur].id.replace('story-',''),10));
+  }else if(e.key==='x'&&cur>=0){
+    hideStory(parseInt(cards[cur].id.replace('story-',''),10),cards[cur].querySelector('button'));
   }else if(e.key==='a'){
     var q=document.getElementById('q');if(q){e.preventDefault();q.focus();}
   }else if(e.key==='/'){
@@ -30,7 +32,7 @@ document.addEventListener('keydown',function(e){
     var d=document.createElement('div');d.id='sheet-help';
     d.innerHTML='<div class="box" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts"><h2>Keyboard</h2>'+
       '<p><strong>j / k</strong> move between stories<br><strong>Enter</strong> open<br><strong>Esc</strong> close<br>'+
-      '<strong>s</strong> save<br><strong>l</strong> listen<br><strong>a</strong> ask about this story<br>'+
+      '<strong>s</strong> save<br><strong>l</strong> listen<br><strong>x</strong> mark as read<br><strong>a</strong> ask about this story<br>'+
       '<strong>/</strong> search<br><strong>?</strong> this help</p>'+
       '<button data-action="close-help">Close</button></div>';
     d.addEventListener('click',function(ev){if(ev.target===d)closeHelp();});
@@ -47,6 +49,7 @@ document.addEventListener('click',function(ev){
   else if(a==='listen-stop'){stopListening();}
   else if(a==='feedback'){feedback(id,el.getAttribute('data-kind'),el);}
   else if(a==='topic-weight'){topicWeight(el.getAttribute('data-topic'),parseInt(el.getAttribute('data-delta'),10));}
+  else if(a==='hide'){hideStory(id,el);}
   else if(a==='toggle-source'){toggleSource(id);} else if(a==='delete-source'){deleteSource(id);}
   else if(a==='retry-source'){retrySource(id);}
   else if(a==='discover-feeds'){discoverFeeds(el);}
