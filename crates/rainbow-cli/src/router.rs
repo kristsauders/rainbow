@@ -78,12 +78,10 @@ pub(crate) fn handle(stream: &mut TcpStream) {
         }
     }
     let path = target.split('?').next().unwrap_or("/").to_string();
-    // LAN safety: only GET/HEAD read; mutations POST only. Host is
-    // enforced above (I07): loopback or private LAN only, POST Origin
-    // must match Host.
-    // T04: one SQLite connection per request; WAL + busy_timeout lets
-    // readers and short writes proceed while a model call is in flight.
-    let conn = open_db();
+    // T55/F23: fast-path the static assets and the health probe before the
+    // database opens. They are pure responses, so a warm server answers them
+    // without touching (or migrating) the DB. GET/HEAD only, like the rest of
+    // the read surface.
     if method == "GET" || method == "HEAD" {
         if path == "/assets/ui.css" {
             respond_with_extra(
@@ -139,6 +137,14 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             respond(stream, 200, "text/plain", "ok");
             return;
         }
+    }
+    // LAN safety: only GET/HEAD read; mutations POST only. Host is
+    // enforced above (I07): loopback or private LAN only, POST Origin
+    // must match Host.
+    // T04: one SQLite connection per request; WAL + busy_timeout lets
+    // readers and short writes proceed while a model call is in flight.
+    let conn = open_db();
+    if method == "GET" || method == "HEAD" {
         if path == "/" || path == "/feed" {
             let params = query_params(&target);
             // Topic browse view (improvements task): ?topic=<t> lists one

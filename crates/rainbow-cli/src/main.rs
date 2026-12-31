@@ -44,7 +44,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// H7: Rust ignores SIGPIPE at startup, so writing to a closed pipe
@@ -236,6 +236,14 @@ pub(crate) fn tighten_private_home() -> usize {
     tighten_private_home_under(&data_dir())
 }
 
+/// T55/F23: migration runs once per process. After the first successful
+/// `migrate` the schema is current, so later `open_db` calls skip it and a
+/// warm request never re-runs DDL. The flag is set only on success; a failed
+/// migration exits before setting it, so the next open retries. Each CLI
+/// invocation is a fresh process (and `main` dispatches before touching the
+/// DB), so `init`/`maintain` still migrate through their first `open_db`.
+static MIGRATED: OnceLock<()> = OnceLock::new();
+
 fn open_db() -> Connection {
     let p = db_path();
     if let Some(parent) = p.parent() {
@@ -251,11 +259,18 @@ fn open_db() -> Connection {
     if fresh {
         set_private_mode(&p, 0o600);
     }
+    // T55: the pragmas are per-connection and must run on every open.
     let _ = conn.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
     );
-    if migrate(&p, &conn).is_err() {
+    // T55/F23: migrate only when this process has not migrated yet.
+    if MIGRATED.get().is_none() && migrate(&p, &conn).is_err() {
         err_exit("migration failed; previous DB preserved as .pre-migration backup");
+    }
+    if MIGRATED.get().is_none() {
+        // A racing thread may already have set it; that is fine, both ran an
+        // idempotent migration.
+        let _ = MIGRATED.set(());
     }
     conn
 }

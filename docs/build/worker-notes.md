@@ -31,6 +31,7 @@ This is the shared notebook for small models working through
 | T49 | host-opencode | 2026-12-31 17:35 | see note below | done |
 | T51 | host-opencode | 2026-12-31 17:55 | see note below | done |
 | T52 | host-opencode | 2026-12-31 18:15 | see note below | done |
+| T55 | host-opencode | 2026-12-31 18:40 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -270,6 +271,41 @@ This is the shared notebook for small models working through
   and `l01_control_ranking_ignores_preferences_learned_does_not` still green.
   smoke_clean ok.
 - Follow-ups noticed: none.
+
+### T55 — Fast-path health/assets and once-per-process migrate (done)
+- Files: `crates/rainbow-cli/src/router.rs` (`handle`), `main.rs` (`open_db`,
+  `MIGRATED`), `tests/http.rs`.
+- What changed: (1) the `/assets/*` and `/healthz` GET/HEAD branches moved
+  ahead of `open_db()` — they are pure responses, so a warm server answers
+  them without opening or migrating the DB. (2) `open_db` now runs `migrate`
+  only when a new `static MIGRATED: OnceLock<()>` is unset, then sets it; a
+  failed migration exits before setting it, so the next open retries. The
+  per-connection pragmas (WAL, foreign_keys, busy_timeout) still run on every
+  open. Each CLI invocation is a fresh process and `main` dispatches before
+  touching the DB, so `init`/`maintain` still migrate through their first
+  `open_db`.
+- Decision / deviation from card: none on the implementation. One consequence
+  surfaced: `migrate` also backfills the derived `story_tokens` index, and
+  `refresh_story_tokens` only runs inside `insert_story`. Production writes
+  go through `insert_story`, so the index stays in sync and migrate-once is
+  safe; the two story-page tests that seed via raw SQL (out-of-band) now call
+  `backfill_story_tokens` themselves to keep the index honest, exactly as
+  production does. Related/background discovery reads `story_tokens`, so
+  without this the seeded stories would have no "Other sources".
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 424 pass (1 new);
+  validate_build ok; check_public ok; check_packet full suite ok.
+- End-to-end: `health_and_assets_do_not_require_migration` makes the DB file
+  mode 000 (any fresh open fails) and asserts `/healthz` and `/assets/ui.css`
+  still answer 200 — fails without the fast path, passes with it.
+  `http_route_table_statuses_and_csp` confirms the fast path keeps CSP /
+  nosniff / referrer-policy. stress_check.py 960 requests (16x60) all 200,
+  0 errors, 0 panics. perf_check.sh feed median 2.3 ms (under the 10 ms
+  budget). smoke_clean ok.
+- Follow-ups noticed: `stories_fts` is likewise only maintained by
+  `insert_story`, not by a trigger; an out-of-band insert that bypasses
+  `insert_story` would also miss the FTS index. Same production guarantee
+  applies (all writes go through `insert_story`), so no action, noted for
+  awareness.
 
 ## Task note template
 

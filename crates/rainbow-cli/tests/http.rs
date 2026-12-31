@@ -256,6 +256,35 @@ fn http_route_table_statuses_and_csp() {
 }
 
 #[test]
+fn health_and_assets_do_not_require_migration() {
+    // T55/F23: /healthz and the static assets are answered on the fast path
+    // before the database opens, so warm requests neither open nor migrate the
+    // DB. Prove it by making the database file unopenable: the fast-path routes
+    // must still answer 200, while the per-request `open_db` the old code ran
+    // would err_exit and kill the server (so this fails without the fast path).
+    use std::os::unix::fs::PermissionsExt;
+    let srv = start();
+    let db = srv.home.join("rainbow.sqlite3");
+    assert!(db.exists(), "init should have created the database");
+    // Mode 000 denies every open, even to the owner, so a fresh
+    // `Connection::open` fails with EACCES. The fast path never opens it.
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let health = req(&srv.base, "GET", "/healthz", &[], None);
+    let css = req(&srv.base, "GET", "/assets/ui.css", &[], None);
+    // Restore first so the temp-home cleanup can remove the file.
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let health = health.unwrap();
+    assert_eq!(health.status, 200, "healthz must not need the DB");
+    assert_eq!(health.body, "ok");
+    let css = css.unwrap();
+    assert_eq!(css.status, 200, "assets must not need the DB");
+    assert!(
+        css.headers.contains("content-security-policy"),
+        "fast-path assets keep the security headers"
+    );
+}
+
+#[test]
 fn http_cross_site_post_rejected_and_save_works() {
     let srv = start();
     let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
@@ -4719,6 +4748,12 @@ fn http_story_order_and_reader_tools_tuck() {
             rusqlite::params![id],
         )
         .unwrap();
+        // T55: migration now runs once per process, so the derived
+        // title-token index is not rebuilt per request the way it used to
+        // be. Production keeps it in sync through `insert_story`; a raw
+        // seed like this one has to do the same, or related-story discovery
+        // (which reads `story_tokens`) would miss these stories.
+        rainbow_store::backfill_story_tokens(&conn).unwrap();
         id
     };
     let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
@@ -4803,6 +4838,10 @@ fn f12_seed_fixture(db: &std::path::Path) -> (i64, i64) {
             |r| r.get(0),
         )
         .unwrap();
+    // T55: migration runs once per process now, so a raw seed has to keep the
+    // derived title-token index in sync itself (production does this through
+    // `insert_story`); related/background discovery reads `story_tokens`.
+    rainbow_store::backfill_story_tokens(&conn).unwrap();
     (id, desc_id)
 }
 
