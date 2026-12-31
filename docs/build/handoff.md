@@ -3552,3 +3552,38 @@ follows), `cluster_retry_pool_is_bounded` (31 eligible failed pairs, pool
 stops at the cap). Gates: fmt OK, clippy clean (-D warnings), 353 tests 0
 fail, validate_build ok, check_packet full suite passed. Live service
 untouched; release binary not rebuilt this pass (deploy remains owner-gated).
+
+## Test-hygiene pass (2026-12-31, self-found, ops): panic-safe temp cleanup
+
+Two leaks found by inspecting /tmp after a long run: 5,264 leftover artifacts
+(544 MB) and two orphaned socat listeners reparented to the user init.
+
+1. x01 socat leak (`crates/rainbow-cli/tests/http.rs`): the HTTPS-proxy test
+   killed socat only at the end of the test, so any panic between spawn and
+   kill orphaned a listening process (a dropped `Child` keeps running). Fixed
+   with a `ChildGuard` RAII wrapper (kill+wait on Drop, same pattern as the
+   `Server` guard) around the spawn; the manual kill/wait is gone. All three
+   async spawns in the test suite are now guarded (two via `Server`, one via
+   `ChildGuard`); the rest are synchronous `.status()` calls.
+
+2. Temp-DB accumulation (`src/tests/`): four tests leaked their database on
+   every single run, not just on panic. `tmp_db` paths are unique per run
+   (pid+timestamp), so the `remove_file` at each test's start never removed
+   the previous run's file, and `w03-tokens`, `l01w` and `e04b` had no
+   trailing cleanup at all; `migrate` also leaves a `.pre-migration` backup
+   nobody removed. Roughly 700 gate runs had accumulated w04 (2,085 files),
+   w03-v1 (1,392), l01w (881) and e04b (879). Fixed with a `TempDb` RAII
+   guard in `tests/common.rs` that removes the DB and its sidecars
+   (`.pre-migration`, `-wal`, `-shm`, `-journal`) on drop, panic-safe; all
+   nine leaking call sites migrated to it (w04 good/bad/empty, w03 test/v1/
+   sentcite/tokens, l01w, e04b). A scripted scan of every `temp_dir().join`
+   test confirmed the remaining pid-named-dir tests all clean up on the happy
+   path; their rare leftovers (27 files) were panic/kill remnants, and a
+   clean full run now leaves zero new artifacts (verified by diffing /tmp
+   before and after the suite).
+
+Housekeeping: killed the two orphaned socats by PID (never pkill -f), removed
+the 544 MB backlog and 18 stale temp homes. Gates: fmt OK, clippy clean
+(-D warnings), 353 tests 0 fail, validate_build ok (46 packets), check_packet
+full suite passed. No production code changed; live service untouched; release
+binary not rebuilt (deploy remains owner-gated).

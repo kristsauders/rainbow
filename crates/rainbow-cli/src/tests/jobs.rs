@@ -1,5 +1,6 @@
 //! jobs area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
+use super::tests_common::TempDb;
 use super::*;
 use crate::ingest::source_identity;
 use crate::jobs::{
@@ -2265,10 +2266,8 @@ fn m02_slice_summaries_split_multilingual_and_uncertainty() {
 
 #[test]
 fn e04_budget_claims_are_atomic_and_per_task() {
-    let dir = std::env::temp_dir().join(format!("rb-e04b-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::create_dir_all(&dir);
-    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    let db = TempDb::new("e04b");
+    let conn = Connection::open(db.path()).unwrap();
     conn.execute_batch(SCHEMA).unwrap();
     assert_eq!(claim_budget(&conn, "ask", 2, 1_760_000_000), Some(1));
     assert_eq!(claim_budget(&conn, "ask", 2, 1_760_000_000), Some(2));

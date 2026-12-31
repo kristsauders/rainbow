@@ -2174,9 +2174,8 @@ fn i01_fetch_policy_byte_limits_and_delays() {
 
 #[test]
 fn w04_backup_verify_fails_closed() {
-    let good = tmp_db("w04-good");
-    let good = good.to_str().unwrap();
-    let _ = std::fs::remove_file(good);
+    let good_db = TempDb::new("w04-good");
+    let good = good_db.path().to_str().unwrap();
     {
         let conn = Connection::open(good).unwrap();
         let _ = conn.execute_batch(SCHEMA);
@@ -2187,12 +2186,11 @@ fn w04_backup_verify_fails_closed() {
         .unwrap();
     }
     assert!(verify_db(good).is_ok());
-    let bad = tmp_db("w04-bad");
-    std::fs::write(&bad, b"this is not a sqlite database").unwrap();
-    assert!(verify_db(bad.to_str().unwrap()).is_err());
-    let empty = tmp_db("w04-empty");
-    let empty = empty.to_str().unwrap();
-    let _ = std::fs::remove_file(empty);
+    let bad_db = TempDb::new("w04-bad");
+    std::fs::write(bad_db.path(), b"this is not a sqlite database").unwrap();
+    assert!(verify_db(bad_db.path().to_str().unwrap()).is_err());
+    let empty_db = TempDb::new("w04-empty");
+    let empty = empty_db.path().to_str().unwrap();
     {
         let _ = Connection::open(empty).unwrap();
     }
@@ -2302,10 +2300,9 @@ fn config_example_uses_only_known_keys() {
 #[test]
 fn w03_migrations_idempotent() {
     let conn = Connection::open_in_memory().unwrap();
-    let path = tmp_db("w03-test");
-    let _ = std::fs::remove_file(&path);
-    assert!(migrate(&path, &conn).is_ok());
-    assert!(migrate(&path, &conn).is_ok()); // second open is a no-op
+    let db = TempDb::new("w03-test");
+    assert!(migrate(db.path(), &conn).is_ok());
+    assert!(migrate(db.path(), &conn).is_ok()); // second open is a no-op
     let v: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_version", [], |r| {
             r.get::<usize, i64>(0)
@@ -2324,10 +2321,9 @@ fn w03_migrations_idempotent() {
 fn w03_migrate_adds_missing_tables_to_v1_db() {
     // Simulate a live DB created at SCHEMA_VERSION with only the
     // early table set (no pairings/jobs/preferences/diary/candidates).
-    let path = tmp_db("w03-v1");
-    let _ = std::fs::remove_file(&path);
+    let db = TempDb::new("w03-v1");
     {
-        let conn = Connection::open(&path).unwrap();
+        let conn = Connection::open(db.path()).unwrap();
         conn.execute_batch(
                 "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
                  INSERT INTO schema_version VALUES(1);
@@ -2336,8 +2332,8 @@ fn w03_migrate_adds_missing_tables_to_v1_db() {
             )
             .unwrap();
     }
-    let conn = Connection::open(&path).unwrap();
-    migrate(&path, &conn).unwrap();
+    let conn = Connection::open(db.path()).unwrap();
+    migrate(db.path(), &conn).unwrap();
     for t in [
         "pairings",
         "jobs",
@@ -2363,7 +2359,7 @@ fn w03_migrate_adds_missing_tables_to_v1_db() {
         )
         .unwrap();
     assert_eq!(title, "Keep me");
-    migrate(&path, &conn).unwrap(); // still idempotent
+    migrate(db.path(), &conn).unwrap(); // still idempotent
 }
 
 #[test]
@@ -2372,10 +2368,9 @@ fn w03_migrate_adds_sentence_citation_columns_to_old_tables() {
     // citations gains the column with '[]' on existing rows; old rows
     // render exactly as before (the column stays dormant until the
     // pressable rendering lands).
-    let path = tmp_db("w03-sentcite");
-    let _ = std::fs::remove_file(&path);
+    let db = TempDb::new("w03-sentcite");
     {
-        let conn = Connection::open(&path).unwrap();
+        let conn = Connection::open(db.path()).unwrap();
         conn.execute_batch(
                 "CREATE TABLE story_summaries(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', timeline TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
                  INSERT INTO story_summaries(story_id,revision,body,created) VALUES(1,1,'old gist',1);
@@ -2384,8 +2379,8 @@ fn w03_migrate_adds_sentence_citation_columns_to_old_tables() {
             )
             .unwrap();
     }
-    let conn = Connection::open(&path).unwrap();
-    migrate(&path, &conn).unwrap();
+    let conn = Connection::open(db.path()).unwrap();
+    migrate(db.path(), &conn).unwrap();
     for t in ["story_summaries", "story_comparisons"] {
         let has: i64 = conn
             .query_row(
@@ -2414,8 +2409,7 @@ fn w03_migrate_adds_sentence_citation_columns_to_old_tables() {
         )
         .unwrap();
     assert_eq!(cc, "[]", "old comparison row defaults to []");
-    migrate(&path, &conn).unwrap(); // idempotent
-    let _ = std::fs::remove_file(&path);
+    migrate(db.path(), &conn).unwrap(); // idempotent
 }
 
 #[test]
@@ -2979,10 +2973,8 @@ fn b5_source_forms_surface_server_errors_and_import_counts() {
 
 #[test]
 fn l01_weekly_worth_it_and_narrowing_alarm() {
-    let dir = std::env::temp_dir().join(format!("rb-l01w-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::create_dir_all(&dir);
-    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    let db = TempDb::new("l01w");
+    let conn = Connection::open(db.path()).unwrap();
     conn.execute_batch(SCHEMA).unwrap();
     for i in 0..12 {
         let topic = if i < 2 { "ai-tech" } else { "world" };
@@ -4057,24 +4049,23 @@ fn token_index_maintained_on_insert_and_revision() {
 fn w03_migrate_backfills_story_tokens_for_old_stories() {
     // A DB predating the token index gains the table on migrate and
     // every existing story gets its tokens; a second migrate is a no-op.
-    let path = tmp_db("w03-tokens");
-    let _ = std::fs::remove_file(&path);
+    let db = TempDb::new("w03-tokens");
     {
-        let conn = Connection::open(&path).unwrap();
+        let conn = Connection::open(db.path()).unwrap();
         conn.execute_batch(
                 "CREATE TABLE stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0, full_text INTEGER DEFAULT 0);
                  INSERT INTO stories(url,title) VALUES('https://ex.com/a','Bridge opens after long debate');",
             )
             .unwrap();
     }
-    let conn = Connection::open(&path).unwrap();
-    migrate(&path, &conn).unwrap();
+    let conn = Connection::open(db.path()).unwrap();
+    migrate(db.path(), &conn).unwrap();
     let count = |conn: &Connection| -> i64 {
         conn.query_row("SELECT COUNT(*) FROM story_tokens", [], |r| r.get(0))
             .unwrap()
     };
     assert_eq!(count(&conn), 4, "tokens backfilled for the old story");
-    migrate(&path, &conn).unwrap();
+    migrate(db.path(), &conn).unwrap();
     assert_eq!(count(&conn), 4, "second migrate is a no-op");
 }
 

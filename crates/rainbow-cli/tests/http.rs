@@ -24,6 +24,19 @@ impl Drop for Server {
     }
 }
 
+/// Kills a spawned test process on drop, even when the test panics. A
+/// `Child` that is merely dropped keeps running, so an x01 socat proxy left
+/// alive by a failed assertion would leak a listening process (reparented to
+/// the user init) instead of dying with the test.
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -1147,20 +1160,22 @@ fn x01_https_local_test_through_a_trusted_local_proxy() {
     assert!(cert_gen.status.success(), "cert generation failed");
     let port = free_port();
     let target_port = srv.base.rsplit(':').next().unwrap().to_string();
-    let mut proxy = Command::new(&socat)
-        .args([
-            &format!(
-                "OPENSSL-LISTEN:{port},cert={},key={},verify=0,fork,reuseaddr",
-                cert.to_str().unwrap(),
-                key.to_str().unwrap()
-            ),
-            &format!("TCP:127.0.0.1:{target_port}"),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn socat");
+    let _proxy = ChildGuard(
+        Command::new(&socat)
+            .args([
+                &format!(
+                    "OPENSSL-LISTEN:{port},cert={},key={},verify=0,fork,reuseaddr",
+                    cert.to_str().unwrap(),
+                    key.to_str().unwrap()
+                ),
+                &format!("TCP:127.0.0.1:{target_port}"),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn socat"),
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -1189,8 +1204,8 @@ fn x01_https_local_test_through_a_trusted_local_proxy() {
         "HTTPS through the trusted proxy serves the feed: {code} {}",
         String::from_utf8_lossy(&curl.stderr)
     );
-    let _ = proxy.kill();
-    let _ = proxy.wait();
+    // `_proxy` (the ChildGuard) drops here — or during a panic unwind — and
+    // kills the socat listener, so a failed assertion cannot leak it.
 }
 
 #[test]
