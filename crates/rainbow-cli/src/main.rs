@@ -2808,6 +2808,105 @@ fn validate_evidence(body: &str, ev: &EvidencePassage) -> bool {
         && body.get(ev.start..ev.end).is_some_and(|s| s == ev.excerpt)
 }
 
+/// F6: a quoted span found verbatim in the stored text, with its exact
+/// byte offsets so every quote stays verifiable (`validate_evidence`
+/// re-checks them). Nothing is invented: the span is the text between
+/// the quote marks, copied as-is.
+fn extract_quotes(body: &str, exclude: &str, story_id: i64, revision: i64) -> Vec<EvidencePassage> {
+    let chars: Vec<char> = body.chars().collect();
+    let byte_at: Vec<usize> = body.char_indices().map(|(i, _)| i).collect();
+    let exclude_low = exclude.to_lowercase();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<EvidencePassage> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() && out.len() < 3 {
+        if chars[i] != '"' && chars[i] != '\u{201c}' {
+            i += 1;
+            continue;
+        }
+        let open = i;
+        let mut j = i + 1;
+        while j < chars.len() && chars[j] != '"' && chars[j] != '\u{201d}' {
+            j += 1;
+        }
+        i = j + 1;
+        if j >= chars.len() {
+            break; // unclosed quote: not a quote span
+        }
+        let inner: String = chars[open + 1..j].iter().collect();
+        let text = inner.trim();
+        let clen = text.chars().count();
+        // 40-220 chars inclusive: a quote should be a sentence, not a
+        // headline or a paragraph dump.
+        if !(40..=220).contains(&clen) {
+            continue;
+        }
+        let low = text.to_lowercase();
+        // Boilerplate and HTML/URL residue are not quotes worth showing.
+        if low.contains("http") || low.contains('<') || low.contains('>') || low.contains('&') {
+            continue;
+        }
+        let alpha = text.chars().filter(|c| c.is_alphabetic()).count();
+        if alpha * 5 < clen {
+            continue;
+        }
+        if !seen.insert(low.clone()) {
+            continue;
+        }
+        // Skip what the gist already says; the panel is for new evidence.
+        if !exclude_low.is_empty() && exclude_low.contains(&low) {
+            continue;
+        }
+        let start = byte_at[open + 1];
+        let end = if j < chars.len() {
+            byte_at[j]
+        } else {
+            body.len()
+        };
+        out.push(EvidencePassage {
+            story_id,
+            revision,
+            start,
+            end,
+            excerpt: inner.clone(),
+        });
+    }
+    out
+}
+
+/// F6: the stored-text quotes for a story, extracted once per request
+/// so the page and the API payload agree.
+fn quotes_for(conn: &Connection, s: &Story) -> Vec<EvidencePassage> {
+    let body = display_body(conn, s);
+    let exclude = summary_for(conn, s.id, s.revision)
+        .and_then(|sum| sum["body"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    extract_quotes(&body, &exclude, s.id, s.revision)
+}
+
+/// F6: the compact "Quotes" block. Renders only when the stored text
+/// carries strong verbatim quotes; attribution is the source name. The
+/// offsets travel in the API payload so a client can re-verify each
+/// quote against the stored text.
+fn quotes_html_for(quotes: &[EvidencePassage], source: &str) -> String {
+    use std::fmt::Write as _;
+    if quotes.is_empty() {
+        return String::new();
+    }
+    let mut items = String::new();
+    for q in quotes {
+        let _ = write!(
+            items,
+            "<li><blockquote>{text}</blockquote><span class=\"src\">{source}</span></li>",
+            text = esc(q.excerpt.trim()),
+            source = esc(source)
+        );
+    }
+    format!(
+        "<section class=\"panel quotes\"><h2>Quotes</h2><ul class=\"quotes-list\">{items}</ul></section>"
+    )
+}
+
 // ---- HTML ----
 fn correction_notice(conn: &Connection, s: &Story) -> String {
     if !s.corrected && s.revision <= 1 {

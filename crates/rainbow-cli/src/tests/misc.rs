@@ -3746,3 +3746,82 @@ fn f5_background_section_renders_only_with_two_or_more() {
     );
     assert_eq!(background_for(&conn, &now).len(), 1);
 }
+
+// ---- F6: verbatim direct-quote extraction ----
+
+fn f6_span(n: usize) -> String {
+    let al: Vec<char> = "abcdefgh".chars().collect();
+    (0..n).map(|i| al[i % al.len()]).collect()
+}
+
+#[test]
+fn f6_extract_quotes_boundaries_and_residue() {
+    let q39 = f6_span(39);
+    let q50 = f6_span(50);
+    let q220 = f6_span(220);
+    let q221 = f6_span(221);
+    let body = format!(
+        "Intro. \"{q39}\" short is not a quote. \"{q50}\" long is fine. \"{q220}\" exactly at the cap. \"{q221}\" over the cap. \"see http://example.com/page for details\" residue is not a quote."
+    );
+    let got = extract_quotes(&body, "", 1, 1);
+    let texts: Vec<&str> = got.iter().map(|q| q.excerpt.trim()).collect();
+    assert_eq!(
+        texts,
+        vec![q50.as_str(), q220.as_str()],
+        "40-220 inclusive, URLs skipped: {texts:?}"
+    );
+    for q in &got {
+        assert!(
+            validate_evidence(&body, q),
+            "offsets stay verifiable: {q:?}"
+        );
+    }
+}
+
+#[test]
+fn f6_extract_quotes_curly_dedupe_exclude_and_cap() {
+    let q50 = f6_span(50);
+    let q60 = format!("f{}", &q50[..49]);
+    let q70 = g(&q50);
+    let body = format!(
+        "A. \u{201c}{q50}\u{201d} curly counts. B. \"{q50}\" same text again. C. \"{q60}\" d. \"{q70}\" e. \"{q60}\" more."
+    );
+    // The gist already says the 60-span: skipped.
+    let got = extract_quotes(&body, &format!("the record says {q60}"), 1, 1);
+    let texts: Vec<&str> = got.iter().map(|q| q.excerpt.trim()).collect();
+    assert_eq!(
+        texts,
+        vec![q50.as_str(), q70.as_str()],
+        "curly spans count, duplicates collapse, gist text skipped: {texts:?}"
+    );
+    // Cap at 3.
+    let body2 = format!(
+        "\"{q50}\" \"{q60}\" \"{q70}\" \"{}\" \"{}\"",
+        f6_span(80),
+        f6_span(90)
+    );
+    assert_eq!(extract_quotes(&body2, "", 1, 1).len(), 3);
+}
+
+fn g(s: &str) -> String {
+    format!("g{s}")
+}
+
+#[test]
+fn f6_quotes_html_escapes_and_renders_only_with_quotes() {
+    assert_eq!(quotes_html_for(&[], "Src"), "", "no quotes, no block");
+    let q = EvidencePassage {
+        story_id: 1,
+        revision: 1,
+        start: 0,
+        end: 5,
+        excerpt: "hello <b> & world".to_string(),
+    };
+    let html = quotes_html_for(&[q], "Src & Co");
+    assert!(html.contains("Quotes"), "block present");
+    assert!(
+        html.contains("hello &lt;b&gt; &amp; world"),
+        "excerpt escaped"
+    );
+    assert!(html.contains("Src &amp; Co"), "source escaped");
+}

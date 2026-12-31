@@ -446,7 +446,7 @@ evaluation result plus a `docs/decisions.md` entry.
   section when >=2 exist, with title/source/time; no model call, no ranking
   change. Add unit tests (no unrelated filler, no duplicates, empty when none)
   and e2e on `/story/<id>` + `/api/story`. Acceptance: tests + temp-home check.
-- [ ] **F6. Verbatim direct-quote extraction.** Add a small deterministic
+- [x] **F6. Verbatim direct-quote extraction.** Add a small deterministic
   helper that finds up to 3 strong quotes already present verbatim in the
   stored text (quoted spans 40–220 chars, skip boilerplate/HTML residue/URLs,
   skip duplicates and text already in the gist). Render as a compact "Quotes"
@@ -1555,6 +1555,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   background_html. No model call, no ranking change. Unit tests (ranking,
   all six exclusion classes, two-or-more rule) + e2e on /story and
   /api/story + temp-home check. Full gates green (240 unit + 58 e2e).
+- 2026-12-30 F6: verbatim direct-quote extraction. extract_quotes(): up
+  to 3 quoted spans (straight or curly), 40-220 chars inclusive, skipping
+  URL/HTML residue, mostly-non-letter spans, duplicates and spans the
+  gist already says; exact byte offsets so every quote re-verifies with
+  validate_evidence. "Quotes" block with source attribution renders after
+  the comparison panel; the API carries quotes_html + quotes (offsets);
+  the sheet mirrors. No invented text: spans are copied verbatim.
+  Unit tests (boundaries, residue, curly/dedupe/exclude/cap, escaping) +
+  e2e + temp-home check. Full gates green (243 unit + 59 e2e).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

@@ -61,7 +61,7 @@ function readerHtml(d){
     (d.summary?'<p class="deck">'+esc(d.summary)+'</p>':'')+
     '<div class="byline"><span class="src">'+esc(d.source)+'</span>'+(meta.length?'<span>'+meta.join(' · ')+'</span>':'')+badges+'</div>'+
     (d.notice||'')+(d.assets||'')+(d.gist_html||'')+(d.comparison_html||'')+(d.timeline||'')+
-    '<div class="reader-body">'+blocks(d.paragraphs)+'</div>'+(d.figures||'')+
+    '<div class="reader-body">'+blocks(d.paragraphs)+'</div>'+(d.figures||'')+(d.quotes_html||'')+(d.background_html||'')+
     '<div class="feedback-row"><span class="fb-label">Was this useful?</span>'+
     '<button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="useful">More like this</button>'+
     '<button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="not-useful">Less like this</button></div>'+

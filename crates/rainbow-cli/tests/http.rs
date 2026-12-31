@@ -3341,3 +3341,59 @@ fn http_story_page_and_api_carry_background_from_feed() {
         "no background, no section"
     );
 }
+
+#[test]
+fn http_story_quotes_render_verbatim_with_offsets() {
+    // F6 end to end: a stored quote of sentence length renders in the
+    // Quotes block with its source; the API carries the exact offsets so
+    // a client can re-verify; a story without quotes gets no block.
+    let srv = start();
+    let (id_quoted, id_plain) = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        let quote = "The council vote was clear and the budget will pass this week.";
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f6-q','Council votes',?1,?2,'TestWire','world','en',1,40,1,1,0,1)",
+            rusqlite::params!["A short deck.", format!("The council met. \"{quote}\" They will vote again.")],
+        )
+        .unwrap();
+        let id_q: i64 = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f6-p','Plain story','','No quotes anywhere in this body text at all, just prose.','TestWire','world','en',2,40,1,1,0,1)",
+            [],
+        )
+        .unwrap();
+        let id_p: i64 = conn.last_insert_rowid();
+        (id_q, id_p)
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{id_quoted}"), &[], None).unwrap();
+    assert!(
+        page.body.contains("Quotes"),
+        "the quotes block renders: {}",
+        &page.body[..page.body.len().min(200)]
+    );
+    assert!(
+        page.body
+            .contains("The council vote was clear and the budget will pass this week."),
+        "the verbatim span shows"
+    );
+    let api = req(
+        &srv.base,
+        "GET",
+        &format!("/api/story/{id_quoted}"),
+        &[],
+        None,
+    )
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&api.body).unwrap();
+    let arr = v["quotes"].as_array().unwrap();
+    assert_eq!(arr.len(), 1, "one quote: {arr:?}");
+    assert!(arr[0]["start"].as_u64().is_some() && arr[0]["end"].as_u64().is_some());
+    assert_eq!(
+        arr[0]["excerpt"].as_str().unwrap().trim(),
+        "The council vote was clear and the budget will pass this week."
+    );
+    let plain = req(&srv.base, "GET", &format!("/story/{id_plain}"), &[], None).unwrap();
+    assert!(!plain.body.contains(">Quotes</h2>"), "no quotes, no block");
+}

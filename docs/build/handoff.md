@@ -3106,3 +3106,20 @@ two_or_more, e2e http_story_page_and_api_carry_background_from_feed, plus
 a temp-home check on the release binary. Gates: fmt OK, clippy clean,
 240 unit + 58 e2e + rest 0 fail, validate_build ok, check_packet pass.
 Live service not restarted. Next: F6 (verbatim direct-quote extraction).
+
+F6: verbatim direct-quote extraction (2026-12-30). extract_quotes() finds
+up to 3 quoted spans already verbatim in the stored text: straight or
+curly quotes, 40-220 chars inclusive, skipping URL/HTML residue and
+mostly-non-letter spans, duplicates, and spans the gist already contains;
+every quote keeps exact byte offsets (validate_evidence re-checks them).
+quotes_for() extracts once per request; quotes_html_for() renders the
+compact "Quotes" block with source attribution after the comparison
+panel; the page template, /api/story (quotes_html + quotes with offsets)
+and the sheet all carry it. Nothing invented. Tests: f6_extract_quotes_
+boundaries_and_residue, f6_extract_quotes_curly_dedupe_exclude_and_cap,
+f6_quotes_html_escapes_and_renders_only_with_quotes, e2e
+http_story_quotes_render_verbatim_with_offsets, temp-home check on the
+release binary (block on page, offsets in API). Gates: fmt OK, clippy
+clean, 243 unit + 59 e2e + rest 0 fail, validate_build ok, check_packet
+pass. Live service not restarted. Next: F8 (footer declutter) per the
+queue, or F4-follow-ups once the proposal is reviewed.
