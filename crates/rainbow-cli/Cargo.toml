@@ -20,7 +20,11 @@ rainbow-enrich = { path = "../rainbow-enrich" }
 rainbow-intel = { path = "../rainbow-intel" }
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 serde_json = "1"
+signal-hook = "0.3"
 rainbow-ui = { path = "../rainbow-ui" }
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 
 [lints]
 workspace = true

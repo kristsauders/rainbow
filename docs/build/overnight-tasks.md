@@ -761,11 +761,22 @@ dated line in the progress log.
   toast assertion updated. Live: /api/sources/import with a mixed OPML
   returned `{"added":1,"rejected":["priv: private IP blocked"]}` (test row
   removed after). Full gates green (205 unit + 46 e2e), deployed.
-- [ ] **G13. Graceful shutdown.** On SIGTERM/SIGINT stop accepting, let
-  in-flight requests finish (bounded wait), requeue leased jobs owned by this
-  process and exit; avoids 60 s stale leases and lost model calls on every
-  deploy. Test the requeue helper; document the signal in README. Acceptance:
-  test + a deploy shows no "stuck lease" warning.
+- [x] **G13. Graceful shutdown.** Done: SIGTERM/SIGINT are caught with
+  `signal-hook` (flag registration, no unsafe — the workspace forbids it).
+  The accept loop is non-blocking and ends on the stop flag; in-flight
+  requests then drain with a bounded 5 s wait; finally `requeue_leases`
+  returns every lease whose owner ends with this process's `:<pid>` to the
+  queue (jobs that used their attempts are marked failed instead, so a job
+  killed on every deploy eventually stops coming back). Scheduler and job
+  worker now claim with pid-suffixed owners (`scheduler:<pid>`,
+  `job-worker:<pid>`), so a shutdown never touches another process's leases.
+  Tests: unit `g13_requeue_leases_returns_own_and_fails_exhausted` (own
+  requeued, exhausted failed, CLI/other-pid untouched, second pass no-op)
+  and e2e `g13_sigterm_requeues_own_leases_and_exits_cleanly` (real SIGTERM
+  via kill, server exits < 8 s, unexpired own lease back to `queued` with
+  owner cleared). README documents the signal behavior. Live: restart logs
+  "shutdown: drained and exited", 0 leased jobs after, no stuck-lease
+  warnings, feed 200. Full gates green (206 unit + 47 e2e), deployed.
 - [ ] **G14. Search "more results".** Add `page` to `/search` (20 per page,
   offset on the ranked id list), a Next/Previous control, and keep the count
   line honest. Tests for page 2, last page and a no-match page. Acceptance:
@@ -1131,6 +1142,11 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   topic 60, URL 2048, check_url at import, 500-source import cap); rejects
   returned to API/CLI/toast; unit test for caps + mixed OPML + flood cap;
   live import API verified; full gates green (205 unit + 46 e2e), deployed.
+- 2026-12-30 G13: graceful shutdown via signal-hook (SIGTERM/SIGINT);
+  non-blocking accept loop, bounded 5 s drain, pid-suffixed job owners,
+  own leases requeued on exit (exhausted ones failed); unit + e2e tests;
+  live restart logs "shutdown: drained and exited", 0 stuck leases; full
+  gates green (206 unit + 47 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

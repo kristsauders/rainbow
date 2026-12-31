@@ -2570,3 +2570,53 @@ fn g9_slow_partial_request_times_out_without_blocking_others() {
         "server timeout fired early (not the 5 s read timeout): {elapsed_a:?}"
     );
 }
+
+#[test]
+fn g13_sigterm_requeues_own_leases_and_exits_cleanly() {
+    let mut srv = start();
+    let pid = srv.child.id();
+    // Insert a lease owned by the server's own pid, with a far-future
+    // expiry, so only a graceful shutdown can return it to the queue
+    // (lease expiry would take 60 s, the drain must take milliseconds).
+    let db = srv.home.join("rainbow.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,lease_owner,lease_until,attempts,created) \
+             VALUES('summary','g13-e2e','leased',?1,99999999999,1,0)",
+            rusqlite::params![format!("job-worker:{pid}")],
+        )
+        .unwrap();
+    }
+    // SIGTERM the server. std's Child::kill is SIGKILL (it skips the
+    // graceful path), so shell out to kill for a real SIGTERM.
+    let kill = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .expect("kill available on Linux");
+    assert!(kill.success(), "kill -TERM {pid} failed");
+    // The server must exit promptly: no in-flight work, so the bounded
+    // drain returns immediately and the process ends.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut exited = false;
+    while Instant::now() < deadline {
+        if srv.child.try_wait().unwrap().is_some() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(exited, "server did not exit after SIGTERM within 8 s");
+    // The lease is back in the queue with its owner cleared.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let (status, owner): (String, Option<String>) = conn
+        .query_row(
+            "SELECT status, lease_owner FROM jobs WHERE payload='g13-e2e'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "queued", "lease not requeued on graceful shutdown");
+    assert_eq!(owner, None, "lease owner not cleared on requeue");
+}

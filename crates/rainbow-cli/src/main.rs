@@ -5452,7 +5452,10 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             let _ = cmd_ingest(&[]);
             let conn = open_db();
             let mut ran = 0;
-            while ran < 20 && run_one_job(&conn, "scheduler", now()).is_some() {
+            // G13: the owner carries this process's pid so a shutdown can
+            // requeue exactly the leases it still holds.
+            let owner = format!("scheduler:{}", std::process::id());
+            while ran < 20 && run_one_job(&conn, &owner, now()).is_some() {
                 ran += 1;
             }
             // The head is recomposed on the reader's clean visit, never by
@@ -5498,10 +5501,32 @@ fn serve(bind: &str) {
         "Rainbow listening on http://{bind}/  (use this machine's LAN address from another device)"
     );
     let stop = Arc::new(AtomicBool::new(false));
+    // G13: catch SIGTERM/SIGINT so a deploy drains instead of dying
+    // mid-job. The flag is checked by the accept loop below and by the
+    // scheduler/worker threads, which stop within a second.
+    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        if signal_hook::flag::register(sig, Arc::clone(&stop)).is_err() {
+            eprintln!("rainbow: cannot install a {sig} handler; shutdown will be abrupt");
+        }
+    }
     spawn_scheduler(Arc::clone(&stop));
     spawn_job_worker(Arc::clone(&stop));
     let active = Arc::new(AtomicUsize::new(0));
-    for mut s in listener.incoming().flatten() {
+    // G13: non-blocking accept so the stop flag can end the loop; the
+    // short sleep only happens while no connection is pending, so
+    // request latency is unchanged.
+    listener
+        .set_nonblocking(true)
+        .unwrap_or_else(|e| err_exit(&format!("set_nonblocking: {e}")));
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok((mut s, _addr)) = listener.accept() else {
+            // WouldBlock (nothing pending) or a transient error: retry.
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            continue;
+        };
         let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
         let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(10)));
         let _ = s.set_nodelay(true);
@@ -5518,6 +5543,20 @@ fn serve(bind: &str) {
             guard.fetch_sub(1, Ordering::SeqCst);
         });
     }
+    // G13: bounded drain — let in-flight requests finish, then move on.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while active.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // G13: hand back any lease this process still holds so the next
+    // process resumes the work immediately instead of waiting out the
+    // 60 s lease expiry (and the health check never sees a stuck lease).
+    let conn = open_db();
+    let (requeued, failed) = requeue_leases(&conn, &format!(":{}", std::process::id()), now());
+    if requeued + failed > 0 {
+        println!("shutdown: requeued {requeued} lease(s), failed {failed} (attempts exhausted)");
+    }
+    println!("shutdown: drained and exited");
 }
 /// T14: safe default config with an opt-in local model example.
 const DEFAULT_CONFIG_TEMPLATE: &str = "# Rainbow local config (defaults are safe)\n[ui]\ntheme = \"auto\"\nlayout = \"reading\"\n\n[ingest]\n# 0 recomposes the fresh head on every clean visit/reload; positive = minimum gap in seconds.\nhead_refresh_secs = 0\n\n# Retention: stories older than this many days are pruned once a day (saved kept). 0 disables.\n[retention]\nstory_days = 30\n\n# Optional local model provider (loopback only; extractive fallback stays when unreachable or the daily budget is spent). Local Qwen4 setups use daily_limit = \"500\" per task; code default is 10.\n# [agent]\n# ask.strategy = \"model\"\n# research.strategy = \"model\"\n# figures.strategy = \"model\"\n# summary.strategy = \"model\"\n# comparison.strategy = \"model\"\n# cluster.strategy = \"model\"\n# [model.ask]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.research]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.figures]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.summary]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.comparison]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n# [model.cluster]\n# endpoint = \"http://127.0.0.1:9292/v1\"\n\n# Optional full-article download where a feed only carries the description (opt-in; SSRF-guarded, size-capped, one attempt per story). backlog_per_tick drains full articles for visible thin stories each scheduler tick; 0 disables.\n# [fetch]\n# articles.enabled = \"false\"\n# articles.max_per_ingest = \"5\"\n# articles.backlog_per_tick = \"5\"\n";
@@ -8627,6 +8666,31 @@ fn fail_job(conn: &Connection, id: i64, owner: &str, now: i64, max_attempts: i64
     .is_ok_and(|n| n == 1)
 }
 
+/// G13: return every lease whose owner ends with `owner_suffix` (the
+/// shutting-down process's ":<pid>") to the queue, so the next process
+/// resumes the work immediately instead of waiting out the 60 s lease
+/// expiry. Jobs that already used their attempts are marked failed
+/// instead, so a job killed on every deploy eventually stops coming back.
+/// Returns (requeued, failed).
+fn requeue_leases(conn: &Connection, owner_suffix: &str, now: i64) -> (usize, usize) {
+    let pattern = format!("%{owner_suffix}");
+    let requeued = conn
+        .execute(
+            "UPDATE jobs SET status='queued', lease_owner=NULL, lease_until=0 \
+             WHERE status='leased' AND lease_owner LIKE ?1 AND attempts < ?2",
+            params![pattern, MAX_JOB_ATTEMPTS],
+        )
+        .unwrap_or(0);
+    let failed = conn
+        .execute(
+            "UPDATE jobs SET status='failed', lease_owner=NULL, lease_until=0, done_at=?2 \
+             WHERE status='leased' AND lease_owner LIKE ?1 AND attempts >= ?3",
+            params![pattern, now, MAX_JOB_ATTEMPTS],
+        )
+        .unwrap_or(0);
+    (requeued, failed)
+}
+
 /// Claim and run one job. Unknown kinds fail and are retried up to
 /// `MAX_JOB_ATTEMPTS`, then marked failed; known kinds commit.
 /// Returns the job id, or `None` when there is nothing to claim.
@@ -8777,7 +8841,10 @@ fn spawn_job_worker(stop: Arc<AtomicBool>) {
             }
             let conn = open_db();
             let mut ran = 0;
-            while ran < 5 && run_one_job(&conn, "job-worker", now()).is_some() {
+            // G13: pid-suffixed owner so shutdown requeues this process's
+            // leases and no other's.
+            let owner = format!("job-worker:{}", std::process::id());
+            while ran < 5 && run_one_job(&conn, &owner, now()).is_some() {
                 ran += 1;
             }
         }
@@ -13083,6 +13150,41 @@ mod tests {
         assert_eq!(token, "ab".repeat(16));
         // The live path works when urandom is present.
         assert!(random_session_token().is_some());
+    }
+    #[test]
+    fn g13_requeue_leases_returns_own_and_fails_exhausted() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        // Lease rows with a far-future expiry, so only the shutdown helper
+        // (not lease expiry) can move them.
+        let lease = |id: i64, owner: &str, attempts: i64| {
+            conn.execute(
+                "INSERT INTO jobs(id,kind,payload,status,lease_owner,lease_until,attempts,created) \
+                 VALUES(?1,'summary','p','leased',?2,99999999999,?3,0)",
+                params![id, owner, attempts],
+            )
+            .unwrap();
+        };
+        lease(1, "job-worker:4242", 1); // own process, attempts left
+        lease(2, "scheduler:4242", MAX_JOB_ATTEMPTS); // own, attempts used up
+        lease(3, "worker", 1); // CLI owner, not ours
+        lease(4, "job-worker:9999", 1); // another process, not ours
+        let (requeued, failed) = requeue_leases(&conn, ":4242", 1000);
+        assert_eq!((requeued, failed), (1, 1));
+        let row = |id: i64| -> (String, Option<String>) {
+            conn.query_row(
+                "SELECT status, lease_owner FROM jobs WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(row(1), ("queued".into(), None), "own lease requeued");
+        assert_eq!(row(2), ("failed".into(), None), "exhausted lease failed");
+        assert_eq!(row(3).0, "leased", "CLI owner untouched");
+        assert_eq!(row(4).0, "leased", "other process untouched");
+        // A second pass is a no-op: nothing of ours is left leased.
+        assert_eq!(requeue_leases(&conn, ":4242", 1001), (0, 0));
     }
     #[test]
     fn t10_feedback_from_ui_save_topic_adjust_undo_and_reset() {

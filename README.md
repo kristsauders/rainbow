@@ -110,6 +110,12 @@ The server's in-process scheduler then ingests and refreshes the head page
 every 10 minutes. `rainbow validate` reports which tasks use a local model
 provider and which stay extractive.
 
+The server shuts down gracefully: on SIGTERM or SIGINT (what `systemctl
+restart` sends) it stops accepting, lets in-flight requests finish (bounded
+at 5 s), returns any background job it still holds to the queue so the next
+process picks it up immediately, and exits. No stale leases, no lost model
+calls on a deploy.
+
 ## Status
 
 Working local release. One Rust binary plus a SQLite data folder: conditional
