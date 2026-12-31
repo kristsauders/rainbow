@@ -4039,10 +4039,16 @@ empty DB; sources list came back empty, which is how the mistake surfaced):
 - ALTER TABLE DROP COLUMN succeeded WITH the FTS5 external-content table
   present; `stories_fts MATCH 'the'` returned 1,827 both before and after.
 - Counts intact: 2,378 stories, 2,378 FTS rows, schema_version still 7.
-- story_tokens 17,680 -> 17,749: 69 stories had no token rows; migrate's
-  backfill re-derived them with the current tokenizer. One-time convergence;
-  no ranking change intended, but worth watching if clustering ever looks
-  different right after deploy.
+- story_tokens 17,680 -> 17,749 (+69 token rows, a small number of stories):
+  migrate's backfill re-derived tokens for stories that had none. Root cause
+  pinned: current code has exactly ONE insert path (`insert_story` ->
+  `refresh_story_tokens`, rainbow-store:519/547) and no bypass, so the
+  tokenless stories can only have come from the running older service binary,
+  which neither writes tokens nor backfills them on its per-request migrate
+  (it predates the token index). The deploy replaces that binary: the new one
+  writes tokens on insert and backfills on every migrate, so this converges
+  permanently and needs no separate fix. Token-based clustering
+  (`HAVING COUNT(*) >= 3`) was silently under-counting those stories until now.
 - Steady-state branch takes no pre-migration backup (by design: every
   statement is idempotent and the DDL is atomic; a failed drop leaves the
   file untouched). The `.pre-migration` file seen in the dry-run dir was a
@@ -4064,3 +4070,17 @@ the new binary drops full_text once and the old re-adder is gone.
 
 Gates: fmt OK, clippy clean (-D warnings), 364 tests 0 fail (was 363),
 validate_build ok (46 packets), check_packet full suite passed.
+
+## Process hygiene: two stray test servers cleaned (2026-12-31)
+
+After the dry-run, `ps` showed three `rainbow serve` processes: the live
+systemd service (PID 2908252, MainPID confirmed, :8181, RAINBOW_HOME=live
+data — left alone, healthy 200), my dry-run server (:18181, RAINBOW_HOME=
+the deleted /tmp/opencode/live-dryrun), and a leftover from an earlier
+session (:8395, RAINBOW_HOME=/tmp/opencode/rb-askperf). The dry-run server
+survived my kill because I waited only 1 s; graceful drain takes longer.
+Both strays were loopback-only on temp homes, killed by PID (they exited on
+SIGTERM, no force needed), temp homes removed. Lesson: ad-hoc servers need
+the drain-wait-then-force pattern perf_scale_check.sh already uses, not a
+fixed short sleep. Live service verified healthy after cleanup. No code
+change; this is session hygiene.
