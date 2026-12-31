@@ -1059,6 +1059,23 @@ decision entry.
   grows the column (new test `migrate_drops_the_dead_full_text_column`,
   including the post-drop `insert_story` write path). Gates: fmt, clippy
   -D warnings, 354 tests 0 fail, validate_build ok.
+- 2026-12-31 Deploy dry-run for the pending release: the live DB is now on
+  the steady-state migrate branch (schema_version already 7 from the v7
+  pass), but an older binary re-added `stories.full_text` on its per-request
+  open and `stories_fts` is populated — so the deploy will run the
+  else-branch drop against a live FTS index, a path no test covered (the
+  plain drop test uses a bare table). Proven on a `.backup` copy of the
+  live 2,378-story DB with the current release binary: the drop succeeds
+  with the FTS index present, MATCH still answers (1,827 hits before and
+  after), all stories intact, story_tokens backfilled 17,680 -> 17,749 (69
+  stories had no token rows; the backfill re-derived them with the current
+  tokenizer), and `/`, `/feed`, `/story/1`, `/api/story/1` all serve 200
+  from the migrated copy. New test
+  `migrate_drops_full_text_with_populated_fts_index` pins the exact live
+  shape (version 7 + re-added column + populated FTS), proven red -> green
+  by removing the steady-state drop. The copy (live personal state) was
+  deleted after the check. Gates: fmt, clippy -D warnings, 364 tests 0
+  fail, validate_build ok, check_packet full suite.
 
 ## Open
 

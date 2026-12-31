@@ -4013,3 +4013,54 @@ split_at, unsafe/get_unchecked.
 
 No code change needed; the codebase consistently avoids the class. Gates from
 the usage-text commit (f8b9f8c) stand: fmt OK, clippy clean, 363 tests 0 fail.
+
+## Deploy dry-run: live-shape migration de-risked (2026-12-31)
+
+The pending deploy (`cargo build --release && systemctl --user restart
+rainbow`) runs the current binary's migrate against the live DB. Checked
+the live DB's actual state first (read-only): `schema_version` already
+holds 1-7 (the v7 pass migrated it at some point), BUT `stories.full_text`
+is still present and `stories_fts` is populated (2,378 rows). The
+re-appearance of the dead column is explained by the running service: it
+is the OLD in-memory binary, whose pre-v7 `add_story_columns` re-adds
+`full_text` on every per-request `open_db()`+migrate. So the deploy will
+execute the ELSE branch (current=7, not < 7) with the column re-added and
+FTS live — a path the existing tests did not cover (the plain drop test
+uses a bare table; the v7 session's live proof exercised the IF branch,
+when the version bump was still pending).
+
+Dry-run on a `.backup` copy of the live DB (RAINBOW_HOME gotcha: the env
+var IS the data dir, db = $RAINBOW_HOME/rainbow.sqlite3 — first attempt
+put the copy one level too deep and the binary silently created a fresh
+empty DB; sources list came back empty, which is how the mistake surfaced):
+
+- `rainbow sources list` on the copy: 64 sources, exit 0, migration ran.
+- `stories.full_text` dropped (PRAGMA table_info: gone).
+- ALTER TABLE DROP COLUMN succeeded WITH the FTS5 external-content table
+  present; `stories_fts MATCH 'the'` returned 1,827 both before and after.
+- Counts intact: 2,378 stories, 2,378 FTS rows, schema_version still 7.
+- story_tokens 17,680 -> 17,749: 69 stories had no token rows; migrate's
+  backfill re-derived them with the current tokenizer. One-time convergence;
+  no ranking change intended, but worth watching if clustering ever looks
+  different right after deploy.
+- Steady-state branch takes no pre-migration backup (by design: every
+  statement is idempotent and the DDL is atomic; a failed drop leaves the
+  file untouched). The `.pre-migration` file seen in the dry-run dir was a
+  leftover from the first misconfigured run, not from the real migration.
+- Serve simulation: current binary on the migrated copy answered / 200
+  (0.09 s), /feed 200 (0.005 s), /story/1 200, /api/story/1 valid JSON
+  with background. Killed by PID; copy and all dry-run files deleted
+  afterwards (the copy held live personal state; it never neared the repo).
+
+Regression test added: `migrate_drops_full_text_with_populated_fts_index`
+(src/tests/misc.rs) recreates the exact live shape (version 7 preset +
+re-added full_text + populated external-content FTS), migrates, and
+asserts the column drops, FTS still matches, story data survives. Red ->
+green proven by commenting out the steady-state `drop_dead_story_columns`
+call (test fails), restoring it (passes).
+
+Verdict: the deploy migration is safe on the live shape. After the restart
+the new binary drops full_text once and the old re-adder is gone.
+
+Gates: fmt OK, clippy clean (-D warnings), 364 tests 0 fail (was 363),
+validate_build ok (46 packets), check_packet full suite passed.

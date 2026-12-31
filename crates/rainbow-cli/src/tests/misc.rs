@@ -4132,6 +4132,51 @@ fn migrate_drops_the_dead_full_text_column() {
 }
 
 #[test]
+fn migrate_drops_full_text_with_populated_fts_index() {
+    // The live DB shape at deploy time (2026-12-31 dry-run): schema_version
+    // already 7, but an older binary re-added the dead `full_text` column,
+    // and `stories_fts` (FTS5 external-content over stories) is populated.
+    // The drop must succeed with the FTS index present and the index must
+    // keep answering afterwards. The plain drop test uses a bare table
+    // without FTS, so this interaction was unpinned.
+    let db = TempDb::new("w03-deadcol-fts");
+    {
+        let conn = Connection::open(db.path()).unwrap();
+        conn.execute_batch(
+                "CREATE TABLE stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0, full_text INTEGER DEFAULT 0);
+                 INSERT INTO stories(url,title,summary,body,full_text) VALUES('https://ex.com/a','Bridge opens after long debate','A summary','The bridge body text',1);
+                 CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version(version) VALUES(7);
+                 CREATE VIRTUAL TABLE stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
+                 INSERT INTO stories_fts(rowid,title,summary,body) SELECT id,title,summary,body FROM stories;",
+            )
+            .unwrap();
+    }
+    let conn = Connection::open(db.path()).unwrap();
+    migrate(db.path(), &conn).unwrap();
+    let has_dead_col: bool = conn
+        .prepare("PRAGMA table_info(stories)")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|c| c == "full_text");
+    assert!(!has_dead_col, "drop succeeds with the FTS index present");
+    let hits: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories_fts WHERE stories_fts MATCH 'bridge'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hits, 1, "FTS index still answers after the drop");
+    let title: String = conn
+        .query_row("SELECT title FROM stories WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(title, "Bridge opens after long debate", "story data intact");
+}
+
+#[test]
 fn token_index_pruned_with_their_stories() {
     // Retention cascade: pruning old stories removes their token rows
     // (story_tokens rides the S01 cascade list).
