@@ -4733,3 +4733,14 @@ not silently empty because a route is broken). Mutation-proven: making HEAD
 carry a body reddens the empty-body assertion; restored, zero residue.
 Clippy forced `assert_ne!` over `assert!(!...is_empty())`. Gates: fmt, clippy
 -D warnings, 381 tests 0 fail (was 380), validate_build ok, check_packet.
+
+## Error paths are covered (2026-12-31, testing)
+
+Self-found gap: the router's error contract was untested. New e2e
+`http_error_paths_are_honest`: an unknown GET route returns the 404
+not-found page, an unknown `/api/` route returns 404 JSON, a `PUT` (neither
+read nor mutate) returns 405, and garbage TCP input (`\r\n\r\n`, no request
+line) returns 400 — all over real sockets, none a crash or a hang.
+Mutation-proven: flipping the 405 fallback to 200 reddens the PUT assertion;
+restored, zero residue. Gates: fmt, clippy -D warnings, 382 tests 0 fail
+(was 381), validate_build ok, check_packet.

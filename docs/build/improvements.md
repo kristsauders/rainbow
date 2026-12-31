@@ -1284,6 +1284,12 @@ decision entry.
   with a GET sanity check that the routes really do carry bodies.
   Mutation-proven: making HEAD carry a body reddens the empty-body assertion.
   Gates: fmt, clippy -D warnings, 381 tests, validate_build, check_packet.
+- 2026-12-31 Testing: error paths are covered (self-found). The router's
+  contract — unknown GET route 404 page, unknown API route 404 JSON, other
+  methods 405, garbage TCP input 400 — was untested. New e2e
+  `http_error_paths_are_honest` asserts all four over real sockets.
+  Mutation-proven: flipping the 405 to 200 reddens the PUT assertion.
+  Gates: fmt, clippy -D warnings, 382 tests, validate_build, check_packet.
 
 ## Open
 

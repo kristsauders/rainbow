@@ -5030,3 +5030,42 @@ fn http_head_requests_answer_headers_without_a_body() {
     // silently empty because the routes are broken.
     assert_ne!(req(&srv.base, "GET", "/feed", &[], None).unwrap().body, "");
 }
+
+#[test]
+fn http_error_paths_are_honest() {
+    let srv = start();
+    let port: u16 = srv.base.rsplit(':').next().unwrap().parse().unwrap();
+    // Unknown GET route: 404 with the not-found page.
+    let nf = req(&srv.base, "GET", "/definitely-not-a-route", &[], None).unwrap();
+    assert_eq!(nf.status, 404);
+    assert!(nf.body.contains("Not found"), "404 page: {}", nf.body);
+    // Unknown POST route: 404 JSON.
+    let nf = req(
+        &srv.base,
+        "POST",
+        "/api/definitely-not",
+        &[("Origin", &srv.base)],
+        Some("{}"),
+    )
+    .unwrap();
+    assert_eq!(nf.status, 404, "unknown API route: {}", nf.body);
+    assert!(nf.body.contains("not found"), "{}", nf.body);
+    // A method that is neither read nor mutate: 405, not a crash.
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let _ = s.write_all(b"PUT /feed HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let status = status_line(s);
+    assert!(
+        status.starts_with("HTTP/1.1 405"),
+        "PUT is refused: {status}"
+    );
+    // Garbage at the TCP level: 400, not a crash or a hang.
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let _ = s.write_all(b"\r\n\r\n");
+    let status = status_line(s);
+    assert!(
+        status.starts_with("HTTP/1.1 400"),
+        "garbage is refused: {status}"
+    );
+}
