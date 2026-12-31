@@ -1134,7 +1134,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                             |r| r.get(0),
                         )
                         .unwrap_or(0);
-                    set_preference(&conn, topic, (cur + delta).clamp(-5, 5));
+                    set_preference(&conn, topic, cur.saturating_add(delta).clamp(-5, 5));
                     respond(stream, 200, "application/json", "{\"ok\":true}");
                 } else {
                     respond(

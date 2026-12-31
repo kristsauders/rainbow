@@ -4699,3 +4699,32 @@ fn f18_clean_visit_skips_the_scan_but_still_recomposes_on_change() {
     );
     assert_eq!(input_fingerprint(&conn).unwrap(), stored);
 }
+
+#[test]
+fn active_guard_reclaims_the_connection_slot_on_drop_and_on_panic() {
+    // The serve loop hands each in-flight request an ActiveGuard and relies
+    // on its Drop to decrement the counter. A handler that panics must not
+    // leak a slot, or after MAX_CONNECTIONS panics the server 503s everyone.
+    // Normal scope exit reclaims the slot:
+    let active = Arc::new(AtomicUsize::new(1));
+    {
+        let _guard = ActiveGuard(Arc::clone(&active));
+    }
+    assert_eq!(active.load(Ordering::SeqCst), 0, "drop reclaims the slot");
+
+    // A panicking request thread also reclaims it, because the thread
+    // unwinds and the guard's Drop still runs. This mirrors the serve loop,
+    // which hands the guard to a spawned thread that runs the handler:
+    let active = Arc::new(AtomicUsize::new(1));
+    let shared = Arc::clone(&active);
+    let handle = std::thread::spawn(move || {
+        let _guard = ActiveGuard(shared);
+        panic!("handler panic");
+    });
+    assert!(handle.join().is_err(), "the thread panicked");
+    assert_eq!(
+        active.load(Ordering::SeqCst),
+        0,
+        "unwinding reclaims the slot"
+    );
+}

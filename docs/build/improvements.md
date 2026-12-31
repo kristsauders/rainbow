@@ -1196,6 +1196,21 @@ decision entry.
   and asserts both pager links keep the topic — proven red by mutating the
   pager to ignore the topic. Unit test extended with a topic case. Gates:
   fmt, clippy -D warnings, 373 tests, validate_build, check_packet.
+- 2026-12-31 Robustness (request-path audit): two panic-path fixes.
+  (1) The serve loop decremented the in-flight connection counter only
+  after `handle()` returned, so a panicking handler leaked its slot
+  forever; after `MAX_CONNECTIONS` (64) panics the server 503s every
+  request — a slow-burn DoS on the LAN bind. A new `ActiveGuard` (Drop
+  decrements) reclaims the slot on normal return and during unwinding;
+  the closure references it explicitly so the move-capture is forced.
+  Unit test covers both paths including a panicking spawned thread;
+  proven red by no-oping the Drop. (2) `/api/topic/adjust` computed
+  `cur + delta` on a client-supplied i64: debug builds panicked on
+  overflow (killing the request thread, dropping the connection),
+  release wrapped. Now `cur.saturating_add(delta)` before the -5..5
+  clamp. E2e seeds weight 5 then adds `i64::MAX` (the sum genuinely
+  overflows only when cur>0); proven red against `cur + delta`. Gates:
+  fmt, clippy -D warnings, 374 tests, validate_build, check_packet.
 
 ## Open
 

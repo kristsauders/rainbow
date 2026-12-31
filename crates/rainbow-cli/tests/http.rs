@@ -657,6 +657,35 @@ fn http_topic_weight_adjust_round_trips() {
     )
     .unwrap();
     assert_eq!(bad.status, 400, "missing delta must be rejected");
+
+    // An out-of-range delta must not overflow the i64 add: it saturates and
+    // clamps to the preference bound instead of panicking (debug builds) or
+    // wrapping to a nonsensical value (release builds). Seed the weight at the
+    // upper bound first, then add i64::MAX so the sum genuinely overflows.
+    let seed = req(
+        &srv.base,
+        "POST",
+        "/api/topic/adjust",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"overflowtopic","delta":5}"#),
+    )
+    .unwrap();
+    assert_eq!(seed.status, 200, "{}", seed.body);
+    let huge = req(
+        &srv.base,
+        "POST",
+        "/api/topic/adjust",
+        &[("Origin", &srv.base)],
+        Some(r#"{"topic":"overflowtopic","delta":9223372036854775807}"#),
+    )
+    .unwrap();
+    assert_eq!(huge.status, 200, "{}", huge.body);
+    let prefs = req(&srv.base, "GET", "/api/preferences", &[], None).unwrap();
+    assert!(
+        prefs.body.contains("\"topic\":\"overflowtopic\"") && prefs.body.contains("\"weight\":5"),
+        "a huge delta clamps to the bound, not an overflow: {}",
+        prefs.body
+    );
 }
 
 #[test]

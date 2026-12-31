@@ -4459,3 +4459,45 @@ topic case (percent-encoded & in the topic).
 Gates: fmt OK, clippy clean, 373 tests 0 fail (was 372), validate_build
 ok (46 packets), check_packet full suite. Release binary needs a rebuild
 (deploy still owner-gated).
+
+## Panic-path robustness: connection-slot leak + topic-adjust overflow (2026-12-31)
+
+Found auditing the request path for panic safety (a panic in a handler is
+the one way a std-only server can lose availability). Two fixes, both
+carried over from the interrupted session and re-verified here.
+
+1. Connection-slot leak (main.rs serve loop). Each accepted request
+   incremented an `active` counter and the handler thread decremented it
+   only after `router::handle` returned. A panicking handler skipped the
+   decrement and leaked the slot forever; after MAX_CONNECTIONS (64)
+   panics the server answers 503 to everyone — a slow-burn DoS on the
+   LAN bind. Fix: an `ActiveGuard(Arc<AtomicUsize>)` whose Drop
+   decrements. The guard is created after the slot is claimed and moved
+   into the handler thread, and the closure references it explicitly
+   (`drop(guard)`) so the move-capture is forced — without that, a `move`
+   closure that never touches the guard would not capture it and the
+   guard would drop in the accept loop instead. Drop runs during
+   unwinding, so the counter is balanced on both the normal path and the
+   panic path. Test
+   `active_guard_reclaims_the_connection_slot_on_drop_and_on_panic`
+   covers scope-exit drop and a panicking spawned thread; proven red by
+   no-oping the Drop, green after restore.
+
+2. `/api/topic/adjust` i64 overflow (router.rs). `cur + delta` with a
+   client-supplied delta: debug builds panicked on overflow (killing the
+   request thread and dropping the connection mid-request), release
+   builds wrapped to a nonsensical value before the clamp. Fix:
+   `cur.saturating_add(delta)` before `.clamp(-5, 5)`. Note the sum only
+   overflows when cur>0, so the e2e case seeds weight 5 first, then adds
+   `i64::MAX`. Extended
+   `http_topic_weight_adjust_round_trips`; proven red against
+   `cur + delta`, green after restore.
+
+Self-review: re-read both diffs; the only other `active.fetch_*` sites
+are the balanced claim/reject pair in the accept loop, and there is a
+single `router::handle` call site. No mutation residue
+(`grep MUTATION crates/` clean).
+
+Gates: fmt OK, clippy -D warnings clean, 374 tests 0 fail (was 373),
+validate_build ok (46 packets), check_packet full suite. Release binary
+needs a rebuild to carry these (deploy still owner-gated).

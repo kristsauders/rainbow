@@ -4468,6 +4468,18 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
     });
 }
 
+/// Reclaims an in-flight connection slot when the request thread finishes,
+/// including by panicking. Without this a panicking handler would skip the
+/// decrement and leak a slot forever; after `MAX_CONNECTIONS` panics the whole
+/// server would 503 every request. Drop runs during unwinding, so the counter
+/// is always balanced.
+struct ActiveGuard(Arc<AtomicUsize>);
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn serve(bind: &str) {
     let conn = open_db();
     seed(&conn);
@@ -4517,10 +4529,13 @@ fn serve(bind: &str) {
             );
             continue;
         }
-        let guard = Arc::clone(&active);
+        let guard = ActiveGuard(Arc::clone(&active));
+        // Referencing the guard inside the closure forces the move-capture,
+        // so its Drop reclaims the slot when the thread finishes, including
+        // if handle() panics during unwinding.
         std::thread::spawn(move || {
             router::handle(&mut s);
-            guard.fetch_sub(1, Ordering::SeqCst);
+            drop(guard);
         });
     }
     // G13: bounded drain — let in-flight requests finish, then move on.
