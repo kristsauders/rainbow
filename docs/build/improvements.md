@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: committed `scripts/reading_flow_check.py`, a
+  headless-Chrome CDP check for the reading flow. In a temp home with 55
+  unique stories it verifies infinite scroll appends page 2 without
+  navigation or duplicate ids, visible cards POST `/api/seen`, reload
+  rotates a seen head below unseen stories, and saves desktop/mobile
+  light/dark screenshots to `/tmp/opencode/reading-flow/`. Skips cleanly
+  without Chrome or websockets. Run: `python3 scripts/reading_flow_check.py`.
+  Observed: `cards 20 -> 40 after scroll, seen=20, dups=0, reload
+  old_head_seen=yes, new_head_unseen=yes`. Gates green (189 unit + 39
+  e2e).
 - 2026-12-30 Accessibility/media: media assets now carry optional alt text
   (`rainbow media import <story_id> <url> [credit] [alt]`), stored in a new
   `assets.alt` column (idempotent migration for old DBs), rendered on images

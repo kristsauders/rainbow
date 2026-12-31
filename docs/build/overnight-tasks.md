@@ -188,15 +188,15 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   /sources; Tab order starts brand, Feed, Topics, Saved, Sources, Search.
   Deployed release; live DB has `assets.alt`. Gates green (189 unit + 39
   e2e).
-- [ ] **B3. Browser e2e script for the reading flow.** Add a committed
-  headless-Chrome (or documented Node/Playwright-free) script under
-  `scripts/` that opens a temp-home `/feed` with >40 stories, scrolls to the
-  bottom, verifies page-2 cards append with no navigation and no duplicate
-  story ids, verifies visible cards produce `seen` rows, reloads and checks
-  seen stories rank below unseen ones, and saves light/dark desktop/mobile
-  screenshots. Skip cleanly with a clear message when Chrome is absent.
-  Document the command in `docs/build/handoff.md`. Acceptance: script runs and
-  its output is recorded.
+- [x] **B3. Browser e2e script for the reading flow.** Added
+  `scripts/reading_flow_check.py` (Python + websockets + headless Chrome
+  CDP; skips cleanly if either is absent, uses a temp home with 55 unique
+  seeded stories, never touches live data). Verified output: `cards 20 -> 40
+  after scroll, seen=20, dups=0, reload old_head_seen=yes, new_head_unseen=yes`
+  and five screenshots in `/tmp/opencode/reading-flow/` (desktop-light,
+  desktop-light-reloaded, desktop-dark, mobile-dark, mobile-light). Usage:
+  `python3 scripts/reading_flow_check.py` (optional `RAINBOW_BIN`,
+  `RAINBOW_CHECK_OUT`). Gates green (189 unit + 39 e2e).
 - [ ] **B4. Search, saved, and caught-up UX pass.** In a temp home, inspect
   `/search` (empty state, no-match state, snippet highlighting, submit
   behavior), `/saved` (saving/unsaving count, empty state, flatten/list
@@ -358,3 +358,6 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 B2: commit `fe42499`, media alt metadata/migration/render +
   accessibility check; contrast check passed; gates green (189 unit + 39
   e2e).
+- 2026-12-30 B3: `scripts/reading_flow_check.py` added and run: infinite
+  scroll 20->40 cards, 20 seen rows, no dups/navigation, fresh head rotates,
+  five screenshots; gates green.
