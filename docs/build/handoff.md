@@ -3766,3 +3766,35 @@ is now fully covered: every state-changing endpoint has an e2e test.
 Housekeeping: removed 124 stale test-home dirs (40 MB) from yesterday's
 manual e2e runs in /tmp/opencode (rb-*, e2e-*); their evidence is already
 recorded in status.tsv/handoff. No temp leaks from this session's tests.
+
+## Reasonless failed jobs: shutdown path now records why (2026-12-31, ops audit)
+
+Read-only audit of the live DB found 29 failed jobs (summary/comparison/
+cluster, all attempts=3) with EMPTY last_error - doctor shows "none" as
+the reason. Root cause: two failure paths exist. `fail_job` (handler
+error) always writes a reason; `requeue_leases` (graceful shutdown) marks
+attempts-exhausted in-flight leases failed WITHOUT writing one. All 29
+live failures came from the shutdown path: jobs claimed, then the service
+was restarted before the handler finished, repeatedly across deploys
+("a job killed on every deploy eventually stops coming back" - the
+existing G13 design, but the reason was lost).
+
+Fix (diagnostic-only, no behaviour change): the shutdown failure branch
+now sets last_error="process shut down with attempts exhausted", so
+doctor can tell a deploy kill from a handler fault. The requeue branch is
+untouched (a requeued job keeps any earlier reason; the next fail_job
+overwrites it).
+
+Evidence: extended `g13_requeue_leases_returns_own_and_fails_exhausted`
+to assert the recorded reason on the failed row (and that the requeued
+row keeps an empty error). Red -> green: reverting the fix fails the test
+with ("failed", None, "") vs the expected reason; restored it passes.
+Gates: fmt OK, clippy clean (-D warnings), 362 tests 0 fail,
+validate_build ok (46 packets), check_packet full suite passed.
+The 29 live reasonless failures predate the fix and age out via
+prune_finished_jobs; no live action taken.
+
+Also updated docs/build/improvements.md: the "More e2e" entry now
+records the second route-table cross-check (prefer/diary-undo/
+learning-reset, suite 64 -> 70 + the casefold robustness test = 71),
+and the lease-contract entry records the shutdown-reason fix.

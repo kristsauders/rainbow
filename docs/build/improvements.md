@@ -1136,7 +1136,11 @@ decision entry.
     re-queues with retry_after=0 so work resumes immediately. Still
     open against the architecture doc's ideal: no dedupe key, no
     priority, no dead state (deliberate: payload dedupe at enqueue and
-    attempts exhaustion cover the real cases).
+    attempts exhaustion cover the real cases). Shutdown-killed jobs with
+    attempts exhausted now record a reason ("process shut down with
+    attempts exhausted") instead of failing reasonless, so doctor can
+    tell a deploy kill from a handler fault (2026-12-31; the live DB's
+    29 reasonless failures predate the fix and age out with retention).
   - Architecture doc drift: fixed (2026-12-31). The nightly bullet said
     "once a week" the backup is restored; the supplied timer and
     `rainbow-scheduled-backup.sh` run the drill on every (daily) run, and
@@ -1257,14 +1261,20 @@ decision entry.
   rainbow-server/rainbow-engine cleanly. Paused at a safe committed state
   (8 domain crates extracted, main.rs ~9.0k lines). See handoff.
 - More e2e: ask, research job lifecycle and anchor resume were added
-  2026-12-30 (15 e2e tests). On 2026-12-31 a route-table cross-check found
-  four state-changing endpoints with no behavioral coverage and they are now
-  covered (suite 64 -> 67): `/api/sources/toggle`, `/api/sources/delete`,
-  `/api/sources/import` (empty/private/duplicate/cross-site) and
-  `/api/preference/remove` (round-trip, idempotent unknown, cross-site).
-  Settings still has no POST API (theme/layout live in the client), so there
-  is nothing left to cover there; revisit if a settings endpoint is ever
-  added.
+  2026-12-30 (15 e2e tests). Two route-table cross-checks on 2026-12-31
+  found seven state-changing endpoints with no behavioral coverage and they
+  are now covered (suite 64 -> 70): `/api/sources/toggle`,
+  `/api/sources/delete`, `/api/sources/import`
+  (empty/private/duplicate/cross-site), `/api/preference/remove`
+  (round-trip, idempotent unknown, cross-site), `/api/prefer` +
+  `/api/diary/undo` (undo restores the previous weight, not the newest;
+  double/unknown/missing/wrong-kind ids 404) and `/api/learning/reset`
+  (clears feedback + non-preference diary, keeps explicit preferences).
+  A further robustness test pins the case-folded search-highlight fix
+  (suite file now 71 tests). Every state-changing endpoint has an e2e
+  test; Settings still has no POST API (theme/layout live in the client),
+  so there is nothing left to cover there - revisit if a settings endpoint
+  is ever added.
 - UI polish: header grouping and spacing are taste-sensitive; the card already
   dedupes metadata and the design study ships (fixed 2026-12-30, Index given
   its own cool wire direction). Any further change needs light/dark screenshots

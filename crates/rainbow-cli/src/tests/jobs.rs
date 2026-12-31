@@ -1395,16 +1395,29 @@ fn g13_requeue_leases_returns_own_and_fails_exhausted() {
     lease(4, "job-worker:9999", 1); // another process, not ours
     let (requeued, failed) = requeue_leases(&conn, ":4242", 1000);
     assert_eq!((requeued, failed), (1, 1));
-    let row = |id: i64| -> (String, Option<String>) {
+    let row = |id: i64| -> (String, Option<String>, String) {
         conn.query_row(
-            "SELECT status, lease_owner FROM jobs WHERE id=?1",
+            "SELECT status, lease_owner, last_error FROM jobs WHERE id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap()
     };
-    assert_eq!(row(1), ("queued".into(), None), "own lease requeued");
-    assert_eq!(row(2), ("failed".into(), None), "exhausted lease failed");
+    assert_eq!(
+        row(1),
+        ("queued".into(), None, String::new()),
+        "own lease requeued"
+    );
+    assert_eq!(
+        row(2),
+        (
+            "failed".into(),
+            None,
+            "process shut down with attempts exhausted".to_string()
+        ),
+        "exhausted lease failed WITH a recorded reason: a shutdown kill must \
+         not leave doctor guessing (live DB had 29 reasonless failures)"
+    );
     assert_eq!(row(3).0, "leased", "CLI owner untouched");
     assert_eq!(row(4).0, "leased", "other process untouched");
     // A second pass is a no-op: nothing of ours is left leased.

@@ -344,9 +344,9 @@ pub(crate) fn requeue_leases(conn: &Connection, owner_suffix: &str, now: i64) ->
         .unwrap_or(0);
     let failed = conn
         .execute(
-            "UPDATE jobs SET status='failed', lease_owner=NULL, lease_until=0, done_at=?2 \
-             WHERE status='leased' AND lease_owner LIKE ?1 AND attempts >= ?3",
-            params![pattern, now, MAX_JOB_ATTEMPTS],
+            "UPDATE jobs SET status='failed', lease_owner=NULL, lease_until=0, last_error=?3, done_at=?2 \
+             WHERE status='leased' AND lease_owner LIKE ?1 AND attempts >= ?4",
+            params![pattern, now, "process shut down with attempts exhausted", MAX_JOB_ATTEMPTS],
         )
         .unwrap_or(0);
     (requeued, failed)
