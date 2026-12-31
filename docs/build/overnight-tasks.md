@@ -110,14 +110,15 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   figure. Live story 906 now shows 0 duplicate figures; story 208 shows 5
   timeline entries + 4 figures with 0 overlap. Gates green (185 unit + 37
   e2e).
-- [ ] **A2. Gist and comparison coverage diagnostic.** Run a read-only check
-  over the live store and a temp fixture: for visible stories
-  (`significance > 0`), how many have a current-revision gist; for
-  multi-source clusters, how many have a current comparison; list failed or
-  stuck jobs and stale-revision rows. Add a small repeatable query or
-  `rainbow` diagnostic if it stays tiny. Fix only enqueue/plumbing bugs found;
-  record findings in `docs/build/handoff.md`. Acceptance: numbers and causes
-  written down, any fix has a regression test.
+- [x] **A2. Gist and comparison coverage diagnostic.** Done `527e6cf`:
+  live check found 13 token-eligible visit stories without comparisons
+  because `enqueue_visit_comparisons` stopped at the first 60 visit ids;
+  live top-20 gist coverage is 20/20 (94 -> 114 gists, 139 summary jobs
+  done). Enqueue now scans the whole active visit (cap still bounds each
+  run; unit test `s03_visit_comparisons_cover_whole_visit_beyond_first_pages`).
+  Live after deploy: refresh queued 10 comparison jobs beyond the old cutoff.
+  Failed jobs observed: 20 cluster + 1 comparison, attempts 3, done_at NULL
+  (followed up in A3/A7). Gates green (186 unit + 37 e2e).
 - [ ] **A3. Job failure triage.** Inspect failed jobs in the live DB
   (`SELECT kind, payload, attempts, done_at FROM jobs WHERE status='failed'`)
   and the worker logs. Cluster failures (e.g. malformed payloads, model
@@ -321,3 +322,5 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   `ed93a39`; timeline/figure overlap still open.
 - 2026-12-30 A1: commit `95ea6bd`, timeline/figure dedupe on story page and
   sheet, unit + live story 906/208 checks, full gates green.
+- 2026-12-30 A2: commit `527e6cf`, whole-visit comparison enqueue + coverage
+  diagnostics; live refresh queued 10 comparisons; gates green.

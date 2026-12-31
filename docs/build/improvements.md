@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Coverage: comparison enqueue now scans the whole active visit
+  instead of stopping at the first three pages, so clustered events lower
+  in the feed get their "How coverage differs" note. Live check found 13
+  token-eligible visit stories without comparisons; after deploy a refresh
+  queued 10 jobs (previously 3). Unit test
+  `s03_visit_comparisons_cover_whole_visit_beyond_first_pages`. Full gates
+  green (186 unit + 37 e2e).
 - 2026-12-30 Reading surface: story pages and the story sheet no longer
   repeat a timeline sentence as a figure. Figure extraction stays pure;
   the render helper drops any figure whose sentence is already shown in
