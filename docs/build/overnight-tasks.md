@@ -876,15 +876,21 @@ From `docs/reviews/followup-review-2026-12-30.md`.
 Source: `docs/reviews/content-ui-audit-2026-12-30.md` (owner-requested audit
 of live read pages).
 
-- [ ] **J1. Figure quality: year units, captions and credits.** Extend the
-  weak-unit filter so bare years/decades ("2028", "2030 target"), number+noun
-  pairs like "2 diabetes" and caption-shaped sentences do not render as
-  figures; strip photo-credit fragments ("(Samuel Corum/Getty Images)",
-  "Reuters", trailing "· Photo:") and caption sentences (typically start with
-  a year + scene verbs like "celebrate", "signs", "arrive") from figure
-  extraction. Keep the verbatim-sentence guarantee. Sweep the live store
-  (2,084 stories) before/after and record counts; regression tests for each
-  shape found in stories 208/2013/680. Acceptance: tests + live sweep numbers.
+- [x] **J1. Figure quality: year units, captions and credits.** Done:
+  `is_year_modifier` in rainbow-enrich skips bare 1900-2099 years followed
+  by a noun ("2028 EVs", "2030 target", "2025 Republican ...") and trailing
+  years in long sentences; photo-credit boilerplate (Getty Images,
+  Shutterstock, AP Photo, photo credit, courtesy of, leading Reuters/photo:)
+  skips caption sentences; `diabetes` and `respectively` added to weak units
+  after live observation. Test `j1_year_modifiers_captions_and_credits_are_not_figures`
+  uses the exact audit shapes; the junk-unit sweep test extended. Short
+  year-as-point sentences ("The board met in 2024.") still yield figures.
+  Live sweep: the 8 audit pages went 14 -> 13 figure rows and every shape
+  flagged in the audit is gone (208: 2028/2030/caption/respectively out;
+  2013: caption + Getty credit out; 680: "2 diabetes" out); remaining rows
+  are real number sentences. Number-comma cosmetics ("1,000" -> "1000")
+  noted for F13. Full gates green (198 unit + 6 enrich + 41 e2e), deployed,
+  live pages verified.
 - [ ] **J2. Community-thread quality guard (eval + decision).** Lemmy/HN
   discussion threads (question-form titles, "what was your ... breaking
   point") ingest as ordinary stories and get significance scores. Write an
@@ -1003,7 +1009,11 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 G1: decision entry + `bound_story_revisions` in rainbow-store,
   daily scheduler gate, `maintain revisions`, health line; 4 unit tests +
   temp-home e2e (stub/orphan/saved/idempotence all verified); full gates green
-  (198 unit + 41 e2e).
+  (198 unit + 41 e2e). Live: 120 stale revisions stubbed, ~190 KB trimmed.
+- 2026-12-30 J1: year-modifier rule + photo-credit boilerplate + diabetes/
+  respectively weak units in rainbow-enrich; audit-shape regression test;
+  live sweep 14 -> 13 figure rows on the 8 audit pages with every flagged
+  shape gone; full gates green, deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

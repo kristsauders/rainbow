@@ -15,6 +15,17 @@ fn is_boilerplate(sentence: &str) -> bool {
         || low.contains("points |")
         || low.contains("comments http")
         || low.contains("this rss feed")
+        // J1 (audit 2026-12-30): photo captions and credits are not
+        // content numbers. Live example (story 2013): "(Samuel Corum/
+        // Getty Images) Rural Health The Medicaid cuts ..." fused a
+        // credit, a section heading and prose into one "figure".
+        || low.contains("getty images")
+        || low.contains("shutterstock")
+        || low.contains("ap photo")
+        || low.contains("photo credit")
+        || low.contains("courtesy of")
+        || low.starts_with("reuters")
+        || low.starts_with("photo:")
 }
 
 /// A sentence that cites a DOI is provenance, not content: the "10.1095"
@@ -140,11 +151,39 @@ const WEAK_UNITS: &[&str] = &[
     "moves",
     "bid",
     "list",
+    // J1 audit 2026-12-30: "type 2 diabetes" yielded a junk "2 diabetes"
+    // figure on a science story.
+    "diabetes",
+    // J1 live sweep: "jumped 18% and 25%, respectively" yielded "25%
+    // respectively"; respectively is never a unit.
+    "respectively",
 ];
 
 fn is_weak_unit(unit: &str) -> bool {
     let u = unit.trim().to_lowercase();
     u.chars().next().is_some_and(|c| c.is_ascii_digit()) || WEAK_UNITS.contains(&u.as_str())
+}
+
+/// J1 (audit 2026-12-30): a bare four-digit year followed by a noun is a
+/// date modifier, not a figure ("2028 EVs and solar ... offset between
+/// 64% and 79%", "2030 target", "2025 Republican lawmakers celebrate ...").
+/// A year is only the point of a figure when the sentence is short and the
+/// year stands alone ("The year was 2026.", "The board met in 2024."); in
+/// longer prose a trailing "... in July 2025" is a date, so it drops too.
+fn is_year_modifier(value: &str, unit: &str, word_count: usize) -> bool {
+    if value.starts_with('$') || value.ends_with('%') {
+        return false;
+    }
+    let Ok(y) = value.parse::<i64>() else {
+        return false;
+    };
+    if !(1900..=2099).contains(&y) {
+        return false;
+    }
+    if !unit.trim().is_empty() {
+        return true;
+    }
+    word_count > 8
 }
 
 pub fn extract_figures(text: &str) -> Vec<Figure> {
@@ -185,6 +224,9 @@ pub fn extract_figures(text: &str) -> Vec<Figure> {
                 .copied()
                 .unwrap_or("")
                 .trim_matches(|c: char| c.is_ascii_punctuation());
+            if is_year_modifier(num, unit, words.len()) {
+                continue;
+            }
             if is_weak_unit(unit) {
                 continue;
             }
@@ -291,7 +333,7 @@ mod tests {
         assert!(
             !pairs
                 .iter()
-                .any(|(_, u)| ["their", "both", "said", "bid", "list"].contains(u)),
+                .any(|(_, u)| ["their", "both", "said", "bid", "list", "respectively"].contains(u)),
             "common junk units filtered: {pairs:?}"
         );
     }
@@ -317,6 +359,37 @@ mod tests {
                 && got.contains(&"2026"),
             "legitimate shapes kept: {got:?}"
         );
+    }
+
+    #[test]
+    fn j1_year_modifiers_captions_and_credits_are_not_figures() {
+        // Exact shapes from the 2026-12-30 live-page audit (stories
+        // 208, 2013, 680): year + noun modifiers, a photo caption with a
+        // trailing year, a fused credit/heading sentence and a "type 2
+        // diabetes" junk unit.
+        let text = "2028 EVs and solar and wind power are expected to offset between 64% and 79% of the emissions associated with increasing power demand. \
+                    2030 target Meanwhile, Meta's emissions soared 45% over last year's. \
+                    2 diabetes Author and researcher Richard Mackenzie specialises in human metabolism and type 2 diabetes. \
+                    2025 Republican lawmakers celebrate as Trump signs the One Big Beautiful Bill Act into law in July 2025 \
+                    $137 billion (Samuel Corum/Getty Images) Rural Health The Medicaid cuts are expected to reduce coverage.";
+        assert_eq!(
+            extract_figures(text).len(),
+            0,
+            "audit shapes yield nothing: {:?}",
+            extract_figures(text)
+        );
+        // Short sentences where the year is the point still are figures.
+        let figs = extract_figures("The board met in 2024.");
+        assert_eq!(figs.len(), 1);
+        assert_eq!(figs[0].value, "2024");
+        // A year with a real unit-like word is still skipped; a currency
+        // amount that happens to look like a year is not.
+        assert_eq!(
+            extract_figures("Spending hit 2026 dollars last quarter.").len(),
+            0
+        );
+        let figs2 = extract_figures("Debt reached $2026 million in total.");
+        assert_eq!(figs2.len(), 1, "currency shape survives: {figs2:?}");
     }
 
     #[test]
