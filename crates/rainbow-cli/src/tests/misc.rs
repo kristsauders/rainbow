@@ -2205,14 +2205,15 @@ fn w05_stale_owner_result_write_is_rejected_and_error_rolls_back() {
     conn.execute_batch(SCHEMA).unwrap();
     let id = enqueue_job(&conn, "summary", "1");
     assert_eq!(claim_job(&conn, "w1", 100), Some(id));
-    assert_eq!(claim_job(&conn, "w2", 200), Some(id));
+    // Model kinds lease 150 s (expires at 250); w2 reclaims after expiry.
+    assert_eq!(claim_job(&conn, "w2", 251), Some(id));
     // The original worker wakes up late: its result write and commit
     // must both be refused, leaving no stale gist behind.
-    assert!(!commit_with_result(&conn, id, "w1", 210, |c| {
+    assert!(!commit_with_result(&conn, id, "w1", 260, |c| {
         write_summary(c, 1, 1, "stale", "extractive", "[]", &[], "[]")
     }));
     assert!(summary_for(&conn, 1, 1).is_none());
-    assert!(commit_with_result(&conn, id, "w2", 210, |c| {
+    assert!(commit_with_result(&conn, id, "w2", 260, |c| {
         write_summary(c, 1, 1, "fresh", "extractive", "[]", &[], "[]")
     }));
     assert_eq!(summary_for(&conn, 1, 1).unwrap()["body"], "fresh");

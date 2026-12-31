@@ -4362,7 +4362,7 @@ fn serve(bind: &str) {
     }
     // G13: hand back any lease this process still holds so the next
     // process resumes the work immediately instead of waiting out the
-    // 60 s lease expiry (and the health check never sees a stuck lease).
+    // lease expiry (and the health check never sees a stuck lease).
     let conn = open_db();
     let (requeued, failed) = requeue_leases(&conn, &format!(":{}", std::process::id()), now());
     if requeued + failed > 0 {

@@ -1829,3 +1829,21 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   `model budgets today: summary=500/500` + exhaustion warning. Gates:
   fmt OK, clippy clean, 343 tests 0 fail, validate_build ok,
   check_packet pass.
+- 2026-12-31 Worker reliability: per-kind job leases. The flat 60 s
+  lease was shorter than a legitimate model run (one call allows 120 s
+  curl time plus a 10 s model-name lookup), so slow runs outlived their
+  own lease: the job was reclaimed and re-run (spending the model budget
+  twice) and the original worker's commit was then rejected as stale,
+  failing a job that had actually succeeded. `claim_job` now sets the
+  lease from the kind's worst-case handler duration in the same atomic
+  statement (model kinds 150 s, article 90 s, ingest 15 min, else 60 s);
+  crash recovery unchanged (expired-lease reclaim, health flags past
+  expiry + 120 s, shutdown requeue). architecture.md's "Workers renew
+  the lease" sentence was drift (no renewal exists) and now describes
+  the implemented policy; decisions.md entry added. New test
+  `w05_lease_covers_the_kind_worst_case` pins the per-kind lengths;
+  three existing lease-timing tests re-based (ping kind keeps the 60 s
+  default; summary-kind timings moved past 250). E2E temp home: summary
+  job done in one attempt, extractive gist written (thin-source and
+  term-overlap guards confirmed working as designed). Gates: fmt OK,
+  clippy clean, 344 tests 0 fail, validate_build ok, check_packet pass.

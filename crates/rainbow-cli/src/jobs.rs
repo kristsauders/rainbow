@@ -306,11 +306,22 @@ pub(crate) fn prune_finished_jobs(conn: &Connection, now_ts: i64) -> i64 {
 pub(crate) fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
     // Atomic claim: the SELECT and the lease UPDATE are one statement, so
     // two workers racing over SQLite can never both claim the same job.
+    // The lease covers the kind's worst-case handler duration, so a
+    // legitimate long run is never reclaimed mid-flight (which would
+    // duplicate the work and spend the model budget twice, then fail the
+    // original commit as stale): one model call allows 120 s plus a 10 s
+    // model-name lookup, article fetches are clamped to 5..60 s, and an
+    // ingest loops every configured feed (manual ops only; the scheduler
+    // ingests inline). Pinned by w05_lease_covers_the_kind_worst_case.
     conn.query_row(
-        "UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2, attempts=attempts+1 \
+        "UPDATE jobs SET status='leased', lease_owner=?1, \
+         lease_until=?2 + CASE kind WHEN 'research' THEN 150 WHEN 'summary' THEN 150 \
+           WHEN 'comparison' THEN 150 WHEN 'cluster' THEN 150 WHEN 'article' THEN 90 \
+           WHEN 'ingest' THEN 900 ELSE 60 END, \
+         attempts=attempts+1 \
          WHERE id = (SELECT id FROM jobs WHERE (status='queued' AND retry_after<=?3) OR (status='leased' AND lease_until<?3) ORDER BY id LIMIT 1) \
          AND ((status='queued' AND retry_after<=?3) OR (status='leased' AND lease_until<?3)) RETURNING id",
-        params![owner, now + 60, now],
+        params![owner, now, now],
         |r| r.get(0),
     )
     .ok()
@@ -318,7 +329,7 @@ pub(crate) fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64>
 
 /// G13: return every lease whose owner ends with `owner_suffix` (the
 /// shutting-down process's ":<pid>") to the queue, so the next process
-/// resumes the work immediately instead of waiting out the 60 s lease
+/// resumes the work immediately instead of waiting out the lease
 /// expiry. Jobs that already used their attempts are marked failed
 /// instead, so a job killed on every deploy eventually stops coming back.
 /// Returns (requeued, failed).

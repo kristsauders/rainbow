@@ -46,7 +46,10 @@ a reason in its commit message.
 ## 2. Jobs
 
 A job has a `kind`, a unique `dedupe_key`, a priority, `run_after`, `attempts` and a
-**lease**. Workers renew the lease; an expired one is reclaimed after a crash.
+**lease**. The lease is set at claim time from the kind's worst-case handler
+duration (model kinds 150 s for one call, article fetch 90 s, ingest 15 min,
+everything else 60 s), so a legitimate long run is never reclaimed mid-flight;
+an expired one is reclaimed after a crash.
 Handlers may run twice, so each writes its result and marks the job done in a single
 transaction conditional on its current lease generation. Renewals and completions
 with stale generations fail. External side effects are either idempotent or represented

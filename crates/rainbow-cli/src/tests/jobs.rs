@@ -1773,7 +1773,10 @@ fn w05_concurrent_claims_hand_out_one_job_once() {
 fn w05_job_lease_reclaim_and_stale_reject() {
     let conn = Connection::open_in_memory().unwrap();
     let _ = conn.execute_batch(SCHEMA);
-    conn.execute("INSERT INTO jobs(kind,created) VALUES('ingest',1)", [])
+    // 'ping' keeps the default 60 s lease, so the reclaim timings below
+    // stay meaningful; per-kind lease lengths are pinned separately by
+    // w05_lease_covers_the_kind_worst_case.
+    conn.execute("INSERT INTO jobs(kind,created) VALUES('ping',1)", [])
         .unwrap();
     let id = claim_job(&conn, "worker-a", 100).unwrap();
     assert!(claim_job(&conn, "worker-b", 110).is_none()); // leased, not stale yet
@@ -1782,6 +1785,38 @@ fn w05_job_lease_reclaim_and_stale_reject() {
     assert!(!commit_job(&conn, id, "worker-a", 210)); // stale owner rejected
     assert!(commit_job(&conn, id, "worker-b", 210));
     assert!(!commit_job(&conn, id, "worker-b", 220)); // idempotent: already done
+}
+
+#[test]
+fn w05_lease_covers_the_kind_worst_case() {
+    // A flat 60 s lease was shorter than a legitimate model run (one
+    // call allows 120 s plus a 10 s model-name lookup), so slow runs
+    // were reclaimed mid-flight, re-run (spending the budget twice) and
+    // then failed their stale commit. Each kind's lease now covers its
+    // worst-case handler duration; crash recovery is unchanged (claim
+    // reclaims an expired lease, health flags one past expiry + 120 s).
+    let conn = Connection::open_in_memory().unwrap();
+    let _ = conn.execute_batch(SCHEMA);
+    let now: i64 = 1_000;
+    for (kind, expected) in [
+        ("research", 150),
+        ("summary", 150),
+        ("comparison", 150),
+        ("cluster", 150),
+        ("article", 90),
+        ("ingest", 900),
+        ("ping", 60),
+    ] {
+        conn.execute("INSERT INTO jobs(kind,created) VALUES(?1,1)", [kind])
+            .unwrap();
+        let id = claim_job(&conn, "worker-a", now).unwrap();
+        let lease_until: i64 = conn
+            .query_row("SELECT lease_until FROM jobs WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(lease_until - now, expected, "lease for kind {kind}");
+    }
 }
 
 #[test]
@@ -1869,11 +1904,11 @@ fn w05_stale_lease_reclaimed_after_crash_between_claim_and_commit() {
     let _ = std::fs::create_dir_all(&dir);
     let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
     conn.execute_batch(SCHEMA).unwrap();
-    let id = enqueue_job(&conn, "ingest", "");
+    let id = enqueue_job(&conn, "ping", "");
     assert_eq!(claim_job(&conn, "w1", 100), Some(id));
-    // Worker dies after claiming, before committing: lease expires
-    // at 160, so a later worker may reclaim and the dead owner
-    // can no longer commit.
+    // Worker dies after claiming, before committing: 'ping' keeps the
+    // default 60 s lease (expires at 160), so a later worker may
+    // reclaim and the dead owner can no longer commit.
     assert_eq!(claim_job(&conn, "w2", 161), Some(id));
     assert!(
         !commit_job(&conn, id, "w1", 170),
@@ -1893,10 +1928,10 @@ fn c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job() {
     conn.execute_batch(SCHEMA).unwrap();
     let id = enqueue_job(&conn, "summary", "1");
     assert_eq!(claim_job(&conn, "w1", 100), Some(id));
-    // Lease is 60s; w2 reclaims after expiry.
-    assert_eq!(claim_job(&conn, "w2", 161), Some(id));
+    // Model kinds lease 150 s (expires at 250); w2 reclaims after expiry.
+    assert_eq!(claim_job(&conn, "w2", 251), Some(id));
     assert!(
-        !fail_job(&conn, id, "w1", 165, MAX_JOB_ATTEMPTS, "stale owner"),
+        !fail_job(&conn, id, "w1", 255, MAX_JOB_ATTEMPTS, "stale owner"),
         "stale owner cannot requeue/fail a job reclaimed by w2"
     );
     let (status, owner, attempts): (String, String, i64) = conn
@@ -1912,7 +1947,7 @@ fn c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job() {
     );
     // Exhausting attempts sets failed + done_at; the stale owner still
     // cannot touch it.
-    assert!(fail_job(&conn, id, "w2", 170, 2, "exhausted"));
+    assert!(fail_job(&conn, id, "w2", 260, 2, "exhausted"));
     let (status, done_at, owner): (String, i64, String) = conn
         .query_row(
             "SELECT status, done_at, COALESCE(lease_owner,'') FROM jobs WHERE id=?1",
@@ -1922,13 +1957,13 @@ fn c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job() {
         .unwrap();
     assert_eq!(
         (status.as_str(), done_at, owner.as_str()),
-        ("failed", 170, "")
+        ("failed", 260, "")
     );
     assert!(!fail_job(
         &conn,
         id,
         "w1",
-        180,
+        270,
         MAX_JOB_ATTEMPTS,
         "stale owner"
     ));

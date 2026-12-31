@@ -1089,14 +1089,23 @@ decision entry.
 - Operations/retention audit remaining items (fixed above: atomic claim,
   fail-closed disk guard + ingest job, transactional retention with asset
   cascade):
-  - Worker lease/retry contract is still weaker than architecture.md:
-    fixed 60 s lease (no renewal), MAX_JOB_ATTEMPTS 3, no dedupe key, no
-    priority, no dead state. Done since: failed jobs record done_at and
-    last_error, and retries now back off (60 s, doubling per attempt,
-    capped at 10 min, `jobs.retry_after`) so a transient fault like a model
-    eviction no longer burns all attempts within seconds and then sits
-    failed for the day; a graceful shutdown re-queues with retry_after=0 so
-    work resumes immediately.
+  - Worker lease/retry contract: partially hardened (2026-12-31). The
+    flat 60 s lease was shorter than a legitimate model run (one call
+    allows 120 s plus a 10 s model-name lookup), so slow runs were
+    reclaimed mid-flight, re-run (spending the budget twice) and then
+    failed their stale commit. Leases are now per kind, covering the
+    worst-case handler duration (model kinds 150 s, article 90 s,
+    ingest 15 min, else 60 s), and the architecture.md lease sentence
+    was rewritten to match the implemented design instead of claiming
+    renewal that does not exist. Earlier done: failed jobs record
+    done_at and last_error, and retries now back off (60 s, doubling
+    per attempt, capped at 10 min, `jobs.retry_after`) so a transient
+    fault like a model eviction no longer burns all attempts within
+    seconds and then sits failed for the day; a graceful shutdown
+    re-queues with retry_after=0 so work resumes immediately. Still
+    open against the architecture doc's ideal: no dedupe key, no
+    priority, no dead state (deliberate: payload dedupe at enqueue and
+    attempts exhaustion cover the real cases).
   - Architecture doc drift: fixed (2026-12-31). The nightly bullet said
     "once a week" the backup is restored; the supplied timer and
     `rainbow-scheduled-backup.sh` run the drill on every (daily) run, and

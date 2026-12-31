@@ -3415,3 +3415,19 @@ question (and the cap itself) is owner-decision item 6 in
 docs/owner-decisions-2026-12-30.md — do not build it without an answer.
 Gates: fmt OK, clippy clean, 343 tests 0 fail, validate_build ok,
 check_packet pass. Release binary rebuilt (undeployed).
+
+Per-kind job leases (2026-12-31): `claim_job` now sets lease_until
+from the kind's worst-case handler duration in the same atomic claim
+statement (research/summary/comparison/cluster 150 s, article 90 s,
+ingest 900 s, else 60 s), replacing the flat 60 s lease that was
+shorter than a legitimate model call (120 s curl + 10 s model lookup)
+and caused mid-flight reclaim, duplicate budget spend and stale-commit
+failures. architecture.md's "Workers renew the lease" line was drift
+(no renewal code exists) and now matches the implementation;
+decisions.md has the entry. Tests: new
+`w05_lease_covers_the_kind_worst_case`; w05 reclaim/crash tests moved
+to the 60 s default kind; c4 and the stale-result-write test re-based
+to the 150 s summary lease. E2E temp home verified a summary job
+completes in one attempt. Gates: fmt OK, clippy clean, 344 tests 0
+fail, validate_build ok, check_packet pass. Release binary rebuilt
+(undeployed). No service restart performed.

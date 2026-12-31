@@ -1148,3 +1148,28 @@ answer. The first four change what he will experience or something he decided.
   `f10_comparison_hides_when_cited_member_revises` (fresh grounded;
   revision bump stale+hidden+swept; body overwritten at same revision
   stale).
+
+## 2026-12-31 — Per-kind job leases
+- **Decision:** the job lease is set at claim time from the kind's
+  worst-case handler duration: 150 s for the model kinds (research,
+  summary, comparison, cluster), 90 s for article fetch, 15 min for
+  ingest, 60 s for everything else. Replaces the flat 60 s lease.
+- **Why:** one model call allows 120 s of curl time plus a 10 s
+  model-name lookup, so a legitimate slow run outlived its own 60 s
+  lease: the job was reclaimed and re-run (spending the model budget
+  twice) and the original worker's commit was then rejected as stale,
+  failing a job that had actually succeeded. Article fetches are
+  clamped to 5..60 s by config, equally at the edge. The lease now
+  covers the worst case; crash recovery is unchanged (claim reclaims
+  an expired lease; `rainbow health` flags one past expiry + 120 s;
+  shutdown requeues owned leases immediately).
+- **Alternatives considered:** heartbeat renewal during handler runs
+  (the original architecture.md wording). Rejected for now: handlers
+  are single blocking calls, and renewal would need a side thread per
+  running job with its own DB connection — new machinery for the same
+  coverage. architecture.md now describes the implemented policy. If a
+  future handler becomes long multi-phase work, revisit renewal.
+- **Status:** accepted. Test:
+  `w05_lease_covers_the_kind_worst_case` pins the per-kind lengths;
+  `w05_job_lease_reclaim_and_stale_reject` (reclaim mechanics, now on
+  the 60 s default kind) unchanged in behaviour.
