@@ -2,6 +2,7 @@
 //! main.rs (G19 step 1).
 use super::tests_common::*;
 use super::*;
+use crate::health::{health_backup_issues, health_retention_issues};
 use crate::ingest::{browser_fetch, browser_policy, log_browser_denials};
 use crate::jobs::{claim_job, commit_with_result};
 use crate::proxy::{BrowserProxy, MAX_DENIALS, browser_request_ok, host_allowed};

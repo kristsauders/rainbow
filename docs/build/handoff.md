@@ -5186,3 +5186,19 @@ lines. Remaining T34 bulk (handle entry, job queue internals,
 maintenance_tick, the data helpers render calls) still wants the
 store/context seam. Gates: fmt, clippy -D warnings, 405 tests 0 fail,
 validate_build, check_packet, temp-home page smoke (six pages 200).
+
+## T34 continues: health diagnostics get their own module (2026-12-31)
+
+The detection pass behind `rainbow health` and the scheduler's weekly
+journal line moved from main.rs into `crates/rainbow-cli/src/health.rs`:
+`health_checks`, the ten `health_*_issues`/`health_budget_line` detectors
+and the `HealthIssue` type (pub(crate), fields pub(crate) so the tests
+can read them). Pure moves, set-compare proof: 310 functions across the
+four CLI modules before and after, none lost, duplicated or orphaned.
+The scheduler and tests keep resolving `health_checks` via a root
+re-export; tests/jobs.rs and tests/misc.rs import `health_budget_line`
+and `health_backup_issues`/`health_retention_issues` from `crate::health`;
+commands.rs imports `health_budget_line` the same way. Live perf spot
+check while at it (read-only): /feed 16-21 ms, home 21 ms, healthz 10 ms
+on the live service. Gates: fmt, clippy -D warnings, 405 tests 0 fail,
+validate_build, check_packet, temp-home health smoke.

@@ -1539,6 +1539,17 @@ decision entry.
   tests 0 fail, validate_build, check_packet, temp-home page smoke
   (/, /feed, /story/1, /sources, /settings, /preferences all 200).
 
+- 2026-12-31 T34 step (self-found, "simplify" direction): the health
+  diagnostics family moved out of main.rs into a new `src/health.rs`:
+  `health_checks` plus the ten `health_*_issues`/`health_budget_line`
+  detectors and the `HealthIssue` type (now pub(crate), fields
+  pub(crate) for the tests). Pure moves: set-compare shows 310 functions
+  across the four CLI modules before and after, none lost or duplicated;
+  the scheduler and tests keep resolving `health_checks` through a root
+  re-export, and the two test-only names are imported from where they
+  live. main.rs is ~6400 lines. Gates: fmt, clippy -D warnings, 405 tests
+  0 fail, validate_build, check_packet, temp-home `rainbow health` smoke.
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

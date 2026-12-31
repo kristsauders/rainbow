@@ -2,6 +2,7 @@
 //! main.rs (G19 step 1).
 use super::tests_common::TempDb;
 use super::*;
+use crate::health::health_budget_line;
 use crate::ingest::source_identity;
 use crate::jobs::{
     JOB_RETRY_BACKOFF_SECS, MAX_JOB_ATTEMPTS, claim_job, enqueue_cluster_judgments_with, fail_job,
