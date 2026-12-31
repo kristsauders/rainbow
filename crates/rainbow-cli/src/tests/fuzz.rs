@@ -44,6 +44,18 @@ fn g27_parsers_survive_deterministic_fuzz() {
         let stripped = rainbow_core::strip_tags(&s);
         assert!(stripped.len() <= s.len(), "strip_tags never grows");
         let _ = rainbow_core::parse_date(&s);
+        // parse_opml parses untrusted owner-imported markup; one entry at
+        // most per <outline marker, and split_sentences must stay disjoint.
+        let outlines = parse_opml(&s);
+        assert!(
+            outlines.len() <= s.matches("<outline").count(),
+            "parse_opml yields at most one entry per <outline marker"
+        );
+        let sent_len: usize = split_sentences(&s).iter().map(|x| x.len()).sum();
+        assert!(
+            sent_len <= s.len(),
+            "split_sentences returns disjoint substrings"
+        );
         if i % 3 == 0 {
             let stories = rainbow_extract::parse_feed(&s, "Fuzz", "world");
             assert!(stories.len() <= 100, "parse_feed item cap holds");
@@ -85,4 +97,74 @@ fn g27_parsers_survive_deterministic_fuzz() {
     assert!(rainbow_core::parse_date("2026-12-30T10:30:00Z").is_some());
     assert!(rainbow_core::parse_date("Wed, 02 Dec 2026 10:30:00 GMT").is_some());
     assert!(rainbow_core::parse_date("Dec 2, 2026").is_some());
+}
+
+/// Coherent multi-byte UTF-8 stress: case-folding length changes
+/// (ẞ<->ß, İ<->i+combining dot, Œ<->œ), fullwidth and CJK characters,
+/// and quote/bracket terminators. The byte-into-a-lowercased-copy offsets
+/// are what panicked str-boundary code before the char-boundary clamps;
+/// these inputs keep every parser panic-free and bounded.
+#[test]
+fn g27_unicode_fuzz_stays_panic_free_and_bounded() {
+    let mut rng = Rng(0x2026_1231);
+    let chars: Vec<char> = vec![
+        'ẞ', 'İ', 'ß', 'Œ', 'œ', 'é', '日', '本', '語', '漢', '！', '。', 'a', 'b', 'c', '.', '!',
+        '?', ' ', '\n', '\t', '\'', '"', '<', '>', '&', '%', '=', '/', '\\', '(', ')',
+    ];
+    // The empty term forces the mark path at offset 0; the rest exercise
+    // term search and the case-fold boundary clamp when one is found.
+    let terms: Vec<String> = ["", "a", "ẞ", "漢", "."]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    for i in 0..300 {
+        let len = usize::try_from(rng.next() % 201).unwrap_or(0);
+        let s: String = (0..len)
+            .map(|_| chars[usize::try_from(rng.next() % chars.len() as u64).unwrap_or(0)])
+            .collect();
+        let stripped = rainbow_core::strip_tags(&s);
+        assert!(
+            stripped.chars().count() <= s.chars().count(),
+            "strip_tags never grows in chars"
+        );
+        let _ = rainbow_core::parse_date(&s);
+        let sent_len: usize = split_sentences(&s).iter().map(|x| x.len()).sum();
+        assert!(
+            sent_len <= s.len(),
+            "split_sentences returns disjoint substrings"
+        );
+        let outlines = parse_opml(&s);
+        assert!(
+            outlines.len() <= s.matches("<outline").count(),
+            "parse_opml is bounded by <outline markers"
+        );
+        // esc() expands at most 6x ('"' -> "&quot;"); <mark></mark> adds 13.
+        let snip = safe_snippet(&s, &terms, 40);
+        assert!(
+            snip.len() <= s.len() * 6 + 32,
+            "snippet bounded by esc's 6x worst case plus the mark tags"
+        );
+        if i % 3 == 0 {
+            let stories = rainbow_extract::parse_feed(&s, "Fuzz", "world");
+            assert!(stories.len() <= 100, "parse_feed item cap holds");
+        }
+    }
+    // Fixed hostile case-folding shapes — the class that panicked the
+    // request thread before the char-boundary clamp. Random pools above
+    // rarely line up a term that matches in the lowercased copy at an
+    // offset that is mid-character in the original, so pin the known
+    // shapes: ẞ (3 bytes) -> ß (2 bytes) shrinks the folded text, and
+    // the marked span must stay char-aligned.
+    let hostile: [(&str, &[&str]); 2] = [
+        ("grüße ẞẞx straße", &["ßx"]),
+        ("İstanbul Ankara", &["istanbul"]),
+    ];
+    for (text, ts) in hostile {
+        let hterms: Vec<String> = ts.iter().map(ToString::to_string).collect();
+        let snip = safe_snippet(text, &hterms, 60);
+        assert!(
+            snip.len() <= text.len() * 6 + 32,
+            "hostile case-fold snippet bounded: {snip}"
+        );
+    }
 }

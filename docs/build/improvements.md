@@ -1115,6 +1115,22 @@ decision entry.
   Proven red -> green by making the route serve an empty OPML. Test-only;
   gates green (fmt, clippy -D warnings, 366 tests, validate_build,
   check_packet).
+- 2026-12-31 Tests: strengthened the G27 fuzz. `parse_opml` — the
+  untrusted owner-import parser — and `split_sentences` had no fuzz
+  coverage, and there was no coherent multi-byte Unicode stress even
+  though every historical str-boundary panic was a Unicode case-fold
+  (ẞ/İ length changes). The ASCII loop now also feeds both through; a new
+  `g27_unicode_fuzz_stays_panic_free_and_bounded` builds strings from
+  case-folding, CJK and fullwidth characters and runs them through
+  strip_tags, parse_date, split_sentences, parse_opml, safe_snippet and
+  parse_feed, asserting panic-freedom and output bounds (esc's 6x worst
+  case plus the mark tags). Random pools alone rarely line up a term that
+  matches in the lowercased copy mid-character, so the test also pins the
+  known hostile shapes ("grüße ẞẞx straße" / "ßx", "İstanbul Ankara" /
+  "istanbul"). Proven to have teeth: removing safe_snippet's
+  char-boundary clamp makes it panic (as it does the dedicated regression
+  test); restoring the clamp is green. Test-only; gates green (fmt, clippy
+  -D warnings, 367 tests, validate_build, check_packet).
 
 ## Open
 

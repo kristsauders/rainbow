@@ -4264,3 +4264,38 @@ Proven red -> green by making the route serve an empty OPML (the "export
 carries" assertion then fails); restored via edit, `git diff` on router.rs
 clean. Test-only change; gates green (fmt, clippy -D warnings, 366 tests
 0 fail, validate_build, check_packet full suite).
+
+## Fuzz coverage: parse_opml, split_sentences, coherent Unicode (2026-12-31, proactive)
+
+The G27 fuzz fed four parsers (url_decode, strip_tags, parse_date,
+parse_feed) hostile ASCII-ish bytes. Two gaps: `parse_opml` — the
+untrusted owner-import parser — was never fuzzed, and there was no
+coherent multi-byte Unicode input even though every historical
+str-boundary panic was a Unicode case-fold (ẞ 3->2 bytes, İ 2->3 on
+lowercase), where a byte offset from the lowercased copy lands
+mid-character in the original.
+
+Changes (tests/fuzz.rs only):
+- The ASCII loop now also runs `parse_opml` (bounded by the `<outline`
+  marker count) and `split_sentences` (disjoint-substring bound).
+- New `g27_unicode_fuzz_stays_panic_free_and_bounded`: 300 strings built
+  from case-folding / CJK / fullwidth / quote characters, run through
+  strip_tags, parse_date, split_sentences, parse_opml, safe_snippet and
+  parse_feed, asserting panic-freedom and bounds (safe_snippet output
+  bounded by esc's 6x worst case — `"` -> `&quot;` — plus the 13-byte
+  `<mark></mark>`).
+- The empty term forces safe_snippet's mark path at offset 0; the random
+  pools alone rarely produce a term that matches in the lowercased copy
+  at a mid-character offset, so the test also pins the two known hostile
+  shapes from the dedicated regression test.
+
+Teeth proven by mutation: removing safe_snippet's floor_char_boundary
+clamp makes the new fuzz panic ("end byte index 10 ... inside 'ẞ'"),
+exactly as the dedicated `safe_snippet_survives_case_folding_length_changes`
+test does; restoring the clamp (targeted edit, render.rs verified clean
+vs HEAD) is green. Note the random Unicode loop by itself did NOT catch
+the mutation — the pinned hostile shapes are what give it teeth against
+that class, which is the point of pinning them.
+
+Gates: fmt OK, clippy clean (-D warnings), 367 tests 0 fail (was 366),
+validate_build ok (46 packets), check_packet full suite. Test-only.
