@@ -1,28 +1,29 @@
 //! HTTP routing: the request dispatch and route handlers (G19 step 2, moved
 //! verbatim out of main.rs).
 use crate::{
-    CSS, DESIGN_CSS, DESIGN_JS, DESIGN_STUDY, EMBEDDING_MODEL, HEAD_ONLY, JS, MAX_PREFERENCE_TOPIC,
-    MAX_QUESTION_CHARS, PAGE_SIZE, PAIR_RATE, Read, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP,
-    SECURITY_HEADERS, Story, TcpStream, Value, Write, active_visit, add_source_packs,
-    add_source_row, anchor_page, ask, assets_html, background_html, card_inner, catchup_stories,
-    changed_since_read, chat_completion, comparison_for, comparison_html, config_entries,
-    consume_pairing, correction_notice, data_dir, deck_summary, delete_source, detect_trends,
-    diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit, esc,
-    exhaustion_state, figures_html_for_story, get_story, gist_html, gists_for, has_full_article,
-    head_only, host_without_port, install_opml, is_local_host, issue_session, json, keywords,
-    layout_script, listen_cache_key, listen_segments, load_stories, load_stories_by_ids, mark_read,
-    mark_seen, media_content_type, model_same_set, now, open_db, open_original_button, opml_export,
-    page, pager_html, pair_page_html, pair_rate_allowed, pairing_valid, paragraphs, params,
-    parse_request, plain_text, preferences_html, prompt_for, provider_for, query_params,
-    quotes_for, quotes_html_for, read_map, read_next_html, readable_body, reading_time,
-    record_feedback, related_html, related_versions_same, relative_time, remove_preference,
-    render_catchup, render_feed_cards, research_result, reset_learned_state, reset_source_backoff,
-    resolve_strategy, respond, respond_not_found, respond_redirect, respond_with_extra,
-    safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config, search_fts,
-    search_ranked, set_preference, settings_html, sources_html, stories_for_ranked_ids,
-    story_timeline, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
-    unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
-    welcome_panel_html, what_changed_html, why_clustered,
+    ByteRange, CSS, DESIGN_CSS, DESIGN_JS, DESIGN_STUDY, EMBEDDING_MODEL, HEAD_ONLY, JS,
+    MAX_PREFERENCE_TOPIC, MAX_QUESTION_CHARS, PAGE_SIZE, PAIR_RATE, SEARCH_PAGE_SIZE,
+    SEARCH_RANK_CAP, SECURITY_HEADERS, Story, TcpStream, Value, Write, active_visit,
+    add_source_packs, add_source_row, anchor_page, ask, assets_html, background_html, card_inner,
+    catchup_stories, changed_since_read, chat_completion, comparison_for, comparison_html,
+    config_entries, consume_pairing, correction_notice, data_dir, deck_summary, delete_source,
+    detect_trends, diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit,
+    esc, exhaustion_state, figures_html_for_story, get_story, gist_html, gists_for,
+    has_full_article, head_only, host_without_port, install_opml, is_local_host, issue_session,
+    json, keywords, layout_script, listen_cache_key, listen_segments, load_stories,
+    load_stories_by_ids, mark_read, mark_seen, media_content_type, model_same_set, now, open_db,
+    open_original_button, opml_export, page, pager_html, pair_page_html, pair_rate_allowed,
+    pairing_valid, paragraphs, params, parse_byte_range, parse_request, plain_text,
+    preferences_html, prompt_for, provider_for, query_params, quotes_for, quotes_html_for,
+    read_map, read_next_html, readable_body, reading_time, record_feedback, related_html,
+    related_versions_same, relative_time, remove_preference, render_catchup, render_feed_cards,
+    research_result, reset_learned_state, reset_source_backoff, resolve_strategy, respond,
+    respond_not_found, respond_redirect, respond_with_extra, safe_asset_rel, safe_snippet,
+    save_story, saved_ids, scheduler_config, search_fts, search_ranked, set_preference,
+    settings_html, sources_html, stories_for_ranked_ids, story_timeline, stream_bounded,
+    summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local,
+    unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html,
+    what_changed_html, why_clustered,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -338,27 +339,35 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 .ok();
             if let Some((rel, kind)) = row
                 && safe_asset_rel(&rel)
-                && let Ok(file) = std::fs::File::open(data_dir().join("assets").join(&rel))
+                && let Ok(mut file) = std::fs::File::open(data_dir().join("assets").join(&rel))
             {
                 let len = file.metadata().map_or(0, |m| m.len());
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\n{SECURITY_HEADERS}Content-Type: {}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-                    media_content_type(&kind),
-                );
+                // G39: browsers seek video with Range. One byte range is
+                // honoured with 206; an unsatisfiable one gets 416; anything
+                // else (including multipart) serves the whole file.
+                let range = parse_byte_range(headers.get("range"), len);
+                let header = match range {
+                    ByteRange::Unsatisfiable => format!(
+                        "HTTP/1.1 416 Range Not Satisfiable\r\n{SECURITY_HEADERS}Content-Range: bytes */{len}\r\nConnection: close\r\n\r\n"
+                    ),
+                    ByteRange::Span(start, end) => format!(
+                        "HTTP/1.1 206 Partial Content\r\n{SECURITY_HEADERS}Content-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        media_content_type(&kind),
+                        end - start + 1
+                    ),
+                    ByteRange::Whole => format!(
+                        "HTTP/1.1 200 OK\r\n{SECURITY_HEADERS}Content-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                        media_content_type(&kind),
+                    ),
+                };
                 let _ = stream.write_all(header.as_bytes());
                 if !head_only() {
-                    // Stream in bounded chunks: never load a whole video into RAM.
-                    let mut reader = std::io::BufReader::new(file);
-                    let mut buf = vec![0u8; 64 * 1024];
-                    loop {
-                        match reader.read(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                if stream.write_all(&buf[..n]).is_err() {
-                                    break;
-                                }
-                            }
+                    match range {
+                        ByteRange::Span(start, end) => {
+                            stream_bounded(stream, &mut file, start, end - start + 1);
                         }
+                        ByteRange::Whole => stream_bounded(stream, &mut file, 0, len),
+                        ByteRange::Unsatisfiable => {}
                     }
                 }
                 return;

@@ -4881,3 +4881,28 @@ checker probing the asset before downloading it gets the honest headers.
 Mutation-proven: making the media handler ignore `head_only()` reddens the
 empty-body assertion; restored, zero residue. Gates: fmt, clippy -D
 warnings, 388 tests 0 fail, validate_build ok, check_packet.
+
+## Media byte ranges (2026-12-31, feature, G39)
+
+Self-found UX gap: `/media/` served the whole file for every GET, so
+seeking in a `<video>` element re-downloaded from the start. Browsers ask
+for byte ranges; the route ignored the header.
+
+`parse_byte_range` (main.rs, pure) classifies the header per RFC 9110:
+`Whole` for absent/malformed/multipart (ignored per the RFC), `Span(start,
+end)` inclusive for plain/open-ended/suffix ranges with the end clamped to
+the resource, `Unsatisfiable` for start at or past the end, reversed spans,
+zero suffixes and empty resources. The media branch answers 206 with
+`Content-Range`/`Content-Length` and streams just the span via the new
+`stream_bounded` helper (seek + bounded chunks, broken-pipe safe); 416 gets
+`bytes */len` and no body; 200 now advertises `Accept-Ranges: bytes`. The
+pairing gate, the path guard and the head-only skip are untouched, and the
+416/206 headers interpolate only parsed numbers.
+
+Pinned twice: `g39_byte_range_parsing_is_honest` (unit, every shape) and
+x02's `assert_media_ranges` (e2e, byte-exact over the fixture clip through
+a new raw-socket helper, since `req()` is lossy for binary bodies).
+Mutation-proven twice: ignoring the Range header reddens the 206 assertion;
+an off-by-one in the span length reddens the byte-exact assertion; restored,
+zero residue. Gates: fmt, clippy -D warnings, 389 tests 0 fail (was 388),
+validate_build ok, check_packet.

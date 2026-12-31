@@ -1369,6 +1369,20 @@ decision entry.
   Mutation-proven: making the media handler ignore `head_only()` reddens
   the empty-body assertion. Gates: fmt, clippy -D warnings, 388 tests,
   validate_build, check_packet.
+- 2026-12-31 Feature (G39): media byte ranges, so browsers can seek video.
+  `/media/` served the whole file for every GET; seeking in a `<video>`
+  element had to re-download from the start. Now one RFC 9110 byte range is
+  honoured with 206 + `Content-Range` (plain, open-ended, suffix, clamped
+  end), an unsatisfiable one gets 416 + `bytes */len` and no body, and
+  anything else (malformed, multipart) is ignored per the RFC and serves the
+  whole file. The pure parser `parse_byte_range` is unit-pinned for every
+  shape; x02 adds byte-exact e2e assertions over the fixture clip via a raw
+  socket helper (`req()` is lossy for binary bodies). Pairing, the path
+  guard and bounded streaming are untouched; `Accept-Ranges: bytes` is
+  advertised. Mutation-proven twice: ignoring the Range header reddens the
+  206 assertion, an off-by-one in the span length reddens the byte-exact
+  assertion. Gates: fmt, clippy -D warnings, 389 tests, validate_build,
+  check_packet.
 
 ## Open
 

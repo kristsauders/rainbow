@@ -627,3 +627,39 @@ fn e01_correction_notice_warns_and_lists_prior_revisions() {
 // its own assertions, and no abort mechanism exists in the client or the
 // server. Removed in G19; real client-side cancellation is a follow-up task
 // in docs/build/improvements.md.
+
+#[test]
+fn g39_byte_range_parsing_is_honest() {
+    // G39: the media route honours one byte range and nothing exotic. The
+    // parser is pure, so every shape is pinned here; the e2e (x02) pins the
+    // bytes that come back.
+    let rng = |spec: &str, len: u64| -> ByteRange {
+        let owned = spec.to_string();
+        parse_byte_range(Some(&owned), len)
+    };
+    let len = 150;
+    // No header or unknown unit: whole resource.
+    assert_eq!(parse_byte_range(None, len), ByteRange::Whole);
+    assert_eq!(rng("items=0-1", len), ByteRange::Whole);
+    // Malformed specs are ignored per the RFC, not refused.
+    assert_eq!(rng("bytes=abc", len), ByteRange::Whole);
+    assert_eq!(rng("bytes=5", len), ByteRange::Whole);
+    assert_eq!(rng("bytes=-", len), ByteRange::Whole);
+    // Multipart: not supported, serve everything.
+    assert_eq!(rng("bytes=0-1,5-6", len), ByteRange::Whole);
+    // Plain and open-ended ranges.
+    assert_eq!(rng("bytes=0-99", len), ByteRange::Span(0, 99));
+    assert_eq!(rng("bytes=100-", len), ByteRange::Span(100, len - 1));
+    // An end past the resource is clamped, not refused.
+    assert_eq!(rng("bytes=100-999", len), ByteRange::Span(100, len - 1));
+    // Suffix ranges.
+    assert_eq!(rng("bytes=-50", len), ByteRange::Span(100, 149));
+    assert_eq!(rng("bytes=-999", len), ByteRange::Span(0, len - 1));
+    // Unsatisfiable: start at or past the end, reversed, zero suffix, empty
+    // resource.
+    assert_eq!(rng("bytes=150-", len), ByteRange::Unsatisfiable);
+    assert_eq!(rng("bytes=200-300", len), ByteRange::Unsatisfiable);
+    assert_eq!(rng("bytes=50-10", len), ByteRange::Unsatisfiable);
+    assert_eq!(rng("bytes=-0", len), ByteRange::Unsatisfiable);
+    assert_eq!(rng("bytes=0-", 0), ByteRange::Unsatisfiable);
+}

@@ -92,6 +92,32 @@ fn start() -> Server {
     Server { child, base, home }
 }
 
+/// Raw GET with a Range header; the body stays exact bytes (binary media
+/// would not survive the lossy UTF-8 conversion in `req`). Returns
+/// (status, lowercased headers, body bytes).
+fn raw_range_req(base: &str, path: &str, range: &str) -> (u16, String, Vec<u8>) {
+    let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nRange: {range}\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(head.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    let headers = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+    let status: u16 = headers
+        .split_whitespace()
+        .nth(1)
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(0);
+    (status, headers, raw[split + 4..].to_vec())
+}
+
 struct Resp {
     status: u16,
     headers: String,
@@ -2357,6 +2383,40 @@ fn x02_local_media_fixtures_import_reencode_and_serve() {
         "HEAD media keeps Content-Length: {}",
         head.headers
     );
+    // G39: byte ranges, exact bytes.
+    assert_media_ranges(&srv.base, "/media/2");
+}
+
+/// G39: a single byte range comes back as 206 with exactly those bytes;
+/// unsatisfiable gets 416 with no body; malformed is ignored (whole file).
+/// Bodies stay exact bytes (binary media).
+fn assert_media_ranges(base: &str, path: &str) {
+    let (_, _, full) = raw_range_req(base, path, "bytes=0-");
+    let total = full.len();
+    assert!(total > 200, "fixture clip has content: {total}");
+    let (st, hd, body) = raw_range_req(base, path, "bytes=0-99");
+    assert_eq!(st, 206, "range served");
+    assert!(
+        hd.contains(&format!("content-range: bytes 0-99/{total}")),
+        "{hd}"
+    );
+    assert_eq!(body, &full[..100], "first 100 bytes exact");
+    let (st, _, body) = raw_range_req(base, path, "bytes=-50");
+    assert_eq!(st, 206);
+    assert_eq!(body, &full[total - 50..], "last 50 bytes exact");
+    let (st, _, body) = raw_range_req(base, path, &format!("bytes={}-", total - 10));
+    assert_eq!(st, 206);
+    assert_eq!(body, &full[total - 10..], "open-ended tail exact");
+    let (st, hd, body) = raw_range_req(base, path, &format!("bytes={}-", total + 100));
+    assert_eq!(st, 416, "unsatisfiable refused");
+    assert!(
+        hd.contains(&format!("content-range: bytes */{total}")),
+        "{hd}"
+    );
+    assert!(body.is_empty(), "416 carries no body");
+    let (st, _, body) = raw_range_req(base, path, "bytes=abc");
+    assert_eq!(st, 200, "malformed range ignored");
+    assert_eq!(body.len(), total, "whole file served");
 }
 
 #[test]

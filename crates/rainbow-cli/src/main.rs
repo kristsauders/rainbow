@@ -4102,6 +4102,94 @@ fn respond_redirect(stream: &mut TcpStream, location: &str) {
     let _ = stream.write_all(header.as_bytes());
 }
 
+/// G39: one RFC 9110 byte range over a resource of length `len`, for the
+/// media route so browsers can seek video. Anything that is not a single
+/// satisfiable byte range serves the whole resource (multipart ranges and
+/// malformed specs are ignored per the RFC); only a genuinely unsatisfiable
+/// request gets a 416.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ByteRange {
+    /// Serve the whole resource.
+    Whole,
+    /// The spec is valid but cannot be met by this length.
+    Unsatisfiable,
+    /// Inclusive `start..=end`.
+    Span(u64, u64),
+}
+
+pub(crate) fn parse_byte_range(header: Option<&String>, len: u64) -> ByteRange {
+    let Some(v) = header else {
+        return ByteRange::Whole;
+    };
+    let Some(spec) = v.strip_prefix("bytes=") else {
+        return ByteRange::Whole;
+    };
+    if spec.contains(',') {
+        return ByteRange::Whole; // multipart ranges: not supported
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return ByteRange::Whole;
+    };
+    if start_s.is_empty() {
+        // bytes=-suffix: the last `suffix` bytes of the resource.
+        let Ok(suffix) = end_s.parse::<u64>() else {
+            return ByteRange::Whole;
+        };
+        if suffix == 0 || len == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        return ByteRange::Span(len - suffix.min(len), len - 1);
+    }
+    let Ok(start) = start_s.parse::<u64>() else {
+        return ByteRange::Whole;
+    };
+    if start >= len {
+        return ByteRange::Unsatisfiable;
+    }
+    let end = if end_s.is_empty() {
+        len - 1
+    } else {
+        let Ok(e) = end_s.parse::<u64>() else {
+            return ByteRange::Whole;
+        };
+        e.min(len - 1) // an end past the resource is clamped, not refused
+    };
+    if end < start {
+        return ByteRange::Unsatisfiable;
+    }
+    ByteRange::Span(start, end)
+}
+
+/// Stream at most `max` bytes from `file`, starting at `start`, in bounded
+/// chunks (never load a whole video into RAM); stops early on a broken pipe.
+pub(crate) fn stream_bounded(
+    stream: &mut TcpStream,
+    file: &mut std::fs::File,
+    start: u64,
+    max: u64,
+) {
+    if std::io::Seek::seek(file, std::io::SeekFrom::Start(start)).is_err() {
+        return;
+    }
+    let mut reader = std::io::BufReader::new(file);
+    let mut buf: Vec<u8> = vec![0u8; 64 * 1024];
+    let mut remaining = max;
+    while remaining > 0 {
+        let Ok(want) = usize::try_from(remaining.min(buf.len() as u64)) else {
+            break;
+        };
+        match reader.read(&mut buf[..want]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if stream.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                remaining -= n as u64;
+            }
+        }
+    }
+}
+
 fn respond_with_extra(
     stream: &mut TcpStream,
     status: u16,
