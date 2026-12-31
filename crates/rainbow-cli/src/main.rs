@@ -396,7 +396,8 @@ fn topic_deltas(conn: &Connection) -> std::collections::HashMap<String, i64> {
 /// fixture if any control top-10 story drops out of the top 10.
 /// No fixtures means no yardstick: nothing can be proven.
 fn frozen_day_check(conn: &Connection, topic: &str, delta: i64) -> bool {
-    let fixtures: Vec<Story> = load_stories_sorted(conn)
+    // feed_order reads significance/published/id/topic only; no bodies.
+    let fixtures: Vec<Story> = load_stories_lite(conn)
         .into_iter()
         .filter(|s| s.source == "Fixture Wire (synthetic)")
         .collect();
@@ -2443,7 +2444,8 @@ const CLUSTER_RETRY_PAIR_CAP: usize = 30;
 /// from earlier days get one more bounded look via `cluster_retry_pairs`.
 fn cluster_candidates(conn: &Connection, cap: usize, scan: usize, now_ts: i64) -> Vec<(i64, i64)> {
     let since = now_ts - 30 * 86_400;
-    let stories: Vec<Story> = load_stories_sorted(conn)
+    // Pair comparison reads title tokens only; never load bodies.
+    let stories: Vec<Story> = load_stories_lite(conn)
         .into_iter()
         .filter(|s| s.published >= since)
         .take(scan)

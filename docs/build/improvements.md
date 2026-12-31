@@ -1550,6 +1550,17 @@ decision entry.
   live. main.rs is ~6400 lines. Gates: fmt, clippy -D warnings, 405 tests
   0 fail, validate_build, check_packet, temp-home `rainbow health` smoke.
 
+- 2026-12-31 Performance (self-found, follow-up to the trends fix):
+  `cluster_candidates` and `frozen_day_check` loaded every full body but
+  read only title/published (cluster pairs compare title tokens; the
+  frozen-day yardstick runs feed_order over significance/published/id/
+  topic). Both now use the lite loader, proven by field-usage scan (zero
+  body references). The remaining full-body loads genuinely need bodies:
+  ask (keyword haystack), reindex (embeddings), the search fallback.
+  Measured while checking: live bodies total 2.2 MB, so this is tidy-up
+  rather than a latency fix. Gates: fmt, clippy -D warnings, 405 tests 0
+  fail, validate_build, check_packet.
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

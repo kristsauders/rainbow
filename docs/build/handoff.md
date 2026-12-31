@@ -5228,3 +5228,14 @@ across the two days). If a future need appears (a second binary reusing
 the engine, independent testability of the job pipeline), the seam design
 starts from `run_one_job(conn, owner, now)` and the handlers' existing
 explicit-connection signatures.
+
+## Two more lite loads (2026-12-31, perf, self-found)
+
+Follow-up to the trends fix: `cluster_candidates` (pairs compare title
+tokens only) and `frozen_day_check` (the experiment yardstick runs
+feed_order over ranking fields only) loaded every full body without
+reading one. Field-usage scans show zero body references; both now use
+the lite loader. The remaining full-body loads (ask haystack, reindex
+embeddings, search fallback) genuinely need bodies. Live bodies total
+2.2 MB across 2546 stories, so this is tidy-up, not a latency fix. Gates:
+fmt, clippy -D warnings, 405 tests 0 fail, validate_build, check_packet.
