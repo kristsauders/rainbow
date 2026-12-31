@@ -3,10 +3,11 @@
 use crate::{
     active_visit, cluster_candidates, cluster_key, cmd_ingest, commit_job, comparison_eligible_ids,
     comparison_for, config_entries, display_body, fetch_article_text, generate_cluster_verdict,
-    generate_comparison, generate_figures, generate_summary, get_story, has_full_article, now,
-    open_db, placeholder_only, research_story, stored_figures, story_by_url, summary_for,
-    task_budget_remaining, visit_head_ids, write_article_failure, write_article_success,
-    write_cluster_judgment, write_comparison, write_figures, write_research_result, write_summary,
+    generate_comparison, generate_figures, generate_summary, get_story, has_full_article,
+    ingest_limits, now, open_db, placeholder_only, research_story, stored_figures, story_by_url,
+    summary_for, task_budget_remaining, visit_head_ids, write_article_failure,
+    write_article_success, write_cluster_judgment, write_comparison, write_figures,
+    write_research_result, write_summary,
 };
 use rainbow_llm::{provider_available, strategy_for};
 use rusqlite::{Connection, params};
@@ -345,26 +346,66 @@ pub(crate) fn prune_finished_jobs(conn: &Connection, now_ts: i64) -> i64 {
     .unwrap_or(0)
 }
 
+/// T51/F7: the worst-case lease (seconds) for each job kind, computed from
+/// the config bounds that constrain the handler. Model kinds (`research`,
+/// `summary`, `cluster`) allow one 120 s model call plus a 10 s model-name
+/// lookup. `comparison` does two thin-article fetches (a 10 s robots check
+/// plus `article_timeout` each) before the model call, clamped to [150, 450].
+/// `article` is one fetch (10 s robots plus `article_timeout`), floored at 90
+/// for connection overhead. `ingest` loops every enabled feed across three
+/// workers, so it is `ceil(feed_count / 3)` feeds per worker times
+/// `article_timeout`, plus apply overhead. Everything else (ping, unknown)
+/// keeps the short default. Pure so the worst cases are testable without a
+/// database; pinned by `w05_lease_covers_the_kind_worst_case`.
+pub(crate) fn lease_secs_for(kind: &str, feed_count: usize, article_timeout: u64) -> i64 {
+    let timeout = i64::try_from(article_timeout).unwrap_or(i64::MAX);
+    match kind {
+        "research" | "summary" | "cluster" => 150,
+        "comparison" => timeout
+            .saturating_add(10)
+            .saturating_mul(2)
+            .saturating_add(150)
+            .clamp(150, 450),
+        "article" => timeout.saturating_add(10).max(90),
+        "ingest" => {
+            let per_worker = i64::try_from(feed_count.div_ceil(3)).unwrap_or(i64::MAX);
+            per_worker.saturating_mul(timeout).saturating_add(60)
+        }
+        _ => 60,
+    }
+}
+
 pub(crate) fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
-    // Atomic claim: the SELECT and the lease UPDATE are one statement, so
-    // two workers racing over SQLite can never both claim the same job.
-    // The lease covers the kind's worst-case handler duration, so a
-    // legitimate long run is never reclaimed mid-flight (which would
-    // duplicate the work and spend the model budget twice, then fail the
-    // original commit as stale): one model call allows 120 s plus a 10 s
-    // model-name lookup, article fetches are clamped to 5..60 s, and an
-    // ingest loops every configured feed (manual ops only; the scheduler
-    // ingests inline). Pinned by w05_lease_covers_the_kind_worst_case.
+    // T51/F7: the lease length is the kind's worst-case handler duration
+    // (`lease_secs_for`), computed from the live enabled-feed count and the
+    // configured article timeout, so a legitimate long run is never reclaimed
+    // mid-flight (which would duplicate the work and spend the model budget
+    // twice, then fail the original commit as stale). The SELECT below is only
+    // a candidate hint; the UPDATE re-checks claimability in its WHERE, so two
+    // workers racing over SQLite can never both lease the same job: the first
+    // UPDATE commits a future lease and the second re-check sees it and
+    // affects zero rows. Pinned by w05_lease_covers_the_kind_worst_case.
+    let (id, kind): (i64, String) = conn
+        .query_row(
+            "SELECT id, kind FROM jobs WHERE (status='queued' AND retry_after<=?1) OR (status='leased' AND lease_until<?1) ORDER BY id LIMIT 1",
+            [now],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    // The ingest lease needs the real feed count; a failed count falls back to
+    // the safe starter-pack default so the lease is never under-computed.
+    let feed_count: usize = conn
+        .query_row("SELECT COUNT(*) FROM sources WHERE enabled=1", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .ok()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(65);
+    let lease = lease_secs_for(&kind, feed_count, ingest_limits().0);
     conn.query_row(
-        "UPDATE jobs SET status='leased', lease_owner=?1, \
-         lease_until=?2 + CASE kind WHEN 'research' THEN 150 WHEN 'summary' THEN 150 \
-           WHEN 'comparison' THEN 150 WHEN 'cluster' THEN 150 WHEN 'article' THEN 90 \
-           WHEN 'ingest' THEN 900 ELSE 60 END, \
-         attempts=attempts+1 \
-         WHERE id = (SELECT id FROM jobs WHERE (status='queued' AND retry_after<=?3) OR (status='leased' AND lease_until<?3) ORDER BY id LIMIT 1) \
-         AND ((status='queued' AND retry_after<=?3) OR (status='leased' AND lease_until<?3)) RETURNING id",
-        params![owner, now, now],
-        |r| r.get(0),
+        "UPDATE jobs SET status='leased', lease_owner=?1, lease_until=?2 + ?3, attempts=attempts+1 WHERE id=?4 AND ((status='queued' AND retry_after<=?5) OR (status='leased' AND lease_until<?5)) RETURNING id",
+        params![owner, now, lease, id, now],
+        |r| r.get::<_, i64>(0),
     )
     .ok()
 }

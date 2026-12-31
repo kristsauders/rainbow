@@ -29,6 +29,7 @@ This is the shared notebook for small models working through
 | T54 | host-opencode | 2026-12-31 16:50 | see note below | done |
 | T48 | host-opencode | 2026-12-31 17:10 | see note below | done |
 | T49 | host-opencode | 2026-12-31 17:35 | see note below | done |
+| T51 | host-opencode | 2026-12-31 17:55 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -219,6 +220,33 @@ This is the shared notebook for small models working through
   `figures_job_fails_cleanly_and_enqueues_without_provider`,
   `health_budget_issues_includes_figures`. smoke_clean ok.
 - Follow-ups noticed: none.
+
+### T51 — Job leases cover composite worst cases (done)
+- Files: `crates/rainbow-cli/src/jobs.rs`, `crates/rainbow-cli/src/main.rs`
+  (`ingest_limits` now `pub(crate)`), `crates/rainbow-cli/src/tests/jobs.rs`.
+- What changed: new pure `lease_secs_for(kind, feed_count, article_timeout)`
+  computes each kind's worst-case lease: model kinds 150; `comparison`
+  `2*(10+timeout)+150` clamped [150,450]; `article` `10+timeout` floored 90;
+  `ingest` `ceil(feed_count/3)*timeout+60`; else 60. `claim_job` now selects
+  the candidate, computes the lease from the live enabled-feed count (fallback
+  65) and `ingest_limits().0`, then leases with a conditional UPDATE that
+  re-checks claimability, so the two-statement claim can never double-lease.
+- Decision / deviation from card: feed_count is counted from the live sources
+  table (the true set `cmd_ingest` sweeps) with the card's safe default of 65
+  as fallback, rather than read from config (config carries no feed count).
+  Lease-owner/requeue logic unchanged.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 422 pass
+  (w05 extended, no new fn); validate_build ok; check_public ok; check_packet
+  full suite ok.
+- End-to-end: `w05_lease_covers_the_kind_worst_case` pins the pure formula for
+  every kind plus the comparison/ingest worst cases, and verifies `claim_job`
+  applies it against a live feed count; `w05_job_lease_reclaim_and_stale_reject`
+  still green (ping keeps 60 s). smoke_clean ok.
+- Follow-ups noticed: the ingest lease formula (per card) covers the feed
+  sweep, not the optional per-story article-fetch phase that runs inside
+  `cmd_ingest` when `fetch.articles.enabled=true` (off by default); an owner
+  enabling it with many thin stories could outlast the ingest lease. Flagging
+  for the owner rather than deviating from the card's pinned formula.
 
 ## Task note template
 

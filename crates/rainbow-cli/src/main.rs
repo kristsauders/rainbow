@@ -4270,7 +4270,7 @@ fn maybe_fetch_article(conn: &Connection, story_id: i64, url: &str) -> bool {
     }
 }
 
-fn ingest_limits() -> (u64, usize) {
+pub(crate) fn ingest_limits() -> (u64, usize) {
     ingest_limits_from(&config_entries())
 }
 

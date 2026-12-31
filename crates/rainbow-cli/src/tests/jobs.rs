@@ -6,7 +6,7 @@ use crate::health::health_budget_line;
 use crate::ingest::source_identity;
 use crate::jobs::{
     JOB_RETRY_BACKOFF_SECS, MAX_JOB_ATTEMPTS, claim_job, enqueue_cluster_judgments_with, fail_job,
-    job_active_or_failed_today,
+    job_active_or_failed_today, lease_secs_for,
 };
 use rainbow_core::strip_tags;
 use rainbow_store::{SCHEMA, backfill_story_tokens, cleanup_stored_text};
@@ -2099,21 +2099,62 @@ fn w05_lease_covers_the_kind_worst_case() {
     // A flat 60 s lease was shorter than a legitimate model run (one
     // call allows 120 s plus a 10 s model-name lookup), so slow runs
     // were reclaimed mid-flight, re-run (spending the budget twice) and
-    // then failed their stale commit. Each kind's lease now covers its
-    // worst-case handler duration; crash recovery is unchanged (claim
+    // then failed their stale commit. T51 generalises this: each kind's
+    // lease is computed from the config bounds that constrain it, so the
+    // composite worst cases (comparison's two article fetches, ingest's
+    // feed sweep) are covered too. Crash recovery is unchanged (claim
     // reclaims an expired lease, health flags one past expiry + 120 s).
+    //
+    // Pure formula: model kinds, comparison, article, ingest, defaults.
+    assert_eq!(lease_secs_for("research", 65, 60), 150);
+    assert_eq!(lease_secs_for("summary", 65, 60), 150);
+    assert_eq!(lease_secs_for("cluster", 65, 60), 150);
+    // comparison: two article fetches (10 s robots + timeout each) + model.
+    assert_eq!(lease_secs_for("comparison", 0, 60), 290); // 2*70+150
+    assert_eq!(lease_secs_for("comparison", 0, 5), 180); // 2*15+150
+    assert_eq!(lease_secs_for("comparison", 0, 200), 450); // clamped high
+    // The 150 floor is the model-call allowance itself; the formula never
+    // dips below it for a non-negative timeout (minimum is 2*10+150=170).
+    assert_eq!(lease_secs_for("comparison", 0, 0), 170);
+    // article: one fetch (10 s robots + timeout), floored at 90.
+    assert_eq!(lease_secs_for("article", 0, 60), 90); // max(70, 90)
+    assert_eq!(lease_secs_for("article", 0, 5), 90); // max(15, 90)
+    // ingest: ceil(feed_count/3) feeds per worker * timeout + 60.
+    assert_eq!(lease_secs_for("ingest", 65, 60), 1380); // 22*60+60
+    assert_eq!(lease_secs_for("ingest", 65, 20), 500); // 22*20+60
+    assert_eq!(lease_secs_for("ingest", 3, 60), 120); // 1*60+60
+    assert_eq!(lease_secs_for("ingest", 0, 60), 60); // no feeds
+    // Defaults for ping and unknown kinds.
+    assert_eq!(lease_secs_for("ping", 65, 60), 60);
+    assert_eq!(lease_secs_for("bogus", 65, 60), 60);
+
+    // claim_job applies the formula with the live feed count and timeout.
     let conn = Connection::open_in_memory().unwrap();
-    let _ = conn.execute_batch(SCHEMA);
+    conn.execute_batch(SCHEMA).unwrap();
     let now: i64 = 1_000;
-    for (kind, expected) in [
-        ("research", 150),
-        ("summary", 150),
-        ("comparison", 150),
-        ("cluster", 150),
-        ("article", 90),
-        ("ingest", 900),
-        ("ping", 60),
+    let timeout = ingest_limits().0;
+    // Two enabled sources: the ingest lease sees feed_count = 2.
+    conn.execute(
+        "INSERT INTO sources(name,url,enabled) VALUES('a','https://a.example/feed',1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sources(name,url,enabled) VALUES('b','https://b.example/feed',1)",
+        [],
+    )
+    .unwrap();
+    let feed_count = 2;
+    for kind in [
+        "research",
+        "summary",
+        "cluster",
+        "comparison",
+        "article",
+        "ingest",
+        "ping",
     ] {
+        conn.execute("DELETE FROM jobs", []).unwrap();
         conn.execute("INSERT INTO jobs(kind,created) VALUES(?1,1)", [kind])
             .unwrap();
         let id = claim_job(&conn, "worker-a", now).unwrap();
@@ -2122,7 +2163,11 @@ fn w05_lease_covers_the_kind_worst_case() {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(lease_until - now, expected, "lease for kind {kind}");
+        assert_eq!(
+            lease_until - now,
+            lease_secs_for(kind, feed_count, timeout),
+            "lease for kind {kind}"
+        );
     }
 }
 
