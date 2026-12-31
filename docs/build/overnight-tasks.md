@@ -697,10 +697,15 @@ dated line in the progress log.
   `/api/story/1` 41.2 -> 13.7 ms (3x). s03/s05/related unit tests and all 44
   e2e green; live feed/story/api 200, health unchanged. Full gates green
   (202 unit + 44 e2e), deployed.
-- [ ] **G7. Search maps ids without loading the whole store.**
-  `stories_for_ranked_ids` builds a map of every story with bodies; select the
-  ranked ids directly in SQL (`WHERE id IN (...)`) preserving rank order.
-  Test that significance-0 hits still appear. Acceptance: test + timing.
+- [x] **G7. Search maps ids without loading the whole store.** Done:
+  `stories_for_ranked_ids` now selects only the ranked rows by primary key
+  (`WHERE id IN (...)`, parameterized) and restores rank order by walking the
+  ranked id list, instead of mapping every story (with bodies) into a HashMap.
+  Significance-0 hits still survive (bounded by result size, not the pool);
+  `u02_search_maps_ranked_ids_through_the_full_pool` green. Live timings:
+  `/search?q=climate` 7.7 -> 1.4 ms, `?election` 7.6 -> 1.6 ms, `?the` 8.6 ->
+  2.7 ms; 20 results for "climate", honest count line, 200. Full gates green
+  (202 unit + 44 e2e), deployed.
 - [ ] **G8. Cache `config_entries()` by mtime.** 19 call sites re-read
   `config.toml`; some run per card or per job. Add a small cache keyed by
   (path, mtime, len) with a test that a config change is picked up and an
@@ -1071,6 +1076,10 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   comparison_cluster resolves bodies by id; /story 41.8->13.6 ms,
   /api/story 41.2->13.7 ms (3x); full gates green (202 unit + 44 e2e),
   deployed.
+- 2026-12-30 G7: search selects only ranked rows by primary key (no
+  whole-store body map), rank order preserved; live /search 3-5x faster
+  (climate 7.7->1.4 ms); 20 results + honest count; full gates green
+  (202 unit + 44 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

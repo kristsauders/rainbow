@@ -1402,10 +1402,45 @@ fn search_fts(conn: &Connection, query: &str, limit: usize) -> Vec<i64> {
 /// found disappears (`docs/eval-search-2026-12-30.md` addendum). Order
 /// stays the ranking's order.
 fn stories_for_ranked_ids(conn: &Connection, ranked: &[i64]) -> Vec<Story> {
-    let mut by_id: HashMap<i64, Story> = load_stories_sorted(conn)
-        .into_iter()
-        .map(|s| (s.id, s))
-        .collect();
+    if ranked.is_empty() {
+        return Vec::new();
+    }
+    // G7: select only the ranked rows by primary key instead of mapping the
+    // whole store (every body) into a HashMap. Rank order is restored below
+    // by walking the ranked id list, so significance-0 hits survive exactly
+    // as before while the scan is bounded by the result size.
+    let placeholders: Vec<String> = (0..ranked.len()).map(|i| format!("?{}", i + 1)).collect();
+    let mut sql = String::from(
+        "SELECT id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected FROM stories WHERE id IN (",
+    );
+    sql.push_str(&placeholders.join(","));
+    sql.push(')');
+    let mut by_id: HashMap<i64, Story> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        let params: Vec<&dyn rusqlite::ToSql> =
+            ranked.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        if let Ok(rows) = stmt.query_map(params.as_slice(), |r| {
+            Ok(Story {
+                id: r.get(0)?,
+                url: r.get(1)?,
+                title: r.get(2)?,
+                summary: r.get(3)?,
+                body: r.get(4)?,
+                source: r.get(5)?,
+                topic: r.get(6)?,
+                lang: r.get(7)?,
+                published: r.get(8)?,
+                significance: r.get(9)?,
+                independent: r.get(10)?,
+                revision: r.get(11)?,
+                corrected: r.get::<_, i64>(12).unwrap_or(0) != 0,
+            })
+        }) {
+            for story in rows.flatten() {
+                by_id.insert(story.id, story);
+            }
+        }
+    }
     ranked.iter().filter_map(|id| by_id.remove(id)).collect()
 }
 
