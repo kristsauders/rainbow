@@ -728,10 +728,17 @@ dated line in the progress log.
   `g9_request_caps_refuse_oversize_body_chunked_and_big_headers` and
   `g9_slow_partial_request_times_out_without_blocking_others`. Live: chunked
   -> 400, feed -> 200. Full gates green (203 unit + 46 e2e), deployed.
-- [ ] **G10. Fail closed on missing randomness.** `random_session_token`
-  falls back to clock+pid hashing when `/dev/urandom` is unavailable. Return
-  `Option`, refuse pairing with 503 "random source unavailable", and test the
-  injected failure path. Never issue a guessable session. Acceptance: test.
+- [x] **G10. Fail closed on missing randomness.** Done: the clock+pid
+  fallback is gone. `random_session_token` returns `Option<String>` and is
+  `None` when `/dev/urandom` is unavailable or unreadable; `issue_session`
+  returns `Option`; the pairing route refuses with 503
+  `{"error":"random source unavailable"}` instead of minting a guessable
+  session cookie. The 16-byte read is split into `session_token_from<R: Read>`
+  so the failure path is injectable. Test
+  `g10_session_token_fails_closed_without_randomness` (empty source, error
+  source, and a 16-byte source that yields a 32-char hex token; live path
+  works). `t12_pair_issues_session_cookie_and_session_validates` updated.
+  Full gates green (204 unit + 46 e2e), deployed; live feed + /pair 200.
 - [ ] **G11. `Cache-Control` for HTML.** Send `Cache-Control: no-cache` on
   HTML responses (assets keep `immutable`), so back/reload on a phone never
   shows a stale visit. Add an assertion to the sealed-page e2e. Acceptance:
@@ -1100,6 +1107,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   silently ignored; oversize-body/big-header/many-header caps + 5s slow-request
   timeout covered by e2e; live chunked->400, feed->200; full gates green
   (203 unit + 46 e2e), deployed.
+- 2026-12-30 G10: random_session_token fails closed (Option, no clock+pid
+  fallback); pairing refuses 503 when urandom is unavailable; injectable
+  reader tested; full gates green (204 unit + 46 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

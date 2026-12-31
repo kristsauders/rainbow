@@ -5151,11 +5151,28 @@ fn handle(stream: &mut TcpStream) {
                 }
                 let code = v.get("code").and_then(Value::as_str).unwrap_or("");
                 if consume_pairing(&conn, code) {
-                    let token = issue_session(&conn);
-                    let cookie = format!(
-                        "Set-Cookie: rainbow_pair={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000\r\n"
-                    );
-                    respond_with_extra(stream, 200, "application/json", "{\"ok\":true}", &cookie);
+                    // G10: fail closed — if the random source is unavailable,
+                    // refuse instead of minting a guessable session cookie.
+                    match issue_session(&conn) {
+                        Some(token) => {
+                            let cookie = format!(
+                                "Set-Cookie: rainbow_pair={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000\r\n"
+                            );
+                            respond_with_extra(
+                                stream,
+                                200,
+                                "application/json",
+                                "{\"ok\":true}",
+                                &cookie,
+                            );
+                        }
+                        None => respond(
+                            stream,
+                            503,
+                            "application/json",
+                            "{\"error\":\"random source unavailable\"}",
+                        ),
+                    }
                 } else {
                     respond(
                         stream,
@@ -7891,34 +7908,34 @@ fn issue_pairing(conn: &Connection, label: &str) -> (i64, String) {
 
 /// T12: after a short pairing code is accepted, issue a browser session
 /// token (32 hex chars from /dev/urandom) as its own expiring pairing row.
-fn random_session_token() -> String {
+/// G10: read 16 random bytes from `src` and hex-encode them. Split out from
+/// the urandom open so the failure path is injectable in tests.
+fn session_token_from<R: Read>(src: &mut R) -> Option<String> {
     let mut bytes = [0u8; 16];
-    let ok = std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
-        .is_ok();
-    if !ok {
-        // Never leave zeroed bytes in a token if urandom is unavailable:
-        // mix clock + pid through SHA-256 and take a full 128-bit half.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let mixed = sha256_hex(&format!("{nanos}:{}:{}", std::process::id(), now()));
-        return mixed.chars().take(32).collect();
-    }
+    src.read_exact(&mut bytes).ok()?;
     let mut out = String::with_capacity(32);
     for b in bytes {
         let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
     }
-    out
+    Some(out)
 }
-fn issue_session(conn: &Connection) -> String {
-    let token = random_session_token();
+
+/// G10: fail closed. There is deliberately no clock+pid fallback: a
+/// guessable session token is worse than no session at all. If
+/// /dev/urandom is unavailable or unreadable, return None and let the
+/// caller refuse pairing with 503 instead of minting a weak cookie.
+fn random_session_token() -> Option<String> {
+    let mut f = std::fs::File::open("/dev/urandom").ok()?;
+    session_token_from(&mut f)
+}
+fn issue_session(conn: &Connection) -> Option<String> {
+    let token = random_session_token()?;
     let hash = sha256_hex(&token);
     let _ = conn.execute(
         "INSERT INTO pairings(code_hash,label,created,expires) VALUES(?1,'browser session',?2,?3)",
         params![hash, now(), now() + 30 * 86_400],
     );
-    token
+    Some(token)
 }
 
 fn pair_page_html() -> String {
@@ -12937,7 +12954,7 @@ mod tests {
         assert!(consume_pairing(&conn, &code));
         assert!(!consume_pairing(&conn, &code));
         assert!(!pairing_valid(&conn, &code));
-        let token = issue_session(&conn);
+        let token = issue_session(&conn).expect("urandom available in tests");
         assert_eq!(token.len(), 32);
         assert!(pairing_valid(&conn, &token));
         assert!(pair_page_html().contains("pair-code"));
@@ -12949,6 +12966,34 @@ mod tests {
         assert!(!pairing_valid(&conn, &token));
         // Expired rows are rejected too.
         assert!(!pairing_valid(&conn, "0000000000000000"));
+    }
+    #[test]
+    fn g10_session_token_fails_closed_without_randomness() {
+        struct Failing;
+        impl Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("no entropy"))
+            }
+        }
+        // Injected failure: a source that cannot supply 16 bytes yields no
+        // token, so pairing refuses instead of minting a guessable session.
+        let mut empty = std::io::empty();
+        assert!(
+            session_token_from(&mut empty).is_none(),
+            "empty source refuses"
+        );
+        assert!(
+            session_token_from(&mut Failing).is_none(),
+            "error source refuses"
+        );
+        // Success: exactly 16 bytes become a 32-char hex token.
+        let mut source: &[u8] = &[0xab; 16];
+        let token = session_token_from(&mut source).unwrap();
+        assert_eq!(token.len(), 32);
+        assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(token, "ab".repeat(16));
+        // The live path works when urandom is present.
+        assert!(random_session_token().is_some());
     }
     #[test]
     fn t10_feedback_from_ui_save_topic_adjust_undo_and_reset() {
