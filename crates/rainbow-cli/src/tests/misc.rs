@@ -1,0 +1,2888 @@
+//! misc area tests, moved verbatim from the inline module in
+//! main.rs (G19 step 1).
+use super::tests_common::*;
+use super::*;
+
+#[test]
+fn private_ips_blocked() {
+    assert!(is_private_ip(
+        "127.0.0.1".parse::<std::net::IpAddr>().unwrap()
+    ));
+    assert!(!is_private_ip(
+        "8.8.8.8".parse::<std::net::IpAddr>().unwrap()
+    ));
+}
+
+#[test]
+fn localhost_url_rejected() {
+    assert!(check_url("http://localhost/feed.xml").is_err());
+    assert!(check_url("ftp://example.com/x").is_err());
+}
+
+#[test]
+fn m01_eval_report_is_deterministic_and_suite_is_checked() {
+    let suite = json!({
+        "name": "ask-v1", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1",
+        "cases": [
+            {"id": "b", "split": "heldout", "role": "ask", "license": "synthetic"},
+            {"id": "a", "split": "dev", "role": "ask", "license": "synthetic"}
+        ]
+    });
+    let cands = json!({"candidates": [{"provider": "local", "model": "incumbent"}]});
+    assert!(validate_suite(&suite).is_ok());
+    let r1 = build_report(&suite, &cands).to_string();
+    assert_eq!(r1, build_report(&suite, &cands).to_string());
+    assert!(r1.find("\"a\"").unwrap() < r1.find("\"b\"").unwrap());
+    let mut bad = suite.clone();
+    bad["cases"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "a", "split": "dev", "role": "ask", "license": "x"}));
+    assert!(validate_suite(&bad).is_err());
+    bad["prompt_version"] = json!(null);
+    assert!(validate_suite(&bad).is_err());
+}
+
+#[test]
+fn m02_role_scorers_score_dimensions_independently() {
+    let good = json!({"id": "g", "role": "ask", "annotations": {"should_abstain": false, "keywords": ["aurora"], "citations": ["s1"]}});
+    assert_eq!(
+        score_case(&good, "aurora [citation: s1]"),
+        json!({"abstention_ok": true, "meaning_ok": true, "citation_ok": true})
+    );
+    // Fabricated citation fails only the citation dimension.
+    assert_eq!(
+        score_case(&good, "aurora [citation: s99]"),
+        json!({"abstention_ok": true, "meaning_ok": true, "citation_ok": false})
+    );
+    // Altered meaning fails only meaning.
+    assert_eq!(
+        score_case(&good, "volcano [citation: s1]"),
+        json!({"abstention_ok": true, "meaning_ok": false, "citation_ok": true})
+    );
+    let abstain = json!({"id": "x", "role": "ask", "annotations": {"should_abstain": true, "keywords": [], "citations": []}});
+    assert_eq!(
+        score_case(&abstain, "abstain")["abstention_ok"],
+        json!(true)
+    );
+    assert_eq!(
+        score_case(&abstain, "guessing")["abstention_ok"],
+        json!(false)
+    );
+    // Aggregates split by role and split.
+    let suite = json!({"name": "s", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1", "cases": [
+        {"id": "a", "split": "dev", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": false, "keywords": ["sky"], "citations": ["s1"]}},
+        {"id": "b", "split": "heldout", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": true, "keywords": [], "citations": []}}
+    ]});
+    let report = build_report(
+        &suite,
+        &json!({"candidates": [{"provider": "local", "model": "incumbent"}]}),
+    );
+    assert_eq!(report["summaries"].as_array().unwrap().len(), 2);
+    assert_eq!(report["results"][0]["score"]["meaning_ok"], json!(true));
+}
+
+#[test]
+fn m03_compare_pairs_cases_and_requires_heldout_evidence() {
+    let mk = |ok: bool| {
+        let score = json!({"abstention_ok": ok, "meaning_ok": ok, "citation_ok": ok});
+        json!({"suite": "s", "results": (0..4).map(|i| json!({"case": format!("c{i}"), "role": "ask", "split": "heldout", "score": score})).collect::<Vec<_>>()})
+    };
+    let cmp = compare_reports(&mk(false), &mk(true));
+    assert_eq!(cmp["verdicts"][0]["verdict"], json!("promote-candidate"));
+    // Fewer than 3 held-out pairs is inconclusive even if better.
+    let thin = json!({"suite": "s", "results": [json!({"case": "c0", "role": "ask", "split": "heldout", "score": json!({"abstention_ok": true, "meaning_ok": true, "citation_ok": true})})]});
+    assert_eq!(
+        compare_reports(&thin, &thin)["verdicts"][0]["verdict"],
+        json!("inconclusive")
+    );
+    // Equal quality keeps the baseline.
+    assert_eq!(
+        compare_reports(&mk(true), &mk(true))["verdicts"][0]["verdict"],
+        json!("keep-baseline")
+    );
+}
+
+#[test]
+fn m03_warm_cold_failures_and_resource_skip_are_recorded() {
+    let suite = json!({"name": "s", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1", "cases": [
+        {"id": "a", "split": "heldout", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": false, "keywords": ["sky"], "citations": ["s1"]}},
+        {"id": "b", "split": "heldout", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": true, "keywords": [], "citations": []}}
+    ]});
+    let report = build_report(
+        &suite,
+        &json!({"candidates": [
+            {"provider": "local", "model": "warm-model", "timing": "warm", "failures": ["b"], "latencies_ms": {"a": 100.0, "b": 300.0}},
+            {"provider": "local", "model": "cold-model", "timing": "cold", "latencies_ms": {"a": 900.0, "b": 1100.0}},
+            {"provider": "local", "model": "busy", "skip_reason": "resource contention"}
+        ]}),
+    );
+    // Warm and cold are reported separately.
+    let ts = report["timing_summaries"].as_array().unwrap();
+    assert_eq!(ts.len(), 2);
+    assert!(
+        ts.iter()
+            .any(|x| x["timing"] == json!("warm") && x["p50_ms"] == json!(100.0))
+    );
+    assert!(
+        ts.iter()
+            .any(|x| x["timing"] == json!("cold") && x["p95_ms"] == json!(1100.0))
+    );
+    // Failures are counted as failures, not passes.
+    let failed: Vec<_> = report["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["status"] == json!("failed"))
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["score"]["meaning_ok"], json!(false));
+    // Resource skip is recorded and produces no results.
+    assert_eq!(
+        report["skipped"],
+        json!([{"candidate": "busy", "reason": "resource contention"}])
+    );
+    assert!(
+        !report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["candidate"] == json!("busy"))
+    );
+}
+
+#[test]
+fn m03_small_paired_lead_is_wide_uncertainty_and_inconclusive() {
+    let mk = |ok: bool| {
+        let score = json!({"abstention_ok": ok, "meaning_ok": ok, "citation_ok": ok});
+        json!({"suite": "s", "results": (0..10).map(|i| json!({"case": format!("c{i}"), "role": "ask", "split": "heldout", "score": score})).collect::<Vec<_>>()})
+    };
+    // 10 pairs, candidate better by exactly one: within noise.
+    let mut cand = mk(true);
+    cand["results"][0] = json!({"case": "c0", "role": "ask", "split": "heldout", "score": json!({"abstention_ok": false, "meaning_ok": false, "citation_ok": false})});
+    let base = mk(true);
+    // Make baseline all-ok and candidate 9/10: diff -1 keeps baseline; use reverse for lead:
+    let cmp = compare_reports(&mk(false), &cand);
+    // baseline 0/10 vs candidate 9/10 is a real lead.
+    assert_eq!(cmp["verdicts"][0]["verdict"], json!("promote-candidate"));
+    let _ = base;
+}
+
+#[test]
+fn m04_recommend_carries_version_pins_and_promote_requires_them() {
+    let cmp = json!({"verdicts": [
+        {"role": "ask", "verdict": "promote-candidate", "candidate": "challenger",
+         "suite": "s", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1",
+         "paired": 30, "paired_diff": 30}
+    ]});
+    let route = recommend_route(&cmp);
+    let r = &route["routes"][0];
+    assert_eq!(r["prompt_version"], json!("ask@1"));
+    assert_eq!(r["schema_version"], json!("1"));
+    assert_eq!(r["scorer_version"], json!("1"));
+    assert_eq!(r["paired_diff"], json!(30));
+    // A hand-written proposal without pins must not survive recommend's shape:
+    // recommend only emits verdicts carrying pins, so an unpinned verdict yields "" pins.
+    let bare = recommend_route(
+        &json!({"verdicts": [{"role": "ask", "verdict": "promote-candidate", "candidate": "x"}]}),
+    );
+    assert_eq!(bare["routes"][0]["prompt_version"], json!(""));
+}
+
+#[test]
+fn m04_recommend_only_promotes_proven_roles() {
+    let cmp = json!({"verdicts": [
+        {"role": "ask", "verdict": "promote-candidate", "candidate": "challenger"},
+        {"role": "research", "verdict": "inconclusive", "candidate": "challenger"},
+        {"role": "summary", "verdict": "keep-baseline", "candidate": "challenger"}
+    ]});
+    let route = recommend_route(&cmp);
+    assert_eq!(route["status"], json!("proposed"));
+    assert_eq!(route["routes"].as_array().unwrap().len(), 1);
+    assert_eq!(route["routes"][0]["role"], json!("ask"));
+    let none = recommend_route(
+        &json!({"verdicts": [{"role": "ask", "verdict": "inconclusive", "candidate": "x"}]}),
+    );
+    assert_eq!(none["status"], json!("no-promotion"));
+    assert_eq!(none["routes"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn x01_pairing_expires_and_revokes() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let (_id, code) = issue_pairing(&conn, "phone");
+    assert!(pairing_valid(&conn, &code));
+    assert!(!pairing_valid(&conn, "wrong-code"));
+    conn.execute("UPDATE pairings SET revoked=1", []).unwrap();
+    assert!(!pairing_valid(&conn, &code));
+    let (_id2, code2) = issue_pairing(&conn, "tablet");
+    conn.execute("UPDATE pairings SET expires=?1", [now() - 1])
+        .unwrap();
+    assert!(!pairing_valid(&conn, &code2));
+}
+
+#[test]
+fn e06_offline_replay_both_strategies() {
+    // E06 acceptance: both extractive and model strategies can be
+    // replayed offline without calling the model endpoint. The eval
+    // system uses recorded_response to build deterministic outputs
+    // from case annotations.
+    let case = json!({
+        "id": "test-case-1",
+        "annotations": {
+            "should_abstain": false,
+            "keywords": ["test", "replay"],
+            "citations": [{"story_id": 1, "title": "T"}]
+        }
+    });
+
+    // Extractive strategy: recorded_response builds output from annotations
+    let extractive_out = recorded_response(&case);
+    assert!(extractive_out.contains("test-case-1"));
+    assert!(extractive_out.contains("test"));
+    assert!(extractive_out.contains("replay"));
+
+    // Model strategy: same recorded output, but the handler would
+    // call chat_completion when strategy=model. For offline replay,
+    // we verify the same deterministic output is produced.
+    let model_out = recorded_response(&case);
+    assert_eq!(extractive_out, model_out);
+
+    // Abstention case: should_abstain=true produces "abstain"
+    let abstain_case = json!({
+        "id": "test-case-2",
+        "annotations": {
+            "should_abstain": true
+        }
+    });
+    let abstain_out = recorded_response(&abstain_case);
+    assert_eq!(abstain_out, "abstain");
+}
+
+#[test]
+fn l04_low_disk_guard_parses_df_and_gates_writes() {
+    let out = "Filesystem     1K-blocks      Used Available Use% Mounted on\n/dev/sda1     1024000    500000     524000  49% /home\n";
+    assert_eq!(parse_df_available_kb(out), Some(524_000));
+    assert_eq!(
+        parse_df_available_kb("Filesystem 1K-blocks Used Available Use% Mounted on\n"),
+        None
+    );
+    assert_eq!(parse_df_available_kb(""), None);
+    assert!(disk_writes_ok(&std::env::temp_dir()));
+    // Unknown disk state fails closed rather than allowing writes.
+    assert!(!disk_writes_ok(Path::new(
+        "/definitely/not/a/real/rainbow/path"
+    )));
+}
+
+#[test]
+fn l04_prune_keeps_saved_and_export_is_sanitized() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let old = now() - 100 * 86_400;
+    conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/old','Old','world',1,?1)", [old]).unwrap();
+    let old_id = conn.last_insert_rowid();
+    conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/keep','Keep','world',1,?1)", [old]).unwrap();
+    let keep_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+        params![keep_id, now()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sources(name,url,topic,enabled) VALUES('S','https://ex.com/f','world',1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO preferences(topic,weight,updated) VALUES('world',2,1)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(try_prune_old_at(&conn, 90, now()).unwrap(), 1);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM stories", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let _ = old_id;
+    let exp = sanitized_export(&conn);
+    let v: Value = serde_json::from_str(&exp).unwrap();
+    assert_eq!(v["saved"].as_array().unwrap().len(), 1);
+    assert!(exp.contains("preferences"));
+    assert!(
+        !exp.contains("body") && !exp.contains("feedback"),
+        "export must not leak bodies or feedback"
+    );
+}
+
+#[test]
+fn l04_retention_audit_counts_old_saved_revisions_and_orphans() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now = 1_000_000;
+    let old = now - 100 * 86_400;
+    conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/a','A','world',1,?1)", [old]).unwrap();
+    let a = conn.last_insert_rowid();
+    conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/b','B','world',1,?1)", [old]).unwrap();
+    let b = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+        params![b, now],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,body,saved_at) VALUES(?1,1,'https://ex.com/a','A','prior passage',?2)", params![a, now]).unwrap();
+    conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,body,saved_at) VALUES(999,1,'https://ex.com/gone','G','lost passage',?1)", [now]).unwrap();
+    assert_eq!(retention_audit(&conn, now, 90), (2, 1, 2, 1));
+    assert_eq!(retention_audit(&conn, now, 200), (0, 0, 2, 1));
+}
+
+#[test]
+fn l04_simulated_month_ages_out_unsaved_keeps_saved() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let start = 1_000_000;
+    // One story per day for 40 days, plus one saved from day 1.
+    let mut saved_id = 0;
+    for day in 0..40 {
+        let pub_at = start + day * 86_400;
+        conn.execute(
+                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'T','world',1,?2)",
+                params![format!("https://ex.com/d{day}"), pub_at],
+            )
+            .unwrap();
+        if day == 0 {
+            saved_id = conn.last_insert_rowid();
+        }
+    }
+    conn.execute(
+        "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+        params![saved_id, start],
+    )
+    .unwrap();
+    // Simulate 30 days passing: prune a 14-day window daily.
+    for day in 1..=30 {
+        try_prune_old_at(&conn, 14, start + day * 86_400).unwrap();
+    }
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .unwrap();
+    // Days 16..=39 (24 stories; day 16 is exactly 14 days old,
+    // so the strict cutoff keeps it) plus the saved day-0 story.
+    assert_eq!(remaining, 25);
+    let saved_kept: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories WHERE id = ?1",
+            [saved_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved_kept, 1);
+    assert_eq!(
+        retention_audit(&conn, start + 30 * 86_400, 14).0,
+        1,
+        "only the saved story is older than 14 days"
+    );
+}
+
+#[test]
+fn s01_retention_days_defaults_to_30_and_zero_disables() {
+    assert_eq!(retention_days(&[]), Some(30));
+    let off = vec![("retention.story_days".to_string(), "0".to_string())];
+    assert_eq!(retention_days(&off), None);
+    let neg = vec![("retention.story_days".to_string(), "-5".to_string())];
+    assert_eq!(retention_days(&neg), None);
+    let on = vec![("retention.story_days".to_string(), "7".to_string())];
+    assert_eq!(retention_days(&on), Some(7));
+    // The config parser must accept the key, or it never reaches the code.
+    let (entries, unknown) = parse_config("[retention]\nstory_days = 30\n");
+    assert!(unknown.is_empty(), "retention.story_days must be known");
+    assert_eq!(retention_days(&entries), Some(30));
+    let (entries, _) = parse_config("[retention]\nstory_days = 0\n");
+    assert_eq!(retention_days(&entries), None);
+}
+
+#[test]
+fn s01_auto_prune_gate_is_once_a_day() {
+    let day: i64 = 86_400;
+    assert!(auto_prune_due(0, day), "the first run is due");
+    assert!(!auto_prune_due(day, day + day - 1), "not due within 24h");
+    assert!(auto_prune_due(day, day + day), "due after 24h");
+}
+
+#[test]
+fn s01_prune_cascades_to_derived_tables_and_keeps_saved() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_000_000;
+    let old = now - 100 * 86_400;
+    conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/old','Old','world',1,?1)", [old]).unwrap();
+    let old_id = conn.last_insert_rowid();
+    conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/saved','Saved','world',1,?1)", [old]).unwrap();
+    let saved_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+        params![saved_id, now],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/new','New','world',1,?1)", [now]).unwrap();
+    let new_id = conn.last_insert_rowid();
+    for id in [old_id, saved_id, new_id] {
+        conn.execute("INSERT INTO article_texts(story_id,body,url,fetched) VALUES(?1,'body','https://ex.com/x',?2)", params![id, now]).unwrap();
+        conn.execute(
+            "INSERT INTO research_runs(story_id,status,answer,updated) VALUES(?1,'done','ans',?2)",
+            params![id, now],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO embeddings(model,story_id,revision,vector,dim,created) VALUES('m',?1,1,'[0]',1,?2)", params![id, now]).unwrap();
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+            params![id, now],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        try_prune_old_at(&conn, 30, now).unwrap(),
+        1,
+        "only the old unsaved story goes"
+    );
+    let stories: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stories, 2, "saved and recent stories survive");
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count(&format!(
+            "SELECT COUNT(*) FROM article_texts WHERE story_id = {old_id}"
+        )),
+        0,
+        "article text cascades with the story"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT COUNT(*) FROM article_texts WHERE story_id = {saved_id}"
+        )),
+        1,
+        "saved story keeps its article text"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT COUNT(*) FROM article_texts WHERE story_id = {new_id}"
+        )),
+        1,
+        "recent story keeps its article text"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT COUNT(*) FROM research_runs WHERE story_id = {old_id}"
+        )),
+        0,
+        "research runs cascade"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT COUNT(*) FROM embeddings WHERE story_id = {old_id}"
+        )),
+        0,
+        "embeddings cascade"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT COUNT(*) FROM feedback WHERE story_id = {old_id}"
+        )),
+        0,
+        "orphan feedback is removed"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT COUNT(*) FROM feedback WHERE story_id = {saved_id}"
+        )),
+        1,
+        "saved feedback stays"
+    );
+}
+
+#[test]
+fn g8_config_cache_reuses_unchanged_file_and_picks_up_changes() {
+    let dir = std::env::temp_dir().join(format!("rb-g8-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "agent.ask.strategy = \"model\"\n").unwrap();
+    let mut cache: Option<CachedConfig> = None;
+    let mut loads = 0;
+    // First call loads the file once.
+    let a = cached_config_load(&mut cache, &path, || {
+        loads += 1;
+        parse_config(&std::fs::read_to_string(&path).unwrap()).0
+    });
+    assert_eq!(loads, 1, "first call reads the file");
+    // Unchanged file: served from the cache, loader never runs.
+    let b = cached_config_load(&mut cache, &path, || {
+        loads += 1;
+        parse_config(&std::fs::read_to_string(&path).unwrap()).0
+    });
+    assert_eq!(loads, 1, "unchanged file is not re-read");
+    assert_eq!(a, b, "cached entries match a fresh parse");
+    // Changed file: the cache is invalidated and the change is picked up.
+    std::fs::write(&path, "agent.ask.strategy = \"extractive\"\n").unwrap();
+    let c = cached_config_load(&mut cache, &path, || {
+        loads += 1;
+        parse_config(&std::fs::read_to_string(&path).unwrap()).0
+    });
+    assert_eq!(loads, 2, "changed file is re-read");
+    assert_ne!(a, c, "the config change is visible");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn g5_revision_churn_warning_names_top_churners() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_000_000;
+    // A churning story (12 revisions in 24h), a steady story (2), and a
+    // story whose churn is all older than the window (must not warn).
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://churn','Churning story','world',1,?1)",
+            params![now],
+        )
+        .unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://steady','Steady story','world',1,?1)",
+            params![now],
+        )
+        .unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://old','Old churn','world',1,?1)",
+            params![now],
+        )
+        .unwrap();
+    for rev in 1..=12 {
+        conn.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,body,source,saved_at) VALUES(1,?1,'https://churn','Churning story','body','Src',?2)",
+                params![rev, now - 3600],
+            )
+            .unwrap();
+    }
+    for rev in 1..=2 {
+        conn.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,body,source,saved_at) VALUES(2,?1,'https://steady','Steady story','body','Src',?2)",
+                params![rev, now - 3600],
+            )
+            .unwrap();
+    }
+    for rev in 1..=12 {
+        conn.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,body,source,saved_at) VALUES(3,?1,'https://old','Old churn','body','Src',?2)",
+                params![rev, now - 3 * 86_400],
+            )
+            .unwrap();
+    }
+    let issues = health_checks(&conn, now);
+    let issue = issues
+        .iter()
+        .find(|i| i.area == "revisions")
+        .expect("churn warning present");
+    assert!(
+        issue.message.contains("1 stor") && issue.message.contains("#1"),
+        "the churning story is named: {}",
+        issue.message
+    );
+    assert!(
+        !issue.message.contains("#3") && !issue.message.contains("#2"),
+        "steady and old-churn stories are not named: {}",
+        issue.message
+    );
+    // Below the threshold: no warning at all.
+    let conn2 = Connection::open_in_memory().unwrap();
+    conn2.execute_batch(SCHEMA).unwrap();
+    conn2.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://s','t','world',1,?1)",
+            params![now],
+        )
+        .unwrap();
+    for rev in 1..=10 {
+        conn2.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,body,source,saved_at) VALUES(1,?1,'https://s','t','body','Src',?2)",
+                params![rev, now - 60],
+            )
+            .unwrap();
+    }
+    assert!(
+        !health_checks(&conn2, now)
+            .iter()
+            .any(|i| i.area == "revisions"),
+        "exactly 10 revisions a day does not warn"
+    );
+}
+
+#[test]
+fn g18_backup_age_warning_and_storage_helpers() {
+    let now: i64 = 1_760_000_000;
+    let at = |secs: i64| {
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(u64::try_from(secs).unwrap())
+    };
+    // Pure mtime math: 0 when fresh, warns beyond two days.
+    assert_eq!(backup_age_days(now, at(now)), Some(0));
+    assert_eq!(backup_age_days(now, at(now - 2 * 86_400)), Some(2));
+    assert_eq!(backup_age_days(now, at(now - 3 * 86_400)), Some(3));
+    // No backup warns; two days old does not; three days does.
+    assert!(
+        health_backup_issues(now, None)
+            .iter()
+            .any(|i| i.area == "backup" && i.severity == "warn")
+    );
+    assert!(health_backup_issues(now, Some(at(now - 2 * 86_400))).is_empty());
+    let stale = health_backup_issues(now, Some(at(now - 3 * 86_400)));
+    assert_eq!(stale.len(), 1);
+    assert!(stale[0].message.contains("3d"), "{}", stale[0].message);
+    // The scan finds the newest of backup.sqlite3 and backups/rainbow-*.
+    let dir = std::env::temp_dir().join(format!("rb-g18-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("backups")).unwrap();
+    assert!(newest_backup_mtime(&dir).is_none());
+    std::fs::write(dir.join("backup.sqlite3"), b"x").unwrap();
+    std::fs::write(dir.join("backups/rainbow-20261230-000000.sqlite3"), b"y").unwrap();
+    std::fs::write(dir.join("backups/notes.txt"), b"z").unwrap();
+    let mt = newest_backup_mtime(&dir).expect("scan finds backups");
+    assert_eq!(backup_age_days(now, mt), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Sizes: known byte count; absent file reads None.
+    let dir = std::env::temp_dir().join(format!("rb-g18-size-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(file_size_bytes(&dir.join("gone")), None);
+    std::fs::write(dir.join("db"), b"12345").unwrap();
+    assert_eq!(file_size_bytes(&dir.join("db")), Some(5));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn g18_weekly_quick_check_runs_and_gates_on_maintenance_key() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_760_000_000;
+    // First pass runs and records the gate.
+    let first = weekly_quick_check(&conn, now).expect("first pass runs");
+    assert!(first.contains("ok"), "{first}");
+    // Immediately after: gated out for the week.
+    assert!(weekly_quick_check(&conn, now + 60).is_none());
+    // A week later: runs again.
+    assert!(weekly_quick_check(&conn, now + 7 * 86_400 + 1).is_some());
+}
+
+#[test]
+fn l04_drill_backup_restore_roundtrip_keeps_stories() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for i in 0..3 {
+        conn.execute(
+                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'T','world',1,1)",
+                params![format!("https://ex.com/{i}")],
+            )
+            .unwrap();
+    }
+    assert_eq!(run_drill(&conn).unwrap(), 3);
+}
+
+#[test]
+fn l03_source_anomaly_flags_spike_and_silence_not_steady_source() {
+    let dir = std::env::temp_dir().join(format!("rb-l03anom-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for s in ["Steady", "Spiky", "Silent"] {
+        conn.execute(
+            "INSERT INTO sources(name,url) VALUES(?1,?2)",
+            params![s, format!("https://ex.com/{s}")],
+        )
+        .unwrap();
+    }
+    let ins = |c: &Connection, src: &str, pub_: i64| {
+        c.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision) VALUES(?1,?2,'','',?3,'world','en',?4,10,1,1)",
+                params![format!("https://ex.com/{src}/{pub_}"), "T", src, pub_],
+            )
+            .unwrap();
+    };
+    let now = 1_760_000_000;
+    // Steady: 2/day for 8 days. Spiky: 1/day prior, 6 today.
+    // Silent: 6 in prior week, none today.
+    for d in 1..=8i64 {
+        ins(&conn, "Steady", now - d * 86_400);
+        ins(&conn, "Steady", now - d * 86_400 + 3600);
+        if d > 1 {
+            ins(&conn, "Spiky", now - d * 86_400);
+        }
+    }
+    for h in 0..6i64 {
+        ins(&conn, "Spiky", now - 3600 * (h + 1));
+    }
+    for d in 2..=6i64 {
+        ins(&conn, "Silent", now - d * 86_400);
+    }
+    let anomalies = source_anomalies(&conn, now);
+    let names: Vec<&str> = anomalies.iter().map(|a| a.0.as_str()).collect();
+    assert!(names.contains(&"Spiky"), "spike flagged: {names:?}");
+    assert!(names.contains(&"Silent"), "silence flagged: {names:?}");
+    assert!(!names.contains(&"Steady"), "steady not flagged: {names:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn l03_trend_needs_two_sources_not_one_noisy_platform() {
+    let mk = |source: &str| Story {
+        id: 0,
+        url: String::new(),
+        title: String::new(),
+        summary: String::new(),
+        body: String::new(),
+        source: source.into(),
+        topic: "ai-tech".into(),
+        lang: "en".into(),
+        published: 0,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    let single: Vec<Story> = (0..5).map(|_| mk("Lobsters")).collect();
+    assert!(
+        detect_trends(&single).is_empty(),
+        "one source is noise, not a trend"
+    );
+    let mut cross = single;
+    cross.push(mk("Hacker News"));
+    cross.push(mk("Hacker News"));
+    let trends = detect_trends(&cross);
+    assert_eq!(trends.len(), 1);
+    assert_eq!(trends[0], ("ai-tech".to_string(), 7, 2));
+}
+
+#[test]
+fn l01_explicit_dominates_sparse_learning_and_undo_restores() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,topic,significance) VALUES('https://ex.com/1','T','ai',10)",
+        [],
+    )
+    .unwrap();
+    let id = conn.last_insert_rowid();
+    for _ in 0..2 {
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+            params![id, now()],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        topic_delta(&conn, "ai"),
+        0,
+        "fewer than 3 signals: no learning"
+    );
+    conn.execute(
+        "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+        params![id, now()],
+    )
+    .unwrap();
+    assert_eq!(topic_delta(&conn, "ai"), 3);
+    set_preference(&conn, "ai", -4);
+    assert_eq!(topic_delta(&conn, "ai"), -4, "explicit dominates learned");
+    let diary_id = conn
+        .query_row("SELECT MAX(id) FROM diary", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    assert!(undo_diary(&conn, diary_id));
+    assert_eq!(
+        topic_delta(&conn, "ai"),
+        3,
+        "undo removes explicit, learned returns"
+    );
+    assert!(!undo_diary(&conn, diary_id), "undo is idempotent");
+}
+
+#[test]
+fn l01_reset_clears_learned_state_but_keeps_explicit_preferences() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let mk = |topic: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance) VALUES(?1,'T',?2,10)",
+            params![format!("https://ex.com/{topic}"), topic],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let learned = mk("science");
+    for _ in 0..3 {
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+            params![learned, now()],
+        )
+        .unwrap();
+    }
+    assert_eq!(topic_delta(&conn, "science"), 3, "learned from feedback");
+    let explicit = mk("ai");
+    for _ in 0..3 {
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'not-useful',?2)",
+            params![explicit, now()],
+        )
+        .unwrap();
+    }
+    set_preference(&conn, "ai", 4);
+    reset_learned_state(&conn);
+    assert_eq!(
+        topic_delta(&conn, "science"),
+        0,
+        "reset clears learned delta"
+    );
+    assert_eq!(
+        topic_delta(&conn, "ai"),
+        4,
+        "reset keeps explicit preferences"
+    );
+    // Skipping / impressions record nothing, so they change nothing.
+    assert_eq!(topic_delta(&conn, "music"), 0);
+}
+
+#[test]
+fn e06_strategies_switch_independently_and_fall_back() {
+    let entries = vec![
+        ("agent.ask.strategy".into(), "model".into()),
+        ("agent.research.strategy".into(), "extractive".into()),
+        (
+            "model.ask.endpoint".into(),
+            "http://127.0.0.1:9292/v1".into(),
+        ),
+    ];
+    assert_eq!(effective_strategy(&entries, "ask"), "model");
+    assert_eq!(effective_strategy(&entries, "research"), "extractive");
+    // Model strategy with no local provider falls back, shape unchanged.
+    let no_provider = vec![("agent.ask.strategy".into(), "model".into())];
+    assert_eq!(effective_strategy(&no_provider, "ask"), "extractive");
+}
+
+#[test]
+fn e05_figures_for_story_without_provider_is_extractive() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let s = Story {
+        id: 1,
+        url: "https://example.invalid/1".into(),
+        title: "T".into(),
+        summary: "Exports hit 40 percent of output.".into(),
+        body: "Sales rose $1.2 million last year.".into(),
+        source: "s".into(),
+        topic: "t".into(),
+        lang: "en".into(),
+        published: 0,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    // No figures provider in the default config: extractive only.
+    let figs = figures_for_story(&conn, &s);
+    assert_eq!(figs.len(), 2);
+    assert!(
+        figs.iter()
+            .all(|f| s.body.contains(&f.sentence) || s.summary.contains(&f.sentence))
+    );
+}
+
+#[test]
+fn figures_and_timeline_strip_html_attribute_residue() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let s = Story {
+            id: 1,
+            url: "https://example.invalid/1".into(),
+            title: "T".into(),
+            summary: String::new(),
+            body: "Sales rose $1.2 million last year.\" data-chronoton-post-id=\"1153980\" data-chronoton-expand-collapse=\"1\" The board met in 2024.".into(),
+            source: "s".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+    // The junk attribute run must not become a figure, and the legitimate
+    // number in the same body must survive.
+    let figs = figures_for_story(&conn, &s);
+    assert!(
+        figs.iter()
+            .all(|f| !f.sentence.contains("data-chronoton") && !f.sentence.contains("1153980")),
+        "no junk figure: {:?}",
+        figs.iter().map(|f| &f.sentence).collect::<Vec<_>>()
+    );
+    assert!(
+        figs.iter().any(|f| f.value == "$1.2"),
+        "the legitimate figure survives"
+    );
+    // The timeline strips the junk out of a dated sentence too.
+    let tl = timeline_html(&s.body);
+    assert!(!tl.contains("data-chronoton"), "{tl}");
+    assert!(!tl.contains("1153980"), "{tl}");
+}
+
+#[test]
+fn e05_figures_are_typed_and_sourced() {
+    let figs =
+        extract_figures("Savings of $1.2 million were reported. The bus ran 40 minutes late.");
+    assert_eq!(figs.len(), 2);
+    assert_eq!(figs[0].value, "$1.2");
+    assert_eq!(figs[0].unit, "million");
+    assert!(figs[0].sentence.contains("Savings"));
+    assert_eq!(
+        extract_figures("No numbers here at all."),
+        Vec::<Figure>::new()
+    );
+}
+
+#[test]
+fn e05_figures_never_invent_a_counterclaim() {
+    // False-balance guard: a one-sided consensus fixture yields
+    // only sentences literally present in the source, so the
+    // extractive path cannot manufacture an equal-weight
+    // opposing claim.
+    let text = "Climate scientists say the ice sheet lost 250 billion tonnes this year. \
+                    Temperatures rose 1.2 degrees since 1990.";
+    for fig in extract_figures(text) {
+        assert!(text.contains(&fig.sentence), "figure must quote the source");
+    }
+    let html = figures_from(&extract_figures(text));
+    assert!(!html.contains("critics") && !html.contains("on the other hand"));
+    // Feed boilerplate never yields a figure ("5 points | 0 comments").
+    let bo = extract_figures(
+        "submitted by rss to latam 5 points | 0 comments https://ex.com/a real content sentence here",
+    );
+    assert!(bo.is_empty(), "boilerplate yields no figure: {bo:?}");
+    // Any dated entry is likewise a verbatim source sentence.
+    for entry in extract_timeline(text) {
+        assert!(text.contains(&entry), "timeline must quote the source");
+    }
+}
+
+#[test]
+fn e04_providers_local_only_and_versioned_prompts() {
+    let entries = vec![
+        (
+            "model.ask.endpoint".into(),
+            "http://127.0.0.1:9292/v1".into(),
+        ),
+        ("model.ask.policy".into(), "loaded-only".into()),
+        (
+            "model.research.endpoint".into(),
+            "https://remote.example.com/v1".into(),
+        ),
+    ];
+    assert!(provider_available(&entries, "ask"));
+    assert!(!provider_available(&entries, "research")); // remote default refused
+    assert_eq!(prompt_for("ask").map(|(v, _)| v), Some("ask@1"));
+    assert_eq!(prompt_for("nope"), None);
+    assert!(
+        is_local_endpoint("http://192.168.202.132:9292")
+            && !is_local_endpoint("https://api.example.com")
+    );
+}
+
+#[test]
+fn e04_model_field_parsed_and_remote_provider_rejected() {
+    let entries = vec![
+        (
+            "model.ask.endpoint".into(),
+            "http://127.0.0.1:9292/v1".into(),
+        ),
+        ("model.ask.model".into(), "test-model".into()),
+        (
+            "model.research.endpoint".into(),
+            "https://remote.example.com/v1".into(),
+        ),
+    ];
+    let pr = provider_for(&entries, "ask").expect("local ask provider");
+    assert_eq!(pr.model, "test-model");
+    assert_eq!(pr.endpoint, "http://127.0.0.1:9292/v1");
+    assert!(provider_for(&entries, "research").is_none());
+    assert_eq!(prompt_for("research").map(|(v, _)| v), Some("research@1"));
+}
+
+#[test]
+fn e03_listen_segments_strip_urls_and_partition_cache() {
+    let segs = listen_segments("First sentence. See https://example.com now. Second [1] one.");
+    assert_eq!(segs, vec!["First sentence", "See now", "Second one"]);
+    assert_ne!(
+        listen_cache_key(1, 1, "default", 1.0),
+        listen_cache_key(1, 2, "default", 1.0)
+    );
+    assert_ne!(
+        listen_cache_key(1, 1, "default", 1.0),
+        listen_cache_key(1, 1, "other", 1.0)
+    );
+}
+
+#[test]
+fn e01_evidence_offsets_and_validation() {
+    let body = "The river rose two metres overnight. People moved to higher ground.";
+    let (s, e) = find_evidence(body, "rose two metres").unwrap();
+    assert_eq!((s, e), (10, 25));
+    let ev = EvidencePassage {
+        story_id: 9,
+        revision: 3,
+        start: s,
+        end: e,
+        excerpt: "rose two metres".into(),
+    };
+    assert!(validate_evidence(body, &ev));
+    let bad = EvidencePassage {
+        excerpt: "rose three metres".into(),
+        ..ev
+    };
+    assert!(!validate_evidence(body, &bad));
+    assert_eq!(find_evidence(body, "missing phrase"), None);
+}
+
+#[test]
+fn u02_save_is_idempotent() {
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for _ in 0..3 {
+        conn.execute(
+            "INSERT OR IGNORE INTO saved(story_id,saved_at) VALUES(7,42)",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM saved", [], |r| r.get(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        conn.query_row::<i64, _, _>("SELECT saved_at FROM saved", [], |r| r.get(0))
+            .unwrap(),
+        42
+    );
+}
+
+#[test]
+fn timeline_ignores_publisher_credit_year() {
+    // Regression: a WordPress credit whose repeated title carries a
+    // year ("...Watch in 2027 appeared first on ...") was mined as a
+    // timeline entry.
+    let body = "Launches pick up over the holiday. The post Top Spaceflight Missions to Watch in 2027 appeared first on Sky & Telescope.";
+    assert_eq!(timeline_html(body), "", "credit sentence not mined");
+    // Two genuine dated sentences produce a timeline; a single stray
+    // date is hidden (F7).
+    let one = "On Dec 2, 2026 the council voted.";
+    assert_eq!(
+        timeline_html(one),
+        "",
+        "one dated sentence is not a timeline"
+    );
+    let dated = "On Dec 2, 2026 the council voted. On Dec 9, 2026 the budget passed. The post X appeared first on Y.";
+    assert!(timeline_html(dated).contains("Dec 2, 2026"));
+    assert!(timeline_html(dated).contains("Dec 9, 2026"));
+}
+
+#[test]
+fn placeholder_only_stories_get_no_figures_or_timeline() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // A Politico video item: the whole stored text is the title plus
+    // an image caption. No figure, no timeline, empty prose.
+    let title = "Meet the 2028 holiday power brokers";
+    let politico = Story {
+        id: 1,
+        url: "https://example.invalid/1".into(),
+        title: title.into(),
+        summary: format!("{title} lead image"),
+        body: format!("{title} lead image"),
+        source: "s".into(),
+        topic: "t".into(),
+        lang: "en".into(),
+        published: 0,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    assert!(placeholder_only(&politico));
+    assert_eq!(figures_for_story(&conn, &politico).len(), 0);
+    assert_eq!(story_timeline(&politico), "");
+    // A real story keeps its figures and timeline.
+    let real = Story {
+            id: 2,
+            url: "https://example.invalid/2".into(),
+            title: "T".into(),
+            summary: "Exports hit 40 percent of output.".into(),
+            body: "Sales rose $1.2 million last year. On Dec 2, 2026 the council voted. On Dec 9, 2026 the budget passed.".into(),
+            source: "s".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+    assert!(!placeholder_only(&real));
+    assert!(
+        figures_for_story(&conn, &real)
+            .iter()
+            .any(|f| f.value == "$1.2"),
+        "real figure survives"
+    );
+    assert!(story_timeline(&real).contains("class=\"timeline\""));
+    // A placeholder body with a real summary is not placeholder-only
+    // (figures may come from the summary), but the body-only timeline
+    // stays empty rather than mining the placeholder.
+    let mixed = Story {
+        id: 3,
+        url: "https://example.invalid/3".into(),
+        title: "T".into(),
+        summary: "Sales rose $1.2 million last year.".into(),
+        body: "Comments".into(),
+        source: "s".into(),
+        topic: "t".into(),
+        lang: "en".into(),
+        published: 0,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    assert!(!placeholder_only(&mixed));
+    assert_eq!(story_timeline(&mixed), "");
+}
+
+#[test]
+fn i07_local_host_policy() {
+    assert!(
+        is_local_host("localhost")
+            && is_local_host("LOCALHOST")
+            && is_local_host("127.0.0.1")
+            && is_local_host("192.168.202.132")
+            && is_local_host("10.1.2.3")
+            && is_local_host("172.16.0.1")
+            && is_local_host("::1")
+    );
+    assert!(
+        !is_local_host("evil.example.com")
+            && !is_local_host("8.8.8.8")
+            && !is_local_host("172.32.0.1")
+            && !is_local_host("127.attacker.example")
+            && !is_local_host("10.evil.com")
+            && !is_local_host("192.168.attacker.example")
+            && !is_local_host("172.16.evil.com")
+    );
+    assert_eq!(host_without_port("127.0.0.1:8181"), "127.0.0.1");
+    assert_eq!(host_without_port("[::1]:8181"), "::1");
+}
+
+#[test]
+fn l01_control_ranking_ignores_preferences_learned_does_not() {
+    let mk = |id: i64, topic: &str, sig: i64| Story {
+        id,
+        url: format!("https://ex.com/{id}"),
+        title: format!("T{id}"),
+        summary: String::new(),
+        body: String::new(),
+        source: "W".into(),
+        topic: topic.into(),
+        lang: "en".into(),
+        published: id,
+        significance: sig,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    let stories = vec![mk(1, "world", 10), mk(2, "ai", 10), mk(3, "world", 90)];
+    let control = feed_order(stories.clone());
+    assert_eq!(control[0].id, 3, "control: major event leads");
+    assert_eq!(
+        control[1].id, 2,
+        "control: recency breaks ties, no preference"
+    );
+    let learned = feed_order_with(stories, |t| if t == "world" { 5 } else { 0 });
+    assert_eq!(learned[0].id, 3, "learned: major event still leads");
+    assert_eq!(learned[1].id, 1, "learned: preference lifts world above ai");
+}
+
+#[test]
+fn i05_significance_and_feed_order_baseline() {
+    assert!(
+        score_significance("Ceasefire agreed", "") > score_significance("Local club wins game", "")
+    );
+    assert_eq!(score_significance("Ceasefire war earthquake", ""), 100);
+    let mk = |id: i64, topic: &str, sig: i64| Story {
+        id,
+        url: format!("https://ex.com/{id}"),
+        title: format!("T{id}"),
+        summary: String::new(),
+        body: String::new(),
+        source: "W".into(),
+        topic: topic.into(),
+        lang: "en".into(),
+        published: id,
+        significance: sig,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    let mut v: Vec<Story> = (1..=8).map(|i| mk(i, "world", 10)).collect();
+    v.push(mk(9, "science", 90));
+    v.push(mk(10, "world", 0));
+    v.push(mk(11, "math", 10));
+    let ordered = feed_order(v);
+    assert_eq!(ordered[0].id, 9, "major event leads");
+    assert!(
+        !ordered.iter().any(|s| s.id == 10),
+        "filler dropped when corpus is substantive"
+    );
+    assert!(
+        ordered
+            .iter()
+            .take(10)
+            .map(|s| s.topic.as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            >= 3
+    );
+}
+
+#[test]
+fn i05_duplicate_body_is_not_independent_and_filler_scores_zero() {
+    assert_eq!(
+        score_significance("Local club wins game", "A quiet afternoon."),
+        0
+    );
+    assert_eq!(score_significance("Ceasefire war earthquake", ""), 100);
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let mk = |url: &str| Story {
+        id: 0,
+        url: url.into(),
+        title: "Same event".into(),
+        summary: String::new(),
+        body: "Wire text   about the event.".into(),
+        source: "W".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(&conn, &mk("https://ex.com/1")).unwrap();
+    insert_story(&conn, &mk("https://ex.com/2")).unwrap();
+    let a: i64 = conn
+        .query_row(
+            "SELECT independent FROM stories WHERE url='https://ex.com/1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let b: i64 = conn
+        .query_row(
+            "SELECT independent FROM stories WHERE url='https://ex.com/2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((a, b), (1, 0), "first copy independent, duplicate not");
+    let s = get_story(&conn, 2).unwrap();
+    assert!(
+        why(&s).contains("independence uncertain"),
+        "why() must not claim corroboration"
+    );
+}
+
+#[test]
+fn i04_same_url_revises_and_distinct_urls_stay_separate() {
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let mk = |url: &str, title: &str, body: &str| Story {
+        id: 0,
+        url: url.into(),
+        title: title.into(),
+        summary: "s".into(),
+        body: body.into(),
+        source: "Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(&conn, &mk("https://ex.com/a", "Big event", "first body")).unwrap();
+    // Unchanged body: metadata refresh only, no revision or snapshot.
+    insert_story(
+        &conn,
+        &mk("https://ex.com/a", "Big event (updated)", "first body"),
+    )
+    .unwrap();
+    let (rev, corr): (i64, i64) = conn
+        .query_row(
+            "SELECT revision, corrected FROM stories WHERE url='https://ex.com/a'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rev, corr), (1, 0));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM story_revisions", [], |r| r
+            .get::<usize, i64>(0))
+            .unwrap(),
+        0
+    );
+    // Changed body: exactly one immutable prior snapshot, revision
+    // bump, corrected flag.
+    insert_story(
+        &conn,
+        &mk("https://ex.com/a", "Big event (updated)", "second body"),
+    )
+    .unwrap();
+    insert_story(&conn, &mk("https://ex.com/b", "Big event", "first body")).unwrap(); // similar title, distinct URL: stay separate
+    let (rev, indep, corr): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT revision, independent, corrected FROM stories WHERE url='https://ex.com/a'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((rev, indep, corr), (2, 1, 1));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM stories", [], |r| r
+            .get::<usize, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM story_revisions", [], |r| r
+            .get::<usize, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT body FROM story_revisions WHERE story_id=1",
+            [],
+            |r| r.get::<usize, String>(0)
+        )
+        .unwrap(),
+        "first body"
+    );
+}
+
+#[test]
+fn g1_bound_revisions_keeps_newest_five_and_stubs_older() {
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let mk = |body: &str| Story {
+        id: 0,
+        url: "https://ex.com/g1".into(),
+        title: "Story".into(),
+        summary: "s".into(),
+        body: body.into(),
+        source: "Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    // 7 distinct bodies -> 6 snapshot rows, current revision 7.
+    for i in 1..=7 {
+        insert_story(&conn, &mk(&format!("body {i}"))).unwrap();
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM story_revisions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 6);
+    let (stubbed, dropped) = bound_story_revisions(&conn, 2_000_000_000, 5, 30).unwrap();
+    assert_eq!((stubbed, dropped), (1, 0));
+    // The oldest snapshot (revision 1) is stubbed: title/date survive,
+    // the text is cleared.
+    let (body, title): (String, String) = conn
+        .query_row(
+            "SELECT body, title FROM story_revisions WHERE revision=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(body, "");
+    assert_eq!(title, "Story");
+    // The newest five keep their full text.
+    let full: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM story_revisions WHERE body<>''",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(full, 5);
+    // Idempotent: a second pass stubs nothing more.
+    let (stubbed2, _) = bound_story_revisions(&conn, 2_000_000_000, 5, 30).unwrap();
+    assert_eq!(stubbed2, 0);
+}
+
+#[test]
+fn g1_bound_revisions_keeps_saved_stories_full() {
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let mk = |url: &str, body: &str| Story {
+        id: 0,
+        url: url.into(),
+        title: "Story".into(),
+        summary: "s".into(),
+        body: body.into(),
+        source: "Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    for url in ["https://ex.com/save", "https://ex.com/free"] {
+        for i in 1..=7 {
+            insert_story(&conn, &mk(url, &format!("{url} body {i}"))).unwrap();
+        }
+    }
+    let saved_id: i64 = conn
+        .query_row(
+            "SELECT id FROM stories WHERE url='https://ex.com/save'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+        params![saved_id, 1_900_000_000_i64],
+    )
+    .unwrap();
+    let (stubbed, _) = bound_story_revisions(&conn, 2_000_000_000, 5, 30).unwrap();
+    // Only the unsaved story's oldest revision is stubbed; the saved
+    // story keeps all six snapshots in full.
+    assert_eq!(stubbed, 1);
+    let saved_full: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM story_revisions WHERE story_id=?1 AND body<>''",
+            params![saved_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved_full, 6);
+}
+
+#[test]
+fn g1_bound_revisions_drops_orphans_older_than_thirty_days() {
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 2_000_000_000;
+    for (url, saved_at) in [
+        ("https://ex.com/orphan-old", now - 40 * 86_400),
+        ("https://ex.com/orphan-new", now - 86_400),
+    ] {
+        conn.execute(
+                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'T','world',1,1)",
+                params![url],
+            )
+            .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,1,?2,'T','s','old body','Wire',?3)",
+                params![id, url, saved_at],
+            )
+            .unwrap();
+        // Simulate the story being pruned: the revision becomes an
+        // orphan keyed by a story id that no longer exists.
+        conn.execute("DELETE FROM stories WHERE id=?1", params![id])
+            .unwrap();
+    }
+    let (stubbed, dropped) = bound_story_revisions(&conn, now, 5, 30).unwrap();
+    assert_eq!((stubbed, dropped), (0, 1));
+    let left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM story_revisions WHERE story_id NOT IN (SELECT id FROM stories)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 1, "the fresh orphan survives 30 more days");
+}
+
+#[test]
+fn g1_revision_bound_gate_runs_once_a_day() {
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let mk = |body: &str| Story {
+        id: 0,
+        url: "https://ex.com/gate".into(),
+        title: "Story".into(),
+        summary: "s".into(),
+        body: body.into(),
+        source: "Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    for i in 1..=7 {
+        insert_story(&conn, &mk(&format!("body {i}"))).unwrap();
+    }
+    let now: i64 = 2_000_000_000;
+    let (stubbed, _) = bound_revisions_if_due(&conn, now);
+    assert_eq!(stubbed, 1, "first tick bounds the table");
+    let (again, _) = bound_revisions_if_due(&conn, now + 3_600);
+    assert_eq!(again, 0, "the gate blocks a second run the same day");
+    let (next, _) = bound_revisions_if_due(&conn, now + 86_400);
+    assert_eq!(next, 0, "the next day runs, but nothing is left to stub");
+}
+
+#[test]
+fn i04_fts_matches_after_insert_and_revision() {
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let mk = |url: &str, body: &str| Story {
+        id: 0,
+        url: url.into(),
+        title: "Story".into(),
+        summary: "s".into(),
+        body: body.into(),
+        source: "Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(
+        &conn,
+        &mk("https://ex.com/a", "The president signed a bill"),
+    )
+    .unwrap();
+    insert_story(&conn, &mk("https://ex.com/b", "Local weather is mild")).unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories_fts WHERE stories_fts MATCH 'president'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    // Revise the same URL: FTS must follow the new body, not keep the
+    // old one or index it under a stale rowid.
+    insert_story(&conn, &mk("https://ex.com/a", "Markets rose on earnings")).unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories_fts WHERE stories_fts MATCH 'president'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0, "old body must leave the index on revision");
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories_fts WHERE stories_fts MATCH 'Markets'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn i01_fetch_policy_blocks_private() {
+    assert!(check_url("http://localhost/x").is_err());
+    assert!(check_url("http://127.0.0.1/x").is_err());
+    assert!(check_url("http://10.1.2.3/x").is_err());
+    assert!(check_url("http://192.168.1.1/x").is_err());
+    assert!(check_url("http://169.254.1.1/x").is_err());
+    assert!(check_url("ftp://example.com/x").is_err());
+    assert!(check_url("https://example.com/feed.xml").is_ok());
+}
+
+#[test]
+fn t27_sha256_and_pair_rate_limit() {
+    assert_eq!(
+        sha256_hex("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(sha256_hex("").len(), 64);
+    let mut state = None;
+    for i in 0..10 {
+        assert!(pair_rate_allowed(&mut state, 1000), "attempt {i}");
+    }
+    assert!(!pair_rate_allowed(&mut state, 1000), "11th attempt blocked");
+    assert!(pair_rate_allowed(&mut state, 1000 + 61), "window resets");
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let (_, code) = issue_pairing(&conn, "phone");
+    assert!(pairing_valid(&conn, &code));
+}
+
+#[test]
+fn t20_indexes_exist_and_feed_loader_skips_bodies() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    ensure_indexes(&conn);
+    let names: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='index'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .flatten()
+        .collect();
+    for idx in [
+        "idx_stories_rank",
+        "idx_stories_published",
+        "idx_feedback_story",
+        "idx_jobs_status",
+        "idx_embeddings_model",
+    ] {
+        assert!(names.iter().any(|n| n == idx), "missing index {idx}");
+    }
+    conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','A','s','a very long body here','S','world')",
+            [],
+        )
+        .unwrap();
+    let full = load_stories(&conn);
+    assert_eq!(full[0].body, "a very long body here");
+    let lite = load_stories_learned_lite(&conn);
+    assert_eq!(lite[0].title, "A");
+    assert!(
+        lite[0].body.is_empty(),
+        "feed composition does not load bodies"
+    );
+}
+
+#[test]
+fn t16_maintenance_finalizes_experiments_and_writes_private_report() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published) VALUES('https://ex.com/a','A','s','b','S','world',?1)",
+            [now() - 700_000],
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO sources(name,url,topic) VALUES('S','https://ex.com/feed','world')",
+        [],
+    )
+    .unwrap();
+    let old = now() - 15 * 86_400;
+    let exp = start_experiment(&conn, "world", 1, old).unwrap();
+    let dir = std::env::temp_dir().join(format!("rb-t16-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    // No fixture day / signals means the experiment is undone, never kept.
+    let actions = maintenance_tick(&conn, now());
+    assert!(actions.contains("undone"), "{actions}");
+    let state: String = conn
+        .query_row("SELECT state FROM experiments WHERE id=?1", [exp], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(state, "undone");
+    let path = write_private_report(&conn, now(), &dir);
+    let report = std::fs::read_to_string(&path).unwrap();
+    assert!(report.contains("Rainbow private report"));
+    assert!(report.contains("Source health") && report.contains("Scout candidates"));
+    assert!(report.contains("world"));
+    // Weekly worth-it surfaces on Preferences.
+    let html = worth_it_html(&conn, now());
+    assert!(html.contains("Was this worth your time?") && html.contains("worth-it"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn g15_local_offset_parsing() {
+    assert_eq!(parse_z_offset("-0500"), -5 * 3600);
+    assert_eq!(parse_z_offset("+0130"), 3600 + 30 * 60);
+    assert_eq!(parse_z_offset("+0000"), 0);
+    assert_eq!(parse_z_offset("-050000"), -5 * 3600, "seconds ignored");
+    assert_eq!(parse_z_offset("+05"), 0, "too short is malformed");
+    assert_eq!(parse_z_offset("garbage"), 0);
+    assert_eq!(parse_z_offset(""), 0);
+    // The live host offset is a plausible wall-clock offset.
+    let off = local_offset_secs();
+    assert!(
+        (-12 * 3600..=14 * 3600).contains(&off),
+        "host offset {off} out of range"
+    );
+}
+
+#[test]
+fn t07_article_extraction_drops_credit_boilerplate_paragraphs() {
+    // Evidenced from the live store 2026-12-30: a doubled AP byline
+    // (story 505, PBS renders the author link twice), identical
+    // "update by email" signup lines (EarthSky 741-745), and a
+    // "(file photo)" caption (523). Prose stays: a single agency
+    // mention in a lead and ordinary short paragraphs survive.
+    let html = r"<article><p>Yana Bzot, Associated Press Yana Bzot, Associated Press</p><p>A daily update by email. Science news, great photos, sky alerts.</p><p>The government has condemned the attacks targeting religious communities (file photo)</p><p>Russia and Ukraine exchanged 350 prisoners of war from each side on Wednesday during an operation in Belarus, officials said.</p><p>The Associated Press obtained documents showing the swap was planned for months before it began.</p></article>";
+    let text = extract_article(html).expect("article text");
+    assert!(
+        !text.contains("Yana Bzot"),
+        "doubled byline must drop: {text}"
+    );
+    assert!(
+        !text.contains("daily update by email"),
+        "signup line must drop: {text}"
+    );
+    assert!(!text.contains("(file photo)"), "caption must drop: {text}");
+    assert!(
+        text.contains("350 prisoners of war"),
+        "the real lead stays: {text}"
+    );
+    assert!(
+        text.contains("The Associated Press obtained documents"),
+        "a single agency mention in prose stays: {text}"
+    );
+    // The doubled phrase needs >= 3 words per side: shorter
+    // repetitions in prose are not bylines.
+    assert!(!is_boilerplate_paragraph(
+        "The report says the report says nothing new"
+    ));
+    assert!(is_boilerplate_paragraph(
+        "Watch this video Watch this video"
+    ));
+}
+
+#[test]
+fn t07_article_extraction_drops_publisher_furniture_paragraphs() {
+    // Second evidence pass, 2026-12-30: a scan of all 38 fetched
+    // articles found six furniture shapes that hit only boilerplate
+    // (20 paragraphs, 8 articles, zero prose hits).
+    let html = r"<article><p>Follow us on Twitter @BBCAfrica, external, on Facebook at BBC Africa, external or on Instagram at bbc_africa.</p><p>Go to BBCAfrica.com, external for more news from the African continent.</p><p>Real life story that 'moved' Coogan. Video, 00:02:32 Real life story that 'moved' Coogan</p><p>Warning: This story contains language some may find offensive</p><p>Additional reporting: Alberto Lahens</p><p>Latest Chicago News &amp; Headlines</p><p>Nigeria mourns 25 killed as a military plane crashes into a swamp, rescue workers said on Sunday.</p><p>Follow-up coverage of the search continues as families wait for news of the missing.</p></article>";
+    let text = extract_article(html).expect("article text");
+    assert!(
+        !text.contains("Follow us on Twitter"),
+        "social prompt drops: {text}"
+    );
+    assert!(
+        !text.contains("BBCAfrica.com"),
+        "site-nav line drops: {text}"
+    );
+    assert!(!text.contains("00:02:32"), "video caption drops: {text}");
+    assert!(
+        !text.contains("may find offensive"),
+        "content warning drops: {text}"
+    );
+    assert!(
+        !text.contains("Alberto Lahens"),
+        "credit line drops: {text}"
+    );
+    assert!(!text.contains("Headlines"), "local block drops: {text}");
+    assert!(
+        text.contains("Nigeria mourns 25 killed"),
+        "the real lead stays: {text}"
+    );
+    assert!(
+        text.contains("Follow-up coverage"),
+        "prose that merely starts with 'Follow' stays: {text}"
+    );
+    // Controls: the furniture tokens inside genuine prose never
+    // trip the checks.
+    assert!(!is_boilerplate_paragraph(
+        "The channel posted a video, 0 of which fans have already watched."
+    ));
+    assert!(!is_boilerplate_paragraph(
+        "She said the latest news & headlines about the case came from state media."
+    ));
+    assert!(!is_boilerplate_paragraph(
+        "Warning: this story is not the one about offensive language; it is about floods."
+    ));
+}
+
+#[test]
+fn t07_extract_article_ignores_nav_scripts_and_stores_full_text() {
+    let html = r"<html><head><script>alert(1)</script><style>.x{}</style></head><body><nav>Home Subscribe</nav><article><p>First real paragraph of the article with enough words to count as prose.</p><p>Second paragraph explains the main point with details and a number 42 for readers.</p></article><footer>All rights reserved</footer></body></html>";
+    let text = extract_article(html).expect("article text");
+    assert!(text.contains("First real paragraph"));
+    assert!(text.contains("Second paragraph"));
+    assert!(
+        !text.contains("alert") && !text.contains("Home Subscribe") && !text.contains("All rights")
+    );
+    assert_eq!(text.matches("\n\n").count(), 1);
+    assert!(extract_article("<nav>only nav</nav>").is_none());
+    assert!(extract_article("<article><p>too short</p></article>").is_none());
+    let (entries, unknown) =
+        parse_config("[fetch.articles]\nenabled = \"true\"\nmax_per_ingest = \"3\"\n");
+    assert!(unknown.is_empty(), "unknown: {unknown:?}");
+    assert_eq!(article_fetch_config(&entries), (true, 3));
+    assert_eq!(article_fetch_config(&parse_config("").0), (false, 5));
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','A','s','feed description','S','world')",
+            [],
+        )
+        .unwrap();
+    let s = get_story(&conn, 1).unwrap();
+    assert!(!has_full_article(&conn, 1));
+    assert_eq!(display_body(&conn, &s), "feed description");
+    store_article_success(&conn, 1, &s.url, &text);
+    assert!(has_full_article(&conn, 1));
+    assert_eq!(display_body(&conn, &s), text);
+    store_article_failure(&conn, 2, "https://ex.com/b", "blocked");
+    let err: String = conn
+        .query_row(
+            "SELECT error FROM article_texts WHERE story_id=2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(err, "blocked");
+}
+
+#[test]
+fn t40_article_fetch_blocked_falls_back_to_description() {
+    // Blocked URL (private host): check_url refuses before any network,
+    // the failure is recorded, and display_body keeps the description.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://127.0.0.1/secret','A','s','publisher description','S','world')",
+            [],
+        )
+        .unwrap();
+    assert!(!maybe_fetch_article(&conn, 1, "https://127.0.0.1/secret"));
+    assert!(!has_full_article(&conn, 1));
+    let err: String = conn
+        .query_row(
+            "SELECT error FROM article_texts WHERE story_id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!err.is_empty(), "blocked fetch must record an error");
+    assert_eq!(
+        display_body(&conn, &get_story(&conn, 1).unwrap()),
+        "publisher description"
+    );
+}
+
+#[test]
+fn t11_save_validates_story_and_unsave_removes() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    assert!(!save_story(&conn, 999));
+    assert_eq!(saved_ids(&conn), Vec::<i64>::new());
+    conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','A','s','b','S','world')",
+            [],
+        )
+        .unwrap();
+    let id: i64 = conn
+        .query_row("SELECT id FROM stories LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert!(save_story(&conn, id));
+    assert!(save_story(&conn, id), "save is idempotent");
+    assert_eq!(saved_ids(&conn), vec![id]);
+    assert!(
+        card_inner(&get_story(&conn, id).unwrap(), 0, false, true, None, false)
+            .contains("data-action=\"unsave\"")
+    );
+    unsave_story(&conn, id);
+    assert_eq!(saved_ids(&conn), Vec::<i64>::new());
+    assert!(JS.contains("function unsave") && JS.contains("'/api/saved'"));
+}
+
+#[test]
+fn t05_http_line_limits_and_head_flag() {
+    use std::io::{BufReader, Cursor};
+    let mut ok = BufReader::new(Cursor::new(
+        b"GET /feed HTTP/1.1\r\nHost: x\r\n\r\n".to_vec(),
+    ));
+    assert_eq!(
+        read_limited_line(&mut ok, MAX_LINE_BYTES)
+            .unwrap()
+            .as_deref(),
+        Some("GET /feed HTTP/1.1\r\n")
+    );
+    let mut long = BufReader::new(Cursor::new(vec![b'A'; MAX_LINE_BYTES + 10]));
+    assert!(read_limited_line(&mut long, MAX_LINE_BYTES).is_err());
+    let mut eof = BufReader::new(Cursor::new(Vec::<u8>::new()));
+    assert!(
+        read_limited_line(&mut eof, MAX_LINE_BYTES)
+            .unwrap()
+            .is_none()
+    );
+    HEAD_ONLY.with(|c| c.set(true));
+    assert!(head_only());
+    HEAD_ONLY.with(|c| c.set(false));
+    assert!(!head_only());
+}
+
+#[test]
+fn s06_read_memory_excludes_stories_and_seen_ranks_down() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for i in 0..30 {
+        conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES(?1,?2,'s','b','Src','world',?3,10,?4)",
+                params![format!("https://ex.com/{i}"), format!("Story {i}"), 1000 + i, 5000],
+            )
+            .unwrap();
+    }
+    let ids = unseen_ids(&conn);
+    let first = ids[0];
+    // Opening the first story records read memory; the active visit stays
+    // frozen until the window passes.
+    assert!(ensure_visit(&conn, 1000, 600, false));
+    let before = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
+    assert!(before.contains(&first));
+    assert!(mark_read(&conn, first, 1, 1100));
+    assert!(!ensure_visit(&conn, 1300, 600, false));
+    assert!(
+        visit_page_ids(&active_visit(&conn).unwrap().0, 1).contains(&first),
+        "delivered page stays put inside the refresh window"
+    );
+    // After the window a clean visit drops the read story and keeps
+    // every other story in the unseen ordering.
+    assert!(ensure_visit(&conn, 1601, 600, false));
+    let after = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
+    assert!(!after.contains(&first), "read story leaves the fresh head");
+    assert_eq!(after.len(), PAGE_SIZE);
+    // A revised story is unseen again and re-enters the fresh head.
+    conn.execute(
+        "UPDATE stories SET revision=2, corrected=1 WHERE id=?1",
+        [first],
+    )
+    .unwrap();
+    assert!(ensure_visit(&conn, 2202, 600, false));
+    let revised = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
+    assert!(
+        revised.contains(&first),
+        "a corrected revision re-enters the fresh head"
+    );
+    let story = get_story(&conn, first).unwrap();
+    assert!(
+        meta_line(&story, 0, changed_since_read(&read_map(&conn), &story))
+            .contains("Changed since you read it"),
+        "the card marks a revised story the reader had opened"
+    );
+    assert!(
+        correction_notice(&conn, &story).contains("Changed since you read it"),
+        "the story page says it changed since the last read"
+    );
+    // Seen-but-unread stories rank below unseen ones but stay available.
+    let ranked = unseen_ids(&conn);
+    let top_seen = ranked[0];
+    let top_rev = get_story(&conn, top_seen).unwrap().revision;
+    assert!(mark_seen(&conn, top_seen, top_rev, 2400));
+    let ranked2 = unseen_ids(&conn);
+    assert_eq!(ranked2.last(), Some(&top_seen));
+    assert!(!visit_page_ids(&ranked2, 1).contains(&top_seen));
+
+    // Reading the new revision marks it seen again; retention prunes old
+    // reads with the story cascade.
+    assert!(mark_read(&conn, first, 2, 2300));
+    let old = 0;
+    conn.execute(
+        "UPDATE stories SET published=?1 WHERE id=?2",
+        params![old, first],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM saved WHERE story_id=?1", [first])
+        .unwrap();
+    let _ = try_prune_old_at(&conn, 30, now()).unwrap();
+    let reads: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM reads WHERE story_id=?1",
+            [first],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reads, 0, "read memory expires with its story");
+}
+
+#[test]
+fn t01_check_url_rejects_userinfo_ipv6_and_private_targets() {
+    // Userinfo must not hide the real host from the guard.
+    assert!(check_url("http://user@127.0.0.1:8181/feed").is_err());
+    assert!(check_url("http://user:pass@127.0.0.1/feed").is_err());
+    assert!(check_url("https://example.com@127.0.0.1/").is_err());
+    assert!(parse_http_target("http://user@127.0.0.1:8181/feed").is_err());
+    // Bracketed IPv6 loopback and link-local.
+    assert!(check_url("http://[::1]:8181/feed").is_err());
+    assert!(check_url("https://[fe80::1]/x").is_err());
+    assert!(check_url("http://[::ffff:127.0.0.1]/x").is_err());
+    assert!(
+        parse_http_target("http://[::1]:8181/feed").is_err()
+            || is_private_ip("::1".parse().unwrap())
+    );
+    // Malformed or ambiguous authorities fail closed.
+    assert!(parse_http_target("http://[::1/feed").is_err());
+    assert!(parse_http_target("http://host:notaport/").is_err());
+    assert!(parse_http_target("http:///feed").is_err());
+    // Public host with path and port parses normally.
+    assert_eq!(
+        parse_http_target("https://example.com/feed.xml").unwrap(),
+        ("example.com".to_string(), 443)
+    );
+    assert_eq!(
+        parse_http_target("http://example.com:8080/a").unwrap(),
+        ("example.com".to_string(), 8080)
+    );
+    // The resolver pin refuses loopback userinfo form too.
+    assert!(resolve_public_target("http://user@127.0.0.1:8181/feed").is_err());
+    assert!(resolve_public_target("http://[::1]:8181/feed").is_err());
+}
+
+#[test]
+fn i01_fetch_policy_byte_limits_and_delays() {
+    // Bounds live in curl_once (--max-time 20, --max-filesize 1048576)
+    // and MAX_REDIRECTS; every hop goes through check_url first.
+    assert_eq!(MAX_REDIRECTS, 3);
+    // Private initial URLs are refused before any request is made.
+    assert!(matches!(
+        fetch_url("http://127.0.0.1:9/feed.xml", 5),
+        Err(FetchError::Blocked(_))
+    ));
+    assert!(matches!(
+        fetch_hop_by_hop("http://10.0.0.1/feed.xml", &[], 5),
+        Err(FetchError::Blocked(_))
+    ));
+}
+
+#[test]
+fn w04_backup_verify_fails_closed() {
+    let good = tmp_db("w04-good");
+    let good = good.to_str().unwrap();
+    let _ = std::fs::remove_file(good);
+    {
+        let conn = Connection::open(good).unwrap();
+        let _ = conn.execute_batch(SCHEMA);
+        conn.execute(
+            "INSERT INTO stories(url,title) VALUES('https://ex.com/1','T')",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(verify_db(good).is_ok());
+    let bad = tmp_db("w04-bad");
+    std::fs::write(&bad, b"this is not a sqlite database").unwrap();
+    assert!(verify_db(bad.to_str().unwrap()).is_err());
+    let empty = tmp_db("w04-empty");
+    let empty = empty.to_str().unwrap();
+    let _ = std::fs::remove_file(empty);
+    {
+        let _ = Connection::open(empty).unwrap();
+    }
+    assert!(verify_db(empty).is_err()); // valid SQLite, missing Rainbow tables
+}
+
+#[test]
+fn w05_stale_owner_result_write_is_rejected_and_error_rolls_back() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let id = enqueue_job(&conn, "summary", "1");
+    assert_eq!(claim_job(&conn, "w1", 100), Some(id));
+    assert_eq!(claim_job(&conn, "w2", 200), Some(id));
+    // The original worker wakes up late: its result write and commit
+    // must both be refused, leaving no stale gist behind.
+    assert!(!commit_with_result(&conn, id, "w1", 210, |c| {
+        write_summary(c, 1, 1, "stale", "extractive", "[]")
+    }));
+    assert!(summary_for(&conn, 1, 1).is_none());
+    assert!(commit_with_result(&conn, id, "w2", 210, |c| {
+        write_summary(c, 1, 1, "fresh", "extractive", "[]")
+    }));
+    assert_eq!(summary_for(&conn, 1, 1).unwrap()["body"], "fresh");
+    // A failing result write rolls back and leaves the job leased, not done.
+    let id2 = enqueue_job(&conn, "summary", "2");
+    assert_eq!(claim_job(&conn, "w3", 300), Some(id2));
+    assert!(!commit_with_result(&conn, id2, "w3", 310, |_c| {
+        Err("write failed".to_string())
+    }));
+    let status: String = conn
+        .query_row("SELECT status FROM jobs WHERE id=?1", [id2], |r| r.get(0))
+        .unwrap();
+    assert_eq!(status, "leased");
+}
+
+#[test]
+fn config_example_uses_only_known_keys() {
+    let (entries, unknown) = parse_config(include_str!("../../../../config/rainbow.example.toml"));
+    assert!(
+        unknown.is_empty(),
+        "example config must validate; unknown: {unknown:?}"
+    );
+    assert!(
+        entries.iter().any(|(k, _)| k == "retention.story_days"),
+        "example documents retention"
+    );
+    assert!(
+        entries.iter().any(|(k, _)| k == "fetch.articles.enabled"),
+        "example documents article fetch"
+    );
+    // The example's defaults match the code defaults added for reload
+    // freshness and retention, and it documents every model task/budget.
+    assert_eq!(
+        entries
+            .iter()
+            .find(|(k, _)| k == "ingest.head_refresh_secs")
+            .map(|(_, v)| v.as_str()),
+        Some("0"),
+        "example reload window matches the 0-second code default"
+    );
+    assert_eq!(scheduler_config(&entries).2, 0);
+    assert_eq!(
+        entries
+            .iter()
+            .find(|(k, _)| k == "retention.story_days")
+            .map(|(_, v)| v.as_str()),
+        Some("30")
+    );
+    let example = include_str!("../../../../config/rainbow.example.toml");
+    for task in [
+        "ask",
+        "research",
+        "figures",
+        "summary",
+        "comparison",
+        "cluster",
+    ] {
+        assert!(
+            example.contains(&format!("{task}.strategy = \"model\"")),
+            "example documents {task} strategy"
+        );
+    }
+    assert!(
+        example.contains("500") && example.contains("daily_limit"),
+        "example explains the 500/day local budget"
+    );
+    let (tpl_entries, tpl_unknown) = parse_config(DEFAULT_CONFIG_TEMPLATE);
+    assert!(
+        tpl_unknown.is_empty(),
+        "init template must validate; unknown: {tpl_unknown:?}"
+    );
+    assert!(
+        DEFAULT_CONFIG_TEMPLATE.contains("figures.strategy")
+            && DEFAULT_CONFIG_TEMPLATE.contains("500")
+            && DEFAULT_CONFIG_TEMPLATE.contains("head_refresh_secs"),
+        "init template documents figures, budget and reload window"
+    );
+    assert_eq!(scheduler_config(&tpl_entries).2, 0);
+    assert_eq!(
+        redact_secret("endpoint", "http://user:pass@example.com/v1"),
+        "http://user:<redacted>@example.com/v1",
+        "provider credentials in an endpoint are redacted"
+    );
+}
+
+#[test]
+fn w03_migrations_idempotent() {
+    let conn = Connection::open_in_memory().unwrap();
+    let path = tmp_db("w03-test");
+    let _ = std::fs::remove_file(&path);
+    assert!(migrate(&path, &conn).is_ok());
+    assert!(migrate(&path, &conn).is_ok()); // second open is a no-op
+    let v: i64 = conn
+        .query_row("SELECT MAX(version) FROM schema_version", [], |r| {
+            r.get::<usize, i64>(0)
+        })
+        .unwrap();
+    assert_eq!(v, SCHEMA_VERSION);
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| {
+            r.get::<usize, i64>(0)
+        })
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn w03_migrate_adds_missing_tables_to_v1_db() {
+    // Simulate a live DB created at SCHEMA_VERSION with only the
+    // early table set (no pairings/jobs/preferences/diary/candidates).
+    let path = tmp_db("w03-v1");
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+                "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);
+                 INSERT INTO schema_version VALUES(1);
+                 CREATE TABLE stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL);
+                 INSERT INTO stories(url,title) VALUES('https://ex.com/1','Keep me');",
+            )
+            .unwrap();
+    }
+    let conn = Connection::open(&path).unwrap();
+    migrate(&path, &conn).unwrap();
+    for t in [
+        "pairings",
+        "jobs",
+        "preferences",
+        "diary",
+        "candidates",
+        "sources",
+    ] {
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                [t],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "missing table {t}");
+    }
+    let title: String = conn
+        .query_row(
+            "SELECT title FROM stories WHERE url='https://ex.com/1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "Keep me");
+    migrate(&path, &conn).unwrap(); // still idempotent
+}
+
+#[test]
+fn w02_config_validation_and_redaction() {
+    let (entries, unknown) = parse_config(
+        "[ui]\ntheme = \"dark\"\nlayout = \"index\"\n[ingest]\nmax_per_feed = \"20\"\nbogus = \"x\"\n",
+    );
+    assert_eq!(entries.len(), 3);
+    assert_eq!(unknown, vec!["ingest.bogus".to_string()]);
+    assert_eq!(redact_secret("api.token", "abc123"), "<redacted>");
+    assert_eq!(redact_secret("ui.theme", "dark"), "dark");
+    let (no_models, unknown) = parse_config("# no models configured\n[ui]\ntheme = \"auto\"\n");
+    assert!(unknown.is_empty() && no_models.len() == 1);
+}
+
+#[test]
+fn w01_typed_ids_clock_and_fetch_errors() {
+    assert_eq!(format!("{:?}", StoryId(1)), "StoryId(1)");
+    assert_eq!(format!("{:?}", SourceId(1)), "SourceId(1)");
+    assert_eq!(
+        SubjectRef::story(7),
+        SubjectRef {
+            kind: "news.story",
+            id: 7
+        }
+    );
+    assert!(SystemClock::now() > 0);
+    assert!(fetch_url("http://localhost/feed.xml", 5).is_err());
+    assert_eq!(format!("{}", FetchError::Empty), "empty response");
+    // HTTP statuses read as "HTTP <code>"; curl process exits read as
+    // "curl exit <code>". They were once conflated, so a server 503 was
+    // logged as the impossible "curl exit 503".
+    assert_eq!(format!("{}", FetchError::Http(503)), "HTTP 503");
+    assert_eq!(format!("{}", FetchError::CurlExit(6)), "curl exit 6");
+}
+
+#[test]
+fn i03_conditional_decision() {
+    assert!(matches!(
+        decide_conditional(304, "", b""),
+        Ok(FetchOutcome::NotModified)
+    ));
+    match decide_conditional(
+        200,
+        "ETag: \"v1\"\r\nLast-Modified: Mon, 28 Dec 2026 14:00:00 GMT",
+        b"<rss/>",
+    ) {
+        Ok(FetchOutcome::Fresh(body, etag, lm)) => {
+            assert_eq!(body, "<rss/>");
+            assert_eq!(etag, "\"v1\"");
+            assert!(lm.starts_with("Mon, 28 Dec"));
+        }
+        _ => panic!("expected Fresh"),
+    }
+    assert!(matches!(
+        decide_conditional(500, "", b"x"),
+        Err(FetchError::Http(500))
+    ));
+    assert!(matches!(
+        decide_conditional(200, "", b""),
+        Err(FetchError::Empty)
+    ));
+}
+
+#[test]
+fn store_roundtrip_and_fts() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    insert_story(
+        &conn,
+        &Story {
+            id: 0,
+            url: "https://ex.com/1".into(),
+            title: "Lunar samples".into(),
+            summary: String::new(),
+            body: "Archived lunar material analysis".into(),
+            source: "T".into(),
+            topic: "science".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 90,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(load_stories(&conn).len(), 1);
+    let ans = ask(&conn, "lunar samples");
+    assert_eq!(
+        ans.get("citations")
+            .and_then(Value::as_array)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn x03_embeddings_partition_reindex_and_fallback() {
+    let v1 = embed_text("quantum computing breakthrough");
+    let v2 = embed_text("quantum computing breakthrough");
+    let v3 = embed_text("unrelated fishing weather report");
+    assert!((cosine(&v1, &v2) - 1.0).abs() < 1e-9);
+    assert!(cosine(&v1, &v3) < cosine(&v1, &v2));
+    assert_eq!(json_to_vector(&vector_to_json(&v1)).len(), EMBEDDING_DIM);
+    let dir = std::env::temp_dir().join(format!("rb-x03-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    assert!(
+        search_ranked(&conn, "quantum", EMBEDDING_MODEL, 10).is_empty(),
+        "no partition yet => lexical fallback"
+    );
+    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://example.com/q','Quantum computing breakthrough','quantum','quantum computing breakthrough body','Example','science')", []).unwrap();
+    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://example.com/f','Fishing report','weather','fishing weather report body','Example','world')", []).unwrap();
+    assert_eq!(reindex(&conn, EMBEDDING_MODEL).unwrap(), 2);
+    assert_eq!(
+        search_ranked(&conn, "quantum computing", EMBEDDING_MODEL, 10),
+        vec![1]
+    );
+    assert!(
+        search_ranked(&conn, "quantum", "other-model", 10).is_empty(),
+        "other model partition untouched"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn x03_reindex_failure_leaves_old_partition_and_stale_rows_dropped() {
+    let dir = std::env::temp_dir().join(format!("rb-x03b-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://example.com/q','Quantum computing breakthrough','quantum','quantum computing breakthrough body','Example','science')", []).unwrap();
+    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://example.com/f','Fishing report','weather','fishing weather report body','Example','world')", []).unwrap();
+    assert_eq!(reindex(&conn, EMBEDDING_MODEL).unwrap(), 2);
+    // A failing swap (trigger aborts every insert) must roll back
+    // and leave the previous partition intact.
+    conn.execute(
+        "CREATE TRIGGER fail_emb BEFORE INSERT ON embeddings BEGIN SELECT RAISE(ABORT,'boom'); END",
+        [],
+    )
+    .unwrap();
+    assert!(reindex(&conn, EMBEDDING_MODEL).is_err());
+    assert_eq!(
+        search_ranked(&conn, "quantum computing", EMBEDDING_MODEL, 10),
+        vec![1],
+        "old partition survived failed reindex"
+    );
+    conn.execute("DROP TRIGGER fail_emb", []).unwrap();
+    // Deleting a story then reindexing drops its stale vector.
+    conn.execute("DELETE FROM stories WHERE id=2", []).unwrap();
+    assert_eq!(reindex(&conn, EMBEDDING_MODEL).unwrap(), 1);
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM embeddings WHERE model=?1",
+            [EMBEDDING_MODEL],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn u02_fts_ranks_multi_term_matches_first() {
+    // docs/eval-search-2026-12-30.md: without ORDER BY bm25 the
+    // LIMIT keeps the first twenty index hits in scan order, so a
+    // story matching one common word outranks the story matching
+    // every term of the query.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let common = Story {
+        id: 0,
+        url: "https://example.com/common".into(),
+        title: "Data center power use".into(),
+        summary: String::new(),
+        body: "The data center expanded its cooling capacity this year.".into(),
+        source: "Ex".into(),
+        topic: "tech".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(&conn, &common).unwrap();
+    let true_answer = Story {
+        id: 0,
+        url: "https://example.com/true".into(),
+        title: "Registry data breach disclosure".into(),
+        summary: String::new(),
+        body: "The company filed its data breach disclosure with regulators.".into(),
+        source: "Ex".into(),
+        topic: "tech".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 0,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(&conn, &true_answer).unwrap();
+    // The common-word story was inserted first (scan order would
+    // return it first); bm25 ranking must put the story matching
+    // every query term ahead of it.
+    let ids = search_fts(&conn, "data breach disclosure", 10);
+    assert_eq!(
+        ids.first(),
+        Some(&2),
+        "the all-terms story must rank first: {ids:?}"
+    );
+    assert!(ids.contains(&1), "the partial match stays in results");
+}
+
+#[test]
+fn x01_pairing_expiry_revocation_and_hash_only_storage() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let (id, code) = issue_pairing(&conn, "phone");
+    assert!(pairing_valid(&conn, &code));
+    assert!(!pairing_valid(&conn, "deadbeefdeadbeef"));
+    // Only the hash is stored.
+    let stored: String = conn
+        .query_row("SELECT code_hash FROM pairings WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_ne!(stored, code);
+    conn.execute("UPDATE pairings SET revoked=1 WHERE id=?1", [id])
+        .unwrap();
+    assert!(!pairing_valid(&conn, &code));
+    let (id2, code2) = issue_pairing(&conn, "tablet");
+    assert_ne!(code, code2);
+    conn.execute("UPDATE pairings SET expires=?1 WHERE id=?2", [0, id2])
+        .unwrap();
+    assert!(!pairing_valid(&conn, &code2));
+}
+
+#[test]
+fn r01_browser_is_opt_in_isolated_and_no_fallback() {
+    // Off by default: nothing runs, nothing is logged.
+    let entries: Vec<(String, String)> = vec![];
+    assert!(browser_policy(&entries, "https://news.example.com/").is_err());
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    assert!(browser_fetch(&conn, &entries, "https://news.example.com/").is_err());
+    let logged: i64 = conn
+        .query_row("SELECT COUNT(*) FROM browser_log", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(logged, 0, "denied navigations are never attempted");
+    // Enabled but not allow-listed, and no proxy: denied, no fallback.
+    let mut on = vec![("fetch.browser.enabled".to_string(), "true".to_string())];
+    assert!(browser_policy(&on, "https://news.example.com/").is_err());
+    on.push(("fetch.browser.allow".to_string(), "news.example.com".into()));
+    // Credentials in the URL are never sent.
+    assert!(browser_policy(&on, "https://user:pass@news.example.com/").is_err());
+    // The shared SSRF guard still applies even to allow-listed hosts.
+    on.push((
+        "fetch.browser.allow".to_string(),
+        "news.example.com,127.0.0.1".into(),
+    ));
+    assert!(browser_policy(&on, "https://127.0.0.1/x").is_err());
+    // No proxy configured: denied.
+    on.pop();
+    assert!(browser_policy(&on, "https://news.example.com/").is_err());
+    // A valid http(s) proxy plus an allow-listed public site: allowed.
+    on.push((
+        "fetch.browser.proxy".to_string(),
+        "http://127.0.0.1:8888".into(),
+    ));
+    assert!(browser_policy(&on, "https://news.example.com/").is_ok());
+    // Subdomains of an allowed site are allowed.
+    assert!(browser_policy(&on, "https://www.news.example.com/a").is_ok());
+    // A site that is not listed stays denied.
+    assert!(browser_policy(&on, "https://evil.example.org/").is_err());
+    // A non-http proxy scheme is refused.
+    let bad_proxy = vec![
+        ("fetch.browser.enabled".to_string(), "true".to_string()),
+        ("fetch.browser.allow".to_string(), "news.example.com".into()),
+        ("fetch.browser.proxy".to_string(), "socks5://x".into()),
+    ];
+    assert!(browser_policy(&bad_proxy, "https://news.example.com/").is_err());
+}
+
+#[test]
+fn r02_experiment_missing_data_changes_no_policy() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // No frozen yardstick and no signals: nothing can be proven.
+    let id = start_experiment(&conn, "volcanology", 2, 1000).unwrap();
+    assert_eq!(
+        evaluate_experiment(&conn, id, 1000 + 15 * 86_400),
+        Ok(Verdict::Inconclusive)
+    );
+    let msg = finalize_experiment(&conn, id, 1000 + 15 * 86_400).unwrap();
+    assert!(msg.contains("undone"), "{msg}");
+    assert_eq!(live_boost(&conn, "volcanology"), 0, "policy unchanged");
+    assert_eq!(topic_delta_live(&conn, "volcanology"), 0);
+    // Before the two-week window the experiment keeps running and
+    // the bounded boost applies while live.
+    let id3 = start_experiment(&conn, "rivers", 1, 5000).unwrap();
+    let msg = finalize_experiment(&conn, id3, 5000 + 86_400).unwrap();
+    assert!(msg.contains("still running"), "{msg}");
+    assert_eq!(live_boost(&conn, "rivers"), 1);
+    // Only one live change at a time.
+    assert!(start_experiment(&conn, "space", -1, 6000).is_err());
+    // Rollback works and is idempotent.
+    assert!(undo_experiment(&conn, id3, 7000).is_ok());
+    assert!(undo_experiment(&conn, id3, 7000).is_err());
+    assert_eq!(live_boost(&conn, "rivers"), 0);
+}
+
+#[test]
+fn r02_experiment_win_and_loss_paths() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    seed(&conn); // fixture yardstick exists
+    // A topic with no fixture stories cannot disturb the frozen
+    // days; three positive signals make it a clear win.
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/o1','Ocean story','ocean',5,1_700_000_000)",
+            [],
+        )
+        .unwrap();
+    let sid = conn.last_insert_rowid();
+    for _ in 0..3 {
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',?2)",
+            params![sid, 1_700_000_000 + 10 * 86_400],
+        )
+        .unwrap();
+    }
+    let id = start_experiment(&conn, "ocean", 2, 1_700_000_000).unwrap();
+    let msg = finalize_experiment(&conn, id, 1_700_000_000 + 15 * 86_400).unwrap();
+    assert!(msg.contains("kept"), "{msg}");
+    assert_eq!(live_boost(&conn, "ocean"), 2, "kept variation persists");
+    // A loss is undone: learned policy returns to baseline.
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://ex.com/r1','River story','rivers',5,1_700_000_000)",
+            [],
+        )
+        .unwrap();
+    let rid = conn.last_insert_rowid();
+    for _ in 0..3 {
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'not-useful',?2)",
+            params![rid, 1_700_000_000 + 10 * 86_400],
+        )
+        .unwrap();
+    }
+    let id2 = start_experiment(&conn, "rivers", 2, 1_700_000_000).unwrap();
+    let msg2 = finalize_experiment(&conn, id2, 1_700_000_000 + 15 * 86_400).unwrap();
+    assert!(msg2.contains("undone"), "{msg2}");
+    assert_eq!(
+        topic_delta_live(&conn, "rivers"),
+        topic_delta(&conn, "rivers"),
+        "undone leaves learned policy untouched"
+    );
+    // Kept experiments can still be rolled back by the owner.
+    assert!(undo_experiment(&conn, id, 1_700_000_000 + 20 * 86_400).is_ok());
+    assert_eq!(live_boost(&conn, "ocean"), 0);
+}
+
+#[test]
+fn r02_sweep_measures_coverage_against_control() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO sources(name,url,topic) VALUES('World Wire','https://world.example/feed','world')",
+            [],
+        )
+        .unwrap();
+    conn.execute(
+            "INSERT INTO candidates(name,url,topic,stage,created,updated) VALUES('Volcano Blog','https://volcano.example/feed','volcanology','found',1,1)",
+            [],
+        )
+        .unwrap();
+    conn.execute(
+            "INSERT INTO candidates(name,url,topic,stage,created,updated) VALUES('World Dup','https://world2.example/feed','world','found',1,1)",
+            [],
+        )
+        .unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,source) VALUES('https://volcano.example/feed/1','Eruption','volcanology','Volcano Blog')",
+            [],
+        )
+        .unwrap();
+    let report = scout_sweep(&conn);
+    assert_eq!(report.len(), 2);
+    let volcano = report.iter().find(|r| r.1 == "Volcano Blog").unwrap();
+    assert!(volcano.4, "a topic no source covers is new coverage");
+    assert_eq!(volcano.5, 1, "track record counts its stories");
+    let dup = report.iter().find(|r| r.1 == "World Dup").unwrap();
+    assert!(!dup.4, "an already-covered topic adds nothing");
+}
+
+#[test]
+fn r02_export_never_includes_feedback_or_experiments() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,topic) VALUES('https://ex.com/1','T','t')",
+        [],
+    )
+    .unwrap();
+    let sid = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'useful',1)",
+        params![sid],
+    )
+    .unwrap();
+    start_experiment(&conn, "t", 1, 2).unwrap();
+    let out = sanitized_export(&conn);
+    assert!(
+        !out.contains("feedback") && !out.contains("experiment"),
+        "private-only feedback stays in the data folder: {out}"
+    );
+    assert!(
+        out.contains("\"sources\"") && out.contains("\"saved\"") && out.contains("\"preferences\"")
+    );
+}
+
+#[test]
+fn w06_fixture_corpus_covers_required_cases() {
+    let dir = std::env::temp_dir().join(format!("rb-w06-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    seed(&conn);
+    let rows: Vec<(String, String, String, i64)> = conn
+        .prepare("SELECT title, source, lang, independent FROM stories ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(rows.len(), 12);
+    assert!(rows.iter().any(|r| r.2 == "fr"), "cross-language case");
+    assert!(rows.iter().any(|r| r.3 == 0), "wire copy not independent");
+    let first: i64 = conn
+        .query_row("SELECT published FROM stories WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(first, 1_760_000_000, "stable fixture clock");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn g2_collapse_feed_items_keeps_one_story_per_link_and_skips_unkeyed() {
+    let mk = |url: &str, title: &str| Story {
+        id: 0,
+        url: url.into(),
+        title: title.into(),
+        summary: "s".into(),
+        body: "b".into(),
+        source: "Src".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    let items = vec![
+        mk("https://ex.com/a", "First"),
+        mk("https://ex.com/a", "Second, same broken link"),
+        mk("", "No link"),
+        mk("mailto:x@ex.com", "Not http"),
+        mk(" https://ex.com/b ", "Third"),
+        mk("https://ex.com/a", "Third duplicate"),
+    ];
+    let (kept, collapsed, unkeyed) = collapse_feed_items(items);
+    assert_eq!(kept.len(), 2, "one story per link");
+    assert_eq!(kept[0].title, "First", "first item for a link wins");
+    assert_eq!(kept[1].url, " https://ex.com/b ");
+    assert_eq!(collapsed, 2);
+    assert_eq!(unkeyed, 2);
+    // Nothing shared and nothing unkeyed: input order and items unchanged.
+    let clean = vec![mk("https://ex.com/1", "A"), mk("https://ex.com/2", "B")];
+    let (kept, collapsed, unkeyed) = collapse_feed_items(clean);
+    assert_eq!((kept.len(), collapsed, unkeyed), (2, 0, 0));
+}
+
+#[test]
+fn c3_hot_query_indexes_are_created_on_old_db_and_idempotent() {
+    let dir = std::env::temp_dir().join(format!("rb-c3idx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("old.sqlite3");
+    let conn = Connection::open(&path).unwrap();
+    migrate(&path, &conn).unwrap();
+    // Simulate a DB migrated before these indexes existed.
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_jobs_kind_payload;
+             DROP INDEX IF EXISTS idx_assets_story;
+             DROP INDEX IF EXISTS idx_saved_at;",
+    )
+    .unwrap();
+    migrate(&path, &conn).unwrap();
+    migrate(&path, &conn).unwrap();
+    for idx in ["idx_jobs_kind_payload", "idx_assets_story", "idx_saved_at"] {
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?1",
+                [idx],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "index {idx} recreated on migrate");
+    }
+    let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload='1' AND status='queued'",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+    assert!(
+        plan.contains("idx_jobs_kind_payload"),
+        "job-active query uses the new index: {plan}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn b8_reader_resilience_handles_scroll_seen_and_speech_failures() {
+    assert!(
+        JS.contains("Retry loading more")
+            && JS.contains("if(seen[k])return;")
+            && JS.contains("failures<=2"),
+        "infinite scroll retries, guards duplicates, and offers a retry control"
+    );
+    assert!(
+        JS.contains("card.__seenTries") && JS.contains("setTimeout(observeSeenCards,2000)"),
+        "failed seen marks are retried with a bounded attempt count"
+    );
+    assert!(
+        JS.contains("u.onerror=function()"),
+        "speech errors stop the listen panel instead of leaving it stuck"
+    );
+}
+
+#[test]
+fn b5_source_forms_surface_server_errors_and_import_counts() {
+    assert!(
+        JS.contains("toast(d.error||'Could not add source')"),
+        "add-source shows the server's actual refusal reason"
+    );
+    assert!(
+        JS.contains("'Imported '+d.added+' source(s)'")
+            && JS.contains("toast('No new sources found in that file')")
+            && JS.contains("d.rejected")
+            && JS.contains("d.capped"),
+        "OPML import reports how many sources were added, any rejects, and the cap"
+    );
+}
+
+#[test]
+fn l01_weekly_worth_it_and_narrowing_alarm() {
+    let dir = std::env::temp_dir().join(format!("rb-l01w-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for i in 0..12 {
+        let topic = if i < 2 { "ai-tech" } else { "world" };
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,published) VALUES(?1,?2,?3,?4)",
+            (
+                format!("https://x/{i}"),
+                "t",
+                topic,
+                1_760_000_000 - 700_000 - i,
+            ),
+        )
+        .unwrap();
+    }
+    let now = 1_760_000_000;
+    let pick = weekly_worth_it(&conn, now).unwrap();
+    assert!((1..=12).contains(&pick));
+    conn.execute(
+        "INSERT INTO feedback(story_id,kind,created) VALUES(?1,'worth-it',?2)",
+        (pick, now),
+    )
+    .unwrap();
+    let pick2 = weekly_worth_it(&conn, now).unwrap();
+    assert_ne!(pick2, pick, "answered story must rotate out");
+    assert!(
+        narrowing_alarm(&conn).is_some(),
+        "11 world + 1 ai-tech is narrowing"
+    );
+}
+
+#[test]
+fn e06_bounded_retries_stop_and_cancel() {
+    let mut attempts = 0;
+    let r: Result<i32, ()> = call_with_retries(
+        || None,
+        || {
+            attempts += 1;
+            if attempts < 3 { Err(()) } else { Ok(7) }
+        },
+    );
+    assert_eq!(r, Ok(7));
+    assert_eq!(attempts, 3);
+    let mut attempts = 0;
+    let r: Result<i32, ()> = call_with_retries(
+        || None,
+        || {
+            attempts += 1;
+            Err(())
+        },
+    );
+    assert!(r.is_err());
+    assert_eq!(attempts, 3, "never more than 3 attempts");
+    let mut attempts = 0;
+    let r: Result<i32, ()> = call_with_retries(
+        || Some(()),
+        || {
+            attempts += 1;
+            Ok(1)
+        },
+    );
+    assert!(r.is_err());
+    assert_eq!(attempts, 0, "cancelled before first attempt");
+}

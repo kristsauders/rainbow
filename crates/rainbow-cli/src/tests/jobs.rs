@@ -1,0 +1,1844 @@
+//! jobs area tests, moved verbatim from the inline module in
+//! main.rs (G19 step 1).
+use super::*;
+
+#[test]
+fn prune_finished_jobs_bounds_the_table_and_keeps_recent_and_open() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_000_000;
+    let old = now - 10 * 86_400;
+    let recent = now - 86_400;
+    // An old done job, an old failed job, a recent done job, and open
+    // (queued/leased) jobs at any age: only the old finished ones go.
+    let add = |status: &str, created: i64, done_at: Option<i64>| {
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,created,done_at) VALUES('summary','p',?1,?2,?3)",
+            params![status, created, done_at],
+        )
+        .unwrap();
+    };
+    add("done", old, Some(old));
+    add("failed", old, None);
+    add("done", recent, Some(recent));
+    add("queued", old, None);
+    add("leased", old, None);
+    assert_eq!(prune_finished_jobs(&conn, now), 2, "old done+failed go");
+    let left: Vec<String> = conn
+        .prepare("SELECT status FROM jobs ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(
+        left,
+        vec![
+            "done".to_string(),
+            "queued".to_string(),
+            "leased".to_string()
+        ],
+        "recent finished and all open jobs survive"
+    );
+}
+
+#[test]
+fn health_checks_flags_failing_stale_and_stuck_sources_and_jobs() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_000_000;
+    // A healthy source, one with a high fail count, one never fetched,
+    // and one checked long ago (stale).
+    conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('good','https://a',1,?1,'ok',0)",
+            params![now],
+        ).unwrap();
+    conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('bad','https://b',1,?1,'error',5)",
+            params![now],
+        ).unwrap();
+    conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('never','https://c',1,0,'',0)",
+            [],
+        ).unwrap();
+    conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES('stale','https://d',1,?1,'ok',0)",
+            params![now - 100 * 3600],
+        ).unwrap();
+    // A job stuck past its lease, plus recent feed activity.
+    conn.execute(
+            "INSERT INTO jobs(kind,payload,status,lease_until,created) VALUES('summary','p','leased',?1,?2)",
+            params![now - 600, now - 60],
+        ).unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://e','t','world',1,?1)",
+            params![now - 3600],
+        ).unwrap();
+
+    let issues = health_checks(&conn, now);
+    let areas: Vec<&str> = issues.iter().map(|i| i.area).collect();
+    assert!(areas.contains(&"sources"), "source issues reported");
+    assert!(areas.contains(&"jobs"), "stuck lease reported");
+    let msgs: Vec<String> = issues.iter().map(|i| i.message.clone()).collect();
+    assert!(
+        msgs.iter().any(|m| m.contains("bad")),
+        "failing source named: {msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("never")),
+        "never-fetched source named: {msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("stale")),
+        "stale source named: {msgs:?}"
+    );
+    assert!(
+        issues.iter().any(|i| i.severity == "error"),
+        "failing source is an error"
+    );
+    // The healthy source must not be named.
+    assert!(
+        !msgs.iter().any(|m| m.contains("good")),
+        "healthy source not flagged: {msgs:?}"
+    );
+}
+
+#[test]
+fn h8_failed_job_warning_breaks_down_by_kind_and_names_newest() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_000_000;
+    // Stories 1 and 2 exist; payloads above that reference removed
+    // stories and are counted as noise, not as live failures.
+    for u in ["https://ok-1", "https://ok-2"] {
+        conn.execute(
+                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'t','world',1,?2)",
+                params![u, now],
+            )
+            .unwrap();
+    }
+    // 20 summary failures: 2 valid, 18 orphaned.
+    for p in ["1", "2"] {
+        conn.execute(
+                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created) VALUES('summary',?1,'failed',3,?2,?2)",
+                params![p, now - 3600],
+            )
+            .unwrap();
+    }
+    for id in 101..119 {
+        conn.execute(
+                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created) VALUES('summary',?1,'failed',3,?2,?2)",
+                params![id.to_string(), now - 3600],
+            )
+            .unwrap();
+    }
+    // 3 comparison failures, the newest of a cluster pair payload.
+    for (p, when) in [
+        ("1", now - 60),
+        ("2", now - 61),
+        ("https://x.example/a|https://y.example/b", now - 62),
+    ] {
+        conn.execute(
+                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created) VALUES('comparison',?1,'failed',3,?2,?2)",
+                params![p, when],
+            )
+            .unwrap();
+    }
+    let issues = health_checks(&conn, now);
+    let msg = issues
+        .iter()
+        .find(|i| i.area == "jobs" && i.message.contains("failed in the last 24h"))
+        .expect("the warning is present")
+        .message
+        .clone();
+    assert!(
+        msg.contains("summary=20") && msg.contains("comparison=3"),
+        "kind breakdown: {msg}"
+    );
+    assert!(
+        msg.contains("18 reference removed stories"),
+        "orphaned payloads counted as noise: {msg}"
+    );
+    assert!(
+        msg.contains("newest:") && msg.contains("comparison") && msg.contains("x3"),
+        "newest failures named with attempts: {msg}"
+    );
+    // Below the threshold, nothing is reported.
+    let conn2 = Connection::open_in_memory().unwrap();
+    conn2.execute_batch(SCHEMA).unwrap();
+    for _ in 0..20 {
+        conn2.execute(
+                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created) VALUES('summary','1','failed',3,?1,?1)",
+                params![now - 60],
+            )
+            .unwrap();
+    }
+    assert!(
+        !health_checks(&conn2, now)
+            .iter()
+            .any(|i| i.message.contains("failed in the last 24h")),
+        "the threshold is unchanged"
+    );
+}
+
+#[test]
+fn s02_extractive_gist_validates_at_offsets_or_returns_none() {
+    let body = "A ceasefire was agreed in the border town after long talks. The agreement holds so far. Nothing else relevant here.";
+    let terms = vec!["ceasefire".to_string(), "border".to_string()];
+    let (gist, cites) = extractive_gist(body, &terms).unwrap();
+    assert!(
+        gist.contains("ceasefire"),
+        "gist uses a matching passage: {gist}"
+    );
+    assert_ne!(cites, Vec::<EvidencePassage>::new());
+    for c in &cites {
+        assert!(
+            validate_evidence(body, c),
+            "every citation validates at its offsets"
+        );
+    }
+    // No matching terms means no gist rather than an invention.
+    let none_terms = vec!["zzqq".to_string()];
+    assert!(extractive_gist(body, &none_terms).is_none());
+}
+
+#[test]
+fn s02_extractive_gist_demotes_furniture_piles() {
+    // Regression (live story 1578, 2026-12-30): a period inside
+    // "Daniel J. Willis" split the sentence and the next segment
+    // opened with the surname plus a section heading ("Willis Student
+    // performance No year in education ..."), so the extractive gist
+    // started with glued furniture. The pile guard demotes such
+    // segments in favour of clean sentences.
+    let body = "Daniel J. Willis Student performance education scores fell last year. The newsroom took a closer look at one issue in education each week. Our topics ranged from demographics to college transfer rates.";
+    let terms = vec!["education".to_string()];
+    let (gist, cites) = extractive_gist(body, &terms).unwrap();
+    assert!(
+        !gist.contains("Willis") && !gist.contains("Student performance"),
+        "furniture pile demoted: {gist}"
+    );
+    assert!(
+        gist.contains("The newsroom"),
+        "a clean sentence leads: {gist}"
+    );
+    // Soft-misfire is documented: a genuine opener that starts with
+    // two capitalised words ("Every Monday ...") is demoted too, and
+    // a runner-up sentence takes its place. No invented text either
+    // way; the guard only reorders validated candidates.
+    for c in &cites {
+        assert!(validate_evidence(body, c), "citations still validate");
+    }
+    // All-flagged bodies keep the scored order: the guard alone never
+    // empties a gist.
+    let piled =
+        "Maria Lopez Survey results show a shift. Anna Bell Funding follows the same pattern.";
+    let (gist2, _) = extractive_gist(piled, &["shift".to_string(), "funding".to_string()]).unwrap();
+    assert!(
+        gist2.contains("Maria Lopez") || gist2.contains("Anna Bell"),
+        "all-flagged body still gists: {gist2}"
+    );
+    // Genuine openers are untouched: one capital before the run
+    // breaks, and acronym openers.
+    assert!(!opens_with_name_pile(
+        "No year in education news is complete"
+    ));
+    assert!(!opens_with_name_pile(
+        "There, that\u{2019}s better than a triple espresso"
+    ));
+    assert!(!opens_with_name_pile("NASA announces a new mission"));
+    assert!(opens_with_name_pile(
+        "Willis Student performance No year in education"
+    ));
+}
+
+#[test]
+fn s06_article_backlog_drain_selects_visible_thin_untried() {
+    // Backlog drain (2026-12-30): the ingest budget only fetches the
+    // first stories inserted per run, leaving visible thin stories
+    // unfetched forever. The drain selects stories with a < 160-char
+    // body, significance > 0 (visible), and no article_texts row yet
+    // (success or failure: one attempt per story).
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let long = "x".repeat(160);
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,source,significance,published,body) VALUES
+             ('https://ex.com/a','A','world','TestWire',30,100,'short body here'),
+             ('https://ex.com/b','B','world','TestWire',0,100,'thin but filler'),
+             ('https://ex.com/c','C','world','TestWire',30,101,?1),
+             ('https://ex.com/d','D','world','TestWire',30,99,'short body again'),
+             ('https://fixture.rainbow.local/e','E','world','Fixture Wire (synthetic)',30,102,'fixture thin body')",
+            params![long],
+        )
+        .unwrap();
+    // story 4 already tried (a failure row counts as tried).
+    conn.execute(
+            "INSERT INTO article_texts(story_id,body,url,fetched,error) VALUES (4,'','https://ex.com/d',1,'boom')",
+            [],
+        )
+        .unwrap();
+    // The fixture story (id 5) outranks story 1 on published, but the
+    // synthetic source is excluded, so only story 1 is selected.
+    assert_eq!(enqueue_thin_article_fetches(&conn, 5), 1);
+    let payload: String = conn
+        .query_row("SELECT payload FROM jobs WHERE kind='article'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(payload, "1", "only the visible thin untried story");
+    // The budget caps the batch.
+    conn.execute(
+        "INSERT INTO stories(url,title,topic,significance,published,body) VALUES
+             ('https://ex.com/e','E','world',20,98,'thin e'),
+             ('https://ex.com/f','F','world',10,97,'thin f')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(enqueue_thin_article_fetches(&conn, 1), 1);
+    // Zero disables the drain entirely.
+    conn.execute("DELETE FROM jobs", []).unwrap();
+    assert_eq!(enqueue_thin_article_fetches(&conn, 0), 0);
+    let jobs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM jobs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(jobs, 0);
+}
+
+#[test]
+fn s06_article_backlog_config_defaults_and_clamps() {
+    let (entries, unknown) = parse_config("[fetch.articles]\nbacklog_per_tick = \"5\"\n");
+    assert!(unknown.is_empty(), "key must be known: {unknown:?}");
+    assert_eq!(article_backlog_config(&entries), 5);
+    assert_eq!(article_backlog_config(&[]), 5, "default when absent");
+    let (over, _) = parse_config("[fetch.articles]\nbacklog_per_tick = \"99\"\n");
+    assert_eq!(article_backlog_config(&over), 20, "clamped to 20");
+    let (off, _) = parse_config("[fetch.articles]\nbacklog_per_tick = \"0\"\n");
+    assert_eq!(article_backlog_config(&off), 0, "0 disables");
+}
+
+#[test]
+fn s06_article_job_records_guarded_failure_and_commits() {
+    // A loopback URL is refused by the SSRF guard, so the attempt runs
+    // without network: a failure row is recorded and the job commits
+    // (the attempt happened). The story then has an article_texts row,
+    // so future drains skip it.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published,body) VALUES('http://127.0.0.1/x','T','world',30,1,'short body')",
+            [],
+        )
+        .unwrap();
+    let id = conn.last_insert_rowid();
+    enqueue_job(&conn, "article", &id.to_string());
+    assert_eq!(run_one_job(&conn, "w1", 100), Some(1));
+    let (body, err_len): (String, i64) = conn
+        .query_row(
+            "SELECT body, LENGTH(error) FROM article_texts WHERE story_id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(body, "", "failure row keeps body empty");
+    assert!(err_len > 0, "failure reason recorded");
+    let status: String = conn
+        .query_row("SELECT status FROM jobs WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(status, "done");
+    assert_eq!(
+        enqueue_thin_article_fetches(&conn, 5),
+        0,
+        "tried story is excluded from future drains"
+    );
+}
+
+#[test]
+fn s02_generate_summary_is_none_for_thin_sources() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute("INSERT INTO stories(url,title,topic,significance,published,body) VALUES('https://ex.com/t','Title','world',1,1,'tiny')", []).unwrap();
+    let id = conn.last_insert_rowid();
+    let story = get_story(&conn, id).unwrap();
+    assert!(
+        generate_summary(&conn, &story).is_none(),
+        "thin sources are not summarized"
+    );
+}
+
+#[test]
+fn s02_summary_job_runs_extractive_and_pins_revision() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let body = "A ceasefire was agreed in the border town after long talks. The agreement holds so far, and both sides report quiet streets. Observers note the calm has lasted through the night.";
+    conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published,body,revision) VALUES('https://ex.com/c','Ceasefire agreed in the border town','world',10,1,?1,1)",
+            [body],
+        )
+        .unwrap();
+    let id = conn.last_insert_rowid();
+    enqueue_job(&conn, "summary", &id.to_string());
+    let job = conn
+        .query_row("SELECT id FROM jobs WHERE kind='summary'", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
+    // No provider configured in the test environment: extractive path.
+    assert!(run_one_job(&conn, "test-worker", 100).is_some());
+    let sum = summary_for(&conn, id, 1);
+    assert!(sum.is_some(), "summary stored by the worker");
+    let sum = sum.unwrap();
+    assert_eq!(sum["model"], "extractive");
+    assert!(sum["body"].as_str().unwrap().contains("ceasefire"));
+    assert_ne!(
+        sum["citations"].as_array().unwrap().as_slice(),
+        &[] as &[Value]
+    );
+    let done: i64 = conn
+        .query_row("SELECT status='done' FROM jobs WHERE id=?1", [job], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_ne!(done, 0, "job committed");
+    // A correction bumps the revision: the story's current revision has
+    // no gist, so the read page shows none; the old gist stays pinned to
+    // revision 1 as history and is never served for the new revision.
+    conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [id])
+        .unwrap();
+    assert!(
+        summary_for(&conn, id, 2).is_none(),
+        "the corrected revision awaits a new gist"
+    );
+    assert!(
+        summary_for(&conn, id, 1).is_some(),
+        "the old gist stays pinned to its revision"
+    );
+}
+
+#[test]
+fn s02_enqueue_head_summaries_skips_summarized_and_pending() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for i in 1..=3 {
+        conn.execute(
+                "INSERT INTO stories(url,title,body,topic,significance,published) VALUES(?1,'T',?2,'world',1,1)",
+                params![
+                    format!("https://ex.com/{i}"),
+                    "A body long enough to clear the thin floor for summaries. The story carries real text so the summary path has something grounded to work with, and it runs well past the floor so the enqueue tests focus on state logic rather than the floor itself."
+                ],
+            )
+            .unwrap();
+    }
+    let ids: Vec<i64> = (1..=3).collect();
+    start_visit(&conn, &ids, 1);
+    // Story 1 already has a current-revision summary; story 2 has a
+    // pending job; story 3 is fresh.
+    store_summary(&conn, 1, 1, "gist", "extractive", "[]");
+    enqueue_job(&conn, "summary", &2.to_string());
+    let n = enqueue_head_summaries(&conn, 10);
+    assert_eq!(n, 1, "only the fresh story is enqueued");
+    let pending: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND status IN ('queued','leased')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 2, "story 2 not double-enqueued");
+    // The cap bounds a single run.
+    let n = enqueue_head_summaries(&conn, 0);
+    assert_eq!(n, 0, "cap 0 enqueues nothing");
+}
+
+#[test]
+fn g3_revised_story_requeues_summary_and_never_shows_a_stale_gist() {
+    // G3: a corrected revision invalidates the pinned summary. The
+    // enqueue path must see no current-revision summary and requeue,
+    // and the render path must show nothing rather than the old gist.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let long = |tag: &str| {
+        format!(
+            "The {tag} body runs well past the thin floor so the summary path has real grounded text to work with, and it keeps going with plain sentences about the budget figure so the extractive fallback has something verifiable to select."
+        )
+    };
+    conn.execute(
+            "INSERT INTO stories(url,title,body,topic,significance,published) VALUES('https://ex.com/g3','T',?1,'world',1,1)",
+            params![long("original")],
+        )
+        .unwrap();
+    let id = conn.last_insert_rowid();
+    start_visit(&conn, &[id], 1);
+    store_summary(&conn, id, 1, "old gist", "extractive", "[]");
+    // Current revision has a summary: nothing to enqueue.
+    assert_eq!(enqueue_head_summaries(&conn, 10), 0);
+    // The publisher revises: revision bumps, the old gist is stale.
+    conn.execute(
+        "UPDATE stories SET body=?1, revision=2, corrected=1 WHERE id=?2",
+        params![long("corrected"), id],
+    )
+    .unwrap();
+    conn.execute(
+            "INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,1,'https://ex.com/g3','T','s',?2,'',1)",
+            params![id, long("original")],
+        )
+        .unwrap();
+    let s = get_story(&conn, id).unwrap();
+    assert_eq!(s.revision, 2);
+    assert_eq!(gist_html(&conn, &s), "", "the stale gist is not shown");
+    // The enqueue path requeues the story for its new revision.
+    assert_eq!(
+        enqueue_head_summaries(&conn, 10),
+        1,
+        "the revised story is enqueued again"
+    );
+    let queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND status='queued' AND payload=?1",
+            params![id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, 1);
+}
+
+#[test]
+fn job_active_or_failed_today_cooldown() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now = now();
+    let day_start = now.div_euclid(86_400) * 86_400;
+    // No jobs at all.
+    assert!(!job_active_or_failed_today(&conn, "summary", "p", now));
+    // An active job blocks re-enqueue.
+    conn.execute(
+        "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','p','queued',?1)",
+        [now],
+    )
+    .unwrap();
+    assert!(
+        job_active_or_failed_today(&conn, "summary", "p", now),
+        "queued blocks"
+    );
+    conn.execute("UPDATE jobs SET status='leased' WHERE payload='p'", [])
+        .unwrap();
+    assert!(
+        job_active_or_failed_today(&conn, "summary", "p", now),
+        "leased blocks"
+    );
+    // A done job does not block.
+    conn.execute("UPDATE jobs SET status='done' WHERE payload='p'", [])
+        .unwrap();
+    assert!(
+        !job_active_or_failed_today(&conn, "summary", "p", now),
+        "done does not block"
+    );
+    // A job that failed today blocks: the budget is spent, so a retry
+    // would only fail again until the day rolls over.
+    conn.execute(
+        "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','f','failed',?1)",
+        [day_start + 60],
+    )
+    .unwrap();
+    assert!(
+        job_active_or_failed_today(&conn, "summary", "f", now),
+        "failed today blocks"
+    );
+    // A job that failed before today does not block: the budget refreshed.
+    conn.execute(
+        "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','old','failed',?1)",
+        [day_start - 60],
+    )
+    .unwrap();
+    assert!(
+        !job_active_or_failed_today(&conn, "summary", "old", now),
+        "an older failure does not block"
+    );
+    // The check is scoped to the kind and the payload.
+    assert!(
+        !job_active_or_failed_today(&conn, "cluster", "f", now),
+        "a different kind does not block"
+    );
+    assert!(
+        !job_active_or_failed_today(&conn, "summary", "other", now),
+        "a different payload does not block"
+    );
+}
+
+#[test]
+fn enqueue_head_summaries_skips_today_failure_but_retries_older() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let body = "A body long enough to clear the thin floor for summaries. The story carries real text so the summary path has something grounded to work with, and it runs well past the floor so the enqueue tests focus on state logic rather than the floor itself.";
+    for i in 1..=3 {
+        conn.execute(
+                "INSERT INTO stories(url,title,body,topic,significance,published) VALUES(?1,'T',?2,'world',1,1)",
+                params![format!("https://ex.com/{i}"), body],
+            )
+            .unwrap();
+    }
+    let ids: Vec<i64> = (1..=3).collect();
+    start_visit(&conn, &ids, 1);
+    let now = now();
+    let day_start = now.div_euclid(86_400) * 86_400;
+    // Story 1's summary job failed today (budget spent): leave it alone.
+    conn.execute(
+        "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','1','failed',?1)",
+        [day_start + 60],
+    )
+    .unwrap();
+    // Story 2's summary job failed before today (budget refreshed): retry.
+    conn.execute(
+        "INSERT INTO jobs(kind,payload,status,created) VALUES('summary','2','failed',?1)",
+        [day_start - 60],
+    )
+    .unwrap();
+    let n = enqueue_head_summaries(&conn, 10);
+    assert_eq!(
+        n, 2,
+        "story 1 (failed today) skipped; stories 2 and 3 enqueued"
+    );
+    let q1: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload='1' AND status IN ('queued','leased')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    let q2: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload='2' AND status IN ('queued','leased')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(q1, 0, "today's failure is not re-enqueued");
+    assert_eq!(q2, 1, "yesterday's failure is retried");
+}
+
+#[test]
+fn saved_summaries_backfill_is_bounded_and_skips_done() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let body = "A body long enough to clear the thin floor for summaries. The story carries real text so the summary path has something grounded to work with, and it runs well past the floor so the enqueue tests focus on state logic rather than the floor itself.";
+    for i in 1..=4 {
+        conn.execute(
+                "INSERT INTO stories(url,title,body,topic,significance,published) VALUES(?1,'T',?2,'world',1,1)",
+                params![format!("https://ex.com/{i}"), body],
+            )
+            .unwrap();
+    }
+    // A thin saved story is skipped, not cycled through failed jobs.
+    conn.execute(
+            "INSERT INTO stories(url,title,body,topic,significance,published) VALUES('https://ex.com/thin','T','tiny','world',1,1)",
+            [],
+        )
+        .unwrap();
+    let thin_id: i64 = conn
+        .query_row(
+            "SELECT id FROM stories WHERE url='https://ex.com/thin'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO saved(story_id,saved_at) VALUES(?1,50)",
+        params![thin_id],
+    )
+    .unwrap();
+    for (id, at) in [(1, 10i64), (2, 20), (3, 30)] {
+        conn.execute(
+            "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+            params![id, at],
+        )
+        .unwrap();
+    }
+    // Story 1 has a current-revision summary; story 2 has a pending job.
+    store_summary(&conn, 1, 1, "gist", "extractive", "[]");
+    enqueue_job(&conn, "summary", &2.to_string());
+    let n = enqueue_saved_summaries(&conn, 10);
+    assert_eq!(n, 1, "only the fresh saved story is enqueued");
+    // Newest first: the cap binds.
+    conn.execute("DELETE FROM jobs", []).unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,body,topic,significance,published) VALUES('https://ex.com/5','T',?1,'world',1,1)",
+            params![body],
+        )
+        .unwrap();
+    let five: i64 = conn
+        .query_row(
+            "SELECT id FROM stories WHERE url='https://ex.com/5'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO saved(story_id,saved_at) VALUES(?1,40)",
+        params![five],
+    )
+    .unwrap();
+    let n = enqueue_saved_summaries(&conn, 1);
+    assert_eq!(n, 1, "cap 1 enqueues only the newest saved story");
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM jobs WHERE kind='summary' AND status IN ('queued','leased')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(payload, five.to_string(), "newest saved story first");
+}
+
+#[test]
+fn s02_gist_panel_renders_grounded_summary_or_nothing() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute("INSERT INTO stories(url,title,topic,significance,published,revision) VALUES('https://ex.com/g','G','world',5,1,1)", []).unwrap();
+    let id = conn.last_insert_rowid();
+    let s = get_story(&conn, id).unwrap();
+    // No summary yet: the panel is empty, never a promise.
+    assert_eq!(gist_html(&conn, &s), "");
+    // A summary at the current revision renders with its passages.
+    store_summary(
+        &conn,
+        id,
+        1,
+        "A grounded gist sentence.",
+        "strata-test",
+        r#"[{"story_id":1,"revision":1,"start":0,"end":11,"excerpt":"A grounded","checked":true}]"#,
+    );
+    let html = gist_html(&conn, &s);
+    assert!(html.contains("The gist"), "panel renders: {html}");
+    assert!(html.contains("A grounded gist sentence."), "body renders");
+    assert!(html.contains("strata-test"), "the model is named");
+    // Owner feedback 2026-12-30: attribution is a small badge beside
+    // the heading, not a full note line eating panel space.
+    assert!(
+        html.contains("<h2>The gist <span class=\"badge\""),
+        "badge sits in the heading: {html}"
+    );
+    assert!(
+        !html.contains("<p class=\"note\">Generated"),
+        "no full attribution note line: {html}"
+    );
+    assert!(
+        html.contains("<blockquote><a href=\"https://ex.com/g\""),
+        "the passage is cited and links to the publisher: {html}"
+    );
+    // A corrected story's stale gist is not shown.
+    conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [id])
+        .unwrap();
+    let s2 = get_story(&conn, id).unwrap();
+    assert_eq!(gist_html(&conn, &s2), "", "stale gist is not shown");
+}
+
+#[test]
+fn s03_cluster_needs_independent_related_version_and_single_source_says_so() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let title = "Bridge opens after long crossing debate";
+    let body_a = "The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region. The debate covered cost and safety for many months.";
+    let body_b = "The bridge finally opened, ending a debate that lasted many months. Local officials framed the crossing as a fresh start for the region. Critics noted that the cost grew during the debate.";
+    conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/a',?1,'Alpha',?2,'world',1,10,1)",
+            params![title, body_a],
+        )
+        .unwrap();
+    let a = conn.last_insert_rowid();
+    // Wire copy: same event, independence not recorded.
+    conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://other.com/b',?1,'Beta',?2,'world',1,9,0)",
+            params![title, body_b],
+        )
+        .unwrap();
+    let b = conn.last_insert_rowid();
+    let sa = get_story(&conn, a).unwrap();
+    let sb = get_story(&conn, b).unwrap();
+    // Viewing the independent story: only a wire copy relates, so no
+    // cluster — one source means one source.
+    assert!(comparison_cluster(&conn, &sa).is_none());
+    // The panel says so and stops; no manufactured balance.
+    let html = comparison_html(
+        &conn,
+        &sa,
+        &related_versions_same(&conn, &sa, &model_same_set(&conn)),
+    );
+    assert!(
+        html.contains("How coverage differs"),
+        "panel present: {html}"
+    );
+    assert!(html.contains("one origin"), "says so: {html}");
+    // Viewing the wire copy: the independent story relates, so it has
+    // a cluster (its coverage is compared, not counted as the same).
+    let cluster = comparison_cluster(&conn, &sb).unwrap();
+    assert_eq!(cluster.len(), 2);
+    // A story with no related versions gets no comparison panel at all.
+    conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/c','Unrelated cooking story','Gamma','A cooking story with no relation to the bridge event at all and nothing in common with it.','world',1,5,1)",
+            [],
+        )
+        .unwrap();
+    let c = get_story(&conn, conn.last_insert_rowid()).unwrap();
+    assert_eq!(
+        comparison_html(
+            &conn,
+            &c,
+            &related_versions_same(&conn, &c, &model_same_set(&conn))
+        ),
+        ""
+    );
+}
+
+#[test]
+fn s03_generate_comparison_is_extractive_and_cites_each_source() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let title = "Bridge opens after long crossing debate";
+    let body_a = "The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region. The debate covered cost and safety for many months.";
+    let body_b = "The bridge finally opened, ending a debate that lasted many months. Local officials framed the crossing as a fresh start for the region. Critics noted that the cost grew during the debate.";
+    conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/a',?1,'Alpha',?2,'world',1,10,1)",
+            params![title, body_a],
+        )
+        .unwrap();
+    let a = conn.last_insert_rowid();
+    conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/b',?1,'Beta',?2,'world',1,9,1)",
+            params![title, body_b],
+        )
+        .unwrap();
+    let _b = conn.last_insert_rowid();
+    let sa = get_story(&conn, a).unwrap();
+    let (body, model, cites_json) = generate_comparison(&conn, &sa).unwrap();
+    assert_eq!(model, "extractive", "no provider in tests: extractive");
+    assert!(body.contains("Alpha:"), "per-source line: {body}");
+    assert!(body.contains("Beta:"), "per-source line: {body}");
+    let cites: Value = serde_json::from_str(&cites_json).unwrap();
+    let arr = cites.as_array().unwrap();
+    assert!(arr.len() >= 2, "one passage per source: {arr:?}");
+    // Every citation validates against its own story's stored text.
+    for c in arr {
+        let sid = c["story_id"].as_i64().unwrap();
+        let story = get_story(&conn, sid).unwrap();
+        let ev = EvidencePassage {
+            story_id: sid,
+            revision: story.revision,
+            start: usize::try_from(c["start"].as_u64().unwrap()).unwrap(),
+            end: usize::try_from(c["end"].as_u64().unwrap()).unwrap(),
+            excerpt: c["excerpt"].as_str().unwrap().to_string(),
+        };
+        assert!(
+            validate_evidence(&display_body(&conn, &story), &ev),
+            "citation validates at offsets"
+        );
+    }
+    // A story with no related versions produces no comparison.
+    conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/c','Choir marks its anniversary with a spring concert','Delta',?1,'world',1,8,1)",
+            [body_a],
+        )
+        .unwrap();
+    let solo = get_story(&conn, conn.last_insert_rowid()).unwrap();
+    assert!(generate_comparison(&conn, &solo).is_none());
+}
+
+#[test]
+fn s03_comparison_job_runs_and_pins_revision() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let title = "Bridge opens after long crossing debate";
+    let body_a = "The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region. The debate covered cost and safety for many months.";
+    let body_b = "The bridge finally opened, ending a debate that lasted many months. Local officials framed the crossing as a fresh start for the region. Critics noted that the cost grew during the debate.";
+    conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/a',?1,'Alpha',?2,'world',1,10,1)",
+            params![title, body_a],
+        )
+        .unwrap();
+    let a = conn.last_insert_rowid();
+    conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES('https://ex.com/b',?1,'Beta',?2,'world',1,9,1)",
+            params![title, body_b],
+        )
+        .unwrap();
+    let _b = conn.last_insert_rowid();
+    enqueue_job(&conn, "comparison", &a.to_string());
+    let job = conn
+        .query_row("SELECT id FROM jobs WHERE kind='comparison'", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
+    // No provider configured in the test environment: extractive path.
+    assert!(run_one_job(&conn, "test-worker", 100).is_some());
+    let cmp = comparison_for(&conn, a, 1);
+    assert!(cmp.is_some(), "comparison stored by the worker");
+    let cmp = cmp.unwrap();
+    assert_eq!(cmp["model"], "extractive");
+    assert!(cmp["body"].as_str().unwrap().contains("Alpha:"));
+    let done: i64 = conn
+        .query_row("SELECT status='done' FROM jobs WHERE id=?1", [job], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_ne!(done, 0, "job committed");
+    // A correction bumps the revision: the new revision awaits a new
+    // comparison; the old one stays pinned to its revision.
+    conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [a])
+        .unwrap();
+    assert!(comparison_for(&conn, a, 2).is_none());
+    assert!(comparison_for(&conn, a, 1).is_some());
+}
+
+#[test]
+fn s03_enqueue_head_comparisons_gates_on_cluster_and_state() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let insert = |url: &str, title: &str, source: &str, independent: i64| {
+        conn.execute(
+                "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,?2,?3,'body text long enough for the thin floor of comparisons','world',1,5,?4)",
+                params![url, title, source, independent],
+            )
+            .unwrap();
+        conn.last_insert_rowid()
+    };
+    let t1 = "Bridge opens after long crossing debate";
+    let t2 = "River festival draws record crowds";
+    let t3 = "Transit plans add night bus routes";
+    let t4 = "Museum reopens after renovation";
+    let story_a = insert("https://ex.com/a", t1, "Alpha", 1);
+    let story_b = insert("https://ex.com/b", t1, "Beta", 1); // story_a's independent related
+    let story_c = insert("https://ex.com/c", t2, "Gamma", 1);
+    let _d = insert("https://ex.com/d", t2, "Delta", 0); // story_c's wire copy: story_c ineligible
+    let story_e = insert("https://ex.com/e", t3, "Epsilon", 1);
+    let _e2 = insert("https://ex.com/e2", t3, "Zeta", 1); // story_e eligible
+    let story_f = insert("https://ex.com/f", t4, "Eta", 1);
+    let _f2 = insert("https://ex.com/f2", t4, "Theta", 1); // story_f eligible
+    store_comparison(&conn, story_e, 1, "already compared", "extractive", "[]");
+    enqueue_job(&conn, "comparison", &story_f.to_string());
+    let ids = vec![story_a, story_b, story_c, story_e, story_f];
+    start_visit(&conn, &ids, 1);
+    let n = enqueue_head_comparisons(&conn, 10);
+    assert_eq!(
+        n, 2,
+        "only story_a and story_b are eligible and unprocessed: {n}"
+    );
+    let pending: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='comparison' AND status IN ('queued','leased')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        pending, 3,
+        "story_a, story_b plus story_f's pre-existing job"
+    );
+    // The cap bounds a single run.
+    assert_eq!(enqueue_head_comparisons(&conn, 0), 0);
+}
+
+#[test]
+fn s03_visit_comparisons_cover_whole_visit_beyond_first_pages() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let insert = |url: &str, title: &str, source: &str| {
+        conn.execute(
+                "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,?2,?3,'body text long enough for the thin floor of comparisons','world',1,5,1)",
+                params![url, title, source],
+            )
+            .unwrap();
+        conn.last_insert_rowid()
+    };
+    let mut ids = Vec::new();
+    for i in 0..70 {
+        ids.push(insert(
+            &format!("https://ex.com/fill{i}"),
+            &format!("Z{i}word Q{i}word R{i}word S{i}word"),
+            &format!("Src{i}"),
+        ));
+    }
+    let a = insert(
+        "https://ex.com/deep-a",
+        "Harbor bridge repair finishes early",
+        "Alpha",
+    );
+    let b = insert(
+        "https://ex.com/deep-b",
+        "Harbor bridge repair finishes early",
+        "Beta",
+    );
+    ids.push(a);
+    ids.push(b);
+    start_visit(&conn, &ids, 1);
+    assert_eq!(enqueue_visit_comparisons(&conn, 10), 2);
+    // The pair sits past the old three-page cutoff and is now queued.
+    let queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='comparison' AND status='queued'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, 2);
+}
+
+#[test]
+fn source_identity_resolves_registered_urls_and_falls_back() {
+    // Explicit `ingest <url>` must attribute stories to the
+    // registered source name/topic (live bug 2026-12-30: Gödel's
+    // Lost Letter stories landed under the feed URL and topic
+    // "world" because the explicit path bypassed the sources
+    // lookup the scheduler path uses).
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO sources(name,url,topic) VALUES('Gödel''s Lost Letter','https://rjlipton.wordpress.com/feed/','math')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        source_identity(&conn, "https://rjlipton.wordpress.com/feed/"),
+        ("Gödel's Lost Letter".to_string(), "math".to_string())
+    );
+    // Unregistered URLs keep the bare-URL/world fallback.
+    assert_eq!(
+        source_identity(&conn, "https://example.com/feed.xml"),
+        (
+            "https://example.com/feed.xml".to_string(),
+            "world".to_string()
+        )
+    );
+}
+
+#[test]
+fn l02_scout_transitions_are_ordered_and_budgeted() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO candidates(name,url,provenance,created,updated) VALUES('X','https://ex.com/x','fixture',1,1)",
+            [],
+        )
+        .unwrap();
+    assert!(
+        scout_transition(&conn, 1, "trial").is_err(),
+        "found cannot jump to trial"
+    );
+    assert_eq!(
+        scout_transition(&conn, 1, "watched").unwrap(),
+        "found -> watched"
+    );
+    assert_eq!(
+        scout_transition(&conn, 1, "trial").unwrap(),
+        "watched -> trial"
+    );
+    assert!(
+        scout_transition(&conn, 1, "watched").is_err(),
+        "trial cannot go back to watched"
+    );
+    assert_eq!(scout_transition(&conn, 1, "kept").unwrap(), "trial -> kept");
+    assert!(scout_transition(&conn, 99, "watched").is_err());
+    // Trial budget: promote 10 to trial, next promote refused.
+    for i in 0..11 {
+        conn.execute(
+            "INSERT INTO candidates(name,url,stage,created,updated) VALUES(?1,?2,'watched',1,1)",
+            params![format!("c{i}"), format!("https://ex.com/c{i}")],
+        )
+        .unwrap();
+    }
+    for id in 2..=11 {
+        assert!(
+            scout_transition(&conn, id, "trial").is_ok(),
+            "trial {id} within budget"
+        );
+    }
+    assert!(
+        scout_transition(&conn, 12, "trial").is_err(),
+        "trial budget (10) enforced"
+    );
+}
+
+#[test]
+fn l02_provenance_preserved_sweep_reports_coverage_and_watched_budget() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO sources(url,name,topic,enabled) VALUES('https://tech.example/feed','Tech','tech',1)",
+            [],
+        )
+        .unwrap();
+    conn.execute(
+            "INSERT INTO candidates(name,url,topic,provenance,stage,created,updated) VALUES('Volcano Blog','https://volcano.example/feed','volcanology','linked from trusted source','found',1,1)",
+            [],
+        )
+        .unwrap();
+    conn.execute(
+            "INSERT INTO candidates(name,url,topic,provenance,stage,created,updated) VALUES('Tech Dup','https://tech2.example/feed','tech','directory','found',1,1)",
+            [],
+        )
+        .unwrap();
+    let prov: String = conn
+        .query_row("SELECT provenance FROM candidates WHERE id=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(prov, "linked from trusted source");
+    let sweep = scout_sweep(&conn);
+    assert_eq!(sweep.len(), 2);
+    assert!(sweep[0].4, "volcanology is a new topic");
+    assert!(!sweep[1].4, "tech already covered");
+    // Watched budget: fill 200, next promotion refused.
+    for i in 0..200 {
+        conn.execute(
+            "INSERT INTO candidates(name,url,stage,created,updated) VALUES(?1,?2,'found',1,1)",
+            params![format!("w{i}"), format!("https://ex.com/w{i}")],
+        )
+        .unwrap();
+    }
+    for id in 3..=202 {
+        assert!(scout_transition(&conn, id, "watched").is_ok());
+    }
+    conn.execute(
+            "INSERT INTO candidates(name,url,stage,created,updated) VALUES('over','https://ex.com/over','found',1,1)",
+            [],
+        )
+        .unwrap();
+    assert!(
+        scout_transition(&conn, 203, "watched").is_err(),
+        "watched budget (200) enforced"
+    );
+    // User-added sources are untouched by Scout transitions.
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn e04_budget_exhaustion_falls_back_to_extractive() {
+    let dir = std::env::temp_dir().join(format!("rb-e04x-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let entries = vec![
+        ("agent.ask.strategy".into(), "model".into()),
+        (
+            "model.ask.endpoint".into(),
+            "http://127.0.0.1:9292/v1".into(),
+        ),
+        ("model.ask.daily_limit".into(), "1".into()),
+    ];
+    assert_eq!(
+        resolve_strategy(&entries, &conn, "ask", 100),
+        ("model", None)
+    );
+    assert_eq!(
+        resolve_strategy(&entries, &conn, "ask", 100),
+        ("extractive", Some("daily budget exhausted"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn e05_enrichment_merges_summary_and_falls_back_without_provider() {
+    let body = "Sales rose $1.2 million last year.";
+    let summary = "Sales rose $1.2 million last year. Exports hit 40 percent of output.";
+    let figures = enrich_figures(body, summary);
+    assert_eq!(figures.len(), 2, "summary figure added, duplicate deduped");
+    assert!(
+        figures
+            .iter()
+            .all(|f| body.contains(&f.sentence) || summary.contains(&f.sentence))
+    );
+    let dir = std::env::temp_dir().join(format!("rb-e05enr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let entries = parse_config("agent.figures.strategy = \"model\"\n").0;
+    assert_eq!(figures_source(&entries, &conn, 100), "extractive");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deck_summary_says_each_thing_once() {
+    let mut s = Story {
+        id: 1,
+        url: "https://ex.com".into(),
+        title: "T".into(),
+        summary: "Same opening sentence as the body.".into(),
+        body: String::new(),
+        source: "S".into(),
+        topic: "t".into(),
+        lang: "en".into(),
+        published: 0,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    // Summary repeats the body opening: no deck.
+    assert_eq!(
+        deck_summary(&s, "Same opening sentence as the body. More text follows."),
+        ""
+    );
+    // Summary adds something the body does not: deck shows.
+    s.summary = "A different lead that the body never states.".into();
+    assert_eq!(
+        deck_summary(&s, "The body starts somewhere else entirely."),
+        "A different lead that the body never states."
+    );
+}
+
+#[test]
+fn t15_research_job_worker_persists_result_and_avoids_duplicates() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','A','s','First sentence of evidence. More text.','S','world')",
+            [],
+        )
+        .unwrap();
+    let job1 = enqueue_research(&conn, 1);
+    let job2 = enqueue_research(&conn, 1);
+    assert_eq!(job1, job2, "queued research is not duplicated");
+    assert!(research_result(&conn, 1).is_none());
+    assert_eq!(run_one_job(&conn, "w", now()), Some(job1));
+    let res = research_result(&conn, 1).unwrap();
+    assert_eq!(res["status"], "done");
+    assert!(
+        res["answer"]
+            .as_str()
+            .unwrap()
+            .contains("Evidence for revision 1")
+    );
+    let row = conn
+        .query_row::<String, _, _>("SELECT status FROM jobs WHERE id=?1", [job1], |r| r.get(0))
+        .unwrap();
+    assert_eq!(row, "done");
+    // Research on a missing story is rejected and creates no queued job.
+    assert_eq!(run_one_job(&conn, "w2", now()), None);
+    assert!(JS.contains("function askSheet") && JS.contains("function researchSheet"));
+    assert!(JS.contains("'/api/research/'"));
+}
+
+#[test]
+fn g13_requeue_leases_returns_own_and_fails_exhausted() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // Lease rows with a far-future expiry, so only the shutdown helper
+    // (not lease expiry) can move them.
+    let lease = |id: i64, owner: &str, attempts: i64| {
+        conn.execute(
+            "INSERT INTO jobs(id,kind,payload,status,lease_owner,lease_until,attempts,created) \
+                 VALUES(?1,'summary','p','leased',?2,99999999999,?3,0)",
+            params![id, owner, attempts],
+        )
+        .unwrap();
+    };
+    lease(1, "job-worker:4242", 1); // own process, attempts left
+    lease(2, "scheduler:4242", MAX_JOB_ATTEMPTS); // own, attempts used up
+    lease(3, "worker", 1); // CLI owner, not ours
+    lease(4, "job-worker:9999", 1); // another process, not ours
+    let (requeued, failed) = requeue_leases(&conn, ":4242", 1000);
+    assert_eq!((requeued, failed), (1, 1));
+    let row = |id: i64| -> (String, Option<String>) {
+        conn.query_row(
+            "SELECT status, lease_owner FROM jobs WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(row(1), ("queued".into(), None), "own lease requeued");
+    assert_eq!(row(2), ("failed".into(), None), "exhausted lease failed");
+    assert_eq!(row(3).0, "leased", "CLI owner untouched");
+    assert_eq!(row(4).0, "leased", "other process untouched");
+    // A second pass is a no-op: nothing of ours is left leased.
+    assert_eq!(requeue_leases(&conn, ":4242", 1001), (0, 0));
+}
+
+#[test]
+fn t08_clusters_same_event_keeps_different_events_apart_and_counts_independent() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let add = |url: &str, title: &str, source: &str, independent: i64| -> i64 {
+        conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',100,10,?4)",
+                params![url, title, source, independent],
+            )
+            .unwrap();
+        conn.last_insert_rowid()
+    };
+    let moon = add(
+        "https://a.example/moon",
+        "Moon landing anniversary prompts new look at lunar samples",
+        "Wire A",
+        1,
+    );
+    let copy = add(
+        "https://b.example/moon",
+        "Moon landing anniversary prompts new look at lunar samples",
+        "Copy B",
+        0,
+    );
+    let bus = add(
+        "https://a.example/bus",
+        "City unveils quieter bus fleet after neighbourhood trial",
+        "Wire A",
+        1,
+    );
+    let river = add(
+        "https://a.example/river",
+        "River festival draws record crowds",
+        "Wire A",
+        1,
+    );
+    let other = add(
+        "https://c.example/moon",
+        "Lunar landing anniversary brings fresh look at moon samples",
+        "Paper C",
+        1,
+    );
+    let sm = get_story(&conn, moon).unwrap();
+    let related: Vec<i64> = related_versions(&conn, &sm).iter().map(|s| s.id).collect();
+    assert!(related.contains(&copy) && related.contains(&other));
+    assert!(!related.contains(&bus) && !related.contains(&river));
+    assert!(!same_event(
+        &get_story(&conn, bus).unwrap(),
+        &get_story(&conn, river).unwrap()
+    ));
+    let why_text = why_clustered(
+        &sm,
+        &related_versions_same(&conn, &sm, &model_same_set(&conn)),
+    );
+    assert!(
+        why_text.contains("Reported by 2 independent sources"),
+        "{why_text}"
+    );
+    let kept: Vec<i64> = dedupe_versions(&conn, load_stories_sorted(&conn))
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(kept.contains(&bus) && kept.contains(&river));
+    let moon_versions = [moon, copy, other]
+        .iter()
+        .filter(|id| kept.contains(id))
+        .count();
+    assert_eq!(moon_versions, 1, "one feed card per event");
+    let html = related_html(&related_versions_same(&conn, &sm, &model_same_set(&conn)));
+    assert!(html.contains("Copy B") && html.contains("revision 1"));
+}
+
+#[test]
+fn s05_cluster_seam_loose_floor_cache_and_merge() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // Canonical key is order-independent.
+    assert_eq!(
+        cluster_key("https://b/2", "https://a/1"),
+        "https://a/1|https://b/2"
+    );
+    // Strict verdict parse: only {"same": bool} counts, anything else
+    // retries instead of caching a guess.
+    assert_eq!(parse_cluster_verdict("{\"same\": true}"), Some(true));
+    assert_eq!(parse_cluster_verdict("{\"same\": false}"), Some(false));
+    assert_eq!(parse_cluster_verdict("not json"), None);
+    assert_eq!(parse_cluster_verdict("{\"other\": 1}"), None);
+
+    let now_ts = now();
+    let add = |url: &str, title: &str, source: &str| -> i64 {
+        conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',?4,10,1)",
+                params![url, title, source, now_ts],
+            )
+            .unwrap();
+        conn.last_insert_rowid()
+    };
+    // Near-miss pair: different sources, exactly 2 shared meaningful
+    // tokens, below the token rule's floor (that is the seam's point).
+    let story_a = add(
+        "https://a.example/meta",
+        "Meta AI chief apologizes for calling humans stupid",
+        "Source A",
+    );
+    let story_b = add(
+        "https://b.example/meta",
+        "Meta AI boss apologises over slur call against staff",
+        "Source B",
+    );
+    let sa = get_story(&conn, story_a).unwrap();
+    let sb = get_story(&conn, story_b).unwrap();
+    assert!(
+        !same_event(&sa, &sb),
+        "fixture must sit below the token rule"
+    );
+    // No judgment yet: both survive dedupe, and the pair is a candidate.
+    let kept: Vec<i64> = dedupe_versions(&conn, load_stories_sorted(&conn))
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(kept.contains(&story_a) && kept.contains(&story_b));
+    let cands = cluster_candidates(&conn, 10, 250, now_ts);
+    assert!(
+        cands.contains(&(story_a, story_b)) || cands.contains(&(story_b, story_a)),
+        "loose-floor pair is a candidate: {cands:?}"
+    );
+    // A pending cluster job takes the pair out of the candidate pool.
+    enqueue_job(&conn, "cluster", &cluster_key(&sa.url, &sb.url));
+    assert!(
+        !cluster_candidates(&conn, 10, 250, now_ts)
+            .iter()
+            .any(|(x, y)| (*x == story_a && *y == story_b) || (*x == story_b && *y == story_a))
+    );
+    // Cache a "same" verdict: dedupe merges to one card and the story
+    // view lists the other version.
+    store_cluster_judgment(&conn, &sa.url, &sb.url, true, "test-model");
+    assert!(model_same_set(&conn).contains(&cluster_key(&sa.url, &sb.url)));
+    let kept2: Vec<i64> = dedupe_versions(&conn, load_stories_sorted(&conn))
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(kept2.len(), 1, "model-same pair merges to one card");
+    let rel = related_versions(&conn, &get_story(&conn, story_a).unwrap());
+    assert!(
+        rel.iter().any(|o| o.id == story_b),
+        "related lists the version"
+    );
+    // Judged pairs never re-enter the candidate pool.
+    assert!(
+        !cluster_candidates(&conn, 10, 250, now_ts)
+            .iter()
+            .any(|(x, y)| (*x == story_a && *y == story_b) || (*x == story_b && *y == story_a))
+    );
+}
+
+#[test]
+fn s05_cluster_candidates_skip_same_source_thin_and_strong_pairs() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now_ts = now();
+    let add = |url: &str, title: &str, source: &str| -> i64 {
+        conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',?4,10,1)",
+                params![url, title, source, now_ts],
+            )
+            .unwrap();
+        conn.last_insert_rowid()
+    };
+    // Same source is never a candidate (corroboration is per-source).
+    let one = add(
+        "https://a.example/x",
+        "Senate passes funding bill after marathon session",
+        "Src",
+    );
+    let two = add(
+        "https://b.example/x",
+        "Senate passes funding bill after marathon session",
+        "Src",
+    );
+    // Thin title: fewer than 3 meaningful tokens, skipped.
+    let thin = add("https://c.example/x", "Big news today", "Src");
+    // Strong pair: the token rule already merges it, no model needed.
+    let moon1 = add(
+        "https://d.example/y",
+        "Moon landing anniversary prompts new look at lunar samples",
+        "Src2",
+    );
+    let moon2 = add(
+        "https://e.example/y",
+        "Moon landing anniversary prompts new look at lunar samples",
+        "Src3",
+    );
+    let cands = cluster_candidates(&conn, 10, 250, now_ts);
+    let has = |x: i64, y: i64| {
+        cands
+            .iter()
+            .any(|(p, q)| (*p == x && *q == y) || (*p == y && *q == x))
+    };
+    assert!(!has(one, two), "same-source pair skipped");
+    assert!(!has(one, thin), "thin title skipped");
+    assert!(!has(moon1, moon2), "token-rule pair skipped (same_event)");
+}
+
+#[test]
+fn s05_cluster_enqueue_respects_daily_budget() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now_ts = now();
+    // budget_claims.day stores the day NUMBER (now.div_euclid(86_400)),
+    // matching claim_budget/health_checks, not a timestamp.
+    let day = now_ts.div_euclid(86_400);
+    let add = |url: &str, title: &str, source: &str| {
+        conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',?4,10,1)",
+                params![url, title, source, now_ts],
+            )
+            .unwrap();
+    };
+    // Three loose-floor pairs, each sharing exactly 2 meaningful tokens
+    // (below the token rule), with disjoint vocabularies so no cross pair
+    // qualifies. Three candidate pairs for the enqueue path.
+    add("https://a1.example/x", "kettle prize mountain", "Src1");
+    add("https://a2.example/x", "kettle prize valley", "Src2");
+    add("https://b1.example/x", "anchor velvet canyon", "Src3");
+    add("https://b2.example/x", "anchor velvet coastal", "Src4");
+    add("https://c1.example/x", "timber harbor meadow", "Src5");
+    add("https://c2.example/x", "timber harbor plateau", "Src6");
+    let entries = vec![
+        ("agent.cluster.strategy".into(), "model".into()),
+        ("model.cluster.daily_limit".into(), "10".into()),
+    ];
+    let n_jobs = |c: &Connection| -> i64 {
+        c.query_row("SELECT COUNT(*) FROM jobs WHERE kind='cluster'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+
+    // Fresh budget: every candidate pair is enqueued.
+    assert_eq!(
+        enqueue_cluster_judgments_with(&conn, 10, &entries, now_ts),
+        3,
+        "fresh budget enqueues every candidate pair"
+    );
+    assert_eq!(n_jobs(&conn), 3);
+    conn.execute("DELETE FROM jobs", []).unwrap();
+
+    // Spent budget: nothing is enqueued, and the pairs are NOT marked
+    // failed — they stay candidates so a refreshed budget picks them up.
+    conn.execute(
+        "INSERT INTO budget_claims(task,day,used) VALUES('cluster',?1,10)",
+        params![day],
+    )
+    .unwrap();
+    assert_eq!(
+        enqueue_cluster_judgments_with(&conn, 10, &entries, now_ts),
+        0,
+        "spent budget enqueues nothing"
+    );
+    assert_eq!(n_jobs(&conn), 0, "no job is created to fail later");
+    assert_eq!(
+        cluster_candidates(&conn, 10, 250, now_ts).len(),
+        3,
+        "skipped pairs stay candidates"
+    );
+
+    // Partial budget (8 of 10 spent): the batch shrinks to the 2 remaining
+    // units even though the cap is 10 and 3 pairs are available.
+    conn.execute("DELETE FROM budget_claims", []).unwrap();
+    conn.execute(
+        "INSERT INTO budget_claims(task,day,used) VALUES('cluster',?1,8)",
+        params![day],
+    )
+    .unwrap();
+    assert_eq!(
+        enqueue_cluster_judgments_with(&conn, 10, &entries, now_ts),
+        2,
+        "enqueue is capped by the remaining budget"
+    );
+    assert_eq!(n_jobs(&conn), 2);
+}
+
+#[test]
+fn t18_plain_text_decodes_entities_and_keeps_plain_comparisons() {
+    assert_eq!(
+        plain_text("Explains:&nbsp;Let <p>writers</p> untangle &amp; explain &#8217;it&#8217;."),
+        "Explains: Let writers untangle & explain ’it’."
+    );
+    assert_eq!(strip_tags("x < 5 and y > 2"), "x < 5 and y > 2");
+    assert_eq!(strip_tags("<b>bold</b> text"), "bold text");
+    let p = paragraphs("First&nbsp;para\n\n<p>Second &#8230; para</p>");
+    assert!(!p.contains("&nbsp;") && !p.contains("&lt;p&gt;"));
+    assert!(p.contains("First para") && p.contains("Second … para"));
+    // Cleanup touches only dirty rows and keeps FTS searchable.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic) VALUES('https://ex.com/a','Title','<p>sum</p>','Body&nbsp;with <p>tags</p>','S','world')",
+            [],
+        )
+        .unwrap();
+    let id: i64 = conn
+        .query_row(
+            "SELECT id FROM stories WHERE url='https://ex.com/a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+            "INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,'Title','<p>sum</p>','Body&nbsp;with <p>tags</p>')",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(cleanup_stored_text(&conn), 1);
+    assert_eq!(cleanup_stored_text(&conn), 0);
+    let (body, summary): (String, String) = conn
+        .query_row("SELECT body,summary FROM stories WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(body, "Body with tags");
+    assert_eq!(summary, "sum");
+    assert!(search_fts(&conn, "tags", 10).contains(&id));
+}
+
+#[test]
+fn w05_concurrent_claims_hand_out_one_job_once() {
+    let dir = std::env::temp_dir().join(format!("rb-w05race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let db = dir.join("t.sqlite3");
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        enqueue_job(&conn, "ping", "");
+    }
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let handles: Vec<_> = ["w1", "w2"]
+        .into_iter()
+        .map(|owner| {
+            let db = db.clone();
+            let barrier = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let conn = Connection::open(&db).unwrap();
+                conn.busy_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                barrier.wait();
+                claim_job(&conn, owner, 100)
+            })
+        })
+        .collect();
+    let claimed: Vec<Option<i64>> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(
+        claimed.iter().filter(|c| c.is_some()).count(),
+        1,
+        "exactly one worker claims the single job: {claimed:?}"
+    );
+    let conn = Connection::open(&db).unwrap();
+    let (attempts, status): (i64, String) = conn
+        .query_row("SELECT attempts,status FROM jobs WHERE id=1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(attempts, 1);
+    assert_eq!(status, "leased");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn w05_job_lease_reclaim_and_stale_reject() {
+    let conn = Connection::open_in_memory().unwrap();
+    let _ = conn.execute_batch(SCHEMA);
+    conn.execute("INSERT INTO jobs(kind,created) VALUES('ingest',1)", [])
+        .unwrap();
+    let id = claim_job(&conn, "worker-a", 100).unwrap();
+    assert!(claim_job(&conn, "worker-b", 110).is_none()); // leased, not stale yet
+    let id2 = claim_job(&conn, "worker-b", 200).unwrap(); // lease expired at 160
+    assert_eq!(id, id2);
+    assert!(!commit_job(&conn, id, "worker-a", 210)); // stale owner rejected
+    assert!(commit_job(&conn, id, "worker-b", 210));
+    assert!(!commit_job(&conn, id, "worker-b", 220)); // idempotent: already done
+}
+
+#[test]
+fn w05_worker_claims_ingest_and_commits_as_owner() {
+    let dir = std::env::temp_dir().join(format!("rb-w05w-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let id = enqueue_job(&conn, "ingest", "");
+    assert_eq!(id, 1);
+    assert_eq!(claim_job(&conn, "w1", 100), Some(1));
+    assert!(
+        !commit_job(&conn, 1, "w2", 110),
+        "non-owner commit rejected"
+    );
+    assert!(commit_job(&conn, 1, "w1", 110));
+    let status: String = conn
+        .query_row("SELECT status FROM jobs WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(status, "done");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn w05_worker_run_retries_unknown_kinds_then_marks_failed() {
+    let dir = std::env::temp_dir().join(format!("rb-w05run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let ping = enqueue_job(&conn, "ping", "");
+    let boom = enqueue_job(&conn, "boom", "");
+    assert_eq!(run_one_job(&conn, "w1", 100), Some(ping));
+    assert_eq!(
+        conn.query_row("SELECT status FROM jobs WHERE id=?1", [ping], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "done"
+    );
+    for _ in 0..3 {
+        assert_eq!(run_one_job(&conn, "w1", 100), Some(boom));
+        // Requeue clears the lease so the next round can claim it.
+        assert!(
+            conn.query_row(
+                "SELECT lease_owner IS NULL FROM jobs WHERE id=?1",
+                [boom],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap()
+                == 1
+                || conn
+                    .query_row("SELECT status FROM jobs WHERE id=?1", [boom], |r| r
+                        .get::<_, String>(0))
+                    .unwrap()
+                    == "failed"
+        );
+    }
+    assert_eq!(
+        conn.query_row("SELECT status FROM jobs WHERE id=?1", [boom], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "failed"
+    );
+    let done_at: i64 = conn
+        .query_row("SELECT done_at FROM jobs WHERE id=?1", [boom], |r| r.get(0))
+        .unwrap();
+    assert_eq!(done_at, 100, "failed jobs record when they failed");
+    assert_eq!(run_one_job(&conn, "w1", 100), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn w05_stale_lease_reclaimed_after_crash_between_claim_and_commit() {
+    let dir = std::env::temp_dir().join(format!("rb-w05c-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let id = enqueue_job(&conn, "ingest", "");
+    assert_eq!(claim_job(&conn, "w1", 100), Some(id));
+    // Worker dies after claiming, before committing: lease expires
+    // at 160, so a later worker may reclaim and the dead owner
+    // can no longer commit.
+    assert_eq!(claim_job(&conn, "w2", 161), Some(id));
+    assert!(
+        !commit_job(&conn, id, "w1", 170),
+        "dead owner must not commit"
+    );
+    assert!(commit_job(&conn, id, "w2", 170));
+    let attempts: i64 = conn
+        .query_row("SELECT attempts FROM jobs WHERE id=?1", [id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(attempts, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn c4_stale_owner_cannot_fail_or_commit_a_reclaimed_job() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let id = enqueue_job(&conn, "summary", "1");
+    assert_eq!(claim_job(&conn, "w1", 100), Some(id));
+    // Lease is 60s; w2 reclaims after expiry.
+    assert_eq!(claim_job(&conn, "w2", 161), Some(id));
+    assert!(
+        !fail_job(&conn, id, "w1", 165, MAX_JOB_ATTEMPTS),
+        "stale owner cannot requeue/fail a job reclaimed by w2"
+    );
+    let (status, owner, attempts): (String, String, i64) = conn
+        .query_row(
+            "SELECT status, COALESCE(lease_owner,''), attempts FROM jobs WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (status.as_str(), owner.as_str(), attempts),
+        ("leased", "w2", 2)
+    );
+    // Exhausting attempts sets failed + done_at; the stale owner still
+    // cannot touch it.
+    assert!(fail_job(&conn, id, "w2", 170, 2));
+    let (status, done_at, owner): (String, i64, String) = conn
+        .query_row(
+            "SELECT status, done_at, COALESCE(lease_owner,'') FROM jobs WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (status.as_str(), done_at, owner.as_str()),
+        ("failed", 170, "")
+    );
+    assert!(!fail_job(&conn, id, "w1", 180, MAX_JOB_ATTEMPTS));
+}
+
+#[test]
+fn card_lede_prefers_the_stored_gist_and_falls_back() {
+    let s = Story {
+        id: 8,
+        url: "https://ex.com".into(),
+        title: "T".into(),
+        summary: "The publisher's own summary line goes here.".into(),
+        body: String::new(),
+        source: "Src".into(),
+        topic: "t".into(),
+        lang: "en".into(),
+        published: 0,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    // With a gist, the card leads with it, tighter than the publisher line.
+    let with = card_with_gist(&s, 0, false, Some("A grounded fact line for the card."));
+    assert!(
+        with.contains("A grounded fact line for the card."),
+        "{with}"
+    );
+    assert!(!with.contains("publisher's own summary"), "{with}");
+    // Without one, the publisher's summary leads as before.
+    let without = card_with_gist(&s, 0, false, None);
+    assert!(without.contains("publisher's own summary"), "{without}");
+    // An empty gist falls back rather than rendering an empty lede.
+    let empty = card_with_gist(&s, 0, false, Some("   "));
+    assert!(empty.contains("publisher's own summary"), "{empty}");
+}
+
+#[test]
+fn m02_slice_summaries_split_multilingual_and_uncertainty() {
+    let suite = json!({"name": "ask-v1", "prompt_version": "ask@1", "schema_version": "1", "scorer_version": "1",
+    "cases": [
+        {"id": "fr1", "split": "dev", "role": "ask", "slice": "multilingual", "license": "synthetic", "annotations": {"should_abstain": false, "keywords": ["ciel"], "citations": ["s1"]}},
+        {"id": "u1", "split": "dev", "role": "ask", "slice": "uncertainty", "license": "synthetic", "annotations": {"should_abstain": true, "keywords": [], "citations": []}},
+        {"id": "g1", "split": "dev", "role": "ask", "license": "synthetic", "annotations": {"should_abstain": false, "keywords": ["sky"], "citations": ["s1"]}}
+    ]});
+    let cands = json!({"candidates": [{"model": "rec", "provider": "local"}]});
+    let report = build_report(&suite, &cands);
+    let slices = report["slice_summaries"].as_array().unwrap();
+    let names: Vec<&str> = slices.iter().filter_map(|s| s["slice"].as_str()).collect();
+    assert!(
+        names.contains(&"multilingual")
+            && names.contains(&"uncertainty")
+            && names.contains(&"general")
+    );
+    assert_eq!(slices.len(), 3);
+}
+
+#[test]
+fn e04_budget_claims_are_atomic_and_per_task() {
+    let dir = std::env::temp_dir().join(format!("rb-e04b-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    assert_eq!(claim_budget(&conn, "ask", 2, 1_760_000_000), Some(1));
+    assert_eq!(claim_budget(&conn, "ask", 2, 1_760_000_000), Some(2));
+    assert_eq!(claim_budget(&conn, "ask", 2, 1_760_000_000), None);
+    assert_eq!(claim_budget(&conn, "research", 2, 1_760_000_000), Some(1));
+    assert_eq!(
+        claim_budget(&conn, "ask", 2, 1_760_000_000 + 86_400),
+        Some(1)
+    );
+}

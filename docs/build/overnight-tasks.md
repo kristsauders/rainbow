@@ -1250,6 +1250,16 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   drill). Live: "db_mb=15 wal_mb=0 newest_backup=0d ago
   model_endpoint=reachable"; live drill kept 2162 stories. Full gates green
   (215 unit + 51 e2e), deployed.
+- 2026-12-30 G19 step 1: inline test module moved out of main.rs into
+  src/tests/{auth,ingest,jobs,media,render,router,misc}.rs + tests/common.rs
+  (tmp_db helper), one file per area seam; main.rs 16833 -> 9624 lines.
+  Items moved verbatim; three compile fixes (include_str paths one level
+  deeper, tmp_db made pub for the glob). Found and removed the vacuous
+  e02_ask_and_research_cancel_in_flight_requests test (it source-scanned
+  main.rs for "AbortController" strings that existed only in its own
+  assertions; no abort mechanism exists client- or server-side) — real
+  client cancellation filed as a follow-up task in improvements.md. Unit
+  count 215 -> 214 accordingly. Full gates green, suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

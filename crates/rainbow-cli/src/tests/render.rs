@@ -1,0 +1,790 @@
+//! render area tests, moved verbatim from the inline module in
+//! main.rs (G19 step 1).
+use super::*;
+
+#[test]
+fn s02_sentence_guard_drops_unverifiable_numbers_and_quotes() {
+    let source = "The ceasefire agreed at 40% coverage. Officials said 'all quiet' on the border.";
+    let reply = "- The ceasefire reached 40% coverage.\n- Officials said 'all quiet' on the border.\n- The war cost 99% of everything.\n- A short one.";
+    let kept = guard_summary_sentences(reply, source);
+    assert_eq!(kept.len(), 2, "only grounded sentences survive: {kept:?}");
+    assert!(kept[0].contains("40%"));
+    assert!(kept[1].contains("all quiet"));
+    assert!(
+        !kept.iter().any(|k| k.contains("99%")),
+        "invented numbers drop"
+    );
+    // An all-INSUFFICIENT reply keeps nothing.
+    assert_eq!(
+        guard_summary_sentences("INSUFFICIENT", source),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn split_sentences_keeps_dots_inside_words_intact() {
+    // Regression: "Lemmy.world" used to split at its dot, mangling the
+    // source label into a "world:** ..." fragment (found in the S04
+    // live comparison sample).
+    let parts = split_sentences("Framed by Lemmy.world: a user repost. Done.");
+    assert_eq!(
+        parts,
+        vec!["Framed by Lemmy.world: a user repost.", " Done."]
+    );
+    assert_eq!(
+        split_sentences("Version 0.1 shipped."),
+        vec!["Version 0.1 shipped."]
+    );
+    let reply = "**Lemmy.world:** A user-submitted repost with enough words to pass.";
+    let kept = guard_summary_sentences(reply, "any source text");
+    assert_eq!(kept.len(), 1, "the whole labelled line survives: {kept:?}");
+    assert!(kept[0].starts_with("**Lemmy.world:**"), "{}", kept[0]);
+}
+
+#[test]
+fn figures_do_not_repeat_timeline_sentences() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let s = Story {
+            id: 1,
+            url: "https://example.invalid/1".into(),
+            title: "T".into(),
+            summary: "Output hit 55 percent.".into(),
+            body: "Fighting lasted 40 days in March 2026. Sales rose $1.2 million. In April 2026 talks resumed.".into(),
+            source: "s".into(),
+            topic: "t".into(),
+            lang: "en".into(),
+            published: 0,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+    let tl = timeline_html(&s.body);
+    assert!(tl.contains("Fighting lasted 40 days in March 2026"), "{tl}");
+    let html = figures_html_for_story(&conn, &s);
+    assert!(
+        !html.contains("Fighting lasted"),
+        "timeline sentence must not repeat as a figure: {html}"
+    );
+    assert!(
+        html.contains("Sales rose $1.2 million"),
+        "non-timeline body figure survives: {html}"
+    );
+    assert!(
+        html.contains("Output hit 55 percent"),
+        "summary figure survives: {html}"
+    );
+}
+
+#[test]
+fn u01_paragraphs_and_sheet_wiring() {
+    let p = paragraphs("First para\nline two\n\n# Heading\n\nSecond <b>para</b>.");
+    assert_eq!(p.matches("<p>").count(), 2);
+    assert!(p.contains("<h2>Heading</h2>"));
+    assert!(
+        p.contains("Second para.</p>"),
+        "display prose is plain text: {p}"
+    );
+    assert!(!p.contains("<b>"));
+    assert!(
+        JS.contains("function openSheet") && JS.contains("popstate") && JS.contains("closeSheet")
+    );
+    // Story-sheet parity and modal focus management: the sheet renders
+    // the same trust panels as the full page and restores/traps focus.
+    for needle in [
+        "d.notice",
+        "d.assets",
+        "d.comparison_html",
+        "d.gist_html",
+        "function trapFocus",
+        "function restoreOpener",
+        "function closeHelp",
+        "__helpOpener",
+    ] {
+        assert!(JS.contains(needle), "sheet JS missing {needle}");
+    }
+    assert!(CSS.contains("--accent-text") && CSS.contains("#sheet"));
+}
+
+#[test]
+fn u03_two_layouts_same_actions_prepaint() {
+    assert!(
+        !CSS.contains("[data-layout=index] .card button{display:none}"),
+        "index must keep Save/Listen"
+    );
+    assert!(CSS.contains("[data-layout=index] main{max-width:1100px"));
+    assert!(CSS.contains("[data-layout=reading] main{max-width:680px"));
+    // Index is its own direction: cool surface, steel accent, sans
+    // display and tabular meta; Reading keeps warm paper and serif.
+    assert!(CSS.contains("[data-layout=index]{"));
+    assert!(CSS.contains("--accent:#2f5fa8"));
+    assert!(CSS.contains("[data-layout=index][data-theme=dark]"));
+    assert!(CSS.contains(
+        "[data-layout=index] .card h2,[data-layout=index] .card.lead h2{font-family:var(--sans)"
+    ));
+    assert!(CSS.contains("[data-layout=index] .meta{font-size:.78rem;margin-bottom:.05rem;font-variant-numeric:tabular-nums}"));
+    assert!(
+        layout_script().contains("URLSearchParams") && layout_script().contains("rainbow-layout")
+    );
+    assert!(JS.contains("rainbow-layout") && JS.contains("history.replaceState"));
+}
+
+#[test]
+fn ui_design_study_relative_time_compact_cards_and_fullscreen_reader() {
+    assert_eq!(relative_time(0, 1_000_000), "");
+    assert_eq!(relative_time(1000, 1030), "just now");
+    assert_eq!(relative_time(1000, 1000 + 5 * 60), "5m ago");
+    assert_eq!(relative_time(1000, 1000 + 3 * 3600), "3h ago");
+    assert_eq!(relative_time(1000, 1000 + 2 * 86_400), "2d ago");
+    assert_eq!(
+        civil_from_days(days_from_civil(2026, 12, 30)),
+        (2026, 12, 30)
+    );
+    let s = Story {
+        id: 1,
+        url: "https://ex.com".into(),
+        title: "Headline".into(),
+        summary: "Short summary.".into(),
+        body: "Body.".into(),
+        source: "Src".into(),
+        topic: "topicname".into(),
+        lang: "en".into(),
+        published: 1000,
+        significance: 77,
+        independent: 1,
+        revision: 4,
+        corrected: false,
+    };
+    let lead = card_with(&s, 1000 + 3 * 3600, true);
+    assert!(lead.contains("class=\"card lead\""));
+    assert!(lead.contains("Src") && lead.contains("3h ago"));
+    assert!(!lead.contains("revision") && !lead.contains("topicname"));
+    assert!(!lead.contains("Ranked by significance"));
+    assert!(!lead.contains(">Read<"));
+    assert!(lead.contains("data-action=\"open-sheet\"") && lead.contains("data-action=\"save\""));
+    assert!(lead.contains("data-action=\"listen\""));
+    let fixed = card_with(
+        &Story {
+            corrected: true,
+            ..s
+        },
+        1000,
+        false,
+    );
+    assert!(fixed.contains("corrected"));
+    // Design study ships in the app with multiple options.
+    assert!(
+        DESIGN_STUDY.contains("Broadsheet")
+            && DESIGN_STUDY.contains("Wire")
+            && DESIGN_STUDY.contains("Night desk")
+    );
+    // Full-screen reader and typography tokens.
+    assert!(CSS.contains("#sheet{position:fixed;inset:0"));
+    assert!(CSS.contains(".reader h1") && CSS.contains("var(--serif)"));
+    assert!(CSS.contains("header{position:sticky"));
+    assert!(JS.contains("function readerHtml") && JS.contains("closeSheet"));
+}
+
+#[test]
+fn topic_deltas_match_live_and_order_learned_lists() {
+    // Perf fix 2026-12-30: the sort comparators used to call
+    // topic_delta_live per comparison (~34k queries for a 1.6k
+    // store, 1.9s topic pages); topic_deltas computes once per
+    // distinct topic. This pins the equivalence and that the
+    // learned order still honours explicit preferences.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,significance,published) VALUES
+             ('https://ex.com/a','A','s','b','W','math',10,100),
+             ('https://ex.com/b','B','s','b','W','world',10,100)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO preferences(topic,weight,updated) VALUES('math',4,100)",
+        [],
+    )
+    .unwrap();
+    let deltas = topic_deltas(&conn);
+    for topic in ["math", "world"] {
+        assert_eq!(
+            deltas.get(topic),
+            Some(&topic_delta_live(&conn, topic)),
+            "delta map must match the live value for {topic}"
+        );
+    }
+    // The preferred topic's story sorts first in the learned list.
+    let ordered = load_stories_learned_lite(&conn);
+    assert_eq!(ordered[0].topic, "math");
+    assert_eq!(ordered[1].topic, "world");
+}
+
+#[test]
+fn t31_pager_has_previous_and_next_and_sheet_traps_focus() {
+    let p1 = pager_html(1, true);
+    assert!(p1.contains("Next page") && !p1.contains("Previous page"));
+    let p2 = pager_html(2, true);
+    assert!(p2.contains("Previous page") && p2.contains("/feed?page=1"));
+    assert!(p2.contains("Next page") && p2.contains("/feed?page=3"));
+    assert_eq!(pager_html(1, false), "");
+    assert!(pager_html(2, false).contains("Previous page"));
+    assert!(JS.contains("e.key==='Tab'") && JS.contains("querySelectorAll('a[href],button"));
+}
+
+#[test]
+fn g15_day_labels_and_weekdays() {
+    // Anchor: 2026-12-30 00:00 UTC is day 20817, a Wednesday; Dec 28
+    // is the Monday two days earlier (the queue's own example).
+    let wed = unix_day(1_798_588_800);
+    assert_eq!(wed, 20_817);
+    assert_eq!(days_from_civil(2026, 12, 30), wed);
+    assert_eq!(civil_from_days(wed), (2026, 12, 30));
+    assert_eq!(weekday_name(wed), "Wednesday");
+    assert_eq!(weekday_name(wed - 2), "Monday");
+    assert_eq!(day_label(wed, wed), "Today");
+    assert_eq!(day_label(wed - 1, wed), "Yesterday");
+    assert_eq!(day_label(wed - 2, wed), "Monday, Dec 28");
+    // A different year adds the year; the weekday is checked against
+    // the same function the label uses, so the test stays honest.
+    let old = days_from_civil(2025, 10, 9);
+    assert_eq!(
+        day_label(old, wed),
+        format!("{}, Oct 9, 2025", weekday_name(old))
+    );
+}
+
+#[test]
+fn g15_feed_day_dividers_track_day_changes_and_page_boundaries() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let story = |id: i64, published: i64| Story {
+        id,
+        url: format!("https://8.8.8.8/g15/{id}"),
+        title: format!("Story {id}"),
+        summary: "A summary.".into(),
+        body: "Body text.".into(),
+        source: "Fixture Wire (synthetic)".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    let ref_day = 20_817; // 2026-12-30, the visit's frozen day.
+    let noon = |day: i64| day * 86_400 + 12 * 3600;
+    let stories = vec![
+        story(1, noon(ref_day)),
+        story(2, noon(ref_day)),
+        story(3, noon(ref_day)),
+        story(4, noon(ref_day - 1)), // Yesterday
+        story(5, noon(ref_day - 1)),
+        story(6, 0),            // no published date: no divider, breaks no chain
+        story(7, noon(20_810)), // Wednesday, Dec 23
+    ];
+    let html = render_feed_cards(&conn, &stories, 0, ref_day, None);
+    // Page 1 always opens with a divider; one per real day change.
+    assert_eq!(html.matches("class=\"day-marker\"").count(), 3);
+    assert!(html.contains(">Today<"), "opens with Today");
+    assert!(html.contains(">Yesterday<"), "day change gets Yesterday");
+    assert!(
+        html.contains(">Wednesday, Dec 23<"),
+        "older day gets its weekday label"
+    );
+    // The Yesterday divider must precede the first Yesterday story.
+    let marker = html.find(">Yesterday<").unwrap();
+    let card4 = html.find("Story 4").unwrap();
+    assert!(marker < card4, "divider sits above its day's cards");
+    // A page that starts mid-day: the previous page's last day is
+    // today, so the first (today) card gets no divider.
+    let same_day = vec![story(1, noon(ref_day)), story(2, noon(ref_day))];
+    let html = render_feed_cards(&conn, &same_day, 0, ref_day, Some(ref_day));
+    assert_eq!(html.matches("class=\"day-marker\"").count(), 0);
+    // ...but a different previous day still opens the page with one.
+    let html = render_feed_cards(&conn, &same_day, 0, ref_day, Some(ref_day - 1));
+    assert_eq!(html.matches("class=\"day-marker\"").count(), 1);
+    assert!(html.contains(">Today<"));
+}
+
+#[test]
+fn g16_catchup_digest_window_rank_and_exclusions() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let add = |id: i64, published: i64, sig: i64| {
+        conn.execute(
+                "INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) VALUES(?1,?2,?3,'s','b','G16 Wire','world','en',?4,?5,1,1,0)",
+                params![id, format!("https://8.8.8.8/g16/{id}"), format!("Story {id}"), published, sig],
+            )
+            .unwrap();
+    };
+    // Window (1000, 5000]: in-window unseen stories rank by
+    // significance; out-of-window, read and seen stories stay out.
+    add(1, 2000, 50); // in window, unseen
+    add(2, 6000, 90); // after the visit: next digest, not this one
+    add(3, 500, 80); // before the anchor: already covered
+    add(4, 3000, 90); // in window but read
+    add(5, 4000, 90); // in window but seen
+    add(6, 3500, 10); // in window, lower rank
+    mark_read(&conn, 4, 1, 9999);
+    mark_seen(&conn, 5, 1, 9999);
+    let ids: Vec<i64> = catchup_stories(&conn, 1000, 5000)
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, vec![1, 6], "only in-window unseen, significance order");
+    // The cap holds at 10 and keeps the highest significance.
+    for i in 10..22i64 {
+        add(i, 2500 + i, 100 + i);
+    }
+    let got = catchup_stories(&conn, 1000, 5000);
+    assert_eq!(got.len(), 10, "the digest caps at 10");
+    let ids: Vec<i64> = got.iter().map(|s| s.id).collect();
+    assert_eq!(ids.first(), Some(&21), "highest significance leads");
+    assert!(
+        !ids.contains(&1) && !ids.contains(&6),
+        "low-significance in-window stories drop at the cap"
+    );
+}
+
+#[test]
+fn g16_render_catchup_markup_and_empty() {
+    assert_eq!(
+        render_catchup(&[], 12_345),
+        "",
+        "empty digest renders nothing"
+    );
+    let mk = |id: i64, title: &str| Story {
+        id,
+        url: format!("https://8.8.8.8/g16/{id}"),
+        title: title.to_string(),
+        summary: "s".into(),
+        body: "b".into(),
+        source: "G16 Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 12_000,
+        significance: 50,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    let html = render_catchup(&[mk(7, "Big story")], 12_345);
+    assert!(html.contains("class=\"catchup\""));
+    assert!(html.contains("Since you were last here"));
+    assert!(html.contains("data-action=\"catchup-seen\""));
+    assert!(html.contains("data-ids=\"7\""));
+    assert!(html.contains("href=\"/story/7\""));
+    assert!(html.contains("G16 Wire"));
+    // A title carrying markup must not inject.
+    let html = render_catchup(&[mk(8, "<script>alert(1)</script>")], 12_345);
+    assert!(!html.contains("<script>"), "title is escaped");
+    assert!(html.contains("&lt;script&gt;"));
+}
+
+#[test]
+fn t10_feedback_from_ui_save_topic_adjust_undo_and_reset() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for i in 0..3 {
+        conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic) VALUES(?1,?2,'s','b','S','world')",
+                params![format!("https://ex.com/{i}"), format!("Story {i}")],
+            )
+            .unwrap();
+    }
+    // Saving a story the first time records useful feedback; repeats do not double count.
+    assert!(save_story(&conn, 1));
+    assert!(record_feedback(&conn, 1, "useful"));
+    assert!(!record_feedback(&conn, 1, "useful"), "deduped within 60s");
+    assert!(record_feedback(&conn, 2, "useful"));
+    let delta = topic_delta(&conn, "world");
+    assert_eq!(delta, 0, "fewer than 3 signals leaves policy unchanged");
+    assert!(record_feedback(&conn, 3, "useful"));
+    assert!(
+        topic_delta(&conn, "world") >= 1,
+        "three useful signals now nudge ranking"
+    );
+    // Topic adjust updates explicit weight; diary undo restores the prior value.
+    let cur: i64 = conn
+        .query_row(
+            "SELECT weight FROM preferences WHERE topic='world'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    set_preference(&conn, "world", cur - 1);
+    let diary_id: i64 = conn
+        .query_row("SELECT MAX(id) FROM diary", [], |r| r.get(0))
+        .unwrap();
+    assert!(undo_diary(&conn, diary_id));
+    assert_eq!(
+        conn.query_row::<i64, _, _>(
+            "SELECT weight FROM preferences WHERE topic='world'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap_or(0),
+        cur
+    );
+    // Reset clears learned feedback but keeps explicit preferences.
+    set_preference(&conn, "science", 2);
+    reset_learned_state(&conn);
+    let fb: i64 = conn
+        .query_row("SELECT COUNT(*) FROM feedback", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fb, 0);
+    let pref: i64 = conn
+        .query_row(
+            "SELECT weight FROM preferences WHERE topic='science'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pref, 2);
+    assert!(JS.contains("function feedback") && JS.contains("function topicWeight"));
+    assert!(
+        JS.contains("function undoDiary")
+            && JS.contains("function resetLearning")
+            && JS.contains("function resetReading")
+            && JS.contains("reset-reading")
+    );
+    let html = diary_html(&conn);
+    assert!(
+        html.contains("undoDiary(") || html.contains("diary"),
+        "{html}"
+    );
+}
+
+#[test]
+fn t41_design_study_uses_external_js_no_inline_handlers() {
+    assert!(!DESIGN_STUDY.contains("onclick"), "no inline handlers");
+    assert!(
+        !DESIGN_STUDY.contains("<script>"),
+        "no inline script blocks"
+    );
+    // The strict CSP (style-src 'self') silently blocked an inline
+    // <style> and the page rendered unstyled; styles and behaviour
+    // must both be external assets.
+    assert!(!DESIGN_STUDY.contains("<style"), "no inline styles");
+    assert!(DESIGN_STUDY.contains("/assets/design.css"));
+    assert!(DESIGN_CSS.contains(".opt-a") && DESIGN_CSS.contains(".opt-b"));
+    assert!(DESIGN_STUDY.contains("/assets/design.js"));
+    assert!(DESIGN_JS.contains("data-action=\"pick\""));
+}
+
+#[test]
+fn ui_clean_visit_refresh_is_gated_by_window_and_new_stories() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for i in 0..25 {
+        conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES(?1,?2,'s','b','Src','world',?3,10,?4)",
+                params![format!("https://ex.com/{i}"), format!("Story {i}"), 1000 + i, 5000],
+            )
+            .unwrap();
+    }
+    let sealed_at = 5000;
+    assert!(ensure_visit(&conn, sealed_at, 600, false));
+    let page1 = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
+    // Window passed but the unseen order is unchanged: no new visit.
+    assert!(!ensure_visit(&conn, sealed_at + 601, 600, false));
+    assert_eq!(visit_page_ids(&active_visit(&conn).unwrap().0, 1), page1);
+    // A new story arrives, but the new window has not passed: still frozen.
+    conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://ex.com/new','Breaking new story','s','b','Src','world',9000,100,5001)",
+            [],
+        )
+        .unwrap();
+    assert!(!ensure_visit(&conn, sealed_at + 700, 600, false));
+    assert_eq!(visit_page_ids(&active_visit(&conn).unwrap().0, 1), page1);
+    // Window passed AND the unseen order changed: the clean visit recomposes.
+    assert!(ensure_visit(&conn, sealed_at + 1300, 600, false));
+    let refreshed = visit_page_ids(&active_visit(&conn).unwrap().0, 1);
+    assert_eq!(refreshed.len(), PAGE_SIZE);
+    let top: i64 = conn
+        .query_row(
+            "SELECT id FROM stories ORDER BY significance DESC, published DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(refreshed.contains(&top));
+}
+
+#[test]
+fn escaping() {
+    assert_eq!(esc("<a>\""), "&lt;a&gt;&quot;");
+}
+
+#[test]
+fn u03_theme_before_paint_and_layout_preserves_anchor() {
+    // Boot script is an external /assets/boot.js in <head>, so
+    // dark mode applies before first paint on reload (T32).
+    let html = page("T", "<p>x</p>");
+    assert!(html.find("/assets/boot.js").unwrap() < html.find("/assets/ui.js").unwrap());
+    assert!(html.contains("/assets/ui.css"));
+    assert!(!html.contains("<style>") && !html.contains("<script>(function()"));
+    assert!(layout_script().contains("prefers-color-scheme: dark"));
+    // System changes are listened to; layout switches keep the
+    // current URL (page + anchor hash) instead of resetting it.
+    assert!(JS.contains("addEventListener('change'"));
+    assert!(JS.contains("new URL(location.href)"));
+    assert!(!JS.contains("' ?layout='") && !JS.contains("'?layout='+"));
+    // Both layouts render the same card markup: index only compacts
+    // presentation, it does not drop stories or links.
+    assert!(CSS.contains("[data-layout=index] .card"));
+    assert!(!CSS.contains("[data-layout=index] .card{display:none}"));
+}
+
+#[test]
+fn u02_fts_search_snippet_escape_and_saved_idempotency() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let story = Story {
+        id: 0,
+        url: "https://example.com/1".into(),
+        title: "President visit".into(),
+        summary: "summary".into(),
+        body: "<script>alert(1)</script> president arrived".into(),
+        source: "Ex".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(&conn, &story).unwrap();
+    assert_eq!(search_fts(&conn, "president", 10), vec![1]);
+    let snip = safe_snippet(
+        "<script>alert(1)</script> president arrived",
+        &keywords("president"),
+        10,
+    );
+    assert!(
+        !snip.contains("<script>"),
+        "snippet must be escaped: {snip}"
+    );
+    assert!(snip.contains("<mark>president</mark>"));
+    // Saved ids are primary-keyed: re-saving is a no-op.
+    conn.execute(
+        "INSERT OR IGNORE INTO saved(story_id,saved_at) VALUES(1,1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO saved(story_id,saved_at) VALUES(1,2)",
+        [],
+    )
+    .unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM saved", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn i07_untrusted_story_text_is_escaped() {
+    let dirty = "<script>alert(1)</script> & \"quoted\"";
+    let out = esc(dirty);
+    assert!(!out.contains("<script>"));
+    assert!(out.contains("&lt;script&gt;"));
+    assert!(out.contains("&amp;") && out.contains("&quot;"));
+    // Card and story-page renders both route text through esc().
+    assert!(
+        card_with(
+            &Story {
+                id: 1,
+                url: "https://ex.com".into(),
+                title: "<b>x</b>".into(),
+                summary: "<i>s</i>".into(),
+                body: String::new(),
+                source: "S".into(),
+                topic: "t".into(),
+                lang: "en".into(),
+                published: 0,
+                significance: 1,
+                independent: 1,
+                revision: 1,
+                corrected: false
+            },
+            0,
+            false
+        )
+        .contains("&lt;b&gt;x&lt;/b&gt;")
+    );
+}
+
+#[test]
+fn l01_what_changed_page_lists_diary_and_escapes() {
+    let dir = std::env::temp_dir().join(format!("rb-wc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    set_preference(&conn, "ai", 3);
+    set_preference(&conn, "<b>math</b>", -1);
+    let html = diary_html(&conn);
+    assert!(html.contains("What changed"));
+    assert!(html.contains("Preference: ai weight 3"));
+    assert!(!html.contains("<b>math</b>"), "diary text must be escaped");
+    assert!(html.contains("&lt;b&gt;math&lt;/b&gt;"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn u01_sheet_gestures_and_escape_are_wired() {
+    assert!(JS.contains("function attachSheetGestures") && JS.contains("function sheetFeedIds"));
+    assert!(
+        JS.contains("touchstart")
+            && JS.contains("touchmove")
+            && JS.contains("touchend")
+            && JS.contains("dy>80"),
+        "swipe-down close is wired"
+    );
+    assert!(
+        JS.contains("axis==='x'") && JS.contains("history.replaceState({sheet:id}"),
+        "horizontal swipe replaces the sheet story without stacking history"
+    );
+    assert!(
+        JS.contains("e.target===sh") && JS.contains("closeSheet(true)"),
+        "tap on the gutter outside the reader closes"
+    );
+    assert!(
+            JS.contains(
+                "if(e.key==='Escape'&&sh){e.preventDefault();closeSheet(true);return;}if(sh||help)return;"
+            ),
+            "Escape closes the sheet before modal shortcut blocking"
+        );
+    assert!(CSS.contains("#sheet.dragging"));
+}
+
+#[test]
+fn e03_feed_cards_have_per_story_listen_with_resume() {
+    assert!(JS.contains("function speakStory(id"));
+    assert!(JS.contains("'rb-listen-'+id"));
+    assert!(JS.contains("fetch('/api/listen/'+id,{method:'POST'"));
+    assert!(
+        JS.contains("function initInfiniteFeed")
+            && JS.contains("feed-sentinel")
+            && JS.contains("a.next")
+            && JS.contains("function observeSeenCards")
+            && JS.contains("/api/seen")
+            && JS.contains("threshold:0.5")
+            && CSS.contains("#feed-sentinel")
+    );
+    assert!(
+        JS.contains("function renderListenPanel")
+            && JS.contains("function speakSegment")
+            && JS.contains("data-action=\"listen-jump\"")
+            && JS.contains("data-action=\"listen-stop\"")
+    );
+    assert!(
+        CSS.contains("#listen-panel")
+            && CSS.contains(".listen-seg.current")
+            && CSS.contains("flex:0 0 auto"),
+        "listen segments must not shrink and overlap when sentences wrap"
+    );
+    let s = Story {
+        id: 7,
+        url: "https://ex.com".into(),
+        title: "T".into(),
+        summary: "S".into(),
+        body: String::new(),
+        source: "Src".into(),
+        topic: "t".into(),
+        lang: "en".into(),
+        published: 0,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    assert!(card_with(&s, 0, false).contains("data-action=\"listen\" data-id=\"7\""));
+}
+
+#[test]
+fn topic_browse_lists_one_topic_in_learned_order() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let seed = |url: &str, title: &str, topic: &str, sig: i64, pub_: i64| {
+        conn.execute(
+                "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,?2,'S',?3,?4,?5,?6,1)",
+                params![url, title, format!("body for {title}"), topic, pub_, sig],
+            )
+            .unwrap();
+    };
+    seed("https://ex.com/w1", "World one", "world", 5, 100);
+    seed("https://ex.com/w2", "World two", "world", 1, 200);
+    seed("https://ex.com/m1", "Math one", "math", 3, 300);
+    let tiles = topic_tiles(&conn);
+    let counts: Vec<(String, i64)> = tiles.iter().map(|(t, n, _, _)| (t.clone(), *n)).collect();
+    assert_eq!(
+        counts,
+        vec![("world".to_string(), 2), ("math".to_string(), 1)]
+    );
+    let world = topic_feed_html(&conn, "world", 1, 0);
+    assert!(world.contains("World one") && world.contains("World two"));
+    assert!(!world.contains("Math one"), "other topics stay out");
+    // Learned order: higher significance first.
+    let p1 = world.find("World one").unwrap();
+    let p2 = world.find("World two").unwrap();
+    assert!(p1 < p2);
+    assert!(world.contains("2 stories"));
+    let math = topic_feed_html(&conn, "math", 1, 0);
+    assert!(math.contains("Math one") && !math.contains("World one"));
+    assert!(math.contains("1 story "), "singular reads right");
+    let none = topic_feed_html(&conn, "sports", 1, 0);
+    assert!(none.contains("No stories tagged sports"), "{none}");
+    // hrefs percent-encode; the title is escaped.
+    assert_eq!(url_encode("a b/c"), "a%20b%2Fc");
+}
+
+#[test]
+fn topic_tiles_carry_count_and_newest_headline() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let seed = |url: &str, title: &str, topic: &str, pub_: i64| {
+        conn.execute(
+                "INSERT INTO stories(url,title,source,body,topic,published,significance,independent) VALUES(?1,?2,'S',?3,?4,?5,1,1)",
+                params![url, title, format!("body for {title}"), topic, pub_],
+            )
+            .unwrap();
+    };
+    seed("https://ex.com/w1", "World one", "world", 100);
+    seed("https://ex.com/w2", "World two", "world", 200);
+    seed("https://ex.com/m1", "Math one", "math", 300);
+    let tiles = topic_tiles(&conn);
+    assert_eq!(tiles.len(), 2, "two topics");
+    // Ordered by count desc: world (2) before math (1).
+    assert_eq!(tiles[0].0, "world");
+    assert_eq!(tiles[0].1, 2);
+    assert_eq!(tiles[0].3, "World two", "newest world headline (pub 200)");
+    assert_eq!(tiles[1].0, "math");
+    assert_eq!(tiles[1].1, 1);
+    assert_eq!(tiles[1].3, "Math one");
+    // The latest id points at a real story carrying that title.
+    let title: String = conn
+        .query_row("SELECT title FROM stories WHERE id=?1", [tiles[0].2], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(title, "World two");
+    assert!(tiles[0].2 > 0);
+}
+
+#[test]
+fn e05_timeline_extracts_dated_sentences_only() {
+    let body = "The mayor spoke yesterday. On Dec 2, 2026 the council voted. Markets rose 3 percent. In January the trial begins.";
+    let entries = extract_timeline(body);
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].contains("Dec 2, 2026"));
+    assert!(entries[1].contains("January"));
+    assert!(!entries.iter().any(|e| e.contains("yesterday")));
+    assert!(timeline_html(body).contains("class=\"timeline\""));
+    assert_eq!(timeline_html("No dates here at all."), "");
+}
