@@ -1366,6 +1366,25 @@ fn stored_figures(conn: &Connection, story_id: i64, revision: i64) -> Option<Vec
     .and_then(|t| figures_from_json(&t))
 }
 
+/// T85: the structured chart spec for the story's current revision, or
+/// None when there is no row, no spec, or nothing parseable. Pure
+/// current-revision lookup; the read path never calls the model. Rows
+/// were grounded at write time, so this only reshapes them.
+fn stored_fig_spec(conn: &Connection, story_id: i64, revision: i64) -> Option<Vec<SpecFigure>> {
+    let text: String = conn
+        .query_row(
+            "SELECT spec FROM story_figures WHERE story_id=?1 AND revision=?2",
+            params![story_id, revision],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        return None;
+    }
+    rainbow_enrich::spec_rows_from_json(trimmed).filter(|rows| !rows.is_empty())
+}
+
 /// T49/F5: the model-enrichment half of figures generation, moved off the
 /// read path. Claims the `figures` budget, calls the local provider, and
 /// keeps only lines that appear verbatim in the stored body or summary.

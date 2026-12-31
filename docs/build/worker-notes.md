@@ -57,6 +57,7 @@ This is the shared notebook for small models working through
 | T82 | host-opencode | 2026-12-31 22:46 | see note below | done |
 | T83 | host-opencode | 2026-12-31 22:49 | see note below | done |
 | T84 | host-opencode | 2026-12-31 22:53 | see note below | done |
+| T85 | host-opencode | 2026-12-31 22:58 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1239,6 +1240,53 @@ This is the shared notebook for small models working through
 - Follow-ups noticed: T85 draws code-side SVG bars/timeline from the
   validated `spec` rows; it should read `spec` via a pure current-revision
   lookup like `figures_for_story` and never re-call the model.
+
+### T85 — Code-drawn SVG bars and timeline (done)
+- Files: `crates/rainbow-cli/src/render.rs` (`charts_from_spec`,
+  `bars_chart_svg`, `timeline_chart_svg` + helpers, wired into
+  `figures_html_for_story`), `crates/rainbow-cli/src/main.rs`
+  (`stored_fig_spec`), `crates/rainbow-enrich/src/lib.rs`
+  (`spec_rows_from_json`), `crates/rainbow-ui/src/ui.css` (chart rules),
+  `src/tests/render.rs` (2 tests), `scripts/charts_shots.sh` (new),
+  `docs/shots/charts/` (4 screenshots).
+- What changed (all behind `feature.charts`, default off):
+  - `figures_html_for_story` now draws code-built inline SVG when the flag
+    is on and the current-revision `spec` is non-empty: horizontal bars
+    (one accent fill, no hue coding, no legend) starting at a drawn zero
+    baseline, each labelled directly with its value+unit at the bar end,
+    plus a dated timeline (vertical spine, one dot per entry). A visible
+    figcaption states the unit and a screen-reader (`sr`) text version
+    lists every value and source sentence, so no meaning is trapped in the
+    graphic. Rows with an empty sentence are never drawn.
+  - The typed-sentence fallback stays when the spec is empty or the flag is
+    off, so nothing regresses. Inline SVG elements only, no `<script>`, so
+    the CSP is unchanged.
+  - `stored_fig_spec` is a pure current-revision lookup (no model call);
+    `spec_rows_from_json` reshapes the already-grounded rows.
+- Every rendered value traces to a validated sentence: the spec rows were
+  grounded at write time (T84) and the text version repeats each sentence.
+- Tests: 2 new (459 total). `t85_charts_draw_from_validated_spec`: bars +
+  timeline render as `role="img"` SVG, bars start at the drawn baseline,
+  labels/values/unit/source present, no script, no legend, fills only
+  accent+line, empty-sentence rows skipped.
+  `t85_figures_fall_back_to_typed_sentences_without_spec`: no spec -> the
+  typed fallback, no `<svg>`.
+- Experiment: `charts` runs clean (A/B both 200 on /story/1 and
+  /api/story/1). The live seed carries no spec, so A and B are identical
+  there (the fallback holds); the visual evidence is the screenshot pack,
+  which seeds a validated spec with the flag on.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 459 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; contrast_check.py passes (charts reuse existing tokens);
+  reading_flow_check.py passes end-to-end (voices_font_split=yes,
+  console_errors=0).
+- Screenshots: `docs/shots/charts/reading-{light,dark}-{desktop,
+  mobile-390}.png` via `scripts/charts_shots.sh`.
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: the bar value text is clipped if a unit is very
+  long; plot width is sized for typical units. A future pass could wrap or
+  truncate long value+unit strings.
 
 ## Task note template
 

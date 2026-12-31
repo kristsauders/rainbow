@@ -360,6 +360,32 @@ pub fn extract_figure_spec(reply: &str, body: &str) -> Vec<SpecFigure> {
         .collect()
 }
 
+/// T85: parse stored spec rows (grounded at write time by
+/// `extract_figure_spec`) back into `SpecFigure`s for the read path. The
+/// rows were validated when written, so this only reshapes them. Returns
+/// None for anything that is not a JSON array, so the caller keeps the
+/// typed-sentence fallback rather than guessing.
+pub fn spec_rows_from_json(text: &str) -> Option<Vec<SpecFigure>> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let arr = v.as_array()?;
+    let mut out = Vec::new();
+    for row in arr {
+        let kind = row.get("type")?.as_str()?.to_string();
+        let label = spec_field(row, "label").unwrap_or_default();
+        let value = spec_field(row, "value").unwrap_or_default();
+        let unit = spec_field(row, "unit").unwrap_or_default();
+        let sentence = spec_field(row, "sentence").unwrap_or_default();
+        out.push(SpecFigure {
+            kind,
+            label,
+            value,
+            unit,
+            sentence,
+        });
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
