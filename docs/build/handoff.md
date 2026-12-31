@@ -3349,3 +3349,12 @@ NOT restarted (backoff deploys with the next restart). Remaining worker
 contract gaps (no lease renewal, no dedupe key/priority/dead state) stay open
 in improvements.md. Registry queue still empty (E03 TTS + R03 phone are
 owner-gated); next is owner decisions or new self-found improvements.
+
+Deploy-readiness check (2026-12-31): copied the live 2282-story DB to a temp
+home and ran the new release binary against it. SCHEMA_VERSION is still 6 =
+live version, so migrate takes the no-bump branch (no backup, add-column
+only): `retry_after` and `last_error` columns both appeared, all 2282 stories
+intact, `pragma_integrity_check` ok. The original live DB was not touched.
+This confirms the pending batch (last_error 309c398 + retry backoff 653802f,
+plus F17/F18 already in the binary) migrates the live home safely on the next
+`systemctl --user restart rainbow`.
