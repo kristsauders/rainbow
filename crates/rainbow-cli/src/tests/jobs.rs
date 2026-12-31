@@ -191,15 +191,21 @@ fn h8_failed_job_warning_breaks_down_by_kind_and_names_newest() {
             )
             .unwrap();
     }
-    // 3 comparison failures, the newest of a cluster pair payload.
-    for (p, when) in [
-        ("1", now - 60),
-        ("2", now - 61),
-        ("https://x.example/a|https://y.example/b", now - 62),
+    // 3 comparison failures, the newest of a cluster pair payload. Each
+    // carries a recorded reason; the third is over 80 chars to prove the
+    // truncation in the newest-failure lines (T61/F30).
+    for (p, when, err) in [
+        ("1", now - 60, "model returned 429".to_string()),
+        ("2", now - 61, "endpoint unreachable".to_string()),
+        (
+            "https://x.example/a|https://y.example/b",
+            now - 62,
+            "x".repeat(120),
+        ),
     ] {
         conn.execute(
-                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created) VALUES('comparison',?1,'failed',3,?2,?2)",
-                params![p, when],
+                "INSERT INTO jobs(kind,payload,status,attempts,done_at,created,last_error) VALUES('comparison',?1,'failed',3,?2,?2,?3)",
+                params![p, when, err],
             )
             .unwrap();
     }
@@ -221,6 +227,15 @@ fn h8_failed_job_warning_breaks_down_by_kind_and_names_newest() {
     assert!(
         msg.contains("newest:") && msg.contains("comparison") && msg.contains("x3"),
         "newest failures named with attempts: {msg}"
+    );
+    assert!(
+        msg.contains("last_error=model returned 429")
+            && msg.contains("last_error=endpoint unreachable"),
+        "newest failure lines carry the recorded reason: {msg}"
+    );
+    assert!(
+        msg.contains(&"x".repeat(80)) && !msg.contains(&"x".repeat(81)),
+        "a long reason is truncated to 80 chars: {msg}"
     );
     // Below the threshold, nothing is reported.
     let conn2 = Connection::open_in_memory().unwrap();
@@ -3022,5 +3037,44 @@ fn health_budget_issues_includes_figures() {
             .iter()
             .any(|i| i.severity == "warn" && i.area == "budget" && i.message.contains("figures")),
         "figures budget exhaustion warns: {msgs:?}"
+    );
+}
+
+/// T61/F30: cluster has no extractive fallback, so its exhaustion message
+/// must not claim one; it names the real behaviour (candidate pairs are
+/// skipped or fail until the UTC day boundary).
+#[test]
+fn health_budget_cluster_message_is_honest() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let entries = vec![
+        ("agent.cluster.strategy".to_string(), "model".to_string()),
+        ("model.cluster.daily_limit".to_string(), "1".to_string()),
+    ];
+    // Empty budget: no warning.
+    assert!(
+        !crate::health::health_budget_issues(&conn, now(), &entries)
+            .iter()
+            .any(|i| i.message.contains("cluster"))
+    );
+    // Exhaust today's cluster budget: the warning is honest about the
+    // fallback that does not exist.
+    claim_budget(&conn, "cluster", 1, now()).unwrap();
+    let issues = crate::health::health_budget_issues(&conn, now(), &entries);
+    let cluster = issues
+        .iter()
+        .find(|i| i.area == "budget" && i.message.contains("cluster"))
+        .expect("cluster budget exhaustion warns");
+    assert!(
+        cluster
+            .message
+            .contains("candidate pairs are skipped or fail until the UTC day boundary"),
+        "honest cluster message: {}",
+        cluster.message
+    );
+    assert!(
+        !cluster.message.contains("extractive fallback"),
+        "cluster must not claim a fallback that does not exist: {}",
+        cluster.message
     );
 }

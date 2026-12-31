@@ -37,6 +37,7 @@ This is the shared notebook for small models working through
 | T58 | host-opencode | 2026-12-31 21:09 | see note below | done |
 | T59 | host-opencode | 2026-12-31 21:14 | see note below | done |
 | T60 | host-opencode | 2026-12-31 21:18 | see note below | done |
+| T61 | host-opencode | 2026-12-31 21:20 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -444,6 +445,41 @@ This is the shared notebook for small models working through
 - End-to-end: doc audit — no leftover "search index" label, "no brand accent"
   claim, or "None of those exist yet"; the only `voice: source | system`
   mention is inside the T82/T83 proposal sentence.
+- Follow-ups noticed: none.
+
+### T61 — Budget retry telemetry and honest health wording (done)
+- Files: `crates/rainbow-cli/src/health.rs`, `commands.rs`,
+  `src/tests/jobs.rs`.
+- What changed:
+  1. `health_budget_issues`: the `cluster` exhaustion message no longer
+     claims an extractive fallback that does not exist. It now reads
+     "cluster daily budget exhausted (u/l); candidate pairs are skipped or
+     fail until the UTC day boundary", matching `generate_cluster_verdict`
+     (returns None → job fails for retry) and `cluster_candidates` (skips
+     same-day-failed pairs until the UTC boundary). The other tasks keep
+     "using extractive fallback", which is true for them.
+  2. `health_job_issues`: each of the three newest failure lines now appends
+     the job's recorded `last_error` (truncated to 80 chars; plain text, not
+     HTML, so no escaping), so the health log and `rainbow health` show why a
+     job failed, not just that it did.
+  3. `cmd_health`: new informational `failed_attempts_24h=N`
+     (`SUM(attempts) WHERE status='failed' AND done_at > now-86400`) in the
+     main stats line, making retry budget spend visible without changing any
+     accounting. Failed jobs always carry `done_at` (set when marked failed),
+     so the card's window is exact.
+- Decision / deviation from card: `cmd_health` hit clippy's 100-line budget
+  with the new field, so the per-kind job-failure reporting moved verbatim
+  into a new `emit_job_failure_lines` helper. Behaviour unchanged; no
+  ranking/budget semantics touched.
+- Tests: `h8_failed_job_warning_breaks_down_by_kind_and_names_newest` now
+  seeds `last_error` values (incl. a >80-char one) and asserts the reason is
+  appended and truncated; new `health_budget_cluster_message_is_honest`
+  pins the cluster wording and the absence of "extractive fallback".
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 428 pass;
+  validate_build ok (46 packets); check_public ok; check_packet full suite ok.
+- End-to-end: temp home with one failed job (attempts=3, last_error set) —
+  `rainbow health` prints `failed_attempts_24h=3` and
+  `job failures 24h: summary=1 latest_error=llama-swap returned 429: model busy`.
 - Follow-ups noticed: none.
 
 ## Task note template

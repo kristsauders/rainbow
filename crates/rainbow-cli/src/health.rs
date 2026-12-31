@@ -235,20 +235,30 @@ pub(crate) fn health_job_issues(conn: &Connection, now: i64) -> Vec<HealthIssue>
         }
         let mut newest = Vec::new();
         if let Ok(mut st) = conn.prepare(
-            "SELECT kind, payload, attempts, COALESCE(done_at,created) FROM jobs WHERE status='failed' AND COALESCE(done_at,created) > ?1 ORDER BY 4 DESC, id DESC LIMIT 3",
+            "SELECT kind, payload, attempts, COALESCE(done_at,created), last_error FROM jobs WHERE status='failed' AND COALESCE(done_at,created) > ?1 ORDER BY 4 DESC, id DESC LIMIT 3",
         ) && let Ok(rows) = st.query_map([cutoff], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
             ))
         }) {
-            for (kind, payload, attempts, when) in rows.flatten() {
+            for (kind, payload, attempts, when, last_error) in rows.flatten() {
                 let shown: String = payload.chars().take(30).collect();
                 let ellipsis = if payload.chars().count() > 30 { "…" } else { "" };
+                // T61/F30: append the recorded failure reason (plain text; never
+                // rendered as HTML, so no escaping) so the health log and
+                // `rainbow health` show why a job failed, not just that it did.
+                let err: String = last_error.chars().take(80).collect();
+                let reason = if err.is_empty() {
+                    String::new()
+                } else {
+                    format!(" last_error={err}")
+                };
                 newest.push(format!(
-                    "{kind} {shown}{ellipsis} (x{attempts}, {})",
+                    "{kind} {shown}{ellipsis} (x{attempts}, {}){reason}",
                     relative_time(when, now)
                 ));
             }
@@ -410,12 +420,22 @@ pub(crate) fn health_budget_issues(
         let limit = task_daily_limit(entries, task);
         let used = task_budget_used(conn, task, now);
         if used >= limit {
+            // T61/F30: cluster has no extractive fallback — `generate_cluster_verdict`
+            // returns None and the pair job fails for a later retry when the daily
+            // budget is spent, and `cluster_candidates` skips same-day-failed pairs
+            // until the UTC day boundary. The message must not claim a fallback that
+            // does not exist; the other tasks do fall back to extractive.
+            let message = if task == "cluster" {
+                format!(
+                    "{task} daily budget exhausted ({used}/{limit}); candidate pairs are skipped or fail until the UTC day boundary"
+                )
+            } else {
+                format!("{task} daily budget exhausted ({used}/{limit}); using extractive fallback")
+            };
             issues.push(HealthIssue {
                 severity: "warn",
                 area: "budget",
-                message: format!(
-                    "{task} daily budget exhausted ({used}/{limit}); using extractive fallback"
-                ),
+                message,
             });
         }
     }

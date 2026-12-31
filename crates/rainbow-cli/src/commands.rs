@@ -304,6 +304,11 @@ pub(crate) fn cmd_health() {
         "SELECT COUNT(*) FROM jobs WHERE status='queued' AND retry_after > {now}"
     ));
     let jobs_leased = count("SELECT COUNT(*) FROM jobs WHERE status='leased'");
+    // T61/F32: informational retry-spend signal; changes no accounting.
+    let failed_attempts_24h = count(&format!(
+        "SELECT COALESCE(SUM(attempts),0) FROM jobs WHERE status='failed' AND done_at > {}",
+        now - 86_400
+    ));
     let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
     let (rev_rows, rev_bytes): (i64, i64) = conn
         .query_row(
@@ -314,7 +319,7 @@ pub(crate) fn cmd_health() {
         .unwrap_or((0, 0));
     out_line!("rainbow health @ {}", relative_time(now, now));
     out_line!(
-        "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} backing_off={jobs_backing_off} leased={jobs_leased} disk_free_mb={free_mb} revisions={rev_rows} rev_body_bytes={rev_bytes}"
+        "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} backing_off={jobs_backing_off} leased={jobs_leased} failed_attempts_24h={failed_attempts_24h} disk_free_mb={free_mb} revisions={rev_rows} rev_body_bytes={rev_bytes}"
     );
     // G18: storage, backup freshness and model reachability lines.
     let db_mb = file_size_bytes(&db_path()).map_or(0, |b| b / 1_048_576);
@@ -347,6 +352,24 @@ pub(crate) fn cmd_health() {
     }
     // Failed jobs used to be countable but not diagnosable; each kind that
     // failed in the last 24h shows its count and the newest recorded reason.
+    emit_job_failure_lines(&conn, now);
+    if issues.is_empty() {
+        out_line!("issues: none");
+        return;
+    }
+    out_line!("issues ({}):", issues.len());
+    for i in &issues {
+        out_line!("  [{}] {}: {}", i.severity, i.area, i.message);
+    }
+    if issues.iter().any(|i| i.severity == "error") {
+        std::process::exit(1);
+    }
+}
+
+/// T61: per-kind job failures in the last 24h with the newest recorded
+/// reason. Extracted from `cmd_health` to keep that command under the line
+/// budget; behaviour is unchanged.
+fn emit_job_failure_lines(conn: &Connection, now: i64) {
     let failed_kinds: Vec<(String, i64)> = conn
         .prepare(
             "SELECT kind, COUNT(*) FROM jobs WHERE status='failed' AND created > ?1 GROUP BY kind ORDER BY COUNT(*) DESC",
@@ -372,17 +395,6 @@ pub(crate) fn cmd_health() {
             err
         };
         out_line!("job failures 24h: {kind}={n} latest_error={err}");
-    }
-    if issues.is_empty() {
-        out_line!("issues: none");
-        return;
-    }
-    out_line!("issues ({}):", issues.len());
-    for i in &issues {
-        out_line!("  [{}] {}: {}", i.severity, i.area, i.message);
-    }
-    if issues.iter().any(|i| i.severity == "error") {
-        std::process::exit(1);
     }
 }
 
