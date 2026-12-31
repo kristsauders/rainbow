@@ -111,6 +111,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T91 | P2 | 6 | Next-page prefetch | `prefetch` | T89 | queued |
 | T92 | P3 | 6 | Header auto-hide on scroll | `header_autohide` | T63 | queued |
 | T93 | P2 | 6 | Structured "Why this?" view | `why_view` | T63, T78 | queued |
+| T96 | P2 | 6 | Mobile feed headline width optimization | `mobile_headlines` | T63 | queued |
 | T94 | P3 | 7 | Owner decision integration and default flips | — | owner picks | queued |
 | T95 | P3 | 7 | Final whole-system re-review | — | T45–T93 | queued |
 
@@ -958,6 +959,56 @@ line is deterministic from stored data.
 **Acceptance:** identical inputs and clock produce identical text; test with
 explicit preference, learned delta, and cluster move; no reading data in repo.
 **Experiment:** `why_view`.
+
+## T96 — Mobile feed headline width optimization (P2, owner feedback 2026-12-31)
+
+**Files:** `crates/rainbow-ui/src/ui.css`, `crates/rainbow-cli/src/tests/render.rs`,
+`scripts/experiment_run.py` (`mobile_headlines`), `docs/build/experiments.md`.
+
+**Problem:** on phones (390 px), feed headlines look squished left and don't
+fill the column. Cause: `.card h2` carries `text-wrap:balance` (ui.css:74), an
+intentional choice (ui.md §3 "balanced wrapping") that the Index rule does not
+reset, so it applies to both layouts. On a wide desktop column balance looks
+polished, but the phone content column is only ~358 px (390 − 2×16 px padding).
+There, `text-wrap:balance` equalizes line lengths instead of filling each line
+to the edge, so a wrapping headline breaks into roughly equal lines that stop
+short of the right margin — reading as a compressed block hugging the left.
+Headlines that fit on one line are unaffected; the effect grows with headline
+length and with the larger lead headline. Owner reports the titles feel
+compressed rather than deliberate.
+
+**Investigation needed:** capture 390 px screenshots (light/dark, Reading/Index)
+on a frozen fixture day with a mix of short and long headlines. Measure line
+widths, wrapping behavior, and visual rhythm. Test approaches:
+
+1. **Baseline (current):** `text-wrap:balance` at all widths.
+2. **Phone-only natural wrap:** `text-wrap:wrap` (or `auto`) inside
+   `@media (max-width:700px)` so lines fill to the edge and only the last line
+   is ragged; balance stays on wider screens where there is room to stretch.
+3. **`text-wrap:pretty`:** the newer value that removes single-word orphans
+   without forcing full equal-length balancing; a middle ground if `wrap` looks
+   too ragged. Verify Chrome/Safari support before relying on it.
+4. **Column-width threshold:** keep `balance` only when the headline column is
+   wider than ~28ch, switch to natural wrap below. Likely over-engineered for a
+   single breakpoint; test only if 2 and 3 both fall short.
+
+Evaluate each for: visual balance, whitespace distribution, readability,
+consistency across headline lengths, and whether the design study's "balanced
+wrapping" goal (ui.md §3) still holds. Consider how a talented newspaper or
+magazine designer would set headlines on a narrow column: do they balance, or
+do they fill each line and let the ragged edge fall where it may?
+
+**Implementation:** when `feature.mobile_headlines=on`, apply the winning
+approach in a `@media` query. Off by default; the current `balance`-everywhere
+behavior stays the default until the owner picks. Add CSS unit assertions to
+`tests/render.rs` to pin the new rule once chosen. Capture before/after
+screenshots in the experiment report.
+
+**Acceptance:** 390 px screenshots show headlines using more of the column
+width without early wrapping; no horizontal overflow; 200% zoom still readable;
+desktop unaffected. Full gate green.
+
+**Experiment:** `mobile_headlines`.
 
 ---
 

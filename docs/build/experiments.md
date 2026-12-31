@@ -57,6 +57,7 @@ to change the default or flip the live config; agents do not do that on their ow
 | `prefetch` | off vs on (next-page prefetch) | off | pending | |
 | `header_autohide` | off vs on (hide on scroll down) | off | pending | |
 | `why_view` | off vs on (structured Why this?) | off | pending | |
+| `mobile_headlines` | off vs on (narrow-screen text-wrap approach) | off | pending | |
 | `significance` | narrow markers vs evaluated broadening | narrow (owner decision 1) | pending | |
 | `ask_scope` | global vs story-scoped | global (eval recommends) | pending | |
 | `summary_upgrade` | extractive terminal vs upgrade path | terminal (eval recommends A) | pending | |
