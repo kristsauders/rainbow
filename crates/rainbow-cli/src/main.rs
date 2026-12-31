@@ -1269,6 +1269,8 @@ fn cmd_media(args: &[String]) {
                 .args([
                     "--max-time",
                     "30",
+                    "--max-filesize",
+                    "20971520",
                     "-sS",
                     "--proto",
                     "=http,https",
@@ -3831,17 +3833,29 @@ fn url_decode(s: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+/// Exact local-host check: a Host name must be literally localhost or a
+/// parsed loopback/private IP address. Prefix matching would accept
+/// attacker-controlled names like `127.attacker.example`.
 fn is_local_host(host: &str) -> bool {
-    host == "localhost"
-        || host == "::1"
-        || host.starts_with("127.")
-        || host.starts_with("10.")
-        || host.starts_with("192.168.")
-        || host.starts_with("172.")
-            && host
-                .strip_prefix("172.")
-                .and_then(|r| r.split('.').next()?.parse::<u8>().ok())
-                .is_some_and(|o| (16..=31).contains(&o))
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let Ok(ip) = host.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
+/// Host header without its optional port, handling `[IPv6]:port`.
+fn host_without_port(raw: &str) -> String {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("").to_string();
+    }
+    raw.split(':').next().unwrap_or("").to_string()
 }
 
 fn query_params(target: &str) -> HashMap<String, String> {
@@ -3883,10 +3897,12 @@ fn handle(stream: &mut TcpStream) {
         Err(_) => false,
     };
     // I07: Host must be loopback or a private LAN address; POST Origin,
-    // when present, must name the same host (blocks cross-site mutation).
-    let host = headers.get("host").map_or_else(String::new, |h| {
-        h.split(':').next().unwrap_or("").to_string()
-    });
+    // when present, must match the full Host authority including port
+    // (blocks cross-site and cross-port mutation).
+    let host_header = headers
+        .get("host")
+        .map_or_else(String::new, |h| h.trim().to_string());
+    let host = host_without_port(&host_header);
     if !is_local_host(&host) {
         respond(stream, 403, "text/plain", "forbidden host");
         return;
@@ -3894,16 +3910,11 @@ fn handle(stream: &mut TcpStream) {
     if method == "POST"
         && let Some(origin) = headers.get("origin")
     {
-        let ohost = origin
-            .trim_start_matches("http://")
-            .trim_start_matches("https://")
-            .split('/')
-            .next()
-            .unwrap_or("")
-            .split(':')
-            .next()
-            .unwrap_or("");
-        if ohost != host {
+        let authority = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+            .and_then(|rest| rest.split('/').next());
+        if !authority.is_some_and(|a| a.eq_ignore_ascii_case(&host_header)) {
             respond(stream, 403, "text/plain", "forbidden origin");
             return;
         }
@@ -4178,16 +4189,28 @@ fn handle(stream: &mut TcpStream) {
                 .ok();
             if let Some((rel, kind)) = row
                 && safe_asset_rel(&rel)
-                && let Ok(bytes) = std::fs::read(data_dir().join("assets").join(&rel))
+                && let Ok(file) = std::fs::File::open(data_dir().join("assets").join(&rel))
             {
+                let len = file.metadata().map_or(0, |m| m.len());
                 let header = format!(
-                    "HTTP/1.1 200 OK\r\n{SECURITY_HEADERS}Content-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\n{SECURITY_HEADERS}Content-Type: {}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
                     media_content_type(&kind),
-                    bytes.len()
                 );
                 let _ = stream.write_all(header.as_bytes());
                 if !head_only() {
-                    let _ = stream.write_all(&bytes);
+                    // Stream in bounded chunks: never load a whole video into RAM.
+                    let mut reader = std::io::BufReader::new(file);
+                    let mut buf = vec![0u8; 64 * 1024];
+                    loop {
+                        match reader.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if stream.write_all(&buf[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
                 return;
             }
@@ -10986,16 +11009,24 @@ mod tests {
     fn i07_local_host_policy() {
         assert!(
             is_local_host("localhost")
+                && is_local_host("LOCALHOST")
                 && is_local_host("127.0.0.1")
                 && is_local_host("192.168.202.132")
                 && is_local_host("10.1.2.3")
                 && is_local_host("172.16.0.1")
+                && is_local_host("::1")
         );
         assert!(
             !is_local_host("evil.example.com")
                 && !is_local_host("8.8.8.8")
                 && !is_local_host("172.32.0.1")
+                && !is_local_host("127.attacker.example")
+                && !is_local_host("10.evil.com")
+                && !is_local_host("192.168.attacker.example")
+                && !is_local_host("172.16.evil.com")
         );
+        assert_eq!(host_without_port("127.0.0.1:8181"), "127.0.0.1");
+        assert_eq!(host_without_port("[::1]:8181"), "::1");
     }
     #[test]
     fn i06_sealed_page_is_immutable_and_anchor_resolves() {

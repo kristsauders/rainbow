@@ -349,9 +349,33 @@ fn http_host_header_enforced() {
     // A non-local Host is rejected before any routing (I07).
     let bad = req(&srv.base, "GET", "/feed", &[("Host", "evil.example")], None).unwrap();
     assert_eq!(bad.status, 403, "non-local Host must be forbidden");
+    // Prefix look-alikes are not local hosts either.
+    let prefix = req(
+        &srv.base,
+        "GET",
+        "/feed",
+        &[("Host", "127.attacker.example")],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        prefix.status, 403,
+        "prefix host look-alike must be forbidden"
+    );
     // The loopback Host the harness sends by default is accepted.
     let ok = req(&srv.base, "GET", "/feed", &[], None).unwrap();
     assert_eq!(ok.status, 200);
+    // A POST from another local port is a different origin.
+    let id = first_story_id(&ok.body);
+    let cross_port = req(
+        &srv.base,
+        "POST",
+        "/api/save",
+        &[("Origin", "http://127.0.0.1:9")],
+        Some(&format!("{{\"story_id\":{id}}}")),
+    )
+    .unwrap();
+    assert_eq!(cross_port.status, 403, "cross-port Origin is rejected");
 }
 
 #[test]

@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Security: exact local-host parsing replaces prefix checks
+  (`127.attacker.example`, `10.evil.com` etc. now 403; Host port and
+  `[IPv6]` handled); POST Origin must match the full Host authority
+  including port (cross-port origins rejected). Media CLI download now
+  has `--max-filesize 20971520`; `/media/` streams re-encoded files in
+  64 KiB chunks instead of reading the whole asset into memory. Tests:
+  `i07_local_host_policy`, `http_host_header_enforced` (prefix host and
+  cross-port Origin), existing X02 media e2e. Remaining security audit
+  items (LAN API auth T06 owner decision, GET state mutations, pairing
+  hardening, provider endpoint redaction) are recorded Open.
 - 2026-12-30 Operations: hardened job claiming, disk guard and retention
   after the ops audit. `claim_job` now does one atomic
   `UPDATE ... RETURNING` so two workers cannot both claim the same job;
@@ -756,18 +766,14 @@ decision entry.
   - Feed uses Previous/Next links while ui.md says one endless feed; decide
     infinite scroll vs an explicit interim pagination decision (no ranking
     change either way).
-- Security audit findings (static review 2026-12-30):
-  - High: `is_local_host` uses prefix checks, so `Host: 127.attacker.example`
-    (or `10.evil.com`) passes; use exact IP/hostname parsing. POST Origin
-    comparison strips scheme/port; compare full normalized authority.
+- Security audit remaining items (fixed above: exact host parsing, full
+  authority Origin check, media download cap and streaming):
   - High when bound to LAN: state-changing APIs (`/api/save`, `/api/feedback`,
     `/api/prefer`, `/api/pair`, ...) require no auth; only `/media/` checks
     pairing. T06 owner decision still open (live bind is 0.0.0.0 for phone).
   - Medium: GET routes mutate state without CSRF checks (`/feed?refresh=1`,
     `/feed?anchor=` page delete, clean-visit head refresh, `/api/listen/<id>`
     cache write).
-  - Medium: media CLI download has no `--max-filesize`; `/media/` serving
-    reads the whole asset into memory instead of streaming bounded chunks.
   - Hardening: pairing codes are reusable until expiry (docs say one-time),
     session cookie lacks Secure/SameSite=Strict, session-token fallback on
     urandom failure is weak, provider endpoint printing is not redacted.

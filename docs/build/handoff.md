@@ -2642,6 +2642,15 @@ and local LLM use. Findings for the next session:
   article extraction/cleanup, hash embeddings (T43), significance markers,
   learned preferences, Scout transitions; TTS deferred.
 
+Security hardening (2026-12-30): security audit confirmed Host prefix
+bypass (`127.attacker.example`) and hostname-only Origin compare. Fixed
+with exact `IpAddr`/localhost parsing (with `[IPv6]` and port handling)
+and full Host-authority Origin comparison including port; e2e covers
+prefix host and cross-port POST. Also added media download `--max-filesize`
+20 MiB and streamed `/media/` responses in 64 KiB chunks. Remaining
+security findings recorded in improvements.md ## Open (LAN API auth T06,
+GET state mutations, pairing hardening, endpoint redaction).
+
 Operations hardening (2026-12-30): ops audit confirmed non-atomic job claim,
 fail-open disk guard, low-disk ingest job still committed done, and
 retention swallowing errors with assets omitted. Fixed: atomic
