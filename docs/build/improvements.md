@@ -1445,6 +1445,19 @@ decision entry.
   ADR in docs/decisions.md. Gates: fmt, clippy -D warnings, 404 tests 0
   fail, validate_build, check_packet, smoke_clean ok.
 
+- 2026-12-31 Tests (self-found, robots follow-up): the robots.txt parser
+  is fuzz-covered. It reads publisher-controlled text and its matcher slices
+  on find/split offsets, so it joined the G27 deterministic fuzz: one rule
+  at most per line, panic-free on markup-punctuation/invalid-UTF-8 junk
+  (pool extended with the `*`, `$`, `.` robots syntax), plus hostile
+  fixtures (glob anchors, unicode patterns, 500-line floods, empty values,
+  typos, colon-less lines) decided against multibyte paths, and the unicode
+  fuzz stresses the same paths with CJK/case-fold characters. Mutation-
+  proven: shifting the glob slice two bytes short reddens the fuzz with
+  "start byte index 6 is not a char boundary; it is inside 開"; restored,
+  zero residue. Gates: fmt, clippy -D warnings, 404 tests 0 fail,
+  validate_build, check_packet.
+
 ## Open
 
 - Ask scope (product question, 2026-12-31, found during the input-validation

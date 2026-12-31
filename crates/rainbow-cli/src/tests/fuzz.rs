@@ -30,9 +30,10 @@ fn fuzz_text(rng: &mut Rng, pool: &[u8], max_len: usize) -> String {
 #[test]
 fn g27_parsers_survive_deterministic_fuzz() {
     let mut rng = Rng(0x2026_1230);
-    // Markup punctuation, digits, time/date chars and invalid UTF-8 bytes.
+    // Markup punctuation, digits, time/date chars, robots wildcards and
+    // invalid UTF-8 bytes.
     let pool: Vec<u8> =
-        b"<>&%\"'=/ \\ \t\n\r0123456789:-+TZWabcdefgmoprstuvx\0\x7f\x80\xfe".to_vec();
+        b"<>&%\"'=/.*$ \\ \t\n\r0123456789:-+TZWabcdefgmoprstuvx\0\x7f\x80\xfe".to_vec();
     for i in 0..400 {
         let s = fuzz_text(&mut rng, &pool, 240);
         // Parsers must not panic on anything.
@@ -56,6 +57,15 @@ fn g27_parsers_survive_deterministic_fuzz() {
             sent_len <= s.len(),
             "split_sentences returns disjoint substrings"
         );
+        // The robots parser reads publisher-controlled text; one rule at
+        // most per line, and the matcher (byte slicing on find/split
+        // offsets) must stay panic-free on any input.
+        let rules = rainbow_fetch::robots::parse_robots(&s);
+        assert!(
+            rules.len() <= s.lines().count(),
+            "parse_robots yields at most one rule per line"
+        );
+        let _ = rainbow_fetch::robots::path_allowed(&rules, &s);
         if i % 3 == 0 {
             let stories = rainbow_extract::parse_feed(&s, "Fuzz", "world");
             assert!(stories.len() <= 100, "parse_feed item cap holds");
@@ -78,6 +88,23 @@ fn g27_parsers_survive_deterministic_fuzz() {
         let _ = url_decode(h);
         let _ = rainbow_core::strip_tags(h);
         let _ = rainbow_extract::parse_feed(h, "Fuzz", "world");
+    }
+    // Hostile robots shapes: glob anchors, unicode patterns, rule floods,
+    // empty values, typos and colon-less lines. Each decision path must be
+    // panic-free on a multibyte path too.
+    let hostile_robots = [
+        "User-agent: *\nDisallow: /a*b$c*d\n",
+        "User-agent: rainbow\nAllow: /公開/*$\nDisallow: /公開/\n",
+        &format!("User-agent: *\n{}", "Disallow: /x\n".repeat(500)),
+        "User-agent: *\nDisallow:\nAllow:\nDisallow: /$\nAllow: /x*\n",
+        "garbage without colon\n::\nUser-agent:\nDisallow: \n",
+        "User-agent: *\nDisallowed: /typo\nDISALLOW: /upper\n",
+    ];
+    for h in hostile_robots {
+        let rules = rainbow_fetch::robots::parse_robots(h);
+        for path in ["/a漢b*c$d", "", "/", "/公開/x"] {
+            let _ = rainbow_fetch::robots::path_allowed(&rules, path);
+        }
     }
     // Malformed dates that overflowed i64 before the range guard.
     for bad in [
@@ -109,7 +136,8 @@ fn g27_unicode_fuzz_stays_panic_free_and_bounded() {
     let mut rng = Rng(0x2026_1231);
     let chars: Vec<char> = vec![
         'ẞ', 'İ', 'ß', 'Œ', 'œ', 'é', '日', '本', '語', '漢', '！', '。', 'a', 'b', 'c', '.', '!',
-        '?', ' ', '\n', '\t', '\'', '"', '<', '>', '&', '%', '=', '/', '\\', '(', ')',
+        '?', ' ', '\n', '\t', '\'', '"', '<', '>', '&', '%', '=', '/', '\\', '(', ')', '*', '$',
+        ':',
     ];
     // The empty term forces the mark path at offset 0; the rest exercise
     // term search and the case-fold boundary clamp when one is found.
@@ -138,6 +166,10 @@ fn g27_unicode_fuzz_stays_panic_free_and_bounded() {
             outlines.len() <= s.matches("<outline").count(),
             "parse_opml is bounded by <outline markers"
         );
+        // Multibyte robots text and paths: the matcher slices on
+        // find/split offsets, which must stay char-aligned.
+        let rules = rainbow_fetch::robots::parse_robots(&s);
+        let _ = rainbow_fetch::robots::path_allowed(&rules, &s);
         // esc() expands at most 6x ('"' -> "&quot;"); <mark></mark> adds 13.
         let snip = safe_snippet(&s, &terms, 40);
         assert!(

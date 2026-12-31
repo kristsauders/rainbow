@@ -5045,3 +5045,32 @@ the unit test; removing the ask gate reddens the hammer (22x200 instead of
 20x200+429); restored, zero residue. architecture.md access section updated.
 Gates: fmt, clippy -D warnings, 404 tests 0 fail (was 403), validate_build
 ok, check_packet, smoke_clean ok.
+
+## Robots fuzz + live-service ops check (2026-12-31)
+
+Tests: the robots.txt parser joined the G27 deterministic fuzz (it reads
+publisher-controlled text; the matcher slices on find/split offsets). Pool
+extended with `*`, `$`, `.`; one-rule-per-line bound asserted; hostile
+fixtures (glob anchors, unicode patterns, 500-line floods, empty values,
+typos, colon-less lines) decided against multibyte paths; the unicode fuzz
+runs the same calls with CJK/case-fold characters. Mutation-proven: the glob
+slice shifted two bytes short reddens with "start byte index 6 is not a char
+boundary; it is inside 開". Restored, zero residue. Gates: fmt, clippy
+-D warnings, 404 tests 0 fail, validate_build, check_packet. No behaviour
+change (test-only); no ADR needed.
+
+Ops check (read-only, no service touched): live service healthy after 7 h
+(28 MB RSS, /healthz 200 in 5.5 ms), 2505 stories, 0 queued/0 leased, 64
+sources, but 33 failed jobs - 27 from 2026-12-30 (already triaged) and 6
+from today (02:29-05:08: 1 cluster, 3 comparison, 2 summary), all with
+attempts exhausted and empty last_error (the live binary predates error
+recording). Findings: (1) today's summary budget hit exactly the 500 cap
+(budget_claims day 20818 = 2026-12-31), and the live binary predates S02 -
+its summary jobs fail on exhaustion instead of keeping the extractive gist
+HEAD falls back to; (2) the comparison/cluster failures are not budget-
+related and are undiagnosable on the old binary because it records no
+last_error - HEAD adds that plus per-kind leases and retry backoff, so a
+deploy makes the next failure readable. The live DB is on the pre-v7 schema
+(stories still carries full_text, no gist column) - full version skew, as
+documented. Deploy (cargo build --release && systemctl --user restart
+rainbow) closes the gap and is owner-gated; nothing was restarted.
