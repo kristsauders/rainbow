@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Release/ops: `scripts/smoke_clean.sh` and
+  `scripts/release_receipt.py` rerun clean (fmt, clippy, test,
+  build-registry, clean-smoke, release-package all ok; receipt refreshed).
+  Live health reviewed: 2,084 stories, 63/63 sources healthy, 0 queued/0
+  leased jobs, 83 GB free; the one warning (25 failed jobs in 24h) is the
+  already-triaged historical cluster/comparison failures. Follow-ups H7
+  (broken-pipe-safe CLI output) and H8 (failed-job breakdown) queued.
 - 2026-12-30 Docs: README source counts updated (45 -> 51 verified feeds)
   and the feed description now explains frozen visit pages, fresh-head
   reload, read-memory skipping and seen ranking. Open owner decisions

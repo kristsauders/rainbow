@@ -358,22 +358,22 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   verified feeds, feed description now states frozen visits, fresh-head
   reload, read-memory skipping and seen ranking; checked no personal data.
   Screenshot refresh remains optional visual work in F12.
-- [ ] **E1-old. README and demo refresh (superseded).** Check README screenshots and copy
-  against the current reading flow (gist/comparison near top, sentence
-  figures, infinite scroll, reload freshness, seen ranking). Keep the
-  product-page tone. Add a small documented `scripts/demo_feed.sh` only if it
-  can regenerate fixture screenshots safely in a temp home. Verify no
-  personal details enter the repo. Acceptance: README builds/reads cleanly;
-  screenshots or script output checked.
-- [ ] **E2. Release receipt and smoke refresh.** Run `scripts/smoke_clean.sh`,
-  `scripts/release_receipt.py`, and the release package script; fix any stale
-  path, count, or gate and record fresh results. Do not mark closed packets
-  done again unless a gate actually fails; record evidence in handoff.
-  Acceptance: clean temp-home receipt with no personal data.
-- [ ] **E3. Live health and observability review.** Run `rainbow health`, check
-  failed/queued jobs, stuck leases, disk free, source health, and model budget
-  accounting. Make sure warnings are actionable and stable. Add a pure test
-  for any fixed formatting/logic issue. Acceptance: notes plus test.
+- [x] **E2. Release receipt and smoke refresh.** Ran `scripts/smoke_clean.sh`
+  (ok: init x2, sources, doctor, serve 200, backup/restore) and
+  `python3 scripts/release_receipt.py` (fmt, clippy, tests, build-registry,
+  clean-smoke, release-package all ok; `docs/build/release-receipt.{md,json}`
+  refreshed). Note: `rainbow doctor | grep -q` can show a broken-pipe panic
+  line from println when the pipe closes early (smoke still passes); queued
+  as H7.
+- [x] **E3. Live health and observability review.** Checked live
+  `rainbow health` (2,084 stories, 63/63 healthy sources, 0 queued/0 leased
+  jobs, 83 GB free, 1 warning: 25 failed jobs in last 24h) and `doctor`
+  (schema v6, scheduler on, interval 600, refresh 0, 5 model tasks). The 25
+  failures are the 20 historical cluster failures + 4 thin comparison
+  abstentions + 1 summary failure, all already triaged; they stay in the
+  24h count until pruned. Budget/source/disk checks are stable. Follow-up
+  H8: health warning should break failures down by kind and mark historical
+  failed payloads. No logic bug found.
 
 ## Phase F: owner story-page direction (2026-12-30)
 
@@ -853,6 +853,18 @@ From `docs/reviews/followup-review-2026-12-30.md`.
   comparison only* (never rewrite stored URLs), risks (two real URLs
   colliding) and tests; only implement after a decision entry. Acceptance:
   proposal + decision.
+- [ ] **H7. Broken-pipe-safe CLI output.** `rainbow doctor | grep -q` closes
+  stdout early and Rust's `println!` panics with "failed printing to stdout:
+  Broken pipe" (seen during E2 smoke while still exiting ok). Use a small
+  output helper that exits quietly on `ErrorKind::BrokenPipe` (or reset
+  SIGPIPE handling on Unix) for doctor/health/validate long output. Test
+  via a closed-pipe subprocess. Acceptance: no panic line, same exit codes.
+- [ ] **H8. Actionable failed-job health summary.** `rainbow health` says
+  "25 job(s) failed in the last 24h" without context. Break the warning down
+  by kind, exclude/prune failures whose payload no longer exists or whose
+  budget-day has passed, and show the newest 3 (kind + payload + attempt
+  count). Test with mixed historical/current failed jobs. Acceptance: pure
+  formatting test + live output reads clearly.
 
 ## Blocked / owner decisions (document only; do not silently implement)
 
@@ -943,6 +955,8 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   the full review.
 - 2026-12-30 D4/E1: owner decision brief written; README truth pass
   (51 feeds, reload/seen copy).
+- 2026-12-30 E2/E3: release receipt + smoke clean, live health reviewed;
+  H7/H8 follow-ups added.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
