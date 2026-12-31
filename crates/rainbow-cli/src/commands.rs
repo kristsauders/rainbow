@@ -2,18 +2,22 @@
 //! the G19 test split). These are the operator-facing subcommands; the
 //! dispatch lives in `main`.
 use super::{
-    BACKUP_CHUNK_PAGES, BACKUP_CHUNK_PAUSE, Connection, MIN_FREE_KB, Path, PathBuf, Value,
-    active_visit, atomic_write, available_kb, background_for, backup_age_days, backup_asset_paths,
-    backup_assets_dir, backups_audit_cmd, bound_story_revisions, build_report, claim_budget,
-    compare_reports, config_entries, data_dir, db_path, err_exit, evaluate_experiment,
-    file_size_bytes, finalize_experiment, flag_val, get_story, health_budget_line, health_checks,
-    is_local_endpoint, json, load_stories_by_ids, load_stories_learned_lite, model_reachability,
-    model_same_set, narrowing_alarm, newest_backup_mtime, now, open_db, orphaned_derived_counts,
-    params, parse_config, prompt_for, provider_available, providers_from_config, quotes_for,
-    recommend_route, related_versions_same, relative_time, retention_audit, run_drill,
-    run_drill_archive, safe_asset_rel, sanitized_export, scheduler_config, set_maintenance_value,
-    source_anomalies, start_experiment, strategy_for, try_prune_old_at, undo_experiment,
-    unseen_stories, validate_suite, verify_backup_assets, verify_db, visit_page_ids,
+    BACKUP_CHUNK_PAGES, BACKUP_CHUNK_PAUSE, Connection, DEFAULT_CONFIG_TEMPLATE, EMBEDDING_MODEL,
+    MIN_FREE_KB, Path, PathBuf, STARTER_OPML, Value, active_visit, add_source_row, ask,
+    atomic_write, available_kb, background_for, backup_age_days, backup_asset_paths,
+    backup_assets_dir, backups_audit_cmd, bound_story_revisions, build_report, check_url,
+    claim_budget, compare_reports, config_entries, data_dir, db_path, describe_pack, enqueue_job,
+    err_exit, evaluate_experiment, file_size_bytes, finalize_experiment, flag_val, get_story,
+    has_full_article, health_budget_line, health_checks, install_opml, is_local_endpoint, json,
+    load_stories_by_ids, load_stories_control, load_stories_learned_lite, maybe_fetch_article,
+    model_reachability, model_same_set, narrowing_alarm, newest_backup_mtime, now, open_db,
+    opml_export, orphaned_derived_counts, params, parse_config, prompt_for, provider_available,
+    providers_from_config, quotes_for, recommend_route, reindex, related_versions_same,
+    relative_time, report_import_rejects, reset_learned_state, retention_audit, run_drill,
+    run_drill_archive, run_one_job, safe_asset_rel, sanitized_export, scheduler_config,
+    scout_sweep, scout_transition, seed, set_maintenance_value, set_preference, source_anomalies,
+    start_experiment, strategy_for, try_prune_old_at, undo_diary, undo_experiment, unseen_stories,
+    validate_suite, verify_backup_assets, verify_db, visit_page_ids, weekly_worth_it,
 };
 use crate::out_line;
 use rainbow_config::redact_secret;
@@ -895,5 +899,353 @@ pub(crate) fn cmd_experiment(args: &[String]) {
             eprintln!("usage: rainbow experiment start|status|evaluate|finalize|undo [args]");
             std::process::exit(2);
         }
+    }
+}
+
+pub(crate) fn cmd_init() {
+    let conn = open_db();
+    seed(&conn);
+    if !data_dir().join("config.toml").exists() {
+        let _ = std::fs::write(data_dir().join("config.toml"), DEFAULT_CONFIG_TEMPLATE);
+    }
+    println!(
+        "Initialized {} (idempotent). Seeded fixture corpus if empty.",
+        data_dir().display()
+    );
+}
+
+pub(crate) fn cmd_ask(args: &[String]) {
+    let conn = open_db();
+    let ans = ask(&conn, &args.join(" "));
+    println!("{}", serde_json::to_string_pretty(&ans).unwrap_or_default());
+}
+
+pub(crate) fn cmd_add_source(args: &[String]) {
+    if args.len() < 2 {
+        err_exit("usage: rainbow add-source <name> <url> [topic]");
+    }
+    let conn = open_db();
+    match add_source_row(
+        &conn,
+        &args[0],
+        &args[1],
+        args.get(2).map_or("world", String::as_str),
+    ) {
+        Ok(true) => println!("Added source {}", args[0]),
+        Ok(false) => println!("Source already exists: {}", args[0]),
+        Err(e) => err_exit(&format!("add-source refused: {e}")),
+    }
+}
+
+pub(crate) fn cmd_sources(args: &[String]) {
+    let conn = open_db();
+    match args.first().map(String::as_str) {
+        Some("install") => {
+            let xml = args
+                .get(1)
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_else(|| STARTER_OPML.to_string());
+            let res = install_opml(&conn, &xml);
+            println!(
+                "Installed {} new source(s) from starter pack.",
+                res.inserted
+            );
+            report_import_rejects(&res);
+            describe_pack(&xml);
+        }
+        Some("list") => {
+            if let Ok(mut st) =
+                conn.prepare("SELECT name,url,topic,enabled FROM sources ORDER BY name")
+                && let Ok(rows) = st.query_map([], |r| {
+                    Ok((
+                        r.get::<usize, String>(0)?,
+                        r.get::<usize, String>(1)?,
+                        r.get::<usize, String>(2)?,
+                        r.get::<usize, i64>(3)?,
+                    ))
+                })
+            {
+                for r in rows.flatten() {
+                    println!("{} | {} | {} | enabled={}", r.0, r.1, r.2, r.3);
+                }
+            }
+        }
+        Some("export") => {
+            println!("{}", opml_export(&conn));
+        }
+        Some("import") => {
+            let Some(path) = args.get(1) else {
+                err_exit("usage: rainbow sources import <opml-file>")
+            };
+            let xml = std::fs::read_to_string(path)
+                .unwrap_or_else(|e| err_exit(&format!("read {path}: {e}")));
+            let res = install_opml(&conn, &xml);
+            println!("Imported {} new source(s) from {path}.", res.inserted);
+            report_import_rejects(&res);
+            describe_pack(&xml);
+        }
+        _ => err_exit("usage: rainbow sources install|list|export|import <file>"),
+    }
+}
+
+pub(crate) fn cmd_scout(args: &[String]) {
+    let conn = open_db();
+    match args.first().map(String::as_str) {
+        Some("sweep") => {
+            for (id, name, topic, stage, new_topic, stories) in scout_sweep(&conn) {
+                println!(
+                    "#{id} {name} stage={stage} topic={topic} coverage={} stories={stories}",
+                    if new_topic { "+new" } else { "dup" }
+                );
+            }
+        }
+        Some("add") => {
+            let (Some(name), Some(url)) = (args.get(1), args.get(2)) else {
+                eprintln!("usage: rainbow scout add <name> <url> [topic] [provenance]");
+                std::process::exit(2);
+            };
+            let topic = args.get(3).map_or("world", String::as_str);
+            let provenance = args.get(4).map_or("", String::as_str);
+            // Found stage must pass the access rules: no private
+            // hosts, no non-http(s), no login-bearing URLs.
+            if let Err(e) = check_url(url) {
+                eprintln!("scout add refused: {e}");
+                std::process::exit(2);
+            }
+            match conn.execute(
+                "INSERT OR IGNORE INTO candidates(name,url,topic,provenance,created,updated) VALUES(?1,?2,?3,?4,?5,?5)",
+                params![name, url, topic, provenance, now()],
+            ) {
+                Ok(_) => println!("candidate recorded: {name}"),
+                Err(e) => err_exit(&format!("scout add: {e}")),
+            }
+        }
+        Some("promote" | "rest") => {
+            let (Some(id_s), Some(to)) = (args.get(1), args.get(2)) else {
+                eprintln!("usage: rainbow scout promote|rest <id> <watched|trial|kept|resting>");
+                std::process::exit(2);
+            };
+            let Ok(id) = id_s.parse::<i64>() else {
+                eprintln!("id must be an integer");
+                std::process::exit(2);
+            };
+            match scout_transition(&conn, id, to) {
+                Ok(msg) => println!("candidate {id}: {msg}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        _ => {
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT id,name,url,stage,provenance FROM candidates ORDER BY id")
+                && let Ok(rows) = stmt.query_map([], |r| {
+                    Ok(format!(
+                        "#{} {} {} stage={} via={}",
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?
+                    ))
+                })
+            {
+                for row in rows.flatten() {
+                    println!("{row}");
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn cmd_prefer(args: &[String]) {
+    let (Some(topic), Some(w)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: rainbow prefer <topic> <weight -5..5>");
+        std::process::exit(2);
+    };
+    let Ok(w) = w.parse::<i64>() else {
+        eprintln!("weight must be an integer");
+        std::process::exit(2);
+    };
+    let conn = open_db();
+    set_preference(&conn, topic, w);
+    println!("preference set: {topic} = {}", w.clamp(-5, 5));
+}
+
+pub(crate) fn cmd_worth_it() {
+    let conn = open_db();
+    match weekly_worth_it(&conn, now()) {
+        Some(id) => println!(
+            "was this worth your time? story {id} (answer: POST /api/feedback kind worth-it|not-worth-it)"
+        ),
+        None => println!("no weekly worth-it prompt due"),
+    }
+}
+
+pub(crate) fn cmd_diary(args: &[String]) {
+    let conn = open_db();
+    if args.first().map(String::as_str) == Some("undo") {
+        let Ok(id) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
+            eprintln!("usage: rainbow diary undo <id>");
+            std::process::exit(2);
+        };
+        println!(
+            "{}",
+            if undo_diary(&conn, id) {
+                "undone"
+            } else {
+                "nothing to undo"
+            }
+        );
+        return;
+    }
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT id,version,kind,topic,text,undone FROM diary ORDER BY id DESC")
+        && let Ok(rows) = stmt.query_map([], |r| {
+            Ok(format!(
+                "#{} v{} {} {} {} {}",
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                if r.get::<_, i64>(5)? != 0 {
+                    "(undone)"
+                } else {
+                    ""
+                }
+            ))
+        })
+    {
+        for row in rows.flatten() {
+            println!("{row}");
+        }
+    }
+}
+
+pub(crate) fn cmd_learning(args: &[String]) {
+    if args.first().map(String::as_str) != Some("reset") {
+        eprintln!(
+            "usage: rainbow learning reset  # clears learned state, keeps explicit preferences"
+        );
+        std::process::exit(2);
+    }
+    let conn = open_db();
+    reset_learned_state(&conn);
+    println!("learned state reset (explicit preferences kept)");
+}
+
+pub(crate) fn cmd_enqueue(args: &[String]) {
+    let Some(kind) = args.first() else {
+        err_exit("usage: rainbow enqueue <kind> [payload]");
+    };
+    let conn = open_db();
+    let id = enqueue_job(&conn, kind, args.get(1).map_or("", String::as_str));
+    println!("queued job {id} ({kind})");
+}
+
+pub(crate) fn cmd_worker(args: &[String]) {
+    // `rainbow worker once [owner]`: claim one job and commit it as
+    // the owner. `rainbow worker run [owner] [rounds]`: loop until
+    // the queue drains or rounds run out, retrying failures.
+    let mode = args.first().map_or("once", String::as_str);
+    let owner = args.get(1).cloned().unwrap_or_else(|| "worker".to_string());
+    match mode {
+        "once" => {
+            let conn = open_db();
+            match run_one_job(&conn, &owner, now()) {
+                Some(id) => println!("job {id} processed"),
+                None => println!("no jobs"),
+            }
+        }
+        "run" => {
+            let rounds: usize = args
+                .get(2)
+                .and_then(|s| s.parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(10);
+            for _ in 0..rounds {
+                let conn = open_db();
+                if run_one_job(&conn, &owner, now()).is_none() {
+                    println!("no jobs");
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        other => err_exit(&format!("unknown worker mode: {other} (use once|run)")),
+    }
+}
+
+pub(crate) fn cmd_ranking(args: &[String]) {
+    if args.first().is_none_or(|a| a != "compare") {
+        err_exit("usage: rainbow ranking compare");
+    }
+    let conn = open_db();
+    let control: Vec<i64> = load_stories_control(&conn)
+        .iter()
+        .take(10)
+        .map(|s| s.id)
+        .collect();
+    let learned: Vec<i64> = load_stories_learned_lite(&conn)
+        .iter()
+        .take(10)
+        .map(|s| s.id)
+        .collect();
+    println!("control (top 10): {control:?}");
+    println!("learned (top 10): {learned:?}");
+    println!(
+        "same top 10: {}",
+        control.iter().zip(&learned).all(|(a, b)| a == b)
+    );
+}
+
+pub(crate) fn cmd_reindex(args: &[String]) {
+    let model = args.first().map_or(EMBEDDING_MODEL, String::as_str);
+    let conn = open_db();
+    match reindex(&conn, model) {
+        Ok(n) => println!("Reindexed {n} stories with {model}"),
+        Err(e) => err_exit(&format!("reindex failed: {e}")),
+    }
+}
+
+/// `rainbow fetch-article <story_id>`: fetch and store one story's full
+/// article text through the same guarded path ingest uses (SSRF check,
+/// size cap, no sessions, no bypassing refusals). Lets thin feed
+/// descriptions be filled on demand instead of waiting for a fresh ingest.
+pub(crate) fn cmd_fetch_article(args: &[String]) {
+    let Some(id_str) = args.first() else {
+        err_exit("usage: rainbow fetch-article <story_id>");
+    };
+    let Ok(id) = id_str.parse::<i64>() else {
+        err_exit("story id must be a number");
+    };
+    let conn = open_db();
+    let Some(story) = get_story(&conn, id) else {
+        err_exit(&format!("no story {id}"));
+    };
+    if has_full_article(&conn, id) {
+        println!("story {id} already has a full article");
+        return;
+    }
+    if maybe_fetch_article(&conn, id, &story.url) {
+        let len: i64 = conn
+            .query_row(
+                "SELECT length(body) FROM article_texts WHERE story_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        println!("story {id}: stored {len} chars of article text");
+    } else {
+        let err: String = conn
+            .query_row(
+                "SELECT COALESCE(error,'') FROM article_texts WHERE story_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        err_exit(&format!("story {id}: fetch failed: {err}"));
     }
 }
