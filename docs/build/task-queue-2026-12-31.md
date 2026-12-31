@@ -87,7 +87,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T67 | P2 | 5 | Timezone-aware feed date parsing | — | — | done |
 | T68 | P2 | 5 | Budget accounting dedupe (evaluation + decision first) | — | T61 | blocked |
 | T69 | P2 | 5 | Avoid article-body reads in summary enqueue | — | — | done |
-| T70 | P2 | 5 | Per-peer rate limits | — | — | queued |
+| T70 | P2 | 5 | Per-peer rate limits | — | — | done |
 | T71 | P2 | 5 | CSPRNG pairing codes and checked session insert | — | — | queued |
 | T72 | P2 | 5 | Prune after ingest; honest new/revised/unchanged counts | — | — | queued |
 | T73 | P3 | 5 | Deduplicate budget claims by (task, payload, day) | — | T68 | blocked |

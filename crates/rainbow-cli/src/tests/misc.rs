@@ -2,6 +2,7 @@
 //! main.rs (G19 step 1).
 use super::tests_common::*;
 use super::*;
+use crate::auth::{RATE_LIMITER_CAP, window_rate_allowed};
 use crate::health::{health_backup_issues, health_retention_issues};
 use crate::ingest::{browser_fetch, browser_policy, log_browser_denials};
 use crate::jobs::{claim_job, commit_with_result};
@@ -2011,6 +2012,33 @@ fn t27_sha256_and_window_rate_limit() {
     conn.execute_batch(SCHEMA).unwrap();
     let (_, code) = issue_pairing(&conn, "phone");
     assert!(pairing_valid(&conn, &code));
+}
+
+#[test]
+fn rate_limiter_keys_by_peer_and_bounds_memory() {
+    // T70: the RateLimiter wraps window_rate_allowed with a per-peer key and a
+    // bounded map. Two peers get independent quotas; one peer hitting its
+    // limit does not bleed into another; pushing past the cap evicts instead
+    // of growing without bound or panicking.
+    use std::net::{IpAddr, Ipv4Addr};
+    let mut rl = RateLimiter::new();
+    let ip = |o: u32| IpAddr::V4(Ipv4Addr::from(0x0A00_0000 + o));
+    // Independent quotas: peer 1 exhausts its window, peer 2 is unaffected.
+    for i in 0..5 {
+        assert!(rl.allow(ip(1), 1_000, 5), "peer 1 request {i}");
+    }
+    assert!(!rl.allow(ip(1), 1_000, 5), "peer 1 hits its own limit");
+    assert!(rl.allow(ip(2), 1_000, 5), "peer 2 has a separate quota");
+    // Bounded memory: filling to the cap and adding one more peer evicts the
+    // oldest window rather than growing the map or panicking; a fresh peer is
+    // still admitted.
+    for o in 0..u32::try_from(RATE_LIMITER_CAP).unwrap() {
+        assert!(rl.allow(ip(10_000 + o), 2_000, 5), "fill peer {o}");
+    }
+    assert!(
+        rl.allow(ip(999_999), 3_000, 5),
+        "new peer admitted past the cap"
+    );
 }
 
 #[test]

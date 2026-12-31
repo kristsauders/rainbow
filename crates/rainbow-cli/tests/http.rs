@@ -403,6 +403,28 @@ fn http_pairing_flow_issues_cookie() {
 }
 
 #[test]
+fn http_pair_rate_limit_hits_429_for_one_client() {
+    // T70: the pairing endpoint still rate-limits a single client end to end.
+    // Ten requests fit the 10/min window (an invalid code yields 403, i.e.
+    // allowed); the eleventh is refused with 429. Per-peer independence (two
+    // clients not sharing a quota) is proven at the RateLimiter level in
+    // tests/misc.rs, since a loopback client cannot present a second source
+    // address without socket-level binding.
+    let srv = start();
+    let body = Some(r#"{"code":"0000000000000000"}"#);
+    for i in 0..10 {
+        let r = req(&srv.base, "POST", "/api/pair", &[], body).unwrap();
+        assert_ne!(
+            r.status, 429,
+            "request {i} should be allowed, got {}",
+            r.status
+        );
+    }
+    let r = req(&srv.base, "POST", "/api/pair", &[], body).unwrap();
+    assert_eq!(r.status, 429, "the 11th request is rate-limited");
+}
+
+#[test]
 fn http_sealed_page_byte_identical_on_repeat() {
     let srv = start();
     let first = req(&srv.base, "GET", "/feed?page=1", &[], None).unwrap();

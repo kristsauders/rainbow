@@ -44,7 +44,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// H7: Rust ignores SIGPIPE at startup, so writing to a closed pipe
@@ -107,8 +107,8 @@ pub(crate) use media::{assets_html, cmd_media, media_content_type, safe_asset_re
 /// G19: auth seam re-exported so the rest of the crate keeps
 /// resolving these names from the crate root.
 pub(crate) use auth::{
-    cmd_pair, consume_pairing, issue_session, pair_page_html, pairing_valid, session_token_from,
-    sha256_hex, window_rate_allowed,
+    RateLimiter, cmd_pair, consume_pairing, issue_session, pair_page_html, pairing_valid,
+    session_token_from, sha256_hex,
 };
 
 /// G19: ingest seam re-exported so the rest of the crate keeps
@@ -6000,14 +6000,17 @@ fn sanitized_export(conn: &Connection) -> String {
     json!({"sources": sources, "saved": saved, "preferences": prefs}).to_string()
 }
 
-static PAIR_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
+static PAIR_RATE: LazyLock<Mutex<RateLimiter>> = LazyLock::new(|| Mutex::new(RateLimiter::new()));
 // Fixed-window rate limits for the expensive endpoints (see window_rate_allowed).
 // Generous for human use on a home LAN, bounded against hammering: ask scans
 // the corpus (and may call the model), research enqueues a model job,
-// discover performs an outbound fetch per request.
-static ASK_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
-static RESEARCH_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
-static DISCOVER_RATE: Mutex<Option<(i64, u32)>> = Mutex::new(None);
+// discover performs an outbound fetch per request. T70: each window is keyed
+// by peer IP so one client cannot exhaust another's allowance.
+static ASK_RATE: LazyLock<Mutex<RateLimiter>> = LazyLock::new(|| Mutex::new(RateLimiter::new()));
+static RESEARCH_RATE: LazyLock<Mutex<RateLimiter>> =
+    LazyLock::new(|| Mutex::new(RateLimiter::new()));
+static DISCOVER_RATE: LazyLock<Mutex<RateLimiter>> =
+    LazyLock::new(|| Mutex::new(RateLimiter::new()));
 pub(crate) const ASK_RATE_LIMIT: u32 = 20;
 pub(crate) const RESEARCH_RATE_LIMIT: u32 = 20;
 pub(crate) const DISCOVER_RATE_LIMIT: u32 = 6;

@@ -43,6 +43,7 @@ This is the shared notebook for small models working through
 | T66 | host-opencode | 2026-12-31 21:27 | see note below | done |
 | T67 | host-opencode | 2026-12-31 21:29 | see note below | done |
 | T69 | host-opencode | 2026-12-31 21:33 | see note below | done |
+| T70 | host-opencode | 2026-12-31 21:36 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -618,6 +619,49 @@ This is the shared notebook for small models working through
 - End-to-end: pure enqueue-logic change; exercised by the unit test. No
   render/read-path change. Live effect is fewer `article_texts` reads per
   scheduler tick.
+- Follow-ups noticed: none.
+
+### T70 — Per-peer rate limits (done)
+- Files: `crates/rainbow-cli/src/auth.rs` (new `RateLimiter` + `RATE_LIMITER_CAP`),
+  `crates/rainbow-cli/src/main.rs` (statics + re-export), `crates/rainbow-cli/src/router.rs`
+  (peer IP + four call sites), `crates/rainbow-cli/src/tests/misc.rs`, `crates/rainbow-cli/tests/http.rs`.
+- What changed: the four expensive-endpoint rate limits (pair 10/min, ask 20/min,
+  research 20/min, discover 6/min) were process-global `Mutex<Option<(i64,u32)>>`
+  windows, so one busy client could exhaust every other client's allowance. They
+  are now keyed by peer IP. `handle` computes `peer_ip` from `stream.peer_addr()`
+  (fail-safe loopback if unreadable) and each endpoint calls
+  `RateLimiter::allow(peer_ip, now, limit)`. `RateLimiter` wraps the pure
+  `window_rate_allowed` with a `HashMap<IpAddr, Option<(i64,u32)>>` capped at
+  256 peers; past the cap a new peer evicts the oldest window. Limits, window
+  length, and the "refused request is not counted" rule are unchanged.
+- Decisions / deviations from card:
+  - The card's map shape was `HashMap<IpAddr, (i64, u32)>`; I store
+    `Option<(i64,u32)>` per peer so the existing pure `window_rate_allowed` (and
+    its unit test) is reused verbatim as the per-window logic. Immaterial shape
+    difference.
+  - `HashMap::new()` is not const in this toolchain, so the statics are
+    `LazyLock<Mutex<RateLimiter>>` (runtime init) rather than plain `Mutex`.
+  - `window_rate_allowed` is no longer called from `router.rs`, so it left the
+    crate-root re-export; `tests/misc.rs` now imports it (and `RATE_LIMITER_CAP`)
+    directly from `crate::auth`.
+  - The card's "two different loopback-bound client IPs do not share a quota"
+    could not be driven over real HTTP: this toolchain's `std::net` has no
+    `TcpSocket` (verified by compile), so a client cannot bind a second loopback
+    source address, and `socket2` is not a dependency. I used the card's stated
+    alternative, injected peer keys: the `RateLimiter` unit test drives two
+    distinct `IpAddr` keys to prove independent quotas and per-peer limit. The
+    http.rs test proves one real client still hits 429 end to end.
+- Tests: new `rate_limiter_keys_by_peer_and_bounds_memory` (misc.rs — peer 1
+  exhausts its window while peer 2 stays allowed; filling to the 256 cap and
+  adding one more peer evicts instead of growing/panicking) and
+  `http_pair_rate_limit_hits_429_for_one_client` (http.rs — 10 pair requests
+  allowed, 11th is 429). Existing `t27_sha256_and_window_rate_limit` preserved
+  unchanged.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 434 pass;
+  validate_build ok (46 packets); check_public ok; check_packet full suite ok.
+- End-to-end: the http.rs test exercises the real serve binary and the pair
+  endpoint. Live effect: a single abusive client can no longer lock out the rest
+  of the LAN on pair/ask/research/discover.
 - Follow-ups noticed: none.
 
 ## Task note template

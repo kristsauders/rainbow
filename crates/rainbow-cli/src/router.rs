@@ -24,7 +24,7 @@ use crate::{
     set_preference, settings_html, sources_html, stories_for_ranked_ids, story_timeline,
     stream_bounded, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
     unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
-    welcome_panel_html, what_changed_html, why_clustered, window_rate_allowed,
+    welcome_panel_html, what_changed_html, why_clustered,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -50,10 +50,13 @@ pub(crate) fn handle(stream: &mut TcpStream) {
     };
     HEAD_ONLY.with(|c| c.set(method == "HEAD"));
     // X01: assets from a non-loopback peer need a live pairing code.
-    let peer_local = match stream.peer_addr() {
-        Ok(a) => a.ip().is_loopback(),
-        Err(_) => false,
-    };
+    let peer_addr = stream.peer_addr().ok();
+    let peer_local = peer_addr.is_some_and(|a| a.ip().is_loopback());
+    // T70: rate-limit windows key by peer IP; a peer whose address cannot be
+    // read shares the loopback bucket as a fail-safe.
+    let peer_ip = peer_addr.map_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), |a| {
+        a.ip()
+    });
     // I07: Host must be loopback or a private LAN address; POST Origin,
     // when present, must match the full Host authority including port
     // (blocks cross-site and cross-port mutation).
@@ -990,7 +993,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 // cost a full page download (plus the robots check).
                 let allowed = DISCOVER_RATE
                     .lock()
-                    .is_ok_and(|mut g| window_rate_allowed(&mut g, now(), DISCOVER_RATE_LIMIT));
+                    .is_ok_and(|mut g| g.allow(peer_ip, now(), DISCOVER_RATE_LIMIT));
                 if !allowed {
                     respond(
                         stream,
@@ -1316,7 +1319,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             "/api/pair" => {
                 let allowed = PAIR_RATE
                     .lock()
-                    .is_ok_and(|mut g| window_rate_allowed(&mut g, now(), 10));
+                    .is_ok_and(|mut g| g.allow(peer_ip, now(), 10));
                 if !allowed {
                     respond(
                         stream,
@@ -1378,7 +1381,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 // is a CPU and daily-budget hammering vector.
                 let allowed = ASK_RATE
                     .lock()
-                    .is_ok_and(|mut g| window_rate_allowed(&mut g, now(), ASK_RATE_LIMIT));
+                    .is_ok_and(|mut g| g.allow(peer_ip, now(), ASK_RATE_LIMIT));
                 if !allowed {
                     respond(
                         stream,
@@ -1447,7 +1450,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 // and the budget accounting.
                 let allowed = RESEARCH_RATE
                     .lock()
-                    .is_ok_and(|mut g| window_rate_allowed(&mut g, now(), RESEARCH_RATE_LIMIT));
+                    .is_ok_and(|mut g| g.allow(peer_ip, now(), RESEARCH_RATE_LIMIT));
                 if !allowed {
                     respond(
                         stream,

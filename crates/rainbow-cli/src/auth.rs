@@ -2,7 +2,9 @@
 
 use crate::{issue_pairing, now, open_db, random_session_token};
 use rusqlite::{Connection, params};
+use std::collections::HashMap;
 use std::io::Read;
+use std::net::IpAddr;
 
 /// X01 seam: expiring, revocable LAN pairing. Only the hash of a
 /// short code is stored; validation checks expiry and revocation.
@@ -114,6 +116,54 @@ pub(crate) fn window_rate_allowed(state: &mut Option<(i64, u32)>, now_ts: i64, l
             *state = Some((now_ts, 1));
             true
         }
+    }
+}
+
+/// Upper bound on tracked peers before the oldest window is evicted (T70).
+pub(crate) const RATE_LIMITER_CAP: usize = 256;
+
+/// T70: fixed-window rate limiter keyed by peer IP, bounded to
+/// `RATE_LIMITER_CAP` windows. It wraps the pure `window_rate_allowed` so the
+/// per-window logic (and its unit test) stays in one place; the map only
+/// selects which peer's window to consult. Different peers get independent
+/// quotas, so one busy client can no longer exhaust another's allowance. At
+/// the cap a new peer evicts the oldest window, keeping memory bounded on a
+/// long-running serve process.
+pub(crate) struct RateLimiter {
+    windows: HashMap<IpAddr, Option<(i64, u32)>>,
+}
+
+impl RateLimiter {
+    pub(crate) fn new() -> Self {
+        Self {
+            windows: HashMap::new(),
+        }
+    }
+
+    /// Consume one unit of `peer`'s window. Returns false (without counting)
+    /// when the peer has reached `limit` in the current 60 s window.
+    pub(crate) fn allow(&mut self, peer: IpAddr, now_ts: i64, limit: u32) -> bool {
+        if limit == 0 {
+            return false; // an explicit "off" switch refuses everything
+        }
+        if self.windows.len() >= RATE_LIMITER_CAP && !self.windows.contains_key(&peer) {
+            // Bound memory: drop the peer whose window started earliest.
+            let mut oldest_key: Option<IpAddr> = None;
+            let mut oldest_start = i64::MAX;
+            for (&k, w) in &self.windows {
+                if let Some((s, _)) = w.as_ref()
+                    && *s < oldest_start
+                {
+                    oldest_start = *s;
+                    oldest_key = Some(k);
+                }
+            }
+            if let Some(ok) = oldest_key {
+                self.windows.remove(&ok);
+            }
+        }
+        let state = self.windows.entry(peer).or_insert(None);
+        window_rate_allowed(state, now_ts, limit)
     }
 }
 
