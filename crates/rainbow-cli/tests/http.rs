@@ -273,6 +273,19 @@ fn http_pairing_flow_issues_cookie() {
         ok.headers.contains("httponly"),
         "session cookie must be HttpOnly"
     );
+    assert!(
+        ok.headers.contains("samesite=strict"),
+        "session cookie is SameSite=Strict"
+    );
+    let reuse = req(
+        &srv.base,
+        "POST",
+        "/api/pair",
+        &[],
+        Some(&format!(r#"{{"code":"{code}"}}"#)),
+    )
+    .unwrap();
+    assert_eq!(reuse.status, 403, "pairing codes are one-time");
 }
 
 #[test]
@@ -1637,6 +1650,53 @@ fn http_read_memory_rotates_head_and_visit_pages_stay_frozen() {
         new_page1.iter().all(|id| !new_page2_ids.contains(id)),
         "generation pages never repeat a story"
     );
+}
+
+#[test]
+fn cli_restore_pre_restore_copy_includes_wal_commits() {
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-prerestore-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    let backup = home.join("backup.sqlite3");
+    run(&home, &["backup", backup.to_str().unwrap()]);
+    let db = home.join("rainbow.sqlite3");
+    // Commit a story while leaving it only in the WAL (no checkpoint).
+    let live = rusqlite::Connection::open(&db).unwrap();
+    live.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    live.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,published,significance) VALUES('https://example.com/wal-only','WAL only story','s','body','TestWire','world',1,10)",
+        [],
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["restore", backup.to_str().unwrap()])
+        .env("RAINBOW_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "restore failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    drop(live);
+    let pre = rusqlite::Connection::open(home.join("rainbow.sqlite3.pre-restore")).unwrap();
+    let n: i64 = pre
+        .query_row(
+            "SELECT COUNT(*) FROM stories WHERE url='https://example.com/wal-only'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1, "pre-restore safety copy keeps WAL-only commits");
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]

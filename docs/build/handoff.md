@@ -2618,6 +2618,13 @@ determinism holds (byte-identical repeat /feed on the 1754+ story store);
 health warnings all known/expected (historical failed jobs, daily model
 budget -> extractive).
 
+Security/ops follow-up (2026-12-30): pairing codes are one-time
+(consume_pairing revokes on redeem; reuse 403 e2e), cookie SameSite=Strict,
+urandom fallback uses SHA-256 mix, validate redacts endpoint userinfo, and
+restore's pre-restore safety copy uses the online backup API (WAL-safe,
+covered by cli_restore_pre_restore_copy_includes_wal_commits). Full gates:
+182 unit + 33 e2e.
+
 S06 fresh head and read-aware visits (2026-12-30, owner direction): schema v5
 adds `reads(story_id, revision, last_at)` and `feed_visit(singleton, ids,
 created)` and drops the old `sealed_pages` table on migration. POST

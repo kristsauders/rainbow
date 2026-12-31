@@ -76,10 +76,16 @@ pub fn redact_secret(key: &str, value: &str) -> String {
         .iter()
         .any(|s| key.to_lowercase().contains(s))
     {
-        "<redacted>".to_string()
-    } else {
-        value.to_string()
+        return "<redacted>".to_string();
     }
+    if (key.ends_with("endpoint") || value.contains("://"))
+        && let Some((scheme, rest)) = value.split_once("://")
+        && let Some((cred, host)) = rest.split_once('@')
+    {
+        let user = cred.split(':').next().unwrap_or("");
+        return format!("{scheme}://{user}:<redacted>@{host}");
+    }
+    value.to_string()
 }
 
 /// T17: read the ingest fetch limits from config, clamped to safe bounds.

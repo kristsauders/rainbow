@@ -9,6 +9,14 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Security/ops: pairing codes are now one-time (redeeming
+  revokes the code; reuse returns 403, e2e covered), session cookie is
+  `SameSite=Strict`, and the urandom-failure token fallback hashes clock,
+  pid and time through SHA-256 instead of zeroing half the buffer.
+  Provider endpoint printing redacts userinfo credentials. Restore's
+  pre-restore safety copy now uses SQLite's online backup API so WAL-only
+  commits are included (e2e `cli_restore_pre_restore_copy_includes_wal_commits`).
+  Full gates green (182 unit + 33 e2e).
 - 2026-12-30 Feature S06: fresh head and read-aware visits. Opening a story
   records its revision in `reads`; `feed_visit` freezes one visit ordering;
   clean page-1 visits after the refresh window recompose excluding read
@@ -785,16 +793,15 @@ decision entry.
     infinite scroll vs an explicit interim pagination decision (no ranking
     change either way).
 - Security audit remaining items (fixed above: exact host parsing, full
-  authority Origin check, media download cap and streaming):
+  authority Origin check, media download cap and streaming, one-time pairing
+  codes, SameSite=Strict cookie, stronger token fallback, endpoint redaction):
   - High when bound to LAN: state-changing APIs (`/api/save`, `/api/feedback`,
     `/api/prefer`, `/api/pair`, ...) require no auth; only `/media/` checks
     pairing. T06 owner decision still open (live bind is 0.0.0.0 for phone).
   - Medium: GET routes mutate state without CSRF checks (`/feed?refresh=1`,
-    `/feed?anchor=` page delete, clean-visit head refresh, `/api/listen/<id>`
-    cache write).
-  - Hardening: pairing codes are reusable until expiry (docs say one-time),
-    session cookie lacks Secure/SameSite=Strict, session-token fallback on
-    urandom failure is weak, provider endpoint printing is not redacted.
+    clean-visit head refresh, `/api/listen/<id>` cache write).
+  - Hardening: session cookie still lacks Secure for plain HTTP (HTTPS is
+    via an optional local TLS proxy).
 - Operations/retention audit remaining items (fixed above: atomic claim,
   fail-closed disk guard + ingest job, transactional retention with asset
   cascade):
@@ -806,8 +813,7 @@ decision entry.
     failed jobs have no done_at (pruning uses COALESCE(done_at,created)).
   - Backup copies only SQLite; referenced asset files under data/assets are
     not copied/verified, so restore to a clean home loses media. Drill checks
-    story count on scratch copies, not the scheduled archive. Pre-restore
-    raw file copy can miss WAL-only commits.
+    story count on scratch copies, not the scheduled archive.
   - Architecture timer text still says weekly restore while the supplied
     timer is daily (docs note only; behavior matches the daily script).
 - Embedding partition drifts between manual reindexes (observed

@@ -4838,10 +4838,10 @@ fn handle(stream: &mut TcpStream) {
                     return;
                 }
                 let code = v.get("code").and_then(Value::as_str).unwrap_or("");
-                if pairing_valid(&conn, code) {
+                if consume_pairing(&conn, code) {
                     let token = issue_session(&conn);
                     let cookie = format!(
-                        "Set-Cookie: rainbow_pair={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000\r\n"
+                        "Set-Cookie: rainbow_pair={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000\r\n"
                     );
                     respond_with_extra(stream, 200, "application/json", "{\"ok\":true}", &cookie);
                 } else {
@@ -5279,7 +5279,7 @@ fn cmd_validate() {
         println!(
             "provider {}: {} ({}, {})",
             pr.task,
-            pr.endpoint,
+            redact_secret("endpoint", &pr.endpoint),
             if is_local_endpoint(&pr.endpoint) {
                 "local"
             } else {
@@ -6306,8 +6306,29 @@ fn cmd_restore(args: &[String]) {
     let live = db_path();
     if live.exists() {
         let keep = live.with_extension("sqlite3.pre-restore");
-        std::fs::copy(&live, &keep)
-            .unwrap_or_else(|e| err_exit(&format!("pre-restore backup: {e}")));
+        // Online backup API, not a raw file copy: committed WAL frames belong
+        // in the safety snapshot too.
+        let live_conn = Connection::open(&live)
+            .unwrap_or_else(|e| err_exit(&format!("open live db for pre-restore: {e}")));
+        let tmp = keep.with_extension("tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let mut dest = Connection::open(&tmp)
+            .unwrap_or_else(|e| err_exit(&format!("open pre-restore copy: {e}")));
+        let copied = rusqlite::backup::Backup::new(&live_conn, &mut dest)
+            .map_err(|e| e.to_string())
+            .and_then(|b| {
+                b.run_to_completion(BACKUP_CHUNK_PAGES, BACKUP_CHUNK_PAUSE, None)
+                    .map_err(|e| e.to_string())
+            });
+        drop(dest);
+        match copied {
+            Ok(()) => std::fs::rename(&tmp, &keep)
+                .unwrap_or_else(|e| err_exit(&format!("pre-restore publish: {e}"))),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                err_exit(&format!("pre-restore backup: {e}"));
+            }
+        }
     }
     let src_conn = Connection::open(src).unwrap_or_else(|e| err_exit(&format!("{e}")));
     let mut dest = open_db();
@@ -7113,10 +7134,13 @@ fn random_session_token() -> String {
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
         .is_ok();
     if !ok {
+        // Never leave zeroed bytes in a token if urandom is unavailable:
+        // mix clock + pid through SHA-256 and take a full 128-bit half.
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::from(d.subsec_nanos()));
-        bytes[..8].copy_from_slice(&(nanos ^ (u64::from(std::process::id()) << 32)).to_le_bytes());
+            .map_or(0, |d| d.as_nanos());
+        let mixed = sha256_hex(&format!("{nanos}:{}:{}", std::process::id(), now()));
+        return mixed.chars().take(32).collect();
     }
     let mut out = String::with_capacity(32);
     for b in bytes {
@@ -7147,6 +7171,17 @@ fn pairing_valid(conn: &Connection, code: &str) -> bool {
         |r| Ok(r.get::<_, i64>(0)? < now() || r.get::<_, i64>(1)? != 0),
     )
     .is_ok_and(|bad| !bad)
+}
+
+/// One-time pairing code: a valid code is revoked when it is redeemed, so
+/// observing the code later cannot mint another 30-day session.
+fn consume_pairing(conn: &Connection, code: &str) -> bool {
+    let hash = sha256_hex(code);
+    conn.execute(
+        "UPDATE pairings SET revoked=1 WHERE code_hash=?1 AND revoked=0 AND expires>=?2",
+        params![hash, now()],
+    )
+    .is_ok_and(|n| n == 1)
 }
 
 fn cmd_pair(args: &[String]) {
@@ -11542,6 +11577,10 @@ mod tests {
         conn.execute_batch(SCHEMA).unwrap();
         let (_, code) = issue_pairing(&conn, "phone");
         assert!(pairing_valid(&conn, &code));
+        // A pairing code is one-time: redeeming it revokes it immediately.
+        assert!(consume_pairing(&conn, &code));
+        assert!(!consume_pairing(&conn, &code));
+        assert!(!pairing_valid(&conn, &code));
         let token = issue_session(&conn);
         assert_eq!(token.len(), 32);
         assert!(pairing_valid(&conn, &token));
@@ -12616,6 +12655,11 @@ mod tests {
         assert!(
             entries.iter().any(|(k, _)| k == "fetch.articles.enabled"),
             "example documents article fetch"
+        );
+        assert_eq!(
+            redact_secret("endpoint", "http://user:pass@example.com/v1"),
+            "http://user:<redacted>@example.com/v1",
+            "provider credentials in an endpoint are redacted"
         );
     }
 
