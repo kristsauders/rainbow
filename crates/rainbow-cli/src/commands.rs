@@ -199,7 +199,7 @@ pub(crate) fn cmd_export_data() {
     println!("{}", sanitized_export(&conn));
 }
 
-pub(crate) fn cmd_doctor() {
+pub(crate) fn cmd_doctor(args: &[String]) {
     let conn = open_db();
     let n: i64 = conn
         .query_row("SELECT COUNT(*) FROM stories", [], |r| {
@@ -211,13 +211,9 @@ pub(crate) fn cmd_doctor() {
             r.get::<usize, i64>(0)
         })
         .unwrap_or(0);
-    out_line!(
-        "db={} stories={n} sources={s} fts5={}",
-        db_path().display(),
-        conn.query_row::<String, _, _>("SELECT sqlite_version()", [], |r| r
-            .get::<usize, String>(0))
-            .unwrap_or_default()
-    );
+    let fts5: String = conn
+        .query_row("SELECT sqlite_version()", [], |r| r.get::<usize, String>(0))
+        .unwrap_or_default();
     let ver: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version),0) FROM schema_version",
@@ -239,19 +235,47 @@ pub(crate) fn cmd_doctor() {
     let (sched_on, iv, rf) = scheduler_config(&entries);
     let (_, unknown) =
         parse_config(&std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default());
-    let mut model_tasks: Vec<&str> = Vec::new();
-    for task in [
-        "ask",
-        "research",
-        "figures",
-        "summary",
-        "comparison",
-        "cluster",
-    ] {
-        if strategy_for(&entries, task) == "model" && provider_available(&entries, task) {
-            model_tasks.push(task);
-        }
+    let model_tasks = doctor_model_tasks(&entries);
+    let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
+    if args.iter().any(|a| a == "--json") {
+        // T76: machine-readable health for scripts — the same fields the
+        // text lines report, nothing more. No reading data, titles or
+        // personal details.
+        let mut m = serde_json::Map::new();
+        m.insert("db".into(), db_path().display().to_string().into());
+        m.insert("stories".into(), n.into());
+        m.insert("sources".into(), s.into());
+        m.insert("fts5".into(), fts5.into());
+        m.insert("schema_version".into(), ver.into());
+        m.insert("sources_healthy".into(), ok_sources.into());
+        m.insert("sources_errors".into(), err_sources.into());
+        m.insert(
+            "scheduler".into(),
+            Value::String(if sched_on { "on" } else { "off" }.into()),
+        );
+        m.insert("scheduler_interval_secs".into(), iv.into());
+        m.insert("visit_refresh_secs".into(), rf.into());
+        m.insert(
+            "model_tasks".into(),
+            Value::Array(
+                model_tasks
+                    .iter()
+                    .map(|t| Value::String((*t).into()))
+                    .collect(),
+            ),
+        );
+        m.insert(
+            "config_unknown".into(),
+            Value::Array(unknown.iter().map(|k| Value::String(k.clone())).collect()),
+        );
+        m.insert("disk_free_mb".into(), free_mb.into());
+        println!("{}", Value::Object(m));
+        return;
     }
+    out_line!(
+        "db={} stories={n} sources={s} fts5={fts5}",
+        db_path().display()
+    );
     out_line!("schema_version={ver}");
     out_line!("sources_healthy={ok_sources}/{s} errors={err_sources}");
     out_line!(
@@ -269,9 +293,27 @@ pub(crate) fn cmd_doctor() {
     if !unknown.is_empty() {
         out_line!("config_unknown={}", unknown.join(","));
     }
-    let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
     out_line!("disk_free_mb={free_mb}");
     out_line!("ok: local server needs no credentials; model providers are optional.");
+}
+
+/// T76: the tasks whose configured strategy is `model` with a reachable
+/// provider; empty means everything runs extractive.
+fn doctor_model_tasks(entries: &[(String, String)]) -> Vec<&'static str> {
+    let mut model_tasks: Vec<&'static str> = Vec::new();
+    for task in [
+        "ask",
+        "research",
+        "figures",
+        "summary",
+        "comparison",
+        "cluster",
+    ] {
+        if strategy_for(entries, task) == "model" && provider_available(entries, task) {
+            model_tasks.push(task);
+        }
+    }
+    model_tasks
 }
 
 pub(crate) fn cmd_health() {

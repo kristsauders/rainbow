@@ -38,7 +38,7 @@ use visit::{input_fingerprint, start_visit, unseen_ids};
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -75,6 +75,9 @@ const MAX_HEADERS: usize = 100;
 const MAX_CONNECTIONS: usize = 64;
 thread_local! {
     static HEAD_ONLY: Cell<bool> = const { Cell::new(false) };
+    /// T76: the normalized route label of the request being served, set for
+    /// `/api/` requests so every response can carry `X-Rainbow-Route`.
+    static API_ROUTE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// G19: presentation seam re-exported so router and tests keep
@@ -117,6 +120,26 @@ pub(crate) use ingest::{cmd_browse, cmd_ingest};
 
 fn head_only() -> bool {
     HEAD_ONLY.with(Cell::get)
+}
+
+/// T76: the normalized route label for the `X-Rainbow-Route` header: the
+/// path with purely numeric segments collapsed to `{id}`, so observability
+/// can group by route and headers never carry story ids.
+pub(crate) fn route_label(path: &str) -> String {
+    let mut out = String::new();
+    for seg in path.split('/').skip(1) {
+        out.push('/');
+        if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+            out.push_str("{id}");
+        } else {
+            out.push_str(seg);
+        }
+    }
+    if out.is_empty() { "/".to_string() } else { out }
+}
+
+pub(crate) fn set_api_route(route: Option<String>) {
+    API_ROUTE.with(|r| *r.borrow_mut() = route);
 }
 
 fn now() -> i64 {
@@ -4019,8 +4042,13 @@ fn respond_with_extra(
     } else {
         "Cache-Control: no-cache\r\n"
     };
+    // T76: /api/ responses identify their (normalized) route for health
+    // scripts and logs; other routes carry no such header.
+    let route_header = API_ROUTE
+        .with(|r| r.borrow().clone())
+        .map_or_else(String::new, |route| format!("X-Rainbow-Route: {route}\r\n"));
     let header = format!(
-        "HTTP/1.1 {status} {}\r\n{SECURITY_HEADERS}{cache}{extra_headers}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\n{SECURITY_HEADERS}{cache}{route_header}{extra_headers}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         status_reason(status),
         body.len()
     );
@@ -6582,7 +6610,7 @@ fn main() {
             );
             serve(&bind);
         }
-        Some("doctor") => commands::cmd_doctor(),
+        Some("doctor") => commands::cmd_doctor(&args[1..]),
         Some("health") => commands::cmd_health(),
         Some("validate") => commands::cmd_validate(),
         Some("ingest") => {

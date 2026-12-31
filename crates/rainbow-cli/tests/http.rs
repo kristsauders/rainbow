@@ -6048,3 +6048,132 @@ fn cli_backup_drill_includes_uncheckpointed_wal_commits() {
     drop(writer);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// T76: every /api/ response carries a normalized X-Rainbow-Route label
+/// (numeric segments folded to {id}); non-API routes carry nothing, and a
+/// story id never leaks into the header.
+#[test]
+fn api_routes_carry_route_header() {
+    let srv = start();
+    // Plain GET route.
+    let res = req(&srv.base, "GET", "/api/saved", &[], None).unwrap();
+    assert_eq!(res.status, 200);
+    assert!(
+        res.headers.contains("x-rainbow-route: /api/saved\r\n"),
+        "api/saved has no route header: {}",
+        res.headers
+    );
+    // Parameterized route: the label, not the raw id.
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    let res = req(&srv.base, "GET", &format!("/api/story/{id}"), &[], None).unwrap();
+    assert_eq!(res.status, 200);
+    assert!(
+        res.headers.contains("x-rainbow-route: /api/story/{id}\r\n"),
+        "parameterized api route has no label: {}",
+        res.headers
+    );
+    assert!(
+        !res.headers.contains(&format!("/api/story/{id}\r\n")),
+        "raw story id leaked into the route header"
+    );
+    // POST routes carry it too.
+    let res = req(
+        &srv.base,
+        "POST",
+        "/api/save",
+        &[],
+        Some(&format!("{{\"story_id\":{id}}}")),
+    )
+    .unwrap();
+    assert_eq!(res.status, 200);
+    assert!(
+        res.headers.contains("x-rainbow-route: /api/save\r\n"),
+        "POST api route has no route header: {}",
+        res.headers
+    );
+    // Even an unknown /api/ path gets the label on its 404.
+    let res = req(&srv.base, "GET", "/api/nope", &[], None).unwrap();
+    assert_eq!(res.status, 404);
+    assert!(
+        res.headers.contains("x-rainbow-route: /api/nope\r\n"),
+        "api 404 has no route header: {}",
+        res.headers
+    );
+    // Non-API routes carry nothing.
+    let res = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert!(
+        !res.headers.contains("x-rainbow-route"),
+        "html routes carry no route header"
+    );
+}
+
+/// T76: `rainbow doctor --json` prints the same health fields the text
+/// lines report, as one JSON object for health scripts — no reading data,
+/// titles or personal details.
+#[test]
+fn doctor_json_reports_machine_readable_health() {
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-doctor-json-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["doctor", "--json"])
+        .env("RAINBOW_HOME", &home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .output()
+        .expect("run rainbow doctor --json");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Strict: the whole stdout must be the JSON object.
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .expect("doctor --json stdout is exactly one JSON object");
+    assert!(v.is_object());
+    for key in [
+        "db",
+        "stories",
+        "sources",
+        "fts5",
+        "schema_version",
+        "sources_healthy",
+        "sources_errors",
+        "scheduler",
+        "scheduler_interval_secs",
+        "visit_refresh_secs",
+        "model_tasks",
+        "config_unknown",
+        "disk_free_mb",
+    ] {
+        assert!(v.get(key).is_some(), "missing field {key}");
+    }
+    assert!(
+        v["stories"].as_i64().unwrap_or(0) > 0,
+        "fixture stories counted"
+    );
+    assert!(
+        !v["fts5"].as_str().unwrap_or("").is_empty(),
+        "sqlite version present"
+    );
+    assert_eq!(v["scheduler"].as_str().unwrap_or(""), "on");
+    assert_eq!(v["scheduler_interval_secs"].as_i64().unwrap_or(0), 600);
+    assert_eq!(v["visit_refresh_secs"].as_i64().unwrap_or(0), 0);
+    assert!(
+        v["model_tasks"].as_array().unwrap_or(&vec![]).is_empty(),
+        "no model configured: extractive only"
+    );
+    assert!(
+        v["config_unknown"].as_array().unwrap_or(&vec![]).is_empty(),
+        "init writes a valid config"
+    );
+    assert!(v["disk_free_mb"].as_i64().unwrap_or(-1) >= 0);
+    let _ = std::fs::remove_dir_all(&home);
+}

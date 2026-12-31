@@ -19,12 +19,13 @@ use crate::{
     read_map, read_next_html, readable_body, reading_time, record_feedback, related_html,
     related_versions_same, relative_time, remove_preference, render_catchup, render_feed_cards,
     research_result, reset_learned_state, reset_source_backoff, resolve_strategy, respond,
-    respond_not_found, respond_redirect, respond_with_extra, safe_asset_rel, safe_snippet,
-    save_story, saved_ids, scheduler_config, search_article_fts, search_fts, search_ranked,
-    set_preference, settings_html, sources_html, stories_for_ranked_ids, story_timeline,
-    stream_bounded, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
-    unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
-    welcome_panel_html, what_changed_html, why_clustered,
+    respond_not_found, respond_redirect, respond_with_extra, route_label, safe_asset_rel,
+    safe_snippet, save_story, saved_ids, scheduler_config, search_article_fts, search_fts,
+    search_ranked, set_api_route, set_preference, settings_html, sources_html,
+    stories_for_ranked_ids, story_timeline, stream_bounded, summary_for, toggle_source,
+    topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode,
+    visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html, what_changed_html,
+    why_clustered,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -49,6 +50,13 @@ pub(crate) fn handle(stream: &mut TcpStream) {
         }
     };
     HEAD_ONLY.with(|c| c.set(method == "HEAD"));
+    // T76: /api/ requests carry their normalized route label on every
+    // response (including the pre-dispatch 403s), so health scripts and
+    // logs can group by route without story ids in headers.
+    let route_path = target.split('?').next().unwrap_or("/");
+    if route_path.starts_with("/api/") {
+        set_api_route(Some(route_label(route_path)));
+    }
     // X01: assets from a non-loopback peer need a live pairing code.
     let peer_addr = stream.peer_addr().ok();
     let peer_local = peer_addr.is_some_and(|a| a.ip().is_loopback());

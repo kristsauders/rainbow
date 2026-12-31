@@ -48,6 +48,7 @@ This is the shared notebook for small models working through
 | T72 | host-opencode | 2026-12-31 21:46 | see note below | done |
 | T74 | host-opencode | 2026-12-31 22:00 | see note below | done |
 | T75 | host-opencode | 2026-12-31 22:04 | see note below | done |
+| T76 | host-opencode | 2026-12-31 22:08 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -848,6 +849,47 @@ This is the shared notebook for small models working through
   validate_build ok (46 packets); check_packet full suite ok.
 - Deploy: binary changed (main.rs drill dir) — release rebuilt, service
   restarted, healthz/feed 200.
+- Follow-ups noticed: none.
+
+### T76 — Structured scheduler metrics / request IDs (done)
+- Files: `crates/rainbow-cli/src/main.rs` (route thread-local +
+  `route_label` + header in `respond_with_extra` + doctor dispatch),
+  `crates/rainbow-cli/src/router.rs` (set the label in `handle`),
+  `crates/rainbow-cli/src/commands.rs` (`cmd_doctor --json`),
+  `crates/rainbow-cli/tests/http.rs`, `crates/rainbow-cli/src/tests/misc.rs`.
+- What changed:
+  - Scheduler line: verified already structured — `scheduler_pass` emits
+    one `scheduler: tick done, jobs=…, upkeep=…, auto_pruned=…, …` line
+    with machine-readable key=value fields (pinned by the existing jobs
+    tests). No change needed; the card's "already mostly true" held.
+  - `X-Rainbow-Route`: every response to an `/api/` request now carries
+    `X-Rainbow-Route: <label>`, where the label is the path with purely
+    numeric segments collapsed to `{id}` (`/api/story/5` →
+    `/api/story/{id}`). Set in `handle` before the pre-dispatch checks, so
+    even the 403/404 responses to an /api/ request carry it; non-API
+    routes carry nothing. Implemented as a per-request thread-local read
+    by `respond_with_extra` (same pattern as `HEAD_ONLY`), so no respond
+    call site changed. Story ids never appear in the header — grouping by
+    route stays privacy-safe.
+  - `rainbow doctor --json`: prints one JSON object with the same fields
+    the text lines report (db, stories, sources, fts5, schema_version,
+    sources_healthy, sources_errors, scheduler, scheduler_interval_secs,
+    visit_refresh_secs, model_tasks[], config_unknown[], disk_free_mb).
+    Text output is byte-identical (the model-task scan moved to a
+    `doctor_model_tasks` helper to keep the function under the line
+    budget). No reading data, titles or personal details in either mode.
+- Tests: 3 new (441 total): `api_routes_carry_route_header` (GET/POST/404
+  api routes carry the label; parameterized route carries `{id}` not the
+  raw id; /feed carries nothing), `doctor_json_reports_machine_readable_health`
+  (stdout is exactly one JSON object with all fields, honest defaults),
+  `t76_route_label_collapses_numeric_segments` (pure unit). The browser
+  check (`reading_flow_check.py`) still passes end-to-end with the new
+  header present (zero console errors included).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 441 pass;
+  validate_build ok (46 packets); check_packet full suite ok;
+  check_public clean (in check_packet run).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
 - Follow-ups noticed: none.
 
 ## Task note template

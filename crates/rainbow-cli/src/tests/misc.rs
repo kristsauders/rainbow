@@ -5203,3 +5203,15 @@ fn active_guard_reclaims_the_connection_slot_on_drop_and_on_panic() {
         "unwinding reclaims the slot"
     );
 }
+
+/// T76: the X-Rainbow-Route label folds purely numeric segments to {id},
+/// so the header groups by route and never carries story ids.
+#[test]
+fn t76_route_label_collapses_numeric_segments() {
+    assert_eq!(route_label("/api/story/5"), "/api/story/{id}");
+    assert_eq!(route_label("/api/research/12"), "/api/research/{id}");
+    assert_eq!(route_label("/api/saved"), "/api/saved");
+    assert_eq!(route_label("/api/ask"), "/api/ask");
+    assert_eq!(route_label("/feed"), "/feed");
+    assert_eq!(route_label("/"), "/");
+}
