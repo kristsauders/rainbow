@@ -1792,3 +1792,12 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   live 2291-story DB copy migrated cleanly (columns added, stories intact,
   integrity ok, original untouched). Gates: fmt OK, clippy clean, 341 tests
   0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 UI audit correction: the open item "sheet gestures absent"
+  was wrong. Swipe down, outside tap, left/right story navigation, Escape
+  and the back button are all wired (35-sheet.js, 60-listeners.js) per
+  ui.md §6. Added bundle test `ui_sheet_getting_back_gestures_are_in_the_bundle`
+  pinning the wiring in the shipped bundle, and rewrote the improvements.md
+  item to the verified state. One e2e flake noted: the welcome-pack server
+  start timed out once under full-suite parallel load and passed on rerun
+  (and in isolation); not reproducible, no code change. Gates: fmt OK,
+  clippy clean, 342 tests 0 fail, validate_build ok, check_packet pass.

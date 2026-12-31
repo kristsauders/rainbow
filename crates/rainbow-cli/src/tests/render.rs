@@ -877,3 +877,47 @@ fn ui_ask_and_research_are_cancellable_client_side() {
     );
     assert!(JS.contains("function rbAborted") && JS.contains("AbortError"));
 }
+
+#[test]
+fn ui_sheet_getting_back_gestures_are_in_the_bundle() {
+    // ui.md §6: "Getting back is sacred" — the back button, Escape, a
+    // swipe down and a tap outside all close the sheet, and left/right
+    // swipes move to the next/previous story. The 2026-12-30 static
+    // review listed these as absent; they are wired in 35-sheet.js and
+    // 60-listeners.js. This pins the wiring in the shipped bundle so a
+    // refactor cannot silently drop it.
+    assert!(
+        JS.contains("attachSheetGestures(sh)"),
+        "gestures attach when the sheet opens"
+    );
+    assert!(
+        JS.contains("if(axis==='y'&&st<=0&&dy>0)"),
+        "swipe-down drags the sheet only at the top of its scroll"
+    );
+    assert!(
+        JS.contains("if(dy>80){closeSheet(true);return;}"),
+        "a downward swipe past the threshold closes"
+    );
+    assert!(
+        JS.contains("if(e.target===sh)closeSheet(true);"),
+        "a tap outside the reader closes"
+    );
+    assert!(
+        JS.contains(
+            "var n=i+(dx<0?1:-1);if(n>=0&&n<ids.length){openSheet(null,ids[n],null,true);}"
+        ),
+        "left/right swipes move to the next/previous story"
+    );
+    assert!(
+        JS.contains("if(e.key==='Escape'&&sh){e.preventDefault();closeSheet(true);return;}"),
+        "Escape closes the sheet"
+    );
+    assert!(
+        JS.contains("window.addEventListener('popstate'"),
+        "the back button closes the sheet"
+    );
+    assert!(
+        JS.contains("prefers-reduced-motion"),
+        "the drag animation respects reduced motion"
+    );
+}

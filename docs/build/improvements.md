@@ -1058,8 +1058,11 @@ decision entry.
     on interaction taste; the columns stay dormant until then.
   - Image alt text is generic (`alt="Story image"`); carry publisher alt/caption
     through asset metadata. Needs schema/import path.
-  - Sheet gestures (swipe down, outside tap, left/right story) are specified
-    but absent.
+  - Sheet gestures: verified present (2026-12-31) — the static review
+    listed them as absent, but swipe down, outside tap, left/right story,
+    Escape and the back button are all wired per ui.md §6 (35-sheet.js,
+    60-listeners.js); a bundle test (`ui_sheet_getting_back_gestures_are_in_the_bundle`)
+    now pins the wiring.
   - Feed uses Previous/Next links while ui.md says one endless feed; decide
     infinite scroll vs an explicit interim pagination decision (no ranking
     change either way).

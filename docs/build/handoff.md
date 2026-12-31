@@ -3380,3 +3380,14 @@ fmt/clippy/validate_build/check_packet all pass; temp-home worker e2e stored
 exact bindings; live DB copy migrated cleanly (2291 stories intact,
 integrity ok, original not touched). Not done: rendering, CSS/JS, browser
 check (task 5).
+
+Sheet-gesture audit correction (2026-12-31): the improvements.md open item
+claiming sheet gestures were absent was stale. Verified against the code:
+swipe-down close, outside-tap close, left/right story swipes (35-sheet.js),
+Escape close (60-listeners.js) and back-button close (popstate) all exist
+and ship in the bundle. New test
+`ui_sheet_getting_back_gestures_are_in_the_bundle` pins the wiring.
+Flake note: `http_first_run_welcome_pack_add_and_disappear` timed out on
+server start once under full-suite parallel load; passed on rerun and in
+isolation. Gates: fmt OK, clippy clean, 342 tests 0 fail, validate_build ok,
+check_packet pass.
