@@ -345,17 +345,20 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   EurekAlert, Public Domain Review) and MathOverflow etc. remain listed in
   improvements.md. Tests updated (`opml_roundtrip`, 51 sources). Gates green
   (195 unit + 41 e2e).
-- [ ] **D4. Owner decision briefs.** Keep the open owner-decision list current
-  and small: significance scorer direction (link the existing eval),
-  LAN mutation auth (T06, include the current 0.0.0.0 phone tradeoff), TTS
-  install decision (E03), EarthSky digest splitting, optional Secure cookie
-  behind the local TLS proxy. For each, write the decision, options, cost,
-  recommendation, and what is blocked. No implementation without owner
-  choice. Acceptance: brief updated in `docs/build/handoff.md`.
+- [x] **D4. Owner decision briefs.** Wrote
+  `docs/owner-decisions-2026-12-30.md` with decision, options, cost,
+  recommendation and blocked work for significance scorer direction, LAN
+  mutation auth (T06, including the 0.0.0.0 phone tradeoff), TTS (E03),
+  EarthSky digest splitting, and the optional Secure cookie behind the TLS
+  proxy. Linked from handoff; no implementation without owner choice.
 
 ## Phase E: operations, docs, release health
 
-- [ ] **E1. README and demo refresh.** Check README screenshots and copy
+- [x] **E1. README and demo refresh.** Done: README counts 45 -> 51
+  verified feeds, feed description now states frozen visits, fresh-head
+  reload, read-memory skipping and seen ranking; checked no personal data.
+  Screenshot refresh remains optional visual work in F12.
+- [ ] **E1-old. README and demo refresh (superseded).** Check README screenshots and copy
   against the current reading flow (gist/comparison near top, sentence
   figures, infinite scroll, reload freshness, seen ranking). Keep the
   product-page tone. Add a small documented `scripts/demo_feed.sh` only if it
@@ -938,6 +941,8 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 Atom identity fix `e413aa5` (critical, see
   `docs/reviews/full-review-2026-12-30.md`); Phase G (34 tasks) added from
   the full review.
+- 2026-12-30 D4/E1: owner decision brief written; README truth pass
+  (51 feeds, reload/seen copy).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

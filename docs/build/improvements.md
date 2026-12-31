@@ -9,6 +9,11 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Docs: README source counts updated (45 -> 51 verified feeds)
+  and the feed description now explains frozen visit pages, fresh-head
+  reload, read-memory skipping and seen ranking. Open owner decisions
+  collected in `docs/owner-decisions-2026-12-30.md` (significance scorer,
+  LAN mutation auth T06, TTS, EarthSky splitting, Secure cookie option).
 - 2026-12-30 Reliability/security: fixed `url_decode` panic when a `%`
   is followed by a multibyte UTF-8 character (str slicing at non-char
   boundaries); decodes bytes with an ASCII hex helper and adds test

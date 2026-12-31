@@ -27,12 +27,13 @@ Either way the read path never waits on a model.
 
 ## What you get
 
-- **One feed, your sources.** Install 45 verified feeds or add your own RSS,
+- **One feed, your sources.** Install 51 verified feeds or add your own RSS,
   Atom or JSON Feed. Nothing decides what you see or when.
 - **Major events first, then what matters to you.** Significance is
   transparent code (documented-impact keywords, 0-100), then your learned
-  taste, then freshness. Feed pages are sealed, so the feed never reshuffles
-  under you mid-read.
+  taste, then freshness. A visit freezes its page order so the feed never
+  reshuffles under you mid-read; a clean reload gives a fresh head that
+  skips stories you read and ranks ones you merely saw below unseen ones.
 - **Story pages that respect your time.** A gist of the facts, a note on how
   coverage differs when more than one outlet covered the event, the other
   sources counted honestly (wire copies don't count as independent), figures
@@ -100,7 +101,7 @@ Optional local model (loopback/LAN only, never remote by default):
 cargo build --release -p rainbow-cli
 export RAINBOW_HOME="$HOME/.local/share/rainbow"   # or any folder
 ./target/release/rainbow init                       # scaffolds config, db and fixture corpus
-./target/release/rainbow sources install            # 45 verified starter feeds
+./target/release/rainbow sources install            # 51 verified starter feeds
 ./target/release/rainbow ingest                     # fetch first stories
 ./target/release/rainbow serve 0.0.0.0:8181         # open http://127.0.0.1:8181
 ```

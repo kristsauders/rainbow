@@ -1,0 +1,98 @@
+# Open owner decisions (2026-12-30)
+
+Kept short and current. Each item is a real choice for the owner; agents do
+not implement any of these without a clear answer. Everything else proceeds
+under the documented defaults.
+
+## 1. Significance scorer direction
+
+- **Decision needed:** how much non-major-event content the feed and topic
+  pages should show.
+- **Evidence:** `docs/eval-significance-2026-12-30.md`. The major-event marker
+  list (ceasefire, war, election, president, ...) scores 1,150 of 1,700 live
+  stories 0, including ~230 substantial articles (NSO exploit analysis, a
+  medical study, NFL injury reports), and `feed_order` hides all of them once
+  five substantive stories exist.
+- **Options:**
+  - A. Keep the current narrow major-event feed (status quo).
+  - B. Broaden the marker/score list with an evaluated vocabulary
+    (recommended if the owner wants topic depth); ranking change needs an
+    eval update and a `docs/decisions.md` entry.
+  - C. Keep the main feed as is but do not drop significance-0 stories on
+    topic pages (IF topic pages are meant to be complete; the evaluation
+    found this alone is a no-op for topics that already have 5+ substantive
+    stories, so it only helps thin topics combined with B).
+- **Cost/risk:** ranking change; needs a fresh evaluation before and after.
+- **Recommendation:** B with a small evaluated list of markers for
+  science/health/tech/sports, then re-run the evaluation.
+- **Blocked:** any ranking/threshold change; extra thin-topic feeds that
+  score 0 (e.g. arXiv math, Nautilus) stay out of the feed until then.
+
+## 2. LAN mutation auth (T06)
+
+- **Decision needed:** whether state-changing APIs (`/api/save`,
+  `/api/feedback`, `/api/prefer`, `/api/sources/*`, `/api/reading/reset`,
+  `/api/topic/adjust`, `/api/reset`, etc.) require a session cookie when the
+  server is bound to `0.0.0.0` for phone access.
+- **Context:** today the Host check allows loopback/private LAN, POST Origin
+  must match Host exactly (blocks cross-site and cross-port CSRF), and only
+  `/media/` requires a live pairing cookie. The live service is bound to
+  `0.0.0.0:8181` so the owner's phone can read it.
+- **Options:**
+  - A. Keep as is (any device on the LAN can mutate; only cross-site
+    browser requests are blocked).
+  - B. Require a paired session cookie (same one `/api/pair` issues) for
+    mutations from non-loopback peers; reads stay open; loopback stays
+    frictionless (recommended for shared networks). Phone needs pairing once
+    (30 days), then reads and writes work.
+  - C. Require a cookie for all non-loopback requests including reads
+    (tighter, more friction; phone must pair before reading).
+- **Cost/risk:** B breaks writes from an unpaired LAN browser until it pairs
+  once; direction of the existing pairing UI is ready for it.
+- **Recommendation:** B; do not silently break phone reads/writes until the
+  owner chooses.
+- **Blocked:** T06 implementation and any LAN face change.
+
+## 3. TTS engine install (E03)
+
+- **Decision needed:** whether to install an offline TTS binary
+  (`espeak-ng` or `piper`) or keep browser `speechSynthesis`.
+- **Context:** Listen currently uses the browser's speech engine and shows
+  the sentence panel; there is no server-side audio file path. `espeak-ng`
+  is a small system package; `piper` needs a model download (larger).
+- **Options:** A. keep browser speech only (status quo, zero install);
+  B. install `espeak-ng` locally for deterministic offline speech; C. install
+  `piper` with a local voice model for better quality.
+- **Cost/risk:** system package/downloads need owner approval; test TTS
+  evidence (E03) stays open until then.
+- **Recommendation:** A until the owner wants consistent device audio;
+  B if a tiny install is acceptable.
+
+## 4. EarthSky digest splitting
+
+- **Decision needed:** whether a single EarthSky roundup feed item should
+  become several stories (one per roundup entry), with heading-aware
+  splitting and URL/dedupe rules.
+- **Context:** stored digest reads as a long newsletter; the "Read more"
+  label is already cleaned at ingest. Splitting changes one feed item into
+  many stories and needs stable synthetic URLs.
+- **Options:** A. leave as-is (recommended unless it reads badly);
+  B. split at headings with stable anchors and side-by-side dedupe tests.
+- **Cost/risk:** B changes story counts and identity; needs tests and a
+  decision entry.
+- **Blocked:** digest split work.
+
+## 5. Secure cookie behind the local TLS proxy
+
+- **Decision needed:** whether to offer an optional `Secure` flag on the
+  pairing cookie when Rainbow is reached through the local HTTPS proxy
+  described in the architecture notes.
+- **Context:** plain loopback HTTP pairing must keep working; current cookie
+  is `HttpOnly; SameSite=Strict; Path=/; Max-Age=30d` without `Secure`.
+- **Options:** A. keep as-is; B. add an opt-in config/env flag
+  (`RAINBOW_SECURE_COOKIES=1` or trusted proxy header) that adds `Secure`,
+  leaving plain HTTP unchanged; C. auto-detect `X-Forwarded-Proto: https`
+  from the local proxy only.
+- **Recommendation:** B as a small optional hardening after owner approval;
+  no phone or plain-loopback behavior change.
+- **Blocked:** secure-cookie work; T06 can reuse the same session cookie.
