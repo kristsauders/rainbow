@@ -1940,14 +1940,87 @@ fn cluster_key(a: &str, b: &str) -> String {
     }
 }
 
-/// Every cached "same" pair, for render-time use without per-pair queries.
-/// The table is bounded by the daily cluster budget, so loading it is cheap.
+/// H2: a component larger than this is never closed (guard against
+/// pathological chains and the O(n^2) pair explosion inside one
+/// component). Never bites on live data today; largest eligible
+/// component is 3. Evaluated in docs/eval-cluster-closure-2026-12-30.md.
+const CLOSURE_MAX_COMPONENT: usize = 8;
+
+/// Union-find root with path-style lookup (no compression; tables are
+/// bounded by the daily cluster budget, so chains stay short).
+fn find_root(parent: &mut HashMap<String, String>, x: &str) -> String {
+    parent.entry(x.to_string()).or_insert_with(|| x.to_string());
+    let mut cur = x.to_string();
+    while parent[&cur] != cur {
+        cur = parent[&cur].clone();
+    }
+    cur
+}
+
+/// Every cached "same" pair, closed transitively, for render-time use
+/// without per-pair queries. Pairwise verdicts are not transitive on
+/// their own (A-B and B-C same left C unmerged with A), so each
+/// connected component of the SAME graph is joined into all internal
+/// pairs — but only when the component is trustworthy: no internal pair
+/// carries an explicit "different" verdict (which the merge would
+/// contradict) and the component has at most `CLOSURE_MAX_COMPONENT`
+/// members. Ineligible components keep the direct verdicts only, so an
+/// unreachable model or a torn cluster degrades to today's behaviour.
+/// The table is bounded by the daily cluster budget, so loading and
+/// closing it is cheap. Evaluated in
+/// docs/eval-cluster-closure-2026-12-30.md.
 fn model_same_set(conn: &Connection) -> HashSet<String> {
     let mut out = HashSet::new();
-    if let Ok(mut st) = conn.prepare("SELECT key FROM cluster_judgments WHERE verdict=1")
-        && let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0))
+    let mut different: HashSet<String> = HashSet::new();
+    if let Ok(mut st) = conn.prepare("SELECT key, verdict FROM cluster_judgments")
+        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
     {
-        out.extend(rows.filter_map(Result::ok));
+        for (key, verdict) in rows.flatten() {
+            if verdict == 1 {
+                out.insert(key);
+            } else {
+                different.insert(key);
+            }
+        }
+    }
+    let mut parent: HashMap<String, String> = HashMap::new();
+    for key in &out {
+        if let Some((a, b)) = key.split_once('|') {
+            let (ra, rb) = (find_root(&mut parent, a), find_root(&mut parent, b));
+            if ra != rb {
+                parent.insert(ra, rb);
+            }
+        }
+    }
+    // Collect members only after every union, so no component is split
+    // across stale roots.
+    let mut members: HashMap<String, HashSet<String>> = HashMap::new();
+    for key in &out {
+        if let Some((a, b)) = key.split_once('|') {
+            let root = find_root(&mut parent, a);
+            let entry = members.entry(root).or_default();
+            entry.insert(a.to_string());
+            entry.insert(b.to_string());
+        }
+    }
+    for set in members.values() {
+        let mut urls: Vec<&str> = set.iter().map(String::as_str).collect();
+        if urls.len() > CLOSURE_MAX_COMPONENT {
+            continue;
+        }
+        urls.sort_unstable();
+        let eligible = urls.iter().enumerate().all(|(i, a)| {
+            urls[i + 1..]
+                .iter()
+                .all(|b| !different.contains(&cluster_key(a, b)))
+        });
+        if eligible {
+            for (i, a) in urls.iter().enumerate() {
+                for b in &urls[i + 1..] {
+                    out.insert(cluster_key(a, b));
+                }
+            }
+        }
     }
     out
 }

@@ -1001,3 +1001,32 @@ answer. The first four change what he will experience or something he decided.
   next to the prompt text; this log is where the why lives. A bump is a
   product change and needs an entry like any other decision.
 - **Status:** accepted (process rule; enforced by test).
+
+## 2026-12-30 — Guarded transitive closure for model SAME clusters (H2)
+
+- **What (H2, 2026-12-30):** `model_same_set` now closes cached SAME
+  verdicts transitively: connected components of the SAME-pair graph are
+  joined into all internal pairs, but only when the component contains no
+  explicit DIFFERENT verdict and has at most 8 members. Ineligible
+  components keep today's direct-verdict behaviour. The closure is built
+  once per call and consumed by `dedupe_versions`,
+  `related_versions`/`comparison_cluster` and the story-page related
+  list, which already read this one set.
+- **Why:** pairwise verdicts are not transitive on their own: A-B and
+  B-C judged same left C unmerged with A whenever A-C was never judged.
+  Evaluated on the live snapshot in
+  `docs/eval-cluster-closure-2026-12-30.md`: naive closure would merge
+  19 pairs the model explicitly rejected (two components contain
+  DIFFERENT verdicts inside), so the guard is required, not optional.
+  With the guard: +1 merge on live data (4-token title overlap), zero
+  contradictions. The size cap guards pathological chains and the
+  O(n^2) pair explosion inside one component; it never bites on current
+  data (largest eligible component is 3).
+- **How:** union-find over SAME edges in `model_same_set`; a component
+  is eligible only when no internal pair has verdict=0 and its size is
+  <= 8; output = direct SAME pairs union eligible-component pairs.
+  Tests: 3-node chain closes; explicit DIFFERENT inside the chain blocks
+  the closure merge (and dedupe keeps the far member); 9-member chain
+  falls back to direct pairs while an 8-member chain closes.
+- **Status:** accepted (behaviour change, evaluated first per the
+  ranking/prompt/threshold rule).

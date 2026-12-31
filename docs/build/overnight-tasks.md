@@ -958,7 +958,7 @@ From `docs/reviews/followup-review-2026-12-30.md`.
   show it on `/sources` and in `rainbow health`; clear on the next clean
   fetch. Unit test with a repeated-link feed. Acceptance: visible in UI and
   health, test green.
-- [ ] **H2. Transitive closure for model SAME clusters (eval + decision).**
+- [x] **H2. Transitive closure for model SAME clusters (eval + decision).**
   Pairwise cached SAME verdicts are not closed: A-B and B-C same does not
   merge C with A when A-C was not judged. Write an evaluation on a snapshot
   (does union-find closure over SAME pairs improve grouping without
@@ -1454,6 +1454,26 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   clear). Verified on a temp home: old-schema DB migrates, health prints
   the note, /sources shows it. Full gates green (229 unit + 56 e2e),
   suite + check_packet pass.
+- 2026-12-30 H2: guarded transitive closure for model SAME clusters.
+  `model_same_set` now joins each connected component of the cached
+  SAME-pair graph into all internal pairs, but only when the component
+  contains no explicit DIFFERENT verdict and has at most 8 members
+  (`CLOSURE_MAX_COMPONENT`); ineligible components keep the direct
+  verdicts only. Evaluated on the live snapshot first
+  (docs/eval-cluster-closure-2026-12-30.md): naive closure would merge
+  19 pairs the model explicitly rejected (two components contain
+  DIFFERENT verdicts inside), so the guard is required; with the guard,
+  live data gains +1 merge (4-token title overlap) and zero
+  contradictions. Decision entry in docs/decisions.md. Tests: 3-node
+  chain closes (set, related list, dedupe), explicit DIFFERENT inside
+  the chain blocks the merge (dedupe keeps the far member), 9-member
+  chain falls back while an 8-member chain closes. Consumers
+  (`dedupe_versions`, `related_versions`/`comparison_cluster`,
+  story-page related list, comparison eligibility) get the closure for
+  free through the one set. First attempt had a stale-root bug (members
+  collected during the union pass split components across roots); fixed
+  with a two-pass union-then-collect. Full gates green (232 unit + 56
+  e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

@@ -2975,3 +2975,26 @@ change; docs only. Full gates unchanged from G31 (this packet is docs-only;
 suite + check_packet still run green).
 
 H1: feed-ingest anomalies surfaced (2026-12-30). sources gains a note column (SCHEMA CREATE + idempotent ALTER; text columns now ALTER with DEFAULT '' since DEFAULT 0 on TEXT stores '0'). ingest's Fresh branch records the collapse_feed_items anomaly per source ("N share a link, M without one") through record_feed_note and clears it on the next clean fetch. /sources appends the note to the row's health detail; rainbow health prints "source note <name>: ...". Test h1_feed_anomaly_is_recorded_per_source_shown_and_cleared (repeated-link + unkeyed feed through collapse_feed_items, record/show/clear). Temp-home verification: old-schema DB (release init) migrates to the note column, health prints the note line, /sources shows it. Gates: fmt OK, clippy -D warnings clean, 229 unit + 56 e2e 0 fail, validate_build ok (46 packets), check_packet.sh pass. Next: H2 (transitive closure for model SAME clusters, eval + decision first).
+
+H2: guarded transitive closure for model SAME clusters (2026-12-30).
+model_same_set now closes cached SAME verdicts transitively: union-find
+over the SAME-pair graph, each component joined into all internal pairs,
+but only when no internal pair carries an explicit DIFFERENT verdict and
+the component has at most 8 members (CLOSURE_MAX_COMPONENT). Ineligible
+components keep direct verdicts only, degrading to today's behaviour.
+Evaluated on the live snapshot first (docs/eval-cluster-closure-
+2026-12-30.md): 42 SAME + 58 DIFFERENT verdicts, 8 components; naive
+closure would merge 19 explicitly-rejected pairs (comp0 has 18 internal
+DIFFERENT, comp1 has 1), so the guard is required. With the guard: +1
+merge on live data (comp2, 4-token title overlap), zero contradictions;
+all 35 closure-new pairs share >=1 title token. Decision entry added to
+docs/decisions.md. Consumers (dedupe_versions, related_versions/
+comparison_cluster, story-page related list, comparison eligibility) get
+the closure through the one set. Tests: h2_model_same_set_closes_
+transitive_chains (set + related list + dedupe), h2_closure_respects_
+explicit_different_verdicts (blocked merge, dedupe keeps far member),
+h2_closure_skips_components_over_the_cap (9-chain falls back, 8-chain
+closes). First implementation had a stale-root bug (members collected
+during the union pass); fixed two-pass. Gates: fmt OK, clippy
+-D warnings clean (fixed explicit_iter_loop), 232 unit + 56 e2e 0 fail,
+validate_build ok (46 packets), check_packet.sh pass. Next open: H6 (URL canonicalization proposal; H3-H5, H7, H8 already done).

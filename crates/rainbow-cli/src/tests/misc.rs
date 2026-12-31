@@ -3219,3 +3219,138 @@ fn g29_every_prompt_version_has_a_decision_entry() {
         );
     }
 }
+
+// ---- H2: guarded transitive closure over cached SAME verdicts ----
+
+fn h2_story(conn: &Connection, url: &str, title: &str) {
+    conn.execute(
+        "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,?2,'world',1,?3)",
+        params![url, title, now()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn h2_model_same_set_closes_transitive_chains() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // Titles share no tokens, so every merge below must come from the
+    // closure, not the token rule.
+    h2_story(&conn, "https://ex.com/a", "Alpha report");
+    h2_story(&conn, "https://ex.com/b", "Beta brief");
+    h2_story(&conn, "https://ex.com/c", "Gamma notes");
+    store_cluster_judgment(&conn, "https://ex.com/a", "https://ex.com/b", true, "m");
+    store_cluster_judgment(&conn, "https://ex.com/b", "https://ex.com/c", true, "m");
+    let same = model_same_set(&conn);
+    assert!(same.contains(&cluster_key("https://ex.com/a", "https://ex.com/b")));
+    assert!(same.contains(&cluster_key("https://ex.com/b", "https://ex.com/c")));
+    assert!(
+        same.contains(&cluster_key("https://ex.com/a", "https://ex.com/c")),
+        "A-C never judged, but the chain closes it"
+    );
+    // The closure reaches the read path: C shows up in A's related list.
+    let a = story_by_url(&conn, "https://ex.com/a").unwrap();
+    let rel = related_versions_same(&conn, &a, &same);
+    assert!(
+        rel.iter().any(|o| o.url == "https://ex.com/c"),
+        "C related to A via closure"
+    );
+    // And dedupe collapses the whole chain onto its first member.
+    let stories = vec![
+        story_by_url(&conn, "https://ex.com/a").unwrap(),
+        story_by_url(&conn, "https://ex.com/b").unwrap(),
+        story_by_url(&conn, "https://ex.com/c").unwrap(),
+    ];
+    let out = dedupe_versions(&conn, stories);
+    assert_eq!(
+        out.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(),
+        vec!["https://ex.com/a"],
+        "the closed chain dedupes to one story"
+    );
+}
+
+#[test]
+fn h2_closure_respects_explicit_different_verdicts() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    h2_story(&conn, "https://ex.com/a", "Alpha report");
+    h2_story(&conn, "https://ex.com/b", "Beta brief");
+    h2_story(&conn, "https://ex.com/c", "Gamma notes");
+    store_cluster_judgment(&conn, "https://ex.com/a", "https://ex.com/b", true, "m");
+    store_cluster_judgment(&conn, "https://ex.com/b", "https://ex.com/c", true, "m");
+    store_cluster_judgment(&conn, "https://ex.com/a", "https://ex.com/c", false, "m");
+    let same = model_same_set(&conn);
+    assert!(same.contains(&cluster_key("https://ex.com/a", "https://ex.com/b")));
+    assert!(same.contains(&cluster_key("https://ex.com/b", "https://ex.com/c")));
+    assert!(
+        !same.contains(&cluster_key("https://ex.com/a", "https://ex.com/c")),
+        "an explicit different pair blocks the closure merge"
+    );
+    // dedupe: b folds into a; c survives because its only same partner
+    // (b) is no longer kept.
+    let stories = vec![
+        story_by_url(&conn, "https://ex.com/a").unwrap(),
+        story_by_url(&conn, "https://ex.com/b").unwrap(),
+        story_by_url(&conn, "https://ex.com/c").unwrap(),
+    ];
+    let out = dedupe_versions(&conn, stories);
+    assert_eq!(
+        out.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(),
+        vec!["https://ex.com/a", "https://ex.com/c"],
+        "blocked closure keeps the far member"
+    );
+}
+
+#[test]
+fn h2_closure_skips_components_over_the_cap() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // 9 URLs chained by 8 SAME edges: component size 9 > cap 8, so no
+    // closure pair is added (ends stay unmerged).
+    for i in 1..=9 {
+        h2_story(
+            &conn,
+            &format!("https://ex.com/n{i}"),
+            &format!("Title {i}"),
+        );
+    }
+    for i in 1..=8 {
+        store_cluster_judgment(
+            &conn,
+            &format!("https://ex.com/n{i}"),
+            &format!("https://ex.com/n{}", i + 1),
+            true,
+            "m",
+        );
+    }
+    // An 8-member chain sits exactly at the cap and does close.
+    for i in 1..=8 {
+        h2_story(
+            &conn,
+            &format!("https://ex.com/m{i}"),
+            &format!("Other {i}"),
+        );
+    }
+    for i in 1..=7 {
+        store_cluster_judgment(
+            &conn,
+            &format!("https://ex.com/m{i}"),
+            &format!("https://ex.com/m{}", i + 1),
+            true,
+            "m",
+        );
+    }
+    let same = model_same_set(&conn);
+    assert!(
+        same.contains(&cluster_key("https://ex.com/n1", "https://ex.com/n2")),
+        "direct pairs survive in an ineligible component"
+    );
+    assert!(
+        !same.contains(&cluster_key("https://ex.com/n1", "https://ex.com/n9")),
+        "oversized component is not closed"
+    );
+    assert!(
+        same.contains(&cluster_key("https://ex.com/m1", "https://ex.com/m8")),
+        "component at the cap closes"
+    );
+}
