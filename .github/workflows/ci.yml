@@ -20,3 +20,22 @@ jobs:
         run: |
           cargo install cargo-audit --locked
           cargo audit
+
+  checks:
+    # Hermetic browser/contrast checks and the packet gate. The perf and
+    # stress scripts (perf_check.sh, perf_scale_check.sh, stress_check.py)
+    # stay manual/nightly: they need a warm machine and corpus copies, so
+    # they run on demand or on a schedule, not on every push.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: WCAG contrast (parses ui.css; no browser needed)
+        run: python3 scripts/contrast_check.py
+      - name: Reading flow (skips cleanly when Chrome is absent)
+        run: python3 scripts/reading_flow_check.py
+      - name: Packet gate (full suite + privacy scan)
+        run: bash scripts/check_packet.sh

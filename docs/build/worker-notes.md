@@ -36,6 +36,7 @@ This is the shared notebook for small models working through
 | T57 | host-opencode | 2026-12-31 19:25 | see note below | done |
 | T58 | host-opencode | 2026-12-31 21:09 | see note below | done |
 | T59 | host-opencode | 2026-12-31 21:14 | see note below | done |
+| T60 | host-opencode | 2026-12-31 21:18 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -408,6 +409,41 @@ This is the shared notebook for small models working through
 - End-to-end: temp-home server — duplicate Host → 400, `HTTP/2` → 400,
   missing version → 400, extra request-line token → 400, normal `GET /feed`
   → 200.
+- Follow-ups noticed: none.
+
+### T60 — Correct doc drift and wire hermetic checks into CI (done)
+- Files: `docs/architecture.md`, `docs/ui.md`, `.github/workflows/ci.yml`.
+- What changed:
+  - Architecture §3: `story_tokens` is now "title-token index for clustering
+    (search is `stories_fts` + `embeddings`)" — it was labelled "search index",
+    but the code only uses it for clustering (≥3 shared title tokens) and
+    search runs on `stories_fts` BM25 + embeddings.
+  - Architecture §10: dropped "None of those exist yet" and listed what now
+    exists: `tests/fuzz.rs`, `scripts/contrast_check.py`,
+    `scripts/stress_check.py`, `scripts/reading_flow_check.py`, and
+    `l04_simulated_month_ages_out_unsaved_keeps_saved`. Property tests and axe
+    runs stay recorded as direction.
+  - UI §3: the `voice: source | system` field and computed-font test are now
+    marked a queued proposal (T82/T83), not a shipped promise; today the
+    distinction is typographic only.
+  - UI §2/§4: reconciled with the shipped palette (no colors changed). §4 no
+    longer claims "There is no brand accent": each layout carries one quiet
+    accent (Reading warm brown, Index steel blue) on controls/badges/figure
+    rules, links stay ink with the accent on hover, focus keeps its own hue.
+    §2 keeps the generic-tell list but notes the Reading paper+serif is the
+    study's deliberate direction with one quiet brown accent, not a vivid
+    terracotta statement. Changing the palette itself stays owner-gated.
+  - CI: new `checks` job runs `contrast_check.py`, `reading_flow_check.py`
+    (skips cleanly without Chrome) and `check_packet.sh`. Comment records that
+    `perf_check.sh`, `perf_scale_check.sh` and `stress_check.py` stay
+    manual/nightly (warm machine + corpus copies).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 427 pass;
+  validate_build ok (46 packets); check_public ok; check_packet full suite ok.
+  ci.yml parses as valid YAML; both Python checks pass locally (contrast ok,
+  reading-flow ok with Chrome present).
+- End-to-end: doc audit — no leftover "search index" label, "no brand accent"
+  claim, or "None of those exist yet"; the only `voice: source | system`
+  mention is inside the T82/T83 proposal sentence.
 - Follow-ups noticed: none.
 
 ## Task note template

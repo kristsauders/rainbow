@@ -79,7 +79,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T57 | P2 | 4 | Infinite-scroll day markers, research errors, popstate abort | — | — | done |
 | T58 | P2 | 4 | Content-version `boot.js` | — | — | done |
 | T59 | P2 | 4 | Reject duplicate Host/Origin and bad HTTP version | — | — | done |
-| T60 | P2 | 5 | Correct doc drift and wire hermetic checks into CI | — | T45–T59 | queued |
+| T60 | P2 | 5 | Correct doc drift and wire hermetic checks into CI | — | T45–T59 | done |
 | T62 | P2 | 5 | Verify the lower-severity fix bundle | — | T64–T71 | queued |
 | T64 | P2 | 5 | Validate `story_id` in `/api/feedback` | — | — | queued |
 | T65 | P2 | 5 | ASCII-safe error truncation in Sources page | — | — | queued |

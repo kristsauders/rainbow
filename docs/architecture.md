@@ -86,7 +86,7 @@ sync; SQLite's own locking is the concurrency story.
 | `research_runs` | per-story research answers and citations |
 | `budget_claims` | per-task, per-day model spend |
 | `pairings`, `browser_log` | pairing codes (hashed), browser denials |
-| `story_tokens` | search index |
+| `story_tokens` | title-token index for clustering (search is `stories_fts` + `embeddings`) |
 | `listen_cache` | cached speech segments (created lazily by the listen route) |
 | `maintenance`, `jobs`, `schema_version` | operations |
 
@@ -312,8 +312,15 @@ budgets live in `scripts/perf_check.sh`, `perf_scale_check.sh` and
 `release_receipt.py`.
 
 The original test plan also imagined property tests, axe runs, a simulated
-month on a fake clock and full-rate load tests. None of those exist yet; they
-are direction, not claims, and are tracked in `docs/build/improvements.md`.
+month on a fake clock and full-rate load tests. Several of those now exist:
+`tests/fuzz.rs` fuzzes the parsers, the proxy policy and attribute residue;
+`scripts/contrast_check.py` measures WCAG contrast for every text/background
+pair in `ui.css`; `scripts/stress_check.py` hammers the read path with
+concurrent workers against a corpus copy; `scripts/reading_flow_check.py`
+drives a real browser through the reading flow; and
+`l04_simulated_month_ages_out_unsaved_keeps_saved` simulates a month on a
+fake clock. Property tests and axe runs remain direction, not claims, and are
+tracked in `docs/build/improvements.md`.
 
 ## 11. Deliberately not built
 

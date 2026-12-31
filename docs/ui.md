@@ -33,7 +33,9 @@ interface is fine when it helps.
 Also avoid what currently marks a design as generic: cream paper with a serif and
 a terracotta accent, near-black with one neon accent, glass blur, glowing borders,
 pill badges everywhere, emoji as icons, identical rounded cards in a grid, and
-small uppercase labels above every heading.
+small uppercase labels above every heading. The Reading layout's warm paper and
+serif are the design study's deliberate direction; its accent is one quiet brown
+on controls, not a vivid terracotta statement.
 
 ## 3. Two voices
 
@@ -46,9 +48,10 @@ labels, controls and agent answers are set in the sans. After a day the reader c
 tell quoted from generated without a badge or a sparkle icon. If Rainbow has to
 write a headline, it is in the sans.
 
-It is an honesty rule, so it is tested: every text node from the API carries
-`voice: source | system`, and an end-to-end test checks the computed font. Screen
-readers get the same distinction through labels.
+It is an honesty rule, but it is a queued proposal (T82/T83), not a shipped
+promise: when those land, every text node from the API carries
+`voice: source | system` and an end-to-end test checks the computed font.
+Today the distinction is typographic only.
 
 **Choosing the faces.** Two families, both openly licensed and self-hosted. There
 is no monospace, because dates and counts are not code. The study compares real
@@ -98,7 +101,9 @@ Starting tokens, in OKLCH:
 | `ink-soft` | `0.45 0 0` | `0.72 0 0` |
 | `rule` | `0.90 0 0` | `0.28 0 0` |
 
-There is no brand accent. Links are ink with an underline. One functional hue is
+Each layout carries exactly one quiet accent — a warm brown in Reading, a
+steel blue in Index — on controls, badges and figure rules. Body links stay
+ink with an underline and take the accent on hover. A separate functional hue is
 reserved for keyboard focus and audio progress, chosen in the study. State is never
 shown by color alone. Dark mode is designed separately, with lighter font weights
 and slightly dimmed photographs, and is not an inversion.
