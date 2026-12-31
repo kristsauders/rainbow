@@ -4174,3 +4174,34 @@ healthy home the oldest unsaved story stays within window+1d and the check is
 silent. The fixture corpus being older than the retention window is pre-existing
 (init dates them to a fixed snapshot); a served fresh home with no real sources
 would prune them at the first tick, an edge case, not changed here.
+
+## README screenshot refresh + feed_shots.sh (2026-12-31, proactive)
+
+The four README screenshots had gone stale as the UI evolved: the feed shot
+(Dec 30 12:20) predated day dividers (G15), per-card Read controls (G30) and
+the catch-up digest (G16); the story shot (Dec 31 00:24) predated the
+what-changed-since-last-read section (F14). Since the README is the public
+face of a public repo and the owner wants product-page quality, refreshing
+them is accuracy work, not taste.
+
+Added `scripts/feed_shots.sh`, mirroring the existing `story_shots.sh`:
+seed a fixture home with the release binary, serve it, capture headless
+Chrome at desktop (1280x800) and mobile (390x844) widths in light and dark,
+copy the desktop pair to `docs/img/`. One difference from a naive feed seed:
+the /feed route shows the G26 first-run welcome panel whenever the only
+source is the synthetic "Fixture Wire (synthetic)" (router.rs real_sources
+check), so the shot would capture onboarding, not the feed. The script
+inserts one real-looking source row ("Example Daily") so the panel stays
+hidden and the cards render. The scheduler's first tick is a full interval
+(600s) away, so that URL is never fetched during the 2s capture window.
+
+Ran both scripts; verified all eight shots by reading them back: feed
+light/dark desktop + mobile show the day dividers and per-card Save/Listen/
+Read controls; story light/dark show the gist, "How coverage differs" with
+the quiet grounding line, and the verbatim Quotes section. Theme seeding is
+the same sed-into-config.toml mechanism story_shots.sh already uses (the
+pre-paint script reads the theme into __rbConfig); the dark shots confirm it
+works. No Rust code changed.
+
+Gates: fmt OK, clippy clean (-D warnings), 365 tests 0 fail, validate_build
+ok (46 packets), check_packet full suite passed.

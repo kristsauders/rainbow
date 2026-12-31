@@ -1089,6 +1089,19 @@ decision entry.
   health_checks wiring, proven red -> green by tightening the grace. Gates:
   fmt, clippy -D warnings, 365 tests 0 fail, validate_build ok, check_packet
   full suite.
+- 2026-12-31 Docs: refreshed the four README screenshots, which had gone
+  stale as the UI evolved. The feed shot (Dec 30 12:20) predated day dividers
+  G15, per-card Read controls G30 and the catch-up digest G16; the story shot
+  (Dec 31 00:24) predated the what-changed-since-last-read section F14. Added
+  `scripts/feed_shots.sh` (mirrors `story_shots.sh`: seeds a fixture home,
+  serves the release binary, captures headless Chrome at desktop and mobile
+  widths in both themes, copies the desktop pair to `docs/img/`). It inserts
+  one real-looking source so the G26 first-run welcome panel — shown on /feed
+  when only the synthetic fixture source exists — stays hidden and the shot
+  captures the cards. Verified all eight shots by reading them back (feed
+  light/dark desktop + mobile show dividers and controls; story light/dark
+  show gist, coverage comparison and quotes). No Rust changed; gates green
+  (fmt, clippy -D warnings, 365 tests, validate_build, check_packet).
 
 ## Open
 
