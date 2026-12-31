@@ -4906,3 +4906,20 @@ Mutation-proven twice: ignoring the Range header reddens the 206 assertion;
 an off-by-one in the span length reddens the byte-exact assertion; restored,
 zero residue. Gates: fmt, clippy -D warnings, 389 tests 0 fail (was 388),
 validate_build ok, check_packet.
+
+## serve names unknown config keys at startup (2026-12-31, ops)
+
+Self-found gap: `rainbow validate` and `rainbow doctor` both report unknown
+config keys, but `serve` ignored them silently. A typo in the owner's
+config (say `retention.story_dayz`) therefore disabled the intent with no
+signal anywhere on the running feed. serve now parses config.toml at
+startup and warns each unknown key in the journal - non-fatal, because a
+typo must not take a running feed down, and the message points at
+`rainbow validate`.
+
+New e2e `serve_warns_about_unknown_config_keys_at_startup`: spawn serve
+with a typo'd config (healthz still answers, so the feed kept serving, and
+the stderr journal names the key), then with the same config cleaned (no
+warning at all). Mutation-proven: dropping the warning loop reddens the
+test; restored, zero residue. Gates: fmt, clippy -D warnings, 390 tests 0
+fail (was 389), validate_build ok, check_packet.

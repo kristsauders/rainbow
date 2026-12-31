@@ -1383,6 +1383,17 @@ decision entry.
   206 assertion, an off-by-one in the span length reddens the byte-exact
   assertion. Gates: fmt, clippy -D warnings, 389 tests, validate_build,
   check_packet.
+- 2026-12-31 Ops: serve names unknown config keys at startup (self-found).
+  `validate` and `doctor` report unknown keys, but `serve` ignored them
+  silently, so a typo (`retention.story_dayz`) silently disabled the
+  owner's intent on the running feed. serve now warns each unknown key in
+  the journal (same keys validate/doctor report) without failing: a typo
+  must not take a feed down. New e2e
+  `serve_warns_about_unknown_config_keys_at_startup` spawns serve with a
+  typo'd config (healthz still answers, the journal names the key) and with
+  a clean config (nothing warned). Mutation-proven: dropping the warning
+  loop reddens the test. Gates: fmt, clippy -D warnings, 390 tests,
+  validate_build, check_packet.
 
 ## Open
 

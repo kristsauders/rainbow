@@ -4581,6 +4581,17 @@ fn serve(bind: &str) {
     let conn = open_db();
     seed(&conn);
     drop(conn);
+    // Honest startup: an unknown config key is a typo that silently
+    // disables the owner's intent; name it in the journal (the same keys
+    // `rainbow validate` and `rainbow doctor` report). Non-fatal: a typo
+    // must not take a running feed down.
+    let cfg = std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default();
+    let (_, unknown) = parse_config(&cfg);
+    for k in &unknown {
+        eprintln!(
+            "rainbow: unknown config key: {k} - run `rainbow validate` (the feed keeps serving)"
+        );
+    }
     let listener =
         TcpListener::bind(bind).unwrap_or_else(|e| err_exit(&format!("bind {bind}: {e}")));
     println!(

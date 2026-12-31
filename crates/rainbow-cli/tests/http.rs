@@ -5502,3 +5502,64 @@ fn cli_media_import_refuses_private_and_metadata_urls() {
     }
     std::fs::remove_dir_all(&home).ok();
 }
+
+#[test]
+fn serve_warns_about_unknown_config_keys_at_startup() {
+    // Honest startup: an unknown config key is a typo that silently
+    // disables the owner's intent, so serve must name it in the journal -
+    // without taking the feed down - and a clean config must warn about
+    // nothing.
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-warn-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    let spawn_journal = |config: &str, err_name: &str| -> String {
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let port = free_port();
+        let err_path = home.join(err_name);
+        let err_file = std::fs::File::create(&err_path).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+            .args(["serve", &format!("127.0.0.1:{port}")])
+            .env("RAINBOW_HOME", &home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(err_file))
+            .spawn()
+            .expect("spawn serve");
+        let base = format!("http://127.0.0.1:{port}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if req(&base, "GET", "/healthz", &[], None).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "server did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        std::fs::read_to_string(&err_path).unwrap_or_default()
+    };
+    // A typo in the config is named, and the feed still serves (healthz
+    // answered above).
+    let mut good = std::fs::read_to_string(home.join("config.toml")).unwrap();
+    good.push_str("\nbogus.key = \"1\"\n");
+    let err = spawn_journal(&good, "stderr-bad.log");
+    assert!(
+        err.contains("unknown config key") && err.contains("bogus.key"),
+        "the typo is named in the journal: {err}"
+    );
+    // The same config without the typo warns about nothing.
+    good = good.replace("\nbogus.key = \"1\"\n", "");
+    let err = spawn_journal(&good, "stderr-clean.log");
+    assert!(
+        !err.contains("unknown config key"),
+        "a clean config warns about nothing: {err}"
+    );
+    std::fs::remove_dir_all(&home).ok();
+}
