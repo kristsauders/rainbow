@@ -9,6 +9,20 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Owner story-page cleanup: removed the redundant
+  "Correction: this story has been updated..." explanation card (the
+  minimal `Corrected` badge, changed-since-read hint and collapsed
+  "Previous version(s) preserved" details stay), and removed the obvious
+  "Publisher description only..." notice from the story page, story sheet,
+  API/page markup and CSS. Tests updated; full gates green (195 unit + 41
+  e2e).
+- 2026-12-30 Analysis: clustering audit (`docs/analysis-clustering-2026-12-30.md`)
+  found 208 unjudged same-event loose-floor pairs in the top 250 (20/20
+  sampled were same event) while the scheduler cap is 10/tick vs a 500/day
+  budget - an evaluation + decision is queued before changing the cap.
+  Synthesis quality spot-check (`docs/analysis-synthesis-quality-2026-12-30.md`)
+  passed 20/20 gists and 20/20 comparison citations; queued two follow-ups
+  (stale member evidence after a revision; Jan. abbreviation splitting).
 - 2026-12-30 Reliability: non-test production code sweep found no
   unwrap/expect/panic in request, ingest, job, storage or render paths, but
   fixed a real panic in `rainbow-core::parse_date` for month-leading dates

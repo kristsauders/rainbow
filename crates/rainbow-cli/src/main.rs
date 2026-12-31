@@ -3051,10 +3051,10 @@ fn correction_notice(conn: &Connection, s: &Story) -> String {
     } else {
         ""
     };
-    format!(
-        "{changed_line}<p class=\"correction\"><strong>Correction:</strong> this story has been updated to revision {rev}. Earlier text may no longer be accurate; previous versions are preserved below and are not the current version.</p>{prior}",
-        rev = s.revision
-    )
+    // The byline already carries a minimal "Corrected" badge; keep only the
+    // changed-since-read hint and the preserved prior versions, not a second
+    // explanatory card (owner feedback 2026-12-30).
+    format!("{changed_line}{prior}")
 }
 
 /// Short, stable content hash used to version cached assets: a deploy changes
@@ -4394,11 +4394,6 @@ fn handle(stream: &mut TcpStream) {
             && let Some(s) = get_story(&conn, id)
         {
             let full_body = display_body(&conn, &s);
-            let desc_notice = if has_full_article(&conn, s.id) {
-                String::new()
-            } else {
-                "<p class=\"desc-note\">Publisher description only. Open the original for the full text.</p>".to_string()
-            };
             let deck_src = deck_summary(&s, &full_body);
             let deck = if deck_src.is_empty() {
                 String::new()
@@ -4423,7 +4418,7 @@ fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{desc_notice}{notice}{assets}{gist}{comparison}{timeline}<div class=\"prose\">{paras}</div>{figures}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">Weight up</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><span>{source}</span><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{timeline}<div class=\"prose\">{paras}</div>{figures}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Topic <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">Weight up</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Weight down</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
@@ -4434,7 +4429,6 @@ fn handle(stream: &mut TcpStream) {
                     deck = deck,
                     url = esc(&s.url),
                     paras = paragraphs(&readable_body(&full_body, &s.title)),
-                    desc_notice = desc_notice,
                     notice = correction_notice(&conn, &s),
                     assets = assets_html(&conn, s.id),
                     timeline = story_timeline(&s),
@@ -14797,8 +14791,9 @@ mod tests {
         let cur = get_story(&conn, 1).unwrap();
         assert_eq!(cur.revision, 2);
         let html = correction_notice(&conn, &cur);
-        assert!(html.contains("Correction:"));
-        assert!(html.contains("revision 2"));
+        assert!(!html.contains("Correction:"));
+        assert!(!html.contains("this story has been updated"));
+        assert!(html.contains("Previous version(s) preserved"));
         assert!(html.contains("Old title"));
         assert!(!html.contains("<script>"));
         let _ = std::fs::remove_dir_all(&dir);

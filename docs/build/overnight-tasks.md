@@ -316,21 +316,24 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
 
 ## Phase D: analysis, evaluations, read-only research
 
-- [ ] **D1. Clustering audit with the 500/day budget.** Read-only analysis of
-  the live store: list title-similar pairs (>=2 shared meaningful tokens,
-  different sources) that are not merged, sample 20 and label same/different;
-  check whether cluster judgments are produced, cached, and merged (only
-  cached SAME may merge; never call the model on the read path); verify
-  multi-source events show both gist and "How coverage differs" near the top.
-  Do not change thresholds without a new eval in `docs/` and a
-  `docs/decisions.md` entry. Write findings in `docs/analysis-clustering-...md`
-  and fix only safe bugs with tests. Acceptance: report plus any bug fixes.
-- [ ] **D2. Model output quality spot-check.** Sample 20 current model gists
-  and comparisons from the live store; check that every number/quote is
-  present in the cited stored text, labels are honest, and no hallucinated
-  balance appears. Record pass/fail and representative examples in
-  `docs/analysis-synthesis-quality-...md`. Do not edit prompts without an
-  evaluation and decision entry. Acceptance: report with counts.
+- [x] **D1. Clustering audit with the 500/day budget.** Wrote
+  `docs/analysis-clustering-2026-12-30.md`: 40 cached verdicts (20 SAME /
+  20 diff), all SAME URLs stored, model called only from the job worker;
+  top-250 loose-floor pairs = 245 total, 37 judged, 208 unjudged; 20/20
+  sampled unjudged pairs were same-event (Cuba strikes, Russia-Ukraine
+  ceasefire/POW exchange). Recommendation: evaluate raising the 10/tick
+  cluster enqueue cap under the 500/day budget (needs eval + decision before
+  wiring). Representative stories 598/405/505/259/1842/1598 show gist +
+  comparison above prose; 608/714 are still in the scheduler backlog. No
+  safe plumbing bug; no threshold change.
+- [x] **D2. Model output quality spot-check.** Wrote
+  `docs/analysis-synthesis-quality-2026-12-30.md`: 20/20 sampled model gists
+  grounded (numbers/quotes in stored text, citations valid, labels honest);
+  20/20 model comparisons had valid citations; found two issues: stale
+  cluster-member evidence after a member revision (comparison 598 citing 505
+  rev1 article text no longer stored) and abbreviation splitting (`Jan. 24`
+  becomes dangling `(Jan.` in comparison 812). Follow-ups added as F10/F11
+  below; no prompt change.
 - [ ] **D3. Source expansion research for thin topics.** Probe candidate
   feeds for math/health/culture/science following the existing rule: curl
   probe AND real ingest in a temp home, under the 1 MB guard, real excerpts,
@@ -365,6 +368,143 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   failed/queued jobs, stuck leases, disk free, source health, and model budget
   accounting. Make sure warnings are actionable and stable. Add a pure test
   for any fixed formatting/logic issue. Acceptance: notes plus test.
+
+## Phase F: owner story-page direction (2026-12-30)
+
+Owner feedback: the story page felt like an aggregator with the original
+content. Remove the redundant correction explanation card and the obvious
+"publisher description only" notice; make the timeline consistent and maybe
+model-written when the story is an event (not for opinion/roundup pieces);
+rethink "Passages it rests on" (confusing; maybe direct quotes instead or
+nothing); and make the reading page feel like Rainbow's own cleaned, efficient
+brief with useful background, related stories, or other ideas. Keep the
+grounding rules and never invent facts. Prompt/ranking changes still need an
+evaluation result plus a `docs/decisions.md` entry.
+
+- [x] **F1. Remove redundant story-page notices.** Done in this session:
+  the `<p class="correction">` explanation card is removed (the byline's
+  minimal `Corrected` badge stays, along with the changed-since-read hint and
+  the collapsed "Previous version(s) preserved" details); the "Publisher
+  description only..." desc-note is removed from the story page, the story
+  sheet (`ui.js`) and the API/page markup; `.desc-note` CSS removed.
+  Tests updated (`http_corrected_story_shows_notice_and_preserved_prior_version`,
+  `e01_correction_notice_warns_and_lists_prior_revisions`); full gates green.
+- [ ] **F2. Model-written timeline when an event has one (eval + decision
+  first).** Today's timeline is dated-sentence extraction, so it appears on
+  some stories and not others and reads oddly on essays. Prototype: when the
+  summary job runs, the model may return 2–5 short timeline entries (date +
+  factual line) OR explicit `NONE` when the piece is not an event (opinions,
+  book lists, essays). Every date/number/name in a model entry must pass a
+  verbatim grounding check against the stored text; if `NONE` or the model is
+  unavailable, fall back to extractive timeline only when >=2 distinct dated
+  sentences exist. Steps: (1) write `docs/eval-timeline-2026-12-30.md` with
+  ~10 representative live stories (event, opinion/roundup, science, sports)
+  and compare extractive vs proposed output; (2) add a `docs/decisions.md`
+  entry; (3) bump the versioned summary prompt (e.g. `summary@2`), store the
+  timeline pinned to the story revision (new column or table, idempotent
+  migration), render it in the gist panel above prose; (4) unit + e2e tests
+  including a corrected revision and an essay that gets no timeline. Never
+  call the model on the read path. Acceptance: eval + decision + tests.
+- [ ] **F3. Rethink "Passages it rests on" (direct quotes or quiet
+  verification).** The owner finds the aggregate citations list confusing and
+  often just opens the original. Prototype options on 10 live stories:
+  (A) remove the aggregate `<details>` from gist and comparison and show
+  "Direct quotes from the original" (0–3 short verbatim quote sentences with
+  attribution, hidden when none), keeping citations internally for audit;
+  (B) keep only a single quiet line "Checked against the original text" with
+  the detailed list behind a less prominent disclosure; or (C) hybrid: direct
+  quotes when the gist/comparison contains a quoted span, otherwise quiet
+  line. Pick with light/dark screenshots, keep exact-offset validation and
+  escaping, add tests for empty/escaped/old rows, and note the choice in
+  `docs/decisions.md`. No prompt change needed for option A/B. Acceptance:
+  proposal + implementation with tests.
+- [ ] **F4. Story brief structure proposal (our own readable product, not the
+  original repackaged).** Write `docs/proposals-story-brief-2026-12-30.md`
+  for a cleaner story page: headline/deck; "The short version" (3 concise
+  points or a tight gist); "What happened" (cleaned summary of the stored
+  text, not a wall of publisher prose); conditional sections only when they
+  add value: "Why it matters / Background", "Key numbers", "Quotes",
+  "Timeline", "How coverage differs", "Other sources", "Earlier coverage",
+  "What's still unknown". Include what to remove or tuck into a footer
+  (feedback, Why this story, Ask, Go deeper) and how each section stays
+  grounded. Explore ideas like one-line TL;DR, reading time, "what changed
+  since you last read", questions the story leaves open, and links to earlier
+  stories in the feed. Do not implement until the proposal is reviewed; keep
+  it concrete enough for small agents to split into follow-up tasks.
+- [ ] **F5. Earlier coverage / background from the stored feed (deterministic,
+  low risk).** Beyond "Other sources" (same-event duplicates), suggest up to 3
+  older stored stories that give background: same topic, significance > 0,
+  published before the story, different source, not a duplicate/related
+  version, ranked by meaningful title/entity keyword overlap (and optionally
+  embedding similarity). Render as a compact "Background from your feed"
+  section when >=2 exist, with title/source/time; no model call, no ranking
+  change. Add unit tests (no unrelated filler, no duplicates, empty when none)
+  and e2e on `/story/<id>` + `/api/story`. Acceptance: tests + temp-home check.
+- [ ] **F6. Verbatim direct-quote extraction.** Add a small deterministic
+  helper that finds up to 3 strong quotes already present verbatim in the
+  stored text (quoted spans 40–220 chars, skip boilerplate/HTML residue/URLs,
+  skip duplicates and text already in the gist). Render as a compact "Quotes"
+  block with attribution or fold into the brief; escape everything and keep
+  start/end offsets so every quote is verifiable. Unit tests for curly/straight
+  quotes, truncation boundaries, escaping, no-quote stories; e2e with a seeded
+  story. Coordinates with F3 (quotes may replace aggregate passages).
+  Acceptance: tests green, no invented text.
+- [ ] **F7. Extractive timeline quality (interim until F2).** Hide the
+  extractive timeline when fewer than 2 distinct dated sentences exist (a
+  single passing year on a book list/opinion is noise; an event has multiple
+  dated beats). Keep the full dated sentences, cap 5, dedupe, and update
+  tests/order expectations. Check live stories like the Best Books piece (no
+  timeline) vs a Russia-Ukraine/POW story (2+ entries). If F2 lands first,
+  make this the fallback rule for stories without a model timeline.
+  Acceptance: unit + live sample check, no ranking change.
+- [ ] **F8. Declutter the story page footer.** Move the feedback row, "Why
+  this story?", Ask and Go deeper into a compact footer or collapsible panels
+  so the top of the story reads as our brief rather than a dashboard. Keep
+  controls keyboard-accessible and working without JS where possible; keep
+  page order tests and add an order assertion (gist/brief -> timeline/figures
+  -> prose -> other sources/background -> actions -> footer). Add light/dark
+  screenshots for desktop and 390px mobile. Acceptance: tests + screenshots.
+- [ ] **F9. Structured "our brief" model evaluation (after F4).** Evaluate a
+  structured brief prompt (e.g. What happened / Why it matters / Background /
+  Key numbers / What's unknown / What to watch) on ~12 representative stories
+  with the local Qwen4 model, comparing faithfulness and usefulness against
+  the current gist. Save `docs/eval-brief-2026-12-30.md`; only promote via a
+  `docs/decisions.md` entry and versioned prompt. Keep every numeric/quote
+  guard; fall back to the current gist when the brief is insufficient.
+  Acceptance: evaluation + decision (implementation only if approved).
+- [ ] **F10. Comparison evidence pinning when a cluster member revises.**
+  From D2: comparison 598 (story revision 1) cites story 505 revision 1
+  fetched article text that was later overwritten by 505 rev2's article
+  fetch; the excerpt can no longer be re-verified from the store. Decide
+  (decision entry): snapshot cited evidence text with the citation row, or
+  hide/re-queue a comparison when any cited member's current revision moves.
+  Add tests with a cluster member revision bump and corrected story; keep
+  the grounding guard. Acceptance: decision + tests.
+- [ ] **F11. Abbreviation-safe sentence splitting in the model guard.** From
+  D2: `split_sentences` splits `Jan. 24` into `Jan.` and a short remainder
+  that the guard drops, leaving a dangling `(Jan.` line in comparison 812.
+  Fix only sentence-boundary detection (protect month abbreviations, initials
+  like `U.S.`/`J.`, decimal points, URLs) without weakening
+  `sentence_grounded`; add unit cases (`Jan. 24`, `U.S. officials`,
+  `$1.2 million`, `Dr. Smith`, `e.g.`) and a regression case for the dangling
+  line. Re-check model gists/comparisons after the change. Acceptance: tests
+  green, guard unchanged.
+- [ ] **F12. Story-page regression + screenshot pack.** Add a browser/e2e check
+  that a corrected story shows the minimal badge + prior versions disclosure
+  and no correction explanation card; a description-only story shows no
+  "publisher description only" notice; a story with a model timeline/quote/
+  background section renders in the intended order; save light/dark desktop +
+  390px mobile screenshots. Update `docs/ui.md` and README if page structure
+  changes. Acceptance: script + screenshots + docs updated.
+- [ ] **F13. Story-page idea backlog (explore, then split into tasks).**
+  Investigate with small prototypes or notes: a one-line TL;DR above the
+  title; "what changed since you last read"; "what we still don't know"
+  (questions left open); "read next" from the feed; reading time; source tone
+  labels (report/analysis/opinion) without pretending certainty; entity/
+  topic chips linking to topic pages; a compact "key numbers" strip built
+  from verified figure sentences; keeping the original link as a secondary
+  action. For each, note value, risk, grounding rules and an eval or test
+  plan; promote the best 2–3 into concrete tasks.
 
 ## Blocked / owner decisions (document only; do not silently implement)
 
@@ -437,3 +577,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 C6: fixed parse_date panic on short month-leading dates; sweep
   found no other panic/unwrap in production paths; gates green (195 unit +
   41 e2e). Phase C complete (C1-C6).
+- 2026-12-30 D1: clustering audit written (208 unjudged same-event pairs in
+  top 250; 10/tick cap vs 500/day budget recommendation; no code change).
+- 2026-12-30 D2: synthesis quality audit written (20/20 gists grounded,
+  20/20 comparisons citations valid; 2 follow-ups -> F10/F11).
+- 2026-12-30 F1: removed correction explanation card + description-only
+  notice from page/sheet/API/CSS; tests updated; deployed.

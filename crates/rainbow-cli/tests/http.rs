@@ -2224,8 +2224,12 @@ fn http_corrected_story_shows_notice_and_preserved_prior_version() {
     let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
     assert_eq!(page.status, 200, "the revised story renders");
     assert!(
-        page.body.contains("Correction:"),
-        "the correction notice is shown"
+        page.body.contains("<span class=\"badge\">Corrected</span>"),
+        "the minimal Corrected badge is shown"
+    );
+    assert!(
+        !page.body.contains("Correction:") && !page.body.contains("this story has been updated"),
+        "the redundant correction explanation card is gone"
     );
     assert!(
         page.body.contains("revision 2"),
@@ -2251,8 +2255,8 @@ fn http_corrected_story_shows_notice_and_preserved_prior_version() {
     let d: serde_json::Value = serde_json::from_str(&api.body).unwrap();
     let notice = d["notice"].as_str().unwrap_or("");
     assert!(
-        notice.contains("Correction:") && notice.contains("Previous version(s) preserved"),
-        "API notice carries the correction warning: {notice}"
+        !notice.contains("Correction:") && notice.contains("Previous version(s) preserved"),
+        "API notice carries only the prior-version disclosure: {notice}"
     );
     assert_eq!(
         d["assets"].as_str(),
