@@ -2347,20 +2347,76 @@ fn comparison_for(conn: &Connection, story_id: i64, revision: i64) -> Option<Val
 /// S03: enqueue comparison jobs for head stories that have an eligible
 /// cluster (at least one independent related version) and lack a
 /// comparison for their current revision. Bounded per run.
+fn comparison_eligible_ids(conn: &Connection, ids: &[i64]) -> HashSet<i64> {
+    let same = model_same_set(conn);
+    let all = load_stories_lite(conn);
+    let keys: Vec<EventKeys> = all.iter().map(keys_for).collect();
+    let by_id: HashMap<i64, usize> = all.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+    let mut token_index: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (j, k) in keys.iter().enumerate() {
+        if all[j].independent != 1 {
+            continue;
+        }
+        for token in &k.tokens {
+            token_index.entry(token.as_str()).or_default().push(j);
+        }
+    }
+    let independent_urls: HashSet<&str> = all
+        .iter()
+        .filter(|s| s.independent == 1)
+        .map(|s| s.url.as_str())
+        .collect();
+    let mut same_partners: HashMap<&str, Vec<&str>> = HashMap::new();
+    for key in &same {
+        if let Some((a, b)) = key.split_once('|') {
+            same_partners.entry(a).or_default().push(b);
+            same_partners.entry(b).or_default().push(a);
+        }
+    }
+    let mut out = HashSet::new();
+    for &id in ids {
+        let Some(&i) = by_id.get(&id) else {
+            continue;
+        };
+        let sk = &keys[i];
+        let mut counts: HashMap<usize, usize> = HashMap::new();
+        for token in &sk.tokens {
+            if let Some(list) = token_index.get(token.as_str()) {
+                for &j in list {
+                    *counts.entry(j).or_insert(0) += 1;
+                }
+            }
+        }
+        let token_hit = counts
+            .into_iter()
+            .any(|(j, n)| n >= 3 && same_event_keys(&keys[j], sk));
+        let model_hit = same_partners.get(sk.url.as_str()).is_some_and(|others| {
+            others
+                .iter()
+                .any(|u| *u != sk.url.as_str() && independent_urls.contains(u))
+        });
+        if token_hit || model_hit {
+            out.insert(id);
+        }
+    }
+    out
+}
+
 fn enqueue_head_comparisons(conn: &Connection, cap: usize) -> i64 {
     let ids = visit_head_ids(conn);
+    let eligible = comparison_eligible_ids(conn, &ids);
     let mut enqueued = 0;
     for id in ids {
         if enqueued >= cap {
             break;
         }
+        if !eligible.contains(&id) {
+            continue;
+        }
         let Some(story) = get_story(conn, id) else {
             continue;
         };
         if comparison_for(conn, id, story.revision).is_some() {
-            continue;
-        }
-        if comparison_cluster(conn, &story).is_none() {
             continue;
         }
         if job_active_or_failed_today(conn, "comparison", &id.to_string(), now()) {
@@ -2379,18 +2435,20 @@ fn enqueue_visit_comparisons(conn: &Connection, cap: usize) -> i64 {
     let Some((visit_ids, _)) = active_visit(conn) else {
         return 0;
     };
+    let ids: Vec<i64> = visit_ids.into_iter().take(PAGE_SIZE * 3).collect();
+    let eligible = comparison_eligible_ids(conn, &ids);
     let mut enqueued = 0;
-    for id in visit_ids.into_iter().take(PAGE_SIZE * 3) {
+    for id in ids {
         if enqueued >= cap {
             break;
+        }
+        if !eligible.contains(&id) {
+            continue;
         }
         let Some(story) = get_story(conn, id) else {
             continue;
         };
         if comparison_for(conn, id, story.revision).is_some() {
-            continue;
-        }
-        if comparison_cluster(conn, &story).is_none() {
             continue;
         }
         if job_active_or_failed_today(conn, "comparison", &id.to_string(), now()) {
