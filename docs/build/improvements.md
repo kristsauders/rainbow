@@ -1249,3 +1249,10 @@ decision entry.
   dedupes metadata and the design study ships (fixed 2026-12-30, Index given
   its own cool wire direction). Any further change needs light/dark screenshots
   and owner taste feedback before it is called an improvement.
+- Dead `stories.full_text` column (found 2026-12-31, low priority): nothing
+  reads or writes it — `Story` never loads it, the API reports full-text
+  presence via `has_full_article` (an `article_texts` lookup), and fetched
+  text displays through `display_body`. It is only added by `add_story_columns`.
+  Clean removal needs both dropping it from that list AND a `DROP COLUMN`
+  migration so old and new DBs stay uniform; left as-is until a schema-cleanup
+  pass, since the column is inert and a partial removal would diverge the schema.
