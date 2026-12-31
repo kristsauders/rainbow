@@ -3012,3 +3012,21 @@ owner decision. Risks and tests recorded. Decision entry added
 (accepted as proposal); implementation filed as H9 in
 overnight-tasks.md. Docs-only packet; suite + check_packet green.
 Next: H9 (implement the adopted canonicalization).
+
+H9: URL canonicalization implemented, comparison-only (2026-12-30).
+rainbow-core gains pure canonical_compare_key (lowercase scheme/host,
+drop fragment + trailing slash, drop fixed tracking-param list, keep
+content params verbatim; non-http(s) passes through; idempotent).
+Consumers: collapse_feed_items keys; dedupe_versions canonical kept-URL
+index plus a pre-pass keeping the clean twin when a variant out-ranks
+it (id DESC tie-break) — temp-home e2e caught the wrong-twin case and
+the fix makes the canonical URL lead; model_same_set canonicalizes
+judgment keys at load (writes keep exact URLs, no migration);
+related_versions_same and comparison_eligible_ids lookups canonical.
+insert_story identity and stored URLs untouched (diff scan). Tests:
+core table, collapse variants, judgment-under-variant (load/related/
+dedupe/canonical-preference), e2e clean-leads-variant-hidden. Gates:
+fmt OK, clippy -D warnings clean, 234 unit + 5 core + 56 e2e 0 fail,
+validate_build ok (46 packets), check_packet.sh pass. Next: README
+polish task (docs/build/improvements.md ## Open) or Phase R review
+pass.

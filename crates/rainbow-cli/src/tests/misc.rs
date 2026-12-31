@@ -3354,3 +3354,92 @@ fn h2_closure_skips_components_over_the_cap() {
         "component at the cap closes"
     );
 }
+
+// ---- H9: comparison-only URL canonicalization ----
+
+fn h9_mk(url: &str, title: &str) -> Story {
+    Story {
+        id: 0,
+        url: url.into(),
+        title: title.into(),
+        summary: "s".into(),
+        body: "b".into(),
+        source: "Src".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 1,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    }
+}
+
+#[test]
+fn h9_collapse_feed_items_canonicalizes_tracking_variants() {
+    let items = vec![
+        h9_mk("https://ex.com/story", "First"),
+        h9_mk("https://ex.com/story/?utm_source=x", "Tracking variant"),
+        h9_mk("https://ex.com/story/", "Trailing slash"),
+        h9_mk("https://ex.com/other", "Different story"),
+    ];
+    let (kept, collapsed, unkeyed) = collapse_feed_items(items);
+    assert_eq!(kept.len(), 2, "variants collapse onto the clean link");
+    assert_eq!(collapsed, 2);
+    assert_eq!(unkeyed, 0);
+    assert_eq!(kept[0].url, "https://ex.com/story", "stored URLs untouched");
+    assert_eq!(kept[1].url, "https://ex.com/other");
+}
+
+#[test]
+fn h9_judgment_under_variant_url_matches_canonical_pair() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    h2_story(&conn, "https://ex.com/story", "Alpha report");
+    h2_story(&conn, "https://ex.com/story/?utm_source=x", "Beta brief");
+    // The verdict is recorded under the raw variant pair (writes keep
+    // the exact URLs); loading canonicalizes it.
+    store_cluster_judgment(
+        &conn,
+        "https://ex.com/story",
+        "https://ex.com/story/?utm_source=x",
+        true,
+        "m",
+    );
+    let same = model_same_set(&conn);
+    let canon = cluster_key(
+        &canonical_compare_key("https://ex.com/story"),
+        &canonical_compare_key("https://ex.com/story/?utm_source=x"),
+    );
+    assert!(
+        same.contains(&canon),
+        "variant-pair verdict loads as the canonical key"
+    );
+    // The related list finds the variant through the canonical lookup.
+    let a = story_by_url(&conn, "https://ex.com/story").unwrap();
+    let rel = related_versions_same(&conn, &a, &same);
+    assert!(
+        rel.iter().any(|o| o.url.contains("utm_source")),
+        "variant is related via the canonical key"
+    );
+    // dedupe hides the variant behind its canonical twin.
+    let stories = vec![
+        story_by_url(&conn, "https://ex.com/story").unwrap(),
+        story_by_url(&conn, "https://ex.com/story/?utm_source=x").unwrap(),
+    ];
+    let out = dedupe_versions(&conn, stories);
+    assert_eq!(out.len(), 1, "the variant is hidden behind its twin");
+    assert_eq!(out[0].url, "https://ex.com/story");
+    // The clean twin leads even when the variant out-ranks it (the id
+    // DESC tie-break would otherwise keep the variant).
+    let stories = vec![
+        story_by_url(&conn, "https://ex.com/story/?utm_source=x").unwrap(),
+        story_by_url(&conn, "https://ex.com/story").unwrap(),
+    ];
+    let out = dedupe_versions(&conn, stories);
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        out[0].url, "https://ex.com/story",
+        "canonical preference beats rank order"
+    );
+}

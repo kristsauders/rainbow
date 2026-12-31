@@ -1002,7 +1002,7 @@ From `docs/reviews/followup-review-2026-12-30.md`.
   Live output verified: "25 job(s) failed in the last 24h (cluster=20,
   comparison=4, summary=1); newest: comparison 726 (x3, 1h ago); ..."
   matches the E3 triage. Full gates green (201 unit + 43 e2e), deployed.
-- [ ] **H9. URL canonicalization for dedupe comparison (adopted H6).**
+- [x] **H9. URL canonicalization for dedupe comparison (adopted H6).**
   Implement `docs/proposals-url-canonicalization-2026-12-30.md` as
   approved in `docs/decisions.md`: pure `canonical_compare_key` in
   rainbow-core (lowercase scheme/host, strip fragment + trailing slash,
@@ -1494,6 +1494,23 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   URLs or insert identity; risks (param collisions, trailing slash,
   verdict reuse, reads not transferring) and the test list are recorded.
   Decision entry added; implementation filed as H9.
+- 2026-12-30 H9: URL canonicalization implemented (comparison-only).
+  `canonical_compare_key` in rainbow-core (pure, no deps): lowercase
+  scheme/host, drop fragment + one trailing slash, drop the fixed
+  tracking-param list (utm_*, fbclid, gclid, dclid, mc_*, mkt_tok,
+  igshid, twid, sgws/sgts, ncid, cmpid, itm_*, ref_src, _hsenc, _hsmi,
+  __s), keep every other param verbatim in order; non-http(s) input
+  passes through trimmed; idempotent. Applied to comparison only:
+  `collapse_feed_items` keys, `dedupe_versions` (canonical kept-URL
+  index + a pre-pass that keeps the clean twin even when a variant
+  out-ranks it under the `id DESC` tie-break — the temp-home e2e caught
+  exactly that), `model_same_set` (judgment keys canonicalized at load,
+  writes still store exact URLs, no migration), `related_versions_same`
+  and `comparison_eligible_ids` lookups. Stored URLs and insert identity
+  untouched (diff scan). Tests: core param table, collapse variants,
+  judgment-under-variant load + related + dedupe + canonical-preference-
+  beats-rank. E2e temp home: clean story leads, variant hidden. Full
+  gates green (234 unit + 5 core + 56 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

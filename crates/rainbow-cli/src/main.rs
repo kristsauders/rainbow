@@ -8,7 +8,8 @@ use rainbow_config::{
     ui_defaults_from,
 };
 use rainbow_core::{
-    Figure, Story, content_keywords, esc, esc_js, esc_md, fnv, keywords, plain_text,
+    Figure, Story, canonical_compare_key, content_keywords, esc, esc_js, esc_md, fnv, keywords,
+    plain_text,
 };
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
 use rainbow_extract::extract_article;
@@ -1750,10 +1751,10 @@ fn comparison_eligible_ids(conn: &Connection, ids: &[i64]) -> HashSet<i64> {
             token_index.entry(token.as_str()).or_default().push(j);
         }
     }
-    let independent_urls: HashSet<&str> = all
+    let independent_urls: HashSet<String> = all
         .iter()
         .filter(|s| s.independent == 1)
-        .map(|s| s.url.as_str())
+        .map(|s| canonical_compare_key(&s.url))
         .collect();
     let mut same_partners: HashMap<&str, Vec<&str>> = HashMap::new();
     for key in &same {
@@ -1779,10 +1780,13 @@ fn comparison_eligible_ids(conn: &Connection, ids: &[i64]) -> HashSet<i64> {
         let token_hit = counts
             .into_iter()
             .any(|(j, n)| n >= 3 && same_event_keys(&keys[j], sk));
-        let model_hit = same_partners.get(sk.url.as_str()).is_some_and(|others| {
+        // H9: same_partners keys are canonical; look up and compare
+        // against the canonical story URL.
+        let sk_url = canonical_compare_key(&sk.url);
+        let model_hit = same_partners.get(sk_url.as_str()).is_some_and(|others| {
             others
                 .iter()
-                .any(|u| *u != sk.url.as_str() && independent_urls.contains(u))
+                .any(|u| *u != sk_url && independent_urls.contains(*u))
         });
         if token_hit || model_hit {
             out.insert(id);
@@ -1867,9 +1871,15 @@ fn related_versions(conn: &Connection, s: &Story) -> Vec<Story> {
 /// every story's full body (several times per story-page request) was
 /// wasted work on the read path.
 fn related_versions_same(conn: &Connection, s: &Story, same: &HashSet<String>) -> Vec<Story> {
+    // H9: the cached set is canonical, so look it up canonically; the
+    // story's own key is computed once, not per candidate.
+    let s_canon = canonical_compare_key(&s.url);
     load_stories_lite(conn)
         .into_iter()
-        .filter(|o| same_event(s, o) || same.contains(&cluster_key(&s.url, &o.url)))
+        .filter(|o| {
+            same_event(s, o)
+                || same.contains(&cluster_key(&s_canon, &canonical_compare_key(&o.url)))
+        })
         .take(10)
         .collect()
 }
@@ -1890,12 +1900,40 @@ fn dedupe_versions(conn: &Connection, stories: Vec<Story>) -> Vec<Story> {
             by_url.entry(b).or_default().push(a);
         }
     }
+    // H9: canonical-equal groups are resolved by canonical preference
+    // (the clean twin leads the feed even when a variant out-ranks it,
+    // which the `id DESC` tie-break otherwise does), then by rank order.
+    // Each story's canonical key is computed once and reused below.
+    let canons: Vec<String> = keys.iter().map(|k| canonical_compare_key(&k.url)).collect();
+    let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, c) in canons.iter().enumerate() {
+        groups.entry(c.as_str()).or_default().push(i);
+    }
+    let mut pre_hidden: HashSet<i64> = HashSet::new();
+    for members in groups.values() {
+        if members.len() < 2 {
+            continue;
+        }
+        let keeper = members
+            .iter()
+            .copied()
+            .find(|&i| keys[i].url == canons[i])
+            .unwrap_or(members[0]);
+        for &i in members {
+            if i != keeper {
+                pre_hidden.insert(keys[i].id);
+            }
+        }
+    }
     let mut token_index: HashMap<String, Vec<usize>> = HashMap::new();
     let mut kept_urls: HashSet<String> = HashSet::new();
     let mut out: Vec<Story> = Vec::new();
     let mut stories = stories.into_iter();
     for (i, k) in keys.iter().enumerate() {
         let Some(s) = stories.next() else { break };
+        if pre_hidden.contains(&s.id) {
+            continue;
+        }
         let mut counts: HashMap<usize, usize> = HashMap::new();
         for token in &k.tokens {
             if let Some(list) = token_index.get(token) {
@@ -1908,11 +1946,13 @@ fn dedupe_versions(conn: &Connection, stories: Vec<Story>) -> Vec<Story> {
             .into_iter()
             .any(|(j, n)| n >= 3 && same_event_keys(&keys[j], k));
         let model_dup = by_url
-            .get(k.url.as_str())
+            .get(canons[i].as_str())
             .is_some_and(|others| others.iter().any(|u| kept_urls.contains(*u)));
         if !token_dup && !model_dup {
             out.push(s);
-            kept_urls.insert(k.url.clone());
+            // H9: kept set is canonical, so a variant row is hidden
+            // behind its canonical twin on the read path.
+            kept_urls.insert(canons[i].clone());
             for token in &k.tokens {
                 token_index.entry(token.clone()).or_default().push(i);
             }
@@ -1976,10 +2016,17 @@ fn model_same_set(conn: &Connection) -> HashSet<String> {
         && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
     {
         for (key, verdict) in rows.flatten() {
+            // H9: canonicalize pair keys at load so a verdict stored
+            // under a variant URL matches the canonical pair; writes
+            // keep storing the exact URLs, so no migration is needed.
+            let canon = match key.split_once('|') {
+                Some((a, b)) => cluster_key(&canonical_compare_key(a), &canonical_compare_key(b)),
+                None => key,
+            };
             if verdict == 1 {
-                out.insert(key);
+                out.insert(canon);
             } else {
-                different.insert(key);
+                different.insert(canon);
             }
         }
     }
@@ -4637,7 +4684,9 @@ pub(crate) fn collapse_feed_items(items: Vec<Story>) -> (Vec<Story>, usize, usiz
     let mut out = Vec::with_capacity(items.len());
     let (mut collapsed, mut unkeyed) = (0, 0);
     for it in items {
-        let key = it.url.trim().to_string();
+        // H9: comparison-only canonical key; the stored URL is untouched,
+        // so tracking/slash variants of one link collapse here.
+        let key = canonical_compare_key(&it.url);
         if !(key.starts_with("http://") || key.starts_with("https://")) {
             unkeyed += 1;
             continue;

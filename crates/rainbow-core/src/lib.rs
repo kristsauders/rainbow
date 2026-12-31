@@ -383,6 +383,76 @@ pub fn fnv(s: &str) -> u64 {
     h
 }
 
+/// H9: comparison-only canonical key for story URLs
+/// (`docs/proposals-url-canonicalization-2026-12-30.md`). Lowercases
+/// the scheme and host, drops the fragment and one trailing path slash,
+/// and removes known tracking query parameters; every other parameter
+/// is kept verbatim, in order. Never used for storage or story identity:
+/// comparison only, so two real URLs differing only by a stripped
+/// parameter would compare equal (the recorded risk; the list is
+/// tracking-only to keep that rare). Input that is not an absolute
+/// http(s) URL comes back trimmed and otherwise unchanged. Idempotent.
+pub fn canonical_compare_key(url: &str) -> String {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let (scheme, rest) = if lower.starts_with("http://") {
+        ("http", &trimmed["http://".len()..])
+    } else if lower.starts_with("https://") {
+        ("https", &trimmed["https://".len()..])
+    } else {
+        return trimmed.to_string();
+    };
+    // Authority ends at the first path/query/fragment delimiter.
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest[..auth_end].to_ascii_lowercase();
+    let after_auth = &rest[auth_end..];
+    // Fragment: everything from the first '#' is dropped.
+    let no_fragment = match after_auth.find('#') {
+        Some(i) => &after_auth[..i],
+        None => after_auth,
+    };
+    // Path: up to '?'; strip one trailing slash, never the path's case.
+    let (path, query) = match no_fragment.find('?') {
+        Some(i) => (&no_fragment[..i], Some(&no_fragment[i + 1..])),
+        None => (no_fragment, None),
+    };
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let query = query
+        .map(|q| {
+            q.split('&')
+                .filter(|part| {
+                    let name = part.split_once('=').map_or(*part, |(n, _)| n);
+                    !is_tracking_param(name)
+                })
+                .collect::<Vec<_>>()
+                .join("&")
+        })
+        .filter(|q| !q.is_empty());
+    let mut out = String::with_capacity(trimmed.len());
+    out.push_str(scheme);
+    out.push_str("://");
+    out.push_str(&authority);
+    out.push_str(path);
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(&q);
+    }
+    out
+}
+
+/// Fixed tracking-parameter list (proposal, 2026-12-30). Names match
+/// case-insensitively; prefixes cover the `utm_*` and `itm_*` families.
+/// Content parameters (`page`, `print`, `amp`, ...) are never listed, so
+/// they survive canonicalization verbatim.
+fn is_tracking_param(name: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "fbclid", "gclid", "dclid", "mc_eid", "mc_cid", "mkt_tok", "igshid", "twid", "sgws",
+        "sgts", "ncid", "cmpid", "ref_src", "_hsenc", "_hsmi", "__s",
+    ];
+    let n = name.to_ascii_lowercase();
+    EXACT.contains(&n.as_str()) || n.starts_with("utm_") || n.starts_with("itm_")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +530,51 @@ mod tests {
         // An unpaired `**` stays literal.
         assert_eq!(esc_md("half **open"), "half **open");
         assert_eq!(esc_md(""), "");
+    }
+
+    // ---- H9: canonical_compare_key (comparison-only canonicalization) ----
+
+    #[test]
+    fn h9_canonical_compare_key_strips_tracking_and_slash() {
+        use super::canonical_compare_key as k;
+        // Tracking params stripped, content params kept in order.
+        assert_eq!(
+            k("https://ex.com/a?utm_source=news&utm_medium=email&page=2&fbclid=x1&print=1"),
+            "https://ex.com/a?page=2&print=1"
+        );
+        // Trailing slash stripped; bare host and root match.
+        assert_eq!(k("https://ex.com/story/"), "https://ex.com/story");
+        assert_eq!(k("https://ex.com/"), "https://ex.com");
+        assert_eq!(k("https://ex.com"), "https://ex.com");
+        // Scheme and host case folded; path case never touched.
+        assert_eq!(k("HTTPS://Ex.COM/Story/1"), "https://ex.com/Story/1");
+        // Fragment dropped.
+        assert_eq!(k("https://ex.com/a#section"), "https://ex.com/a");
+        // Empty query after stripping disappears entirely.
+        assert_eq!(k("https://ex.com/a?utm_source=x"), "https://ex.com/a");
+        assert_eq!(k("https://ex.com/a?"), "https://ex.com/a");
+        // Case-insensitive tracking names; itm_ prefix family.
+        assert_eq!(
+            k("https://ex.com/a?UTM_Source=x&itm_campaign=y&keep=1"),
+            "https://ex.com/a?keep=1"
+        );
+        // Parameter with no '=' is a name and kept unless tracking.
+        assert_eq!(
+            k("https://ex.com/a?debug&utm_source=x"),
+            "https://ex.com/a?debug"
+        );
+        // Surrounding whitespace trimmed.
+        assert_eq!(k("  https://ex.com/a/  "), "https://ex.com/a");
+        // Non-http(s) input comes back trimmed and unchanged.
+        assert_eq!(k("ftp://ex.com/a"), "ftp://ex.com/a");
+        assert_eq!(k("not a url"), "not a url");
+        // Idempotent.
+        let once = k("https://Ex.COM/a/?utm_source=x&page=2#f");
+        assert_eq!(k(&once), once);
+        // Encoding is untouched: values stay verbatim.
+        assert_eq!(
+            k("https://ex.com/a?q=hello%20world&utm_x=1"),
+            "https://ex.com/a?q=hello%20world"
+        );
     }
 }
