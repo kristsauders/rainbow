@@ -2,7 +2,7 @@
 #![allow(clippy::must_use_candidate)]
 //! SQLite schema, migrations, and story persistence.
 
-use rainbow_core::{Story, plain_text};
+use rainbow_core::{Story, plain_text, title_tokens};
 use rusqlite::{Connection, params};
 use std::path::Path;
 
@@ -57,13 +57,15 @@ pub fn ensure_indexes(conn: &Connection) {
     let _ = conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_stories_rank ON stories(significance DESC,published DESC,id DESC);
          CREATE INDEX IF NOT EXISTS idx_stories_published ON stories(published DESC);
+         CREATE INDEX IF NOT EXISTS idx_stories_topic ON stories(topic, published DESC);
          CREATE INDEX IF NOT EXISTS idx_story_revisions_story ON story_revisions(story_id);
          CREATE INDEX IF NOT EXISTS idx_feedback_story ON feedback(story_id,created);
          CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status,lease_until);
          CREATE INDEX IF NOT EXISTS idx_jobs_kind_payload ON jobs(kind,payload,status);
          CREATE INDEX IF NOT EXISTS idx_assets_story ON assets(story_id,licensed);
          CREATE INDEX IF NOT EXISTS idx_saved_at ON saved(saved_at DESC);
-         CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);",
+         CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
+         CREATE INDEX IF NOT EXISTS idx_story_tokens_story ON story_tokens(story_id);",
     );
 }
 
@@ -184,6 +186,10 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_jobs_retry_after_column(conn)?;
         add_sentence_citation_columns(conn)?;
         ensure_indexes(conn);
+        // Stories that predate the title-token index (or were inserted
+        // outside insert_story) get their tokens here; cheap when the
+        // index is already complete.
+        backfill_story_tokens(conn)?;
         let _ = cleanup_stored_text(conn);
         conn.execute(
             "INSERT INTO schema_version(version) VALUES(?1)",
@@ -202,6 +208,10 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_jobs_retry_after_column(conn)?;
         add_sentence_citation_columns(conn)?;
         ensure_indexes(conn);
+        // Stories that predate the title-token index (or were inserted
+        // outside insert_story) get their tokens here; cheap when the
+        // index is already complete.
+        backfill_story_tokens(conn)?;
     }
     Ok(())
 }
@@ -360,6 +370,7 @@ CREATE TABLE IF NOT EXISTS story_comparisons(story_id INTEGER PRIMARY KEY, revis
 CREATE TABLE IF NOT EXISTS cluster_judgments(key TEXT PRIMARY KEY, verdict INTEGER NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS maintenance(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');
+CREATE TABLE IF NOT EXISTS story_tokens(token TEXT NOT NULL, story_id INTEGER NOT NULL, PRIMARY KEY(token, story_id));
 ";
 
 pub fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
@@ -500,7 +511,62 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
             params![rowid, s.title, final_summary, final_body],
         );
     }
+    // Keep the title-token index in step with the upsert: the title is
+    // always overwritten, so refresh unconditionally (a handful of rows
+    // per story; the same-event read path depends on it).
+    if rowid > 0 {
+        refresh_story_tokens(conn, rowid, &s.title);
+    }
     Ok(())
+}
+
+/// Refresh one story's title tokens (insert/revision path). The
+/// same-event rule needs >= 3 shared tokens, so the index answers
+/// "which stories share tokens with this title"; the exact rule still
+/// decides among the candidates.
+pub fn refresh_story_tokens(conn: &Connection, story_id: i64, title: &str) {
+    let _ = conn.execute("DELETE FROM story_tokens WHERE story_id=?1", [story_id]);
+    for tok in title_tokens(title) {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO story_tokens(token,story_id) VALUES(?1,?2)",
+            params![tok, story_id],
+        );
+    }
+}
+
+/// Backfill tokens for stories that predate the index or were inserted
+/// outside `insert_story`. Idempotent and cheap on a healthy DB: only
+/// stories without any token row are re-tokenized (one query otherwise).
+pub fn backfill_story_tokens(conn: &Connection) -> Result<usize, String> {
+    let rows: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT id, title FROM stories WHERE id NOT IN (SELECT story_id FROM story_tokens)",
+        )
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    // One transaction, not one fsync per token: the backfill runs on
+    // every open of a pre-index DB, and thousands of autocommitted
+    // inserts stalled startup for minutes on a busy disk (measured
+    // 2026-12-31).
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    {
+        let mut st = tx
+            .prepare("INSERT OR IGNORE INTO story_tokens(token,story_id) VALUES(?1,?2)")
+            .map_err(|e| e.to_string())?;
+        for (id, title) in &rows {
+            for tok in title_tokens(title) {
+                st.execute(params![tok, id]).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(rows.len())
 }
 
 /// G1 (decision 2026-12-30): bound `story_revisions` growth. For every

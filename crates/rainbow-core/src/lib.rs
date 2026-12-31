@@ -453,6 +453,28 @@ fn is_tracking_param(name: &str) -> bool {
     EXACT.contains(&n.as_str()) || n.starts_with("utm_") || n.starts_with("itm_")
 }
 
+/// Title tokens for the same-event rule: lowercased alphanumeric
+/// words of >= 2 chars, stop words dropped, first-seen order kept, no
+/// duplicates. The read path and the ingest-time token index must
+/// tokenize identically, so this lives in core (shared by the server
+/// read path and the store maintenance).
+pub fn title_tokens(title: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "a", "an", "of", "in", "on", "to", "for", "and", "with", "at", "by", "from", "is",
+        "are", "was", "were", "be", "been", "after", "before", "over", "under", "says", "say",
+        "new", "live", "updates", "update", "as", "its", "it", "that", "this", "will", "has",
+        "have", "had", "not", "but", "or", "into", "out", "about", "more", "than", "amid", "what",
+        "why", "how", "who", "when", "where", "could", "would", "should",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for word in title.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        if word.len() >= 2 && !STOP.contains(&word) && !out.iter().any(|w| w == word) {
+            out.push(word.to_string());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

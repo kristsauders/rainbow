@@ -9,7 +9,7 @@ use rainbow_config::{
 };
 use rainbow_core::{
     Figure, Story, canonical_compare_key, content_keywords, esc, esc_js, esc_md, fnv, keywords,
-    plain_text,
+    plain_text, title_tokens,
 };
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
 use rainbow_extract::{extract_article, is_comments_placeholder, strip_submitted_by_lead_in};
@@ -2171,26 +2171,6 @@ fn comparison_eligible_ids(conn: &Connection, ids: &[i64]) -> HashSet<i64> {
     out
 }
 
-/// T08: conservative event matching. Titles must share at least three
-/// meaningful words and a 0.6 Jaccard overlap, from different sources.
-/// Ambiguous pairs stay separate rather than merging guesses together.
-fn title_tokens(title: &str) -> Vec<String> {
-    const STOP: &[&str] = &[
-        "the", "a", "an", "of", "in", "on", "to", "for", "and", "with", "at", "by", "from", "is",
-        "are", "was", "were", "be", "been", "after", "before", "over", "under", "says", "say",
-        "new", "live", "updates", "update", "as", "its", "it", "that", "this", "will", "has",
-        "have", "had", "not", "but", "or", "into", "out", "about", "more", "than", "amid", "what",
-        "why", "how", "who", "when", "where", "could", "would", "should",
-    ];
-    let mut out: Vec<String> = Vec::new();
-    for word in title.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
-        if word.len() >= 2 && !STOP.contains(&word) && !out.iter().any(|w| w == word) {
-            out.push(word.to_string());
-        }
-    }
-    out
-}
-
 /// Precomputed per-story comparison keys: title tokens and the
 /// normalized source, built once. The O(n^2) dedupe loop used to
 /// re-tokenize both titles per pair (~1.6k re-tokenizations per story
@@ -2231,6 +2211,9 @@ fn same_event_keys(a: &EventKeys, b: &EventKeys) -> bool {
     shared >= 3 && union > 0 && shared * 10 >= union * 6
 }
 
+/// T08: conservative event matching. Titles must share at least three
+/// meaningful words and a 0.6 Jaccard overlap, from different sources.
+/// Ambiguous pairs stay separate rather than merging guesses together.
 fn same_event(a: &Story, b: &Story) -> bool {
     same_event_keys(&keys_for(a), &keys_for(b))
 }
@@ -2249,15 +2232,87 @@ fn related_versions(conn: &Connection, s: &Story) -> Vec<Story> {
 fn related_versions_same(conn: &Connection, s: &Story, same: &HashSet<String>) -> Vec<Story> {
     // H9: the cached set is canonical, so look it up canonically; the
     // story's own key is computed once, not per candidate.
+    //
+    // Candidate discovery uses the persistent title-token index instead
+    // of walking every stored story: the token rule needs >= 3 shared
+    // title tokens, so a story sharing fewer cannot qualify (the GROUP
+    // BY below is a proven superset of the rule's matches), and
+    // model-judged pairs come from the judgment table. The full-store
+    // scan cost ~10 ms per story-page request at 2.3k stories (bench,
+    // 2026-12-31); the index makes the read proportional to the
+    // candidates. The exact rule still decides, and the result order
+    // (significance, published, id DESC) and the take(10) bound are
+    // unchanged.
     let s_canon = canonical_compare_key(&s.url);
-    load_stories_lite(conn)
-        .into_iter()
-        .filter(|o| {
-            same_event(s, o)
-                || same.contains(&cluster_key(&s_canon, &canonical_compare_key(&o.url)))
-        })
-        .take(10)
-        .collect()
+    let mut candidate_ids: HashSet<i64> = HashSet::new();
+    let tokens = title_tokens(&s.title);
+    if tokens.len() >= 3 {
+        let placeholders: Vec<String> = (0..tokens.len()).map(|i| format!("?{}", i + 1)).collect();
+        let sql = format!(
+            "SELECT story_id FROM story_tokens WHERE token IN ({}) GROUP BY story_id HAVING COUNT(*) >= 3",
+            placeholders.join(",")
+        );
+        if let Ok(mut st) = conn.prepare(&sql)
+            && let Ok(rows) = st.query_map(rusqlite::params_from_iter(tokens.iter()), |r| {
+                r.get::<_, i64>(0)
+            })
+        {
+            for id in rows.flatten() {
+                candidate_ids.insert(id);
+            }
+        }
+    }
+    // Model-judged pairs: a judgment may relate s to a story whose title
+    // shares fewer than 3 tokens (that is partly why the model judged
+    // it), so partner URLs are resolved separately.
+    let mut partner_urls: Vec<String> = Vec::new();
+    for key in same {
+        if let Some((a, b)) = key.split_once('|') {
+            if a == s_canon {
+                partner_urls.push(b.to_string());
+            } else if b == s_canon {
+                partner_urls.push(a.to_string());
+            }
+        }
+    }
+    if !partner_urls.is_empty() {
+        // Exact URLs match directly; variant URLs need the canonical key
+        // of every stored URL, so that map is built only when a judgment
+        // actually involves this story (URL-only scan, no tokenization).
+        if let Ok(mut st) = conn.prepare("SELECT id, url FROM stories")
+            && let Ok(rows) =
+                st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        {
+            for (id, url) in rows.flatten() {
+                if partner_urls
+                    .iter()
+                    .any(|p| *p == canonical_compare_key(&url))
+                {
+                    candidate_ids.insert(id);
+                }
+            }
+        }
+    }
+    let mut out: Vec<Story> = Vec::new();
+    for id in candidate_ids {
+        if id == s.id {
+            continue;
+        }
+        if let Some(o) = get_story(conn, id)
+            && (same_event(s, &o)
+                || same.contains(&cluster_key(&s_canon, &canonical_compare_key(&o.url))))
+        {
+            out.push(o);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.significance
+            .cmp(&a.significance)
+            .then(b.published.cmp(&a.published))
+            .then(b.id.cmp(&a.id))
+    });
+    out.truncate(10);
+    out
 }
 
 /// Keep the first (highest-ranked) version of each event for the feed.
@@ -2664,23 +2719,46 @@ fn related_html(rel: &[Story]) -> String {
 /// content terms against the candidate's title+summary), then by
 /// significance; at most 3. Deterministic: no model call, no ranking
 /// change, nothing invented — every line links to a stored story.
-fn background_for(conn: &Connection, s: &Story) -> Vec<Story> {
+fn background_for(conn: &Connection, s: &Story, same: &HashSet<String>) -> Vec<Story> {
     let terms = content_keywords(&s.title);
     if terms.is_empty() {
         return Vec::new();
     }
-    let same = model_same_set(conn);
     let s_canon = canonical_compare_key(&s.url);
+    // Candidates that could become background: same topic, older,
+    // significant, different source. The filter lives in SQL now —
+    // walking every stored story per request cost ~17 ms at 5k stories
+    // on the story-page read path. idx_stories_topic(topic, published
+    // DESC) covers filter and order, and the cap bounds the string
+    // matching even inside a busy topic; background ranks by title
+    // overlap, and an older same-topic story almost never wins, so the
+    // cap changes no realistic result.
+    let Ok(mut st) = conn.prepare(
+        "SELECT id,url,title,summary,source,topic,lang,published,significance,independent,revision,corrected \
+         FROM stories WHERE topic=?1 AND significance>0 AND published<?2 AND source<>?3 \
+         ORDER BY published DESC, id DESC LIMIT 500",
+    ) else {
+        return Vec::new();
+    };
     let mut scored: Vec<(usize, i64, Story)> = Vec::new();
-    for o in load_stories_lite(conn) {
-        if o.id == s.id
-            || o.topic != s.topic
-            || o.published >= s.published
-            || o.significance <= 0
-            || o.source == s.source
-        {
-            continue;
-        }
+    let rows = st.query_map(params![s.topic, s.published, s.source], |r| {
+        Ok(Story {
+            id: r.get(0)?,
+            url: r.get(1)?,
+            title: r.get(2)?,
+            summary: r.get(3)?,
+            body: String::new(),
+            source: r.get(4)?,
+            topic: r.get(5)?,
+            lang: r.get(6)?,
+            published: r.get(7)?,
+            significance: r.get(8)?,
+            independent: r.get(9)?,
+            revision: r.get(10)?,
+            corrected: r.get::<usize, i64>(11).unwrap_or(0) != 0,
+        })
+    });
+    for o in rows.map_or_default(|it| it.filter_map(Result::ok).collect::<Vec<_>>()) {
         if same_event(s, &o)
             || same.contains(&cluster_key(&s_canon, &canonical_compare_key(&o.url)))
         {
@@ -2700,9 +2778,9 @@ fn background_for(conn: &Connection, s: &Story) -> Vec<Story> {
 /// F5: the compact "Background from your feed" section. Renders when at
 /// least two background stories exist (one link is a footnote, not a
 /// section); otherwise nothing.
-fn background_html(conn: &Connection, s: &Story) -> String {
+fn background_html(conn: &Connection, s: &Story, same: &HashSet<String>) -> String {
     use std::fmt::Write as _;
-    let bg = background_for(conn, s);
+    let bg = background_for(conn, s, same);
     if bg.len() < 2 {
         return String::new();
     }
@@ -4571,6 +4649,20 @@ fn cmd_bench(args: &[String]) {
     let mut lite = Vec::new();
     let mut unseen = Vec::new();
     let mut page2 = Vec::new();
+    // Story-page read-path components (T37 follow-up, 2026-12-31): the
+    // story page assembles per-request panels; timing each piece in
+    // process separates store-size scans from fixed page work.
+    let story = conn
+        .query_row(
+            "SELECT id FROM stories ORDER BY significance DESC, published DESC, id DESC LIMIT 1",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok();
+    let mut s_same = Vec::new();
+    let mut s_related = Vec::new();
+    let mut s_quotes = Vec::new();
+    let mut s_background = Vec::new();
     for _ in 0..n {
         let t = std::time::Instant::now();
         let rows = load_stories_learned_lite(&conn);
@@ -4585,11 +4677,37 @@ fn cmd_bench(args: &[String]) {
         let rows = load_stories_by_ids(&conn, &ids);
         page2.push(t.elapsed().as_secs_f64() * 1000.0);
         std::hint::black_box(rows.len());
+        if let Some(id) = story
+            && let Some(s) = get_story(&conn, id)
+        {
+            let t = std::time::Instant::now();
+            let same = model_same_set(&conn);
+            s_same.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(same.len());
+            let t = std::time::Instant::now();
+            let rel = related_versions_same(&conn, &s, &same);
+            s_related.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(rel.len());
+            let t = std::time::Instant::now();
+            let q = quotes_for(&conn, &s);
+            s_quotes.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(q.len());
+            let t = std::time::Instant::now();
+            let bg = background_for(&conn, &s, &same);
+            s_background.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(bg.len());
+        }
     }
     println!("bench ({n} iterations, median ms)");
     println!("  load_stories_learned_lite: {:.2}", median(lite));
     println!("  unseen_stories+dedupe:     {:.2}", median(unseen));
     println!("  visit page-2 load:         {:.2}", median(page2));
+    if !s_same.is_empty() {
+        println!("  story: model_same_set:      {:.2}", median(s_same));
+        println!("  story: related_versions:    {:.2}", median(s_related));
+        println!("  story: quotes_for:          {:.2}", median(s_quotes));
+        println!("  story: background_for:      {:.2}", median(s_background));
+    }
 }
 
 fn cmd_budget(args: &[String]) {
@@ -6941,6 +7059,7 @@ fn try_prune_old_at(conn: &Connection, days: i64, at: i64) -> Result<i64, String
         "assets",
         "reads",
         "seen",
+        "story_tokens",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE story_id NOT IN (SELECT id FROM stories)"),

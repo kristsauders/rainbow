@@ -7,7 +7,7 @@ use crate::jobs::{
     job_active_or_failed_today,
 };
 use rainbow_core::strip_tags;
-use rainbow_store::{SCHEMA, cleanup_stored_text};
+use rainbow_store::{SCHEMA, backfill_story_tokens, cleanup_stored_text};
 
 #[test]
 fn prune_finished_jobs_bounds_the_table_and_keeps_recent_and_open() {
@@ -862,6 +862,9 @@ fn s03_cluster_needs_independent_related_version_and_single_source_says_so() {
         )
         .unwrap();
     let b = conn.last_insert_rowid();
+    // Raw-SQL seeds bypass insert_story's token maintenance; backfill
+    // the index the way migrate() does for pre-index stories.
+    backfill_story_tokens(&conn).unwrap();
     let sa = get_story(&conn, a).unwrap();
     let sb = get_story(&conn, b).unwrap();
     // Viewing the independent story: only a wire copy relates, so no
@@ -918,6 +921,9 @@ fn s03_generate_comparison_is_extractive_and_cites_each_source() {
         )
         .unwrap();
     let _b = conn.last_insert_rowid();
+    // Raw-SQL seeds bypass insert_story's token maintenance; backfill
+    // the index the way migrate() does for pre-index stories.
+    backfill_story_tokens(&conn).unwrap();
     let sa = get_story(&conn, a).unwrap();
     let (body, model, cites_json, sent_json) = generate_comparison(&conn, &sa).unwrap();
     assert_eq!(model, "extractive", "no provider in tests: extractive");
@@ -991,6 +997,9 @@ fn s03_comparison_job_runs_and_pins_revision() {
         )
         .unwrap();
     let _b = conn.last_insert_rowid();
+    // Raw-SQL seeds bypass insert_story's token maintenance; backfill
+    // the index the way migrate() does for pre-index stories.
+    backfill_story_tokens(&conn).unwrap();
     enqueue_job(&conn, "comparison", &a.to_string());
     let job = conn
         .query_row("SELECT id FROM jobs WHERE kind='comparison'", [], |r| {
@@ -1443,6 +1452,9 @@ fn t08_clusters_same_event_keeps_different_events_apart_and_counts_independent()
         "Paper C",
         1,
     );
+    // Raw-SQL seeds bypass insert_story's token maintenance; backfill
+    // the index the way migrate() does for pre-index stories.
+    backfill_story_tokens(&conn).unwrap();
     let sm = get_story(&conn, moon).unwrap();
     let related: Vec<i64> = related_versions(&conn, &sm).iter().map(|s| s.id).collect();
     assert!(related.contains(&copy) && related.contains(&other));
@@ -2216,6 +2228,9 @@ fn f10_comparison_hides_when_cited_member_revises() {
     )
     .unwrap();
     let b = conn.last_insert_rowid();
+    // Raw-SQL seeds bypass insert_story's token maintenance; backfill
+    // the index the way migrate() does for pre-index stories.
+    backfill_story_tokens(&conn).unwrap();
     let sa = get_story(&conn, a).unwrap();
     let (body, model, cites, _sent) = generate_comparison(&conn, &sa).unwrap();
     write_comparison(&conn, a, 1, &body, &model, &cites, "[]").unwrap();

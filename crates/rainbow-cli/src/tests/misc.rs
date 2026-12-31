@@ -12,7 +12,7 @@ use rainbow_fetch::{
 };
 use rainbow_intel::{recorded_response, score_case};
 use rainbow_llm::call_with_retries;
-use rainbow_store::{SCHEMA, SCHEMA_VERSION, ensure_indexes};
+use rainbow_store::{SCHEMA, SCHEMA_VERSION, backfill_story_tokens, ensure_indexes};
 
 #[test]
 fn private_ips_blocked() {
@@ -3876,7 +3876,7 @@ fn f5_background_ranking_and_exclusions() {
     conn.execute_batch(SCHEMA).unwrap();
     let now_id = f5_seed(&conn);
     let now = get_story(&conn, now_id).unwrap();
-    let bg = background_for(&conn, &now);
+    let bg = background_for(&conn, &now, &model_same_set(&conn));
     let urls: Vec<&str> = bg.iter().map(|o| o.url.as_str()).collect();
     assert_eq!(
         urls,
@@ -3891,7 +3891,7 @@ fn f5_background_section_renders_only_with_two_or_more() {
     conn.execute_batch(SCHEMA).unwrap();
     let now_id = f5_seed(&conn);
     let now = get_story(&conn, now_id).unwrap();
-    let html = background_html(&conn, &now);
+    let html = background_html(&conn, &now, &model_same_set(&conn));
     assert!(
         html.contains("Background from your feed"),
         "section present: {html}"
@@ -3902,11 +3902,205 @@ fn f5_background_section_renders_only_with_two_or_more() {
     conn.execute("DELETE FROM stories WHERE url='https://ex.com/b2'", [])
         .unwrap();
     assert_eq!(
-        background_html(&conn, &now),
+        background_html(&conn, &now, &model_same_set(&conn)),
         "",
         "one background story renders nothing"
     );
-    assert_eq!(background_for(&conn, &now).len(), 1);
+    assert_eq!(background_for(&conn, &now, &model_same_set(&conn)).len(), 1);
+}
+
+#[test]
+fn background_scan_uses_the_topic_index() {
+    // The story-page read path used to walk every stored story per
+    // request for background candidates (~17 ms at 5k stories); the
+    // SQL filter must ride idx_stories_topic, not a table scan.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // Indexes live in ensure_indexes, not SCHEMA (T20).
+    ensure_indexes(&conn);
+    // Seed enough rows for the planner to prefer the index (a handful
+    // of rows makes a scan look cheaper than a seek).
+    for i in 0..500 {
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,published) VALUES(?1,'t',?2,?3)",
+            params![format!("https://ex.com/i{i}"), "world", 1000 - i],
+        )
+        .unwrap();
+    }
+    let plan: String = conn
+        .query_row(
+            "EXPLAIN QUERY PLAN SELECT id FROM stories WHERE topic='world' AND significance>0 AND published<123 AND source<>'SrcA' ORDER BY published DESC, id DESC LIMIT 500",
+            [],
+            |r| r.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("idx_stories_topic"), "plan: {plan}");
+}
+
+#[test]
+fn f5_background_scan_is_capped_to_the_newest_candidates() {
+    // The candidate scan is capped to the 500 newest same-topic
+    // stories so one busy topic cannot make the read path O(store).
+    // A perfectly-matching older story beyond the cap is not
+    // considered; realistic background never lives that far back.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now = 2_000_000;
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,source,topic,published,significance) VALUES('https://ex.com/now','Transit plan debate','Now story','SrcNow','world',?1,50)",
+        [now],
+    )
+    .unwrap();
+    for i in 0..500 {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,source,topic,published,significance) VALUES(?1,?2,'filler',?3,'world',?4,10)",
+            params![
+                format!("https://ex.com/f{i}"),
+                format!("Filler item {i}"),
+                format!("SrcF{i}"),
+                now - 1000 - i * 10
+            ],
+        )
+        .unwrap();
+    }
+    // The strongest title overlap in the whole topic, but the oldest
+    // story: beyond the 500-candidate cap, so it must not surface.
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,source,topic,published,significance) VALUES('https://ex.com/old','Transit plan debate grows','Old transit coverage','SrcOld','world',?1,40)",
+        [now - 1_000_000],
+    )
+    .unwrap();
+    let now_story = get_story(
+        &conn,
+        conn.query_row(
+            "SELECT id FROM stories WHERE url='https://ex.com/now'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let bg = background_for(&conn, &now_story, &model_same_set(&conn));
+    assert!(
+        bg.iter().all(|o| o.url != "https://ex.com/old"),
+        "beyond-cap candidate excluded: {:?}",
+        bg.iter().map(|o| &o.url).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn token_index_maintained_on_insert_and_revision() {
+    // insert_story keeps the title-token index current: a new story gets
+    // its tokens, a revision with a changed title replaces them (the
+    // same-event read path depends on the index matching stored titles).
+    let dir = std::env::temp_dir().join(format!("rb-tok-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let conn = Connection::open(dir.join("t.sqlite3")).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    ensure_indexes(&conn);
+    let s = Story {
+        id: 0,
+        url: "https://ex.com/a".into(),
+        title: "Bridge opens after long debate".into(),
+        summary: String::new(),
+        body: "b".into(),
+        source: "Src".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1000,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(&conn, &s).unwrap();
+    let id: i64 = conn
+        .query_row(
+            "SELECT id FROM stories WHERE url='https://ex.com/a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let tokens: Vec<String> = conn
+        .prepare("SELECT token FROM story_tokens WHERE story_id=?1 ORDER BY token")
+        .unwrap()
+        .query_map([id], |r| r.get(0))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    // "after" is a stop word; the four content words remain.
+    assert_eq!(tokens, vec!["bridge", "debate", "long", "opens"]);
+    let mut revised = s.clone();
+    revised.title = "Transit plan clears final vote".into();
+    insert_story(&conn, &revised).unwrap();
+    let stale: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM story_tokens WHERE story_id=?1 AND token='bridge'",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stale, 0, "old tokens removed on revision");
+    let fresh: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM story_tokens WHERE story_id=?1 AND token='transit'",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fresh, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn w03_migrate_backfills_story_tokens_for_old_stories() {
+    // A DB predating the token index gains the table on migrate and
+    // every existing story gets its tokens; a second migrate is a no-op.
+    let path = tmp_db("w03-tokens");
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+                "CREATE TABLE stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0, full_text INTEGER DEFAULT 0);
+                 INSERT INTO stories(url,title) VALUES('https://ex.com/a','Bridge opens after long debate');",
+            )
+            .unwrap();
+    }
+    let conn = Connection::open(&path).unwrap();
+    migrate(&path, &conn).unwrap();
+    let count = |conn: &Connection| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM story_tokens", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count(&conn), 4, "tokens backfilled for the old story");
+    migrate(&path, &conn).unwrap();
+    assert_eq!(count(&conn), 4, "second migrate is a no-op");
+}
+
+#[test]
+fn token_index_pruned_with_their_stories() {
+    // Retention cascade: pruning old stories removes their token rows
+    // (story_tokens rides the S01 cascade list).
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    ensure_indexes(&conn);
+    let now = now();
+    conn.execute(
+        "INSERT INTO stories(url,title,topic,published) VALUES('https://ex.com/old','Bridge opens after long debate','world',?1)",
+        [now - 100 * 86_400],
+    )
+    .unwrap();
+    backfill_story_tokens(&conn).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM story_tokens", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 4);
+    assert_eq!(try_prune_old_at(&conn, 30, now).unwrap(), 1);
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM story_tokens", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0, "cascade removed the tokens");
 }
 
 // ---- F6: verbatim direct-quote extraction ----

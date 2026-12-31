@@ -3,7 +3,7 @@
 use super::*;
 use rainbow_core::{parse_date, strip_tags};
 use rainbow_extract::parse_feed;
-use rainbow_store::SCHEMA;
+use rainbow_store::{SCHEMA, backfill_story_tokens};
 use std::fmt::Write as _;
 
 #[test]
@@ -217,6 +217,8 @@ fn fill_thin_members_fetches_once_through_the_guarded_path() {
             params![title],
         )
         .unwrap();
+    // Raw-SQL seeds bypass insert_story's token maintenance.
+    backfill_story_tokens(&conn).unwrap();
     let cluster = comparison_cluster(&conn, &get_story(&conn, 1).unwrap()).unwrap();
     // Disabled: nothing happens.
     fill_thin_members(&conn, &cluster, false);

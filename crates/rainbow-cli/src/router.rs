@@ -396,7 +396,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         }))
                         .collect::<Vec<_>>(),
                     "figures": figures_html_for_story(&conn, &s),
-                    "background_html": background_html(&conn, &s),
+                    "background_html": background_html(&conn, &s, &same),
                     "quotes_html": quotes_html_for(&quotes, &s.source),
                     "quotes": quotes
                         .iter()
@@ -444,7 +444,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 ""
             };
             let related = related_html(&rel);
-            let background = background_html(&conn, &s);
+            let background = background_html(&conn, &s, &same);
             let quotes = quotes_for(&conn, &s);
             let quotes_html = quotes_html_for(&quotes, &s.source);
             let changed = what_changed_html(&conn, &s);

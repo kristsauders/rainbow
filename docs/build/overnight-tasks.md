@@ -1872,3 +1872,17 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   ~400/day. Owner-decision item 6 and improvements.md updated with the
   pointer; no code changed, so the cargo gates stand from the previous
   packet (344 tests 0 fail); validate_build ok, check_packet pass.
+- 2026-12-31 Perf: story-page read paths (self-found). The story page
+  walked the whole store per request. `background_for` got a
+  SQL-filtered candidate query (topic/significance/published/source)
+  plus a new `idx_stories_topic` index; `related_versions_same` got a
+  persistent title-token index (`story_tokens`) whose >= 3-shared-token
+  candidate set is a proven superset of the same-event rule, with
+  model-judged partners resolved separately. Tokenizer moved to
+  rainbow-core so store maintenance and the read path agree; index is
+  kept current on upsert, backfilled transactionally on migrate, and
+  rides the retention cascade. `rainbow bench` now times each
+  story-page component. 5k fixture: /story/1 20.7 -> 3.3 ms,
+  /api/story/1 21.3 -> 4.8 ms (10 ms budget); live-scale copy: story
+  14.3 -> 4.3 ms. Five new tests; six raw-seed tests backfilled.
+  Gates: fmt OK, clippy clean, 349 tests 0 fail, validate_build ok.

@@ -3453,3 +3453,35 @@ model call). Eligible coverage is 99.5%; the 2 gaps are model-eviction
 fast-fails that re-queue the next day. Eval recommendation: option A
 (keep 500, skip the upgrade path) unless intake sustainably passes
 ~400/day. Owner decision remains open; no config or code changed.
+
+Story-page perf (2026-12-31, self-found, not a registry packet): the
+story page walked the whole store per request. Two read paths fixed.
+`background_for` now takes the precomputed same-set (the router already
+computed it) and finds candidates with a SQL-filtered query
+(topic=?, significance>0, published older, different source, newest
+500) backed by a new `idx_stories_topic(topic, published DESC)` index.
+`related_versions_same` no longer loads every story: a persistent
+title-token index (`story_tokens`, PK token+story_id) answers
+"which stories share >= 3 title tokens", which is a proven superset of
+the same-event rule; model-judged partners come from the judgment set
+and resolve through a URL-only scan only when a judgment involves this
+story. The exact rule still decides; result order and the take(10)
+bound are unchanged. `title_tokens` moved to rainbow-core so the store
+maintains the index with the identical tokenizer. The index is kept
+current in `insert_story` (refresh on every upsert), backfilled on
+migrate for pre-index stories (one transaction, not one fsync per
+token - the per-token autocommit version stalled startup for minutes
+on a busy disk, measured), and rides the S01 retention prune cascade.
+`rainbow bench` gained story-page component timings so the breakdown
+stays measurable. Results (10 ms budget): 5k fixture /story/1 20.7 ->
+3.3 ms, /api/story/1 21.3 -> 4.8 ms; live-scale copy (2302 stories)
+/story 14.3 -> 4.3 ms. In-process: related_versions 9.75 -> 0.07 ms.
+Tests: new `background_scan_uses_the_topic_index`,
+`f5_background_scan_is_capped_to_the_newest_candidates`,
+`token_index_maintained_on_insert_and_revision`,
+`w03_migrate_backfills_story_tokens_for_old_stories`,
+`token_index_pruned_with_their_stories`; six raw-SQL-seeded tests now
+backfill like migrate does. Migration verified on a read-only copy of
+the live DB (server served real content on a temp home). Gates: fmt
+OK, clippy clean, 349 tests 0 fail, validate_build ok. Release binary
+rebuilt (undeployed); live service untouched.
