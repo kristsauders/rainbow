@@ -983,3 +983,21 @@ answer. The first four change what he will experience or something he decided.
   browser check `scripts/reading_flow_check.py`, now wired as the G17 case of
   `scripts/check_packet.sh`; position-restore screenshot in
   /tmp/opencode/reading-flow).
+
+## 2026-12-30 — Prompt version registry (G29)
+
+- **What (G29, 2026-12-30):** every prompt returned by `prompt_for(task)`
+  carries a version string (`ask@1`, `research@1`, `figures@1`,
+  `summary@1`, `comparison@1`, `cluster@1`). Each version must appear in
+  this file or `docs/synthesis.md` before it ships. The test
+  `g29_every_prompt_version_has_a_decision_entry` scans the prompt source
+  for `task@N` strings and fails the build on an undocumented one, so a
+  prompt bump without a recorded decision cannot land silently.
+- **Current registry, today:** `ask@1`, `research@1`, `figures@1`,
+  `summary@1`, `comparison@1` are first versions (no history to record);
+  `cluster@1` is the wording evaluated in
+  `docs/eval-clustering-2026-12-30.md` (S05).
+- **Why:** prompts are product behavior. The version string lives in code
+  next to the prompt text; this log is where the why lives. A bump is a
+  product change and needs an entry like any other decision.
+- **Status:** accepted (process rule; enforced by test).

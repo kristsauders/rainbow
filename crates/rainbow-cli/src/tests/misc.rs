@@ -3158,3 +3158,64 @@ fn g26_welcome_panel_lists_packs_and_pack_add_is_idempotent() {
     let two: Vec<String> = vec!["tech".to_string(), "science".to_string()];
     assert_eq!(add_source_packs(&conn, &two).unwrap(), 21);
 }
+
+#[test]
+fn g29_every_prompt_version_has_a_decision_entry() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let decisions =
+        std::fs::read_to_string(manifest.join("../../docs/decisions.md")).expect("decisions.md");
+    let synthesis =
+        std::fs::read_to_string(manifest.join("../../docs/synthesis.md")).unwrap_or_default();
+    // Scan the prompt source for every `task@N` version string so a new
+    // prompt or a bump is caught without editing the test.
+    let src = std::fs::read_to_string(manifest.join("../rainbow-llm/src/lib.rs")).expect("llm lib");
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    let mut checked = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_lowercase() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_lowercase() || bytes[i].is_ascii_digit()) {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'@' {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j > i + 1 {
+                    let tok = &src[start..j];
+                    assert!(
+                        decisions.contains(tok) || synthesis.contains(tok),
+                        "prompt version {tok} needs a decision entry (G29)"
+                    );
+                    checked += 1;
+                    i = j;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    assert!(
+        checked >= 6,
+        "scan found the six known prompts, got {checked}"
+    );
+    // And the known tasks all resolve to documented versions.
+    for task in [
+        "ask",
+        "research",
+        "figures",
+        "summary",
+        "comparison",
+        "cluster",
+    ] {
+        let Some((version, _)) = prompt_for(task) else {
+            panic!("task {task} must have a prompt");
+        };
+        assert!(
+            decisions.contains(version) || synthesis.contains(version),
+            "task {task} version {version} undocumented"
+        );
+    }
+}

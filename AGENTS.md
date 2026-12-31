@@ -30,6 +30,7 @@ local release has no owner approval gate. Agents use the documented defaults.
 - **Never optimize for time spent.** See `docs/learning.md` §1.
 - **Keep news rules inside the news domain**, so music, books and films can join later.
 - **Never change** ranking, prompts or thresholds in code without an evaluation result and a decision entry.
+- **Record prompt versions.** Every `prompt_for(task)` version string (e.g. `summary@2`) must appear in `docs/decisions.md` or `docs/synthesis.md`; the G29 test fails the build otherwise.
 - **Check the outside world.** APIs close and models change. Test an assumption before designing on it,
   and write down the date.
 - **Rewrite, do not append.** When a design changes, edit the text so it reads as one document. Patching

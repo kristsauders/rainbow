@@ -920,7 +920,7 @@ dated line in the progress log.
   WAL on): stories stored exactly once, no duplicate revisions, no locked
   errors surfaced. Fix with the existing job claim if a race shows.
   Acceptance: test.
-- [ ] **G29. Prompt-version decision check.** Add a test that every prompt
+- [x] **G29. Prompt-version decision check.** Add a test that every prompt
   version returned by `prompt_for(task)` (for example `summary@1`) appears
   in `docs/decisions.md` or `docs/synthesis.md`, so a prompt bump without a
   recorded decision fails the build. Acceptance: test green today; document
@@ -1401,6 +1401,16 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   Temp-home end-to-end (init + ingest + serve + /feed 200) confirms the
   normal write path is unaffected. Full gates green (226 unit + 55 e2e),
   suite + check_packet pass.
+- 2026-12-30 G29: prompt-version decision check. New test
+  `g29_every_prompt_version_has_a_decision_entry` scans
+  rainbow-llm/src/lib.rs for every `task@N` version string (so future
+  prompts and bumps are caught without editing the test) and requires each
+  to appear in docs/decisions.md or docs/synthesis.md; the six known tasks
+  are also checked through `prompt_for`. Added the registry entry to
+  docs/decisions.md (ask@1, research@1, figures@1, summary@1,
+  comparison@1 first versions; cluster@1 evaluated in
+  docs/eval-clustering-2026-12-30.md) and the rule to AGENTS.md. Full
+  gates green (227 unit + 55 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
