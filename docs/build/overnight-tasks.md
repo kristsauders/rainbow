@@ -790,12 +790,27 @@ dated line in the progress log.
   pager placement, garbage page values, zero-match page). Live: "climate"
   shows "29 result(s), page 1 of 2" with a Next link; no-match shows
   "0 result(s)". Full gates green (206 unit + 48 e2e), deployed.
-- [ ] **G15. Day markers in the feed.** In the reading layout insert small
-  "Today", "Yesterday", "Monday, Dec 28" dividers between cards based on
-  `published`; keep sealed pages byte-identical (derive from the same frozen
-  visit slice) and infinite scroll consistent (a page can start mid-day, so
-  compare with the last rendered card). Screenshots light/dark desktop/mobile.
-  Acceptance: order tests + screenshots.
+- [x] **G15. Day markers in the feed.** Done: small `day-marker` dividers
+  ("Today", "Yesterday", else "Monday, Dec 28", year added when it differs)
+  sit above the first card of each day group in the feed, reading layout
+  included (both layouts share the markup). `render_feed_cards` folds in the
+  old `render_cards`; dividers derive from `published` only, anchored to the
+  frozen visit day (`feed_visit.created`) so sealed pages stay byte-identical,
+  and a page that starts mid-day compares against the previous page's last
+  card day (no repeated divider on infinite scroll). Stories without a
+  published date carry no day and break no chain. Day boundaries follow the
+  host's local day (`date +%z`, cached, UTC fallback) because a UTC boundary
+  labelled the owner's evening "Yesterday" (docs/decisions.md). Tests: unit
+  `g15_day_labels_and_weekdays` (2026-12-30 = Wed, Dec 28 = Mon anchors),
+  `g15_local_offset_parsing`, `g15_feed_day_dividers_track_day_changes_and_page_boundaries`;
+  e2e `g15_feed_has_day_markers_and_seals_identically` and
+  `g15_day_markers_stay_consistent_across_pages` (25 inserted stories over
+  two local days: page 1 one "Today" divider, page 2 opens "Yesterday" above
+  its first card, both pages byte-identical). Screenshots light/dark ×
+  desktop/mobile in /tmp/opencode/g15-shots, dark verified #14120f and light
+  #f7f4ee by pixel sample. Live: "Today / Yesterday / Monday, Dec 28 /
+  Sunday, Dec 27 / Thursday, Dec 24". Full gates green (209 unit + 50 e2e),
+  deployed.
 - [ ] **G16. "Since you were last here" (spec item).** `docs/ui.md` promises
   it for a returning reader. Design (one page or a top-of-feed section):
   stories published since the last visit's `created`, ranked, capped at 10,
@@ -1161,6 +1176,13 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   they go somewhere, garbage page falls back to 1; e2e covers page sizes,
   no-overlap coverage, beyond-end, zero state; live "climate" 29 results
   page 1 of 2; full gates green (206 unit + 48 e2e), deployed.
+- 2026-12-30 G15: day dividers in the feed ("Today"/"Yesterday"/weekday
+  date), frozen-visit anchor keeps sealed pages identical, mid-day page
+  starts compare against the previous page's last card; local-day
+  boundaries (date +%z cached, UTC fallback) after live showed UTC calling
+  the owner's evening "Yesterday"; decisions.md entry; 3 unit + 2 e2e
+  tests; 4 screenshots; live "Today / Yesterday / Monday, Dec 28...";
+  full gates green (209 unit + 50 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

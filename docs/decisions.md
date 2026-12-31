@@ -914,3 +914,21 @@ answer. The first four change what he will experience or something he decided.
   is deleted.
 - **Status:** accepted (agent-decidable: deterministic ingest filter, no
   ranking/prompt/threshold change; evaluation recorded).
+## 2026-12-30 — Feed day dividers follow the host's local day (G15)
+
+- **What (G15, 2026-12-30):** feed day dividers ("Today" / "Yesterday" /
+  "Monday, Dec 28") follow the host's local calendar day, not UTC. The
+  owner lives on US Eastern time; a UTC boundary labelled the owner's
+  whole evening as "Yesterday" (verified live: 22:15 EST is already the
+  next UTC day).
+- **How:** `local_offset_secs()` reads `date +%z` once per process
+  (cached in a `OnceLock`, UTC fallback when unreadable) and
+  `unix_day_local()` applies it to every timestamp. The current offset is
+  applied to all timestamps, so a story within an hour of local midnight
+  across a DST change can land on the neighbouring day; retention (30-day
+  default) bounds that window and the cost is one mislabelled divider for
+  a few hours, twice a year. Sealed pages stay byte-identical because the
+  anchor day comes from the frozen visit and the offset is host-stable.
+- **Status:** accepted (agent-decidable: presentation only, no
+  ranking/prompt/threshold change; e2e + unit tests and four screenshots
+  in /tmp/opencode/g15-shots record the evidence).

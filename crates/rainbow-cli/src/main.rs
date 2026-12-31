@@ -2774,8 +2774,48 @@ fn enqueue_cluster_judgments_with(
     i64::from(enqueued)
 }
 
-fn render_feed_cards(conn: &Connection, stories: &[Story], now_ts: i64) -> String {
-    render_cards(conn, &dedupe_versions(conn, stories.to_vec()), now_ts)
+/// G15: feed cards with day dividers. `ref_day` is the frozen visit day
+/// (the "Today" anchor, so sealed pages keep their dividers); `prev_day`
+/// is the day of the last card rendered on the previous page, so infinite
+/// scroll does not repeat a divider when a page starts mid-day. Stories
+/// without a published date carry no day and break no chain.
+fn render_feed_cards(
+    conn: &Connection,
+    stories: &[Story],
+    now_ts: i64,
+    ref_day: i64,
+    prev_day: Option<i64>,
+) -> String {
+    let stories = dedupe_versions(conn, stories.to_vec());
+    let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
+    let gists = gists_for(conn, &ids);
+    let reads = read_map(conn);
+    let mut out = String::new();
+    let mut prev = prev_day;
+    for (i, s) in stories.iter().enumerate() {
+        if s.published > 0 {
+            let day = unix_day_local(s.published);
+            if prev.is_none_or(|p| p != day) {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut out,
+                    format_args!(
+                        "<div class=\"day-marker\">{}</div>",
+                        day_label(day, ref_day)
+                    ),
+                );
+            }
+            prev = Some(day);
+        }
+        out.push_str(&card_inner(
+            s,
+            now_ts,
+            i == 0,
+            false,
+            gists.get(&s.id).map(String::as_str),
+            changed_since_read(&reads, s),
+        ));
+    }
+    out
 }
 
 fn why_clustered(s: &Story, rel: &[Story]) -> String {
@@ -3197,6 +3237,94 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// G15: UTC day number (days since the epoch) for a timestamp.
+fn unix_day(ts: i64) -> i64 {
+    ts.div_euclid(86_400)
+}
+
+/// G15: the host's current UTC offset in seconds, read once from the
+/// system clock (`date +%z`) and cached, so day dividers follow the
+/// owner's lived day instead of UTC midnight. Falls back to UTC when the
+/// offset cannot be read. The current offset is applied to every
+/// timestamp, so a story sitting within an hour of local midnight across
+/// a DST change can land on the neighbouring day; retention bounds that
+/// window (docs/decisions.md 2026-12-30).
+fn local_offset_secs() -> i64 {
+    static OFF: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| {
+        std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map_or(0, |s| parse_z_offset(&s))
+    })
+}
+
+/// Parse a `date +%z` field like "-0500" or "+0130" into seconds.
+fn parse_z_offset(s: &str) -> i64 {
+    let s = s.trim();
+    let (sign, rest) = if let Some(r) = s.strip_prefix('+') {
+        (1, r)
+    } else if let Some(r) = s.strip_prefix('-') {
+        (-1, r)
+    } else {
+        return 0;
+    };
+    // +hhmm (a trailing seconds field is ignored); shorter is malformed.
+    if rest.len() < 4 {
+        return 0;
+    }
+    let Some(hh) = rest.get(0..2).and_then(|h| h.parse::<i64>().ok()) else {
+        return 0;
+    };
+    let mm = rest
+        .get(2..4)
+        .and_then(|m| m.parse::<i64>().ok())
+        .unwrap_or(0);
+    sign * (hh * 3600 + mm * 60)
+}
+
+/// G15: local day number — the day boundary the reader lives by.
+fn unix_day_local(ts: i64) -> i64 {
+    (ts + local_offset_secs()).div_euclid(86_400)
+}
+
+/// G15: weekday name for a UTC day number. 1970-01-01 (day 0) was a
+/// Thursday, which is index 4 in a Sunday-first array, hence +4.
+fn weekday_name(day: i64) -> &'static str {
+    WEEKDAYS[usize::try_from((day + 4).rem_euclid(7)).unwrap_or(0)]
+}
+
+/// G15: day divider label relative to the frozen visit day: "Today",
+/// "Yesterday", else "Monday, Dec 28" (year added when it differs).
+fn day_label(day: i64, ref_day: i64) -> String {
+    if day == ref_day {
+        return "Today".to_string();
+    }
+    if day == ref_day - 1 {
+        return "Yesterday".to_string();
+    }
+    let (y, m, d) = civil_from_days(day);
+    let mon = MONTHS[usize::try_from((m - 1).clamp(0, 11)).unwrap_or(0)];
+    let wd = weekday_name(day);
+    if y == civil_from_days(ref_day).0 {
+        format!("{wd}, {mon} {d}")
+    } else {
+        format!("{wd}, {mon} {d}, {y}")
+    }
+}
+
 /// Quiet human time for cards: relative when recent, a plain date when
 /// old. Never invents a date when the source did not give one.
 fn relative_time(published: i64, now_ts: i64) -> String {
@@ -3216,8 +3344,8 @@ fn relative_time(published: i64, now_ts: i64) -> String {
     if diff < 7 * 86_400 {
         return format!("{}d ago", diff / 86_400);
     }
-    let (y, m, d) = civil_from_days(published.div_euclid(86_400));
-    let this_year = civil_from_days(now_ts.div_euclid(86_400)).0;
+    let (y, m, d) = civil_from_days(unix_day(published));
+    let this_year = civil_from_days(unix_day(now_ts)).0;
     let mon = MONTHS[usize::try_from((m - 1).clamp(0, 11)).unwrap_or(0)];
     if y == this_year {
         format!("{mon} {d}")
@@ -3934,24 +4062,6 @@ fn pager_html(pg: usize, has_next: bool) -> String {
     }
 }
 
-fn render_cards(conn: &Connection, stories: &[Story], now_ts: i64) -> String {
-    let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
-    let gists = gists_for(conn, &ids);
-    let reads = read_map(conn);
-    let mut out = String::new();
-    for (i, s) in stories.iter().enumerate() {
-        out.push_str(&card_inner(
-            s,
-            now_ts,
-            i == 0,
-            false,
-            gists.get(&s.id).map(String::as_str),
-            changed_since_read(&reads, s),
-        ));
-    }
-    out
-}
-
 /// I07: every status the server can emit gets a real reason phrase.
 /// The old map returned "Error" for 400/403/500, breaking clients
 /// that parse the status line.
@@ -4338,10 +4448,29 @@ fn handle(stream: &mut TcpStream) {
                 let _ = ensure_visit(&conn, now(), 0, true);
                 warm_head_jobs(&conn);
             }
-            let (visit_ids, _created) = active_visit(&conn).unwrap_or_default();
+            let (visit_ids, visit_created) = active_visit(&conn).unwrap_or_default();
             let ids = visit_page_ids(&visit_ids, pg);
             let stories = load_stories_by_ids(&conn, &ids);
-            let cards = render_feed_cards(&conn, &stories, now());
+            // G15: day dividers follow the host's local day (the reader's
+            // lived day) anchored to the frozen visit, so a sealed page
+            // keeps its dividers; the previous page's last day keeps
+            // infinite scroll consistent when a page starts mid-day.
+            let ref_day = unix_day_local(visit_created);
+            let prev_day = if pg > 1 {
+                visit_ids
+                    .get((pg - 1).saturating_mul(PAGE_SIZE).saturating_sub(1))
+                    .and_then(|id| {
+                        conn.query_row("SELECT published FROM stories WHERE id=?1", [*id], |r| {
+                            r.get::<_, i64>(0)
+                        })
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .map(unix_day_local)
+                    })
+            } else {
+                None
+            };
+            let cards = render_feed_cards(&conn, &stories, now(), ref_day, prev_day);
             let db_stories: i64 = conn
                 .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
                 .unwrap_or(0);
@@ -13251,6 +13380,96 @@ mod tests {
         assert_eq!(row(4).0, "leased", "other process untouched");
         // A second pass is a no-op: nothing of ours is left leased.
         assert_eq!(requeue_leases(&conn, ":4242", 1001), (0, 0));
+    }
+    #[test]
+    fn g15_day_labels_and_weekdays() {
+        // Anchor: 2026-12-30 00:00 UTC is day 20817, a Wednesday; Dec 28
+        // is the Monday two days earlier (the queue's own example).
+        let wed = unix_day(1_798_588_800);
+        assert_eq!(wed, 20_817);
+        assert_eq!(days_from_civil(2026, 12, 30), wed);
+        assert_eq!(civil_from_days(wed), (2026, 12, 30));
+        assert_eq!(weekday_name(wed), "Wednesday");
+        assert_eq!(weekday_name(wed - 2), "Monday");
+        assert_eq!(day_label(wed, wed), "Today");
+        assert_eq!(day_label(wed - 1, wed), "Yesterday");
+        assert_eq!(day_label(wed - 2, wed), "Monday, Dec 28");
+        // A different year adds the year; the weekday is checked against
+        // the same function the label uses, so the test stays honest.
+        let old = days_from_civil(2025, 10, 9);
+        assert_eq!(
+            day_label(old, wed),
+            format!("{}, Oct 9, 2025", weekday_name(old))
+        );
+    }
+    #[test]
+    fn g15_local_offset_parsing() {
+        assert_eq!(parse_z_offset("-0500"), -5 * 3600);
+        assert_eq!(parse_z_offset("+0130"), 3600 + 30 * 60);
+        assert_eq!(parse_z_offset("+0000"), 0);
+        assert_eq!(parse_z_offset("-050000"), -5 * 3600, "seconds ignored");
+        assert_eq!(parse_z_offset("+05"), 0, "too short is malformed");
+        assert_eq!(parse_z_offset("garbage"), 0);
+        assert_eq!(parse_z_offset(""), 0);
+        // The live host offset is a plausible wall-clock offset.
+        let off = local_offset_secs();
+        assert!(
+            (-12 * 3600..=14 * 3600).contains(&off),
+            "host offset {off} out of range"
+        );
+    }
+    #[test]
+    fn g15_feed_day_dividers_track_day_changes_and_page_boundaries() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let story = |id: i64, published: i64| Story {
+            id,
+            url: format!("https://8.8.8.8/g15/{id}"),
+            title: format!("Story {id}"),
+            summary: "A summary.".into(),
+            body: "Body text.".into(),
+            source: "Fixture Wire (synthetic)".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        let ref_day = 20_817; // 2026-12-30, the visit's frozen day.
+        let noon = |day: i64| day * 86_400 + 12 * 3600;
+        let stories = vec![
+            story(1, noon(ref_day)),
+            story(2, noon(ref_day)),
+            story(3, noon(ref_day)),
+            story(4, noon(ref_day - 1)), // Yesterday
+            story(5, noon(ref_day - 1)),
+            story(6, 0),            // no published date: no divider, breaks no chain
+            story(7, noon(20_810)), // Wednesday, Dec 23
+        ];
+        let html = render_feed_cards(&conn, &stories, 0, ref_day, None);
+        // Page 1 always opens with a divider; one per real day change.
+        assert_eq!(html.matches("class=\"day-marker\"").count(), 3);
+        assert!(html.contains(">Today<"), "opens with Today");
+        assert!(html.contains(">Yesterday<"), "day change gets Yesterday");
+        assert!(
+            html.contains(">Wednesday, Dec 23<"),
+            "older day gets its weekday label"
+        );
+        // The Yesterday divider must precede the first Yesterday story.
+        let marker = html.find(">Yesterday<").unwrap();
+        let card4 = html.find("Story 4").unwrap();
+        assert!(marker < card4, "divider sits above its day's cards");
+        // A page that starts mid-day: the previous page's last day is
+        // today, so the first (today) card gets no divider.
+        let same_day = vec![story(1, noon(ref_day)), story(2, noon(ref_day))];
+        let html = render_feed_cards(&conn, &same_day, 0, ref_day, Some(ref_day));
+        assert_eq!(html.matches("class=\"day-marker\"").count(), 0);
+        // ...but a different previous day still opens the page with one.
+        let html = render_feed_cards(&conn, &same_day, 0, ref_day, Some(ref_day - 1));
+        assert_eq!(html.matches("class=\"day-marker\"").count(), 1);
+        assert!(html.contains(">Today<"));
     }
     #[test]
     fn t10_feedback_from_ui_save_topic_adjust_undo_and_reset() {

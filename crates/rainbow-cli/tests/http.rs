@@ -2742,3 +2742,128 @@ fn g14_search_paginates_with_honest_counts_and_pager() {
         "no pager for a single empty page"
     );
 }
+
+#[test]
+fn g15_feed_has_day_markers_and_seals_identically() {
+    let srv = start();
+    let first = req(&srv.base, "GET", "/feed?page=1", &[], None).unwrap();
+    let second = req(&srv.base, "GET", "/feed?page=1", &[], None).unwrap();
+    assert_eq!(first.status, 200);
+    assert_eq!(
+        first.body, second.body,
+        "day markers must not break sealed-page byte identity"
+    );
+    // The fixture corpus spans two days on a stable clock, so the feed
+    // must carry at least the opening divider and a day change.
+    assert!(
+        first.body.contains("class=\"day-marker\""),
+        "feed must show day dividers"
+    );
+    assert!(
+        first.body.matches("class=\"day-marker\"").count() >= 2,
+        "fixture corpus spans two days: got {} dividers",
+        first.body.matches("class=\"day-marker\"").count()
+    );
+    // Every divider is a plain label: Today/Yesterday or a weekday date.
+    for m in first.body.match_indices("class=\"day-marker\">") {
+        let label: String = first.body[m.0 + 18..]
+            .chars()
+            .take_while(|c| *c != '<')
+            .collect();
+        assert!(
+            label == "Today" || label == "Yesterday" || label.contains(", "),
+            "unexpected day label {label:?}"
+        );
+    }
+}
+
+#[test]
+fn g15_day_markers_stay_consistent_across_pages() {
+    let srv = start();
+    let db = srv.home.join("rainbow.sqlite3");
+    // 25 substantive stories over two LOCAL days: 20 at local noon today
+    // (page 1 exactly) and 5 at local noon yesterday (page 2 starts at a
+    // day change). Topics cycle so the head keeps 3 topics and no
+    // diversity swap disturbs the order. The local offset is read the
+    // same way the server reads it (same host), so the day numbers match
+    // even when UTC and local time fall on different dates.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let now = i64::try_from(now).unwrap_or(0);
+    let z = Command::new("date")
+        .arg("+%z")
+        .output()
+        .expect("date available on Linux");
+    let z = String::from_utf8_lossy(&z.stdout);
+    let sign = if z.contains('-') { -1 } else { 1 };
+    let digits: String = z.chars().filter(char::is_ascii_digit).collect();
+    let (hh, mm) = (
+        digits
+            .get(0..2)
+            .and_then(|h| h.parse::<i64>().ok())
+            .unwrap_or(0),
+        digits
+            .get(2..4)
+            .and_then(|m| m.parse::<i64>().ok())
+            .unwrap_or(0),
+    );
+    let offset = sign * (hh * 3600 + mm * 60);
+    // UTC timestamp of local midnight today, then local noon of each day.
+    let local_midnight = (now + offset).div_euclid(86_400) * 86_400 - offset;
+    let today_noon = local_midnight + 12 * 3600;
+    let yesterday_noon = local_midnight - 86_400 + 12 * 3600;
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        let topics = ["world", "science", "tech"];
+        for i in 0..25 {
+            let published = if i < 20 { today_noon } else { yesterday_noon };
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+                 VALUES(?1,?2,'a summary','a body','G15 Wire',?3,'en',?4,50,1,1,0)",
+                rusqlite::params![
+                    format!("https://8.8.8.8/g15/{i}"),
+                    format!("G15 story {i:02}"),
+                    topics[i % 3],
+                    published
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let p1 = req(&srv.base, "GET", "/feed?page=1", &[], None).unwrap();
+    let p1b = req(&srv.base, "GET", "/feed?page=1", &[], None).unwrap();
+    assert_eq!(p1.body, p1b.body, "page 1 must stay byte-identical");
+    // Page 1: one divider ("Today") above 20 same-day cards.
+    assert_eq!(
+        p1.body.matches("class=\"day-marker\"").count(),
+        1,
+        "page 1 is a single day: got {} dividers",
+        p1.body.matches("class=\"day-marker\"").count()
+    );
+    assert!(p1.body.contains(">Today<"), "page 1 opens with Today");
+    let p2 = req(&srv.base, "GET", "/feed?page=2", &[], None).unwrap();
+    let p2b = req(&srv.base, "GET", "/feed?page=2", &[], None).unwrap();
+    assert_eq!(p2.body, p2b.body, "page 2 must stay byte-identical");
+    // Page 2 starts a new day: its first divider is "Yesterday", and it
+    // sits above the first card (the previous page's last day was today,
+    // so no divider is repeated for the same day).
+    let first_marker = p2.body.find("class=\"day-marker\"").unwrap();
+    assert!(p2.body[first_marker..].starts_with("class=\"day-marker\">Yesterday<"));
+    let first_card = p2.body.find("class=\"card").unwrap();
+    assert!(
+        first_marker < first_card,
+        "divider sits above its day's cards"
+    );
+    assert!(
+        !p2.body.contains(">Today<"),
+        "page 2 has no same-day divider to repeat"
+    );
+    // Older stories below keep their own dividers.
+    assert!(
+        p2.body.matches("class=\"day-marker\"").count() >= 2,
+        "fixture days below get their own dividers"
+    );
+}

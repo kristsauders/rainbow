@@ -63,6 +63,11 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 /* ── Feed cards: hairline rows, no boxes, no repeated metadata ── */
 .card{padding:1.1rem 0;border-bottom:1px solid var(--line);margin:0}
 .card:last-of-type{border-bottom:0}
+/* G15: small day dividers between cards; the hairline above belongs to
+   the previous card, the marker opens the next day's group. */
+.day-marker{font-size:.72rem;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--mut);padding:1.05rem 0 .15rem}
+.day-marker:first-child{padding-top:.2rem}
+[data-layout=index] .day-marker{padding:.5rem 0 .1rem}
 .card h2{font:600 clamp(1.18rem,1.8vw,1.34rem)/1.25 var(--serif);letter-spacing:-.008em;margin:0 0 .3rem;text-wrap:balance}
 .card h2 a{color:inherit;text-decoration:none}
 .card h2 a:hover{text-decoration:underline;text-decoration-color:var(--accent)}
