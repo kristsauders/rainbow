@@ -958,3 +958,28 @@ answer. The first four change what he will experience or something he decided.
   ranking, prompts or thresholds; 3 unit + 1 e2e tests and four
   light/dark x desktop/mobile screenshots in /tmp/opencode/g16-shots record
   the evidence).
+
+## 2026-12-30 — Reading position restore via sessionStorage (G17)
+
+- **What (G17, 2026-12-30):** `docs/ui.md` promises a reload restores the
+  reader's position in the feed. Implemented client-side: the first-visible
+  story id is saved to `sessionStorage` (throttled on scroll, feed pages
+  only) and on load the feed scrolls back to it, appending pages through the
+  existing infinite-scroll loader when the story sits beyond page 1 (capped
+  at six appends; if the story has left the visit the feed stays at the top,
+  honestly).
+- **Why sessionStorage and not `?anchor=<id>`:** the feed already uses
+  `anchor` for sealed-page pagination (I06), so reusing it for position would
+  conflate two meanings and leak scroll state into shareable URLs. A URL
+  anchor would also fight the fresh head: a read-aware recomposition can
+  reorder the visit, and the position story is then found by id wherever it
+  now sits. sessionStorage keeps position per tab, per session, never shared,
+  never sent to the server, and clears when the tab closes.
+- **Interaction with the fresh head (S06):** the head still decides which
+  stories lead; restore only finds the saved story in the (possibly
+  recomposed) visit and scrolls to it. No redirect, no URL change, sealed
+  pages unaffected.
+- **Status:** accepted (agent-decidable: presentation only; acceptance is the
+  browser check `scripts/reading_flow_check.py`, now wired as the G17 case of
+  `scripts/check_packet.sh`; position-restore screenshot in
+  /tmp/opencode/reading-flow).

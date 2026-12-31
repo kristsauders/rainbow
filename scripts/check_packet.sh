@@ -137,6 +137,11 @@ case "${1:-}" in
   X01)
     cargo test --workspace x01_ -- --nocapture
     ;;
+  G17)
+    # UI packet: browser check of the reading flow incl. position restore.
+    # Skips cleanly (exit 0) when Chrome or websockets is absent.
+    python3 scripts/reading_flow_check.py
+    ;;
   *)
     echo "check_packet: no packet-specific live check for '${1:-none}' yet; full suite passed"
     ;;

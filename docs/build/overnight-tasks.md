@@ -831,11 +831,19 @@ dated line in the progress log.
   /tmp/opencode/g16-shots, both modes verified by eye. decisions.md entry.
   Live: migrated (`since` column), feed 200, digest correctly empty until a
   story arrives. Full gates green (212 unit + 51 e2e), deployed.
-- [ ] **G17. Reading position restore.** `docs/ui.md` promises that a reload
-  restores position. Store the first visible story id in `sessionStorage`
-  and pass it as `?anchor=<id>` on reload (or restore scroll after load with
-  infinite scroll accounted for). Extend `scripts/reading_flow_check.py`.
-  Acceptance: script asserts the same story is visible after reload.
+- [x] **G17. Reading position restore.** Done with the client-side option
+  (the task's second form): first-visible story id saved to `sessionStorage`
+  (throttled scroll, feed pages only, numeric guard before selector use) and
+  on load the feed scrolls back to it, appending pages through the exposed
+  infinite-scroll loader when the story sits beyond page 1 (capped at six
+  appends; absent story leaves the feed honestly at the top). Chose
+  sessionStorage over `?anchor=` because `anchor` already means sealed-page
+  pagination and a URL would leak scroll state; decisions.md entry.
+  `scripts/reading_flow_check.py` extended (clears the saved position before
+  the fresh-head reload check so the two are isolated; new block scrolls to a
+  deep story, reloads, asserts the same story is visible) and wired as the G17
+  case of `scripts/check_packet.sh`. Screenshot desktop-position-restored
+  shows the feed mid-list after reload. Full gates green.
 - [ ] **G18. Health and drill additions.** Add database size, WAL size,
   revision churn (G5), days since the newest backup (warn after 2), and a
   cheap model-endpoint reachability line to `rainbow health`; run
@@ -1206,6 +1214,14 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   1 e2e tests; 4 light/dark x desktop/mobile screenshots; decisions.md
   entry; live migrated, feed 200, digest correctly empty until a story
   arrives; full gates green (212 unit + 51 e2e), deployed.
+- 2026-12-30 G17: reading position restore. First-visible story id in
+  sessionStorage (throttled, feed pages only, numeric guard); on load the feed
+  scrolls back to it and appends pages via the exposed infinite-scroll loader
+  when it sits beyond page 1 (six-append cap). sessionStorage chosen over
+  ?anchor= (anchor already means sealed-page pagination; decisions.md entry).
+  reading_flow_check.py extended + wired as the G17 case of check_packet.sh;
+  browser check asserts the same deep story visible after reload; screenshot
+  shows the feed mid-list. Full gates green (212 unit + 51 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

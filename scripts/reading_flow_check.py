@@ -194,6 +194,9 @@ async def main():
             assert set(seen_ids) <= set(all_ids), "seen rows contain non-feed stories"
 
             # Reload: seen stories rank below unseen on a fresh visit head.
+            # Clear any saved reading position first so this check isolates
+            # the fresh-head rotation (position restore is checked below).
+            await cdp.ev("sessionStorage.removeItem('rainbow-feed-pos')")
             await cdp.send("Page.navigate", {"url": f"http://127.0.0.1:{port}/feed"})
             await cdp.wait_load()
             await poll(cdp, "document.querySelectorAll('main .card').length", pred=lambda n: n >= 20)
@@ -219,7 +222,40 @@ async def main():
             await cdp.wait_load()
             await poll(cdp, "document.querySelectorAll('main .card').length", pred=lambda n: n >= 20)
             shots.append(await shot("mobile-light"))
-        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes")
+
+            # G17: reading position restore. Load deep pages, put a known
+            # story at the top of the viewport, reload, and assert the same
+            # story is visible again (position restored, not reset to top).
+            await cdp.send("Emulation.setDeviceMetricsOverride", {"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+            await cdp.send("Page.navigate", {"url": f"http://127.0.0.1:{port}/feed"})
+            await cdp.wait_load()
+            await poll(cdp, "document.querySelectorAll('main .card').length", pred=lambda n: n >= 20)
+            for _ in range(8):
+                await cdp.ev("window.scrollTo(0, document.documentElement.scrollHeight)")
+                await asyncio.sleep(0.3)
+                if await cdp.ev("document.querySelectorAll('main .card').length") >= 40:
+                    break
+            target = await cdp.ev("[].slice.call(document.querySelectorAll('main .card')).map(function(c){return c.getAttribute('data-id');})[25]")
+            # Instant scrolling so the setup jump settles before we sample it.
+            await cdp.ev("document.documentElement.style.scrollBehavior='auto'")
+            await cdp.ev("(function(){var el=document.querySelector('.card[data-id=\"'+%s+'\"]');if(el)el.scrollIntoView({block:'start',behavior:'instant'});})()" % json.dumps(target))
+            await cdp.ev("window.dispatchEvent(new Event('scroll'))")
+            await asyncio.sleep(0.3)
+            pos = await cdp.ev("sessionStorage.getItem('rainbow-feed-pos')")
+            assert pos == target, f"saved position {pos!r} != target {target!r}"
+            await cdp.send("Page.reload")
+            await cdp.wait_load()
+            # Position restore appends pages until the story is back, then scrolls to it.
+            await poll(cdp, "(function(){return !!document.querySelector('.card[data-id=\"'+%s+'\"]');})()" % json.dumps(target), timeout=20)
+            vis = await poll(
+                cdp,
+                "(function(){var el=document.querySelector('.card[data-id=\"'+%s+'\"]');if(!el)return false;var r=el.getBoundingClientRect();return r.top>=-8&&r.top<window.innerHeight;})()" % json.dumps(target),
+                pred=bool,
+                timeout=10,
+            )
+            assert vis, f"story {target} not visible after reload: position not restored"
+            shots.append(await shot("desktop-position-restored"))
+        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes")
         print("screenshots: " + ", ".join(shots))
     finally:
         if chrome:

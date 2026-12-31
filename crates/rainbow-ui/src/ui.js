@@ -86,6 +86,9 @@ function initInfiniteFeed(){
   }catch(e){loading=false;failures++;if(failures<=2){setTimeout(loadMore,1500*failures);}else{toast('Could not load more stories');showRetry();}return;}
   loading=false;
  }
+ // G17: expose the page loader so position restore can append pages until
+ // the reader's saved story is present again, without navigating.
+ window.__rbFeed={load:loadMore,isLoading:function(){return loading;},isDone:function(){return done;}};
  if('IntersectionObserver' in window){
   var io=new IntersectionObserver(function(entries){if(entries.some(function(x){return x.isIntersecting;}))loadMore();},{rootMargin:'600px'});
   io.observe(sentinel);
@@ -110,9 +113,36 @@ function observeSeenCards(){
  }
  [].slice.call(document.querySelectorAll('main .card')).forEach(function(c){if(!c.__seenObserved){c.__seenObserved=1;__seenObs.observe(c);}});
 }
+var __feedPosKey='rainbow-feed-pos';
+function __feedOnFeed(){return (location.pathname==='/'||location.pathname==='/feed')&&!new URLSearchParams(location.search).get('topic');}
+function firstVisibleCardId(){var cards=document.querySelectorAll('main .card');var vh=window.innerHeight||800;for(var i=0;i<cards.length;i++){var r=cards[i].getBoundingClientRect();if(r.bottom>56&&r.top<vh){return cards[i].getAttribute('data-id')||cards[i].id.replace('story-','');}}return null;}
+var __feedPosT=0;
+function saveFeedPos(){if(!__feedOnFeed())return;var id=firstVisibleCardId();if(id)sessionStorage.setItem(__feedPosKey,id);}
+window.addEventListener('scroll',function(){var n=Date.now();if(n-__feedPosT<120)return;__feedPosT=n;saveFeedPos();},{passive:true});
+// G17: reload restores position. The saved first-visible story is scrolled
+// back into view; when it sits beyond page 1 the exposed loader appends
+// pages (infinite scroll accounted for) until it is present, capped so a
+// story that left the visit cannot spin forever.
+async function restoreFeedPosition(){
+ if(!__feedOnFeed())return;
+ var pos=sessionStorage.getItem(__feedPosKey);if(!pos||!/^\d+$/.test(pos))return;
+ function cardEl(){return document.querySelector('main .card[data-id="'+pos+'"]');}
+ function scrollToIt(){var e=cardEl();if(e){e.scrollIntoView({block:'start'});return true;}return false;}
+ if(scrollToIt())return;
+ var feed=window.__rbFeed;
+ for(var i=0;i<6;i++){
+  if(!feed||feed.isDone())return;
+  var w=0;while(feed.isLoading()&&w++<40){await new Promise(function(r){setTimeout(r,60);});}
+  if(feed.isDone())return;
+  await feed.load();
+  await new Promise(function(r){setTimeout(r,60);});
+  if(scrollToIt())return;
+ }
+}
 syncSaved();
 initInfiniteFeed();
 observeSeenCards();
+restoreFeedPosition();
 var __pageStory=storyIdFromPath();if(__pageStory)postJson('/api/read',{story_id:__pageStory}).catch(function(){});
 document.addEventListener('keydown',function(e){var t=e.target;var help=document.getElementById('sheet-help'),sh=document.getElementById('sheet'),modal=help||sh;if(e.key==='Tab'&&modal){trapFocus(e,modal);return;}if(e.key==='Escape'&&help){e.preventDefault();closeHelp();return;}if(e.key==='Escape'&&sh){e.preventDefault();closeSheet(true);return;}if(sh||help)return;if(t&&(t.tagName==='INPUT'||t.tagName==='SELECT'||t.tagName==='TEXTAREA'))return;if(e.metaKey||e.ctrlKey||e.altKey)return;var cards=[].slice.call(document.querySelectorAll('.card'));var cur=cards.findIndex(function(c){return c.contains(document.activeElement);});if(e.key==='j'||e.key==='k'){e.preventDefault();var n=e.key==='j'?Math.min(cards.length-1,cur+1):Math.max(0,cur-1);cards.forEach(function(c){c.classList.remove('selected');});if(cards[n]){cards[n].classList.add('selected');var a=cards[n].querySelector('h2 a');if(a)a.focus();}}else if(e.key==='s'&&cur>=0){save(parseInt(cards[cur].id.replace('story-',''),10),cards[cur].querySelector('button'));}else if(e.key==='l'&&cur>=0){speakStory(parseInt(cards[cur].id.replace('story-',''),10));}else if(e.key==='a'){var q=document.getElementById('q');if(q){e.preventDefault();q.focus();}}else if(e.key==='/'){e.preventDefault();location.href='/search';}else if(e.key==='?'){e.preventDefault();if(help){closeHelp();return;}__helpOpener=document.activeElement;var d=document.createElement('div');d.id='sheet-help';d.innerHTML='<div class="box" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts"><h2>Keyboard</h2><p><strong>j / k</strong> move between stories<br><strong>Enter</strong> open<br><strong>Esc</strong> close<br><strong>s</strong> save<br><strong>l</strong> listen<br><strong>a</strong> ask about this story<br><strong>/</strong> search<br><strong>?</strong> this help</p><button data-action="close-help">Close</button></div>';d.addEventListener('click',function(ev){if(ev.target===d)closeHelp();});document.body.appendChild(d);d.querySelector('button').focus();}});
 function storyIdFromPath(){var m=location.pathname.match(/^\/story\/(\d+)/);return m?parseInt(m[1],10):null;}
