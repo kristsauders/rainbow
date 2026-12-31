@@ -906,6 +906,14 @@ fn ui_ask_and_research_are_cancellable_client_side() {
         "closing the sheet aborts both in-flight requests"
     );
     assert!(JS.contains("function rbAborted") && JS.contains("AbortError"));
+    // A non-answer response (e.g. the 400 for an overlong question) must
+    // show the server's message, not render "undefined" as the answer.
+    assert!(
+        JS.matches("if(!d.answer){a.textContent=d.error||'Could not ask right now.';return;}")
+            .count()
+            >= 2,
+        "both ask call sites show the server error on a non-answer response"
+    );
 }
 
 #[test]

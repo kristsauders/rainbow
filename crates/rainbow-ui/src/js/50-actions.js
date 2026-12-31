@@ -126,6 +126,7 @@ function askPage(form){
   fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id,question:q.value}),signal:rbAskAc.signal})
     .then(function(r){return r.json();})
     .then(function(d){
+      if(!d.answer){a.textContent=d.error||'Could not ask right now.';return;}
       a.textContent=d.answer+(d.citations&&d.citations.length?'\n\nSources: '+
         d.citations.map(function(c){return c.title||c.url||'';}).join('; '):'');
     })

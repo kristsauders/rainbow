@@ -3882,3 +3882,24 @@ current code first). Findings, recorded in improvements.md under Open:
   path is quality-critical and 20k is ~7x the realistic point. Revisit
   triggers and the two options (head_refresh_secs > 0, or bounding the
   scan with an eval) are in the improvements.md entry.
+
+## Ask sheet rendered "undefined" on the new 400 (2026-12-31, follow-up)
+
+The overlong-question cap (2830906) made /api/ask return a 400 for the
+first time on a UI request. Both ask call sites (sheet: 35-sheet.js
+askSheet, page: 50-actions.js askPage) did `.then(r=>r.json())` without
+checking r.ok, then rendered `d.answer` - so a 400 {"error":"question too
+long"} showed the literal text "undefined" in the answer pane.
+
+Fix: one line per file - if the response carries no `answer`, show
+`d.error` (or the generic "Could not ask right now."). Every 200 from
+ask carries an answer (grounded, abstain, or model), so the check is
+safe; only error responses lack it.
+
+Coverage: the server side is pinned by http_ask_refuses_overlong_questions
+(400 + boundary 200); the client side by a new assertion in
+ui_ask_and_research_are_cancellable_client_side that both call sites carry
+the error branch (bundle count >= 2). Red -> green: reverting one file
+drops the count to 1 and fails the pin; restored it passes. Gates: fmt
+OK, clippy clean (-D warnings), 363 tests 0 fail, validate_build ok (46
+packets), check_packet full suite passed.
