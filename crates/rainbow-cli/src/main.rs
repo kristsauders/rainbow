@@ -3,43 +3,22 @@
 //! RSS/Atom/JSON-Feed ingest with SSRF guard, deterministic sealed feed,
 //! Reading + Index layouts, System/Light/Dark, search, saved, Why,
 //! extractive Ask/Research, browser read-aloud. No model required.
-#[allow(unused_imports)]
 use rainbow_config::{
     config_value, ingest_limits_from, parse_config, redact_secret, scheduler_config,
     ui_defaults_from,
 };
-#[allow(unused_imports)]
 use rainbow_core::{
-    Figure, MONTHS, Story, cdata, content_keywords, days_from_civil, decode, decode_numeric, esc,
-    esc_js, esc_md, fnv, keywords, parse_date, plain_text, split_blocks, strip_tags, tag_inner,
-    truncate_lead, truncate_words,
+    Figure, Story, content_keywords, esc, esc_js, esc_md, fnv, keywords, plain_text,
 };
-#[allow(unused_imports)]
 use rainbow_enrich::{enrich_figures, extract_figures, figures_from};
-#[allow(unused_imports)]
-use rainbow_extract::{
-    extract_article, is_boilerplate_paragraph, parse_feed, score_significance, strip_html_block,
-};
-#[allow(unused_imports)]
-use rainbow_fetch::{
-    FetchError, FetchOutcome, MAX_REDIRECTS, check_url, decide_conditional, fetch_conditional,
-    fetch_hop_by_hop, fetch_url, header_value, is_private_ip, parse_http_target, resolve_location,
-    resolve_public_target, unique_temp_header,
-};
-#[allow(unused_imports)]
-use rainbow_intel::{
-    build_report, compare_reports, detect_trends, percentile, recorded_response, score_case,
-};
-#[allow(unused_imports)]
+use rainbow_extract::extract_article;
+use rainbow_fetch::{FetchError, FetchOutcome, check_url, fetch_url};
+use rainbow_intel::{build_report, compare_reports, detect_trends};
 use rainbow_llm::{
-    call_with_retries, chat_completion, effective_strategy, endpoint_host_port, is_local_endpoint,
-    prompt_for, provider_available, provider_for, providers_from_config, strategy_for,
+    chat_completion, effective_strategy, endpoint_host_port, is_local_endpoint, prompt_for,
+    provider_available, provider_for, providers_from_config, strategy_for,
 };
-#[allow(unused_imports)]
-use rainbow_store::{
-    SCHEMA, SCHEMA_VERSION, bound_story_revisions, cleanup_stored_text, ensure_indexes,
-    insert_story, migrate,
-};
+use rainbow_store::{bound_story_revisions, insert_story, migrate};
 mod auth;
 mod ingest;
 mod jobs;

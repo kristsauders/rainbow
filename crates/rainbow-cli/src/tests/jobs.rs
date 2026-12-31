@@ -6,6 +6,8 @@ use crate::jobs::{
     MAX_JOB_ATTEMPTS, claim_job, enqueue_cluster_judgments_with, fail_job,
     job_active_or_failed_today,
 };
+use rainbow_core::strip_tags;
+use rainbow_store::{SCHEMA, cleanup_stored_text};
 
 #[test]
 fn prune_finished_jobs_bounds_the_table_and_keeps_recent_and_open() {

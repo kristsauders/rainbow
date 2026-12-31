@@ -878,7 +878,7 @@ dated line in the progress log.
   build time into the single served asset (one URL, same CSP), or at least
   reformat the two 1,500-character lines. Keep `node --check` and the JS
   content assertions passing. Acceptance: no line over 200 chars; tests green.
-- [ ] **G21. Remove stale `#[allow(unused_imports)]`.** The import block at
+- [x] **G21. Remove stale `#[allow(unused_imports)]`.** The import block at
   the top of `main.rs` carries blanket allows. Delete the allows, fix the
   resulting warnings by importing only what is used (or moving items with the
   G19 seams). Acceptance: clippy clean with no blanket import allows.
@@ -1315,6 +1315,13 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   `node --check`. Full gates green (214 unit + 51 e2e), suite + check_packet
   pass, browser reading-flow check re-run green (scroll, seen, position
   restore).
+- 2026-12-30 G21: blanket `#[allow(unused_imports)]` removed. All eight
+  allows in main.rs deleted; `cargo fix` trimmed the root import lists to
+  what root code uses, and the seven test files that leaned on `super::*`
+  for SCHEMA, fetch helpers, parse helpers and intel scorers now import
+  those names explicitly. Acceptance met: zero `allow(unused_imports)`
+  left in crates/, clippy -D warnings clean. Full gates green (214 unit +
+  51 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

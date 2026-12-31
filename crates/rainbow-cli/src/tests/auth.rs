@@ -1,6 +1,7 @@
 //! auth area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
+use rainbow_store::SCHEMA;
 
 #[test]
 fn i07_status_reasons_and_local_host_gate() {

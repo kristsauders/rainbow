@@ -3,6 +3,7 @@
 use super::*;
 use crate::media::{encode_args, media_kind_for, register_local_asset, valid_dimensions};
 use crate::render::{asset_version, css_version, js_version};
+use rainbow_store::SCHEMA;
 
 #[test]
 fn s01_prune_failure_rolls_back_and_assets_cascade() {

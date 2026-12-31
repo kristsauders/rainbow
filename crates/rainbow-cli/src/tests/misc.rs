@@ -5,6 +5,14 @@ use super::*;
 use crate::ingest::{browser_fetch, browser_policy};
 use crate::jobs::{claim_job, commit_with_result};
 use crate::render::{local_offset_secs, parse_z_offset};
+use rainbow_extract::{is_boilerplate_paragraph, score_significance};
+use rainbow_fetch::{
+    MAX_REDIRECTS, decide_conditional, fetch_hop_by_hop, is_private_ip, parse_http_target,
+    resolve_public_target,
+};
+use rainbow_intel::{recorded_response, score_case};
+use rainbow_llm::call_with_retries;
+use rainbow_store::{SCHEMA, SCHEMA_VERSION, ensure_indexes};
 
 #[test]
 fn private_ips_blocked() {

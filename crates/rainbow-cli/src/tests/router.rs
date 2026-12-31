@@ -1,6 +1,8 @@
 //! router area tests, moved verbatim from the inline module in
 //! main.rs (G19 step 1).
 use super::*;
+use rainbow_fetch::{header_value, resolve_location, unique_temp_header};
+use rainbow_store::SCHEMA;
 
 #[test]
 fn x01_cross_device_anchor_resolves_same_story() {
