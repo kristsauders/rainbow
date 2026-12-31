@@ -2621,6 +2621,10 @@ budget -> extractive).
 Deploy 2026-12-30 (f5a7d31): release rebuilt and rainbow restarted;
 service active, /feed 200, reading-reset control live.
 
+Deploy 2026-12-30 (3fa3a0e): release rebuilt and rainbow restarted;
+service active, /feed 200, health 1872 stories / 57 healthy sources,
+3 queued worker jobs picked up by the new binary.
+
 Atomic job results (2026-12-30): result writes and lease-checked completion
 now share one transaction for research/summary/comparison/cluster/article;
 stale workers are rejected before writing and failed writes roll back to
