@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Operations/backup: backups now include referenced media. `backup`
+  publishes a verified SQLite snapshot plus a `<backup>.assets/` sidecar
+  containing every referenced asset file, failing closed if one is missing;
+  `restore` verifies the sidecar before touching live data and restores asset
+  files with the DB; `drill <archive>` verifies the actual scheduled archive
+  and compares restored story counts; the scheduled script drills the new
+  archive and prunes old asset sidecars with their backups. Tests:
+  `cli_backup_restore_and_drill_include_referenced_assets`, extended backup
+  script retention test; full gates green (182 unit + 34 e2e).
 - 2026-12-30 Product/UX: corrected stories a reader had opened now show
   "Changed since you read it" on the card meta line and story page (reads
   revision < current revision), while unread corrected stories keep the
@@ -818,9 +827,6 @@ decision entry.
   - Worker lease/retry contract is weaker than architecture.md: fixed 60 s
     lease, MAX_JOB_ATTEMPTS 3, no renewal/dedupe key/priority/dead state;
     failed jobs have no done_at (pruning uses COALESCE(done_at,created)).
-  - Backup copies only SQLite; referenced asset files under data/assets are
-    not copied/verified, so restore to a clean home loses media. Drill checks
-    story count on scratch copies, not the scheduled archive.
   - Architecture timer text still says weekly restore while the supplied
     timer is daily (docs note only; behavior matches the daily script).
 - Embedding partition drifts between manual reindexes (observed

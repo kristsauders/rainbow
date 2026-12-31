@@ -1700,6 +1700,80 @@ fn cli_restore_pre_restore_copy_includes_wal_commits() {
 }
 
 #[test]
+fn cli_backup_restore_and_drill_include_referenced_assets() {
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-backup-assets-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let home2 = home.with_file_name(format!(
+        "{}-restore",
+        home.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir_all(home.join("assets")).unwrap();
+    std::fs::write(home.join("assets/1-still.jpg"), b"jpegdata").unwrap();
+    run(&home, &["init"]);
+    {
+        let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO assets(story_id,kind,path,width,height,credit,origin_url,licensed,created) VALUES(1,'still','1-still.jpg',800,450,'credit','',1,1)",
+            [],
+        )
+        .unwrap();
+    }
+    let backup = home.join("backup.sqlite3");
+    let out = run(&home, &["backup", backup.to_str().unwrap()]);
+    assert!(out.contains("1 asset(s)"), "{out}");
+    let side = backup.with_extension("assets");
+    assert_eq!(
+        std::fs::read(side.join("1-still.jpg")).unwrap(),
+        b"jpegdata",
+        "backup sidecar carries referenced asset bytes"
+    );
+    let drill = run(&home, &["drill", backup.to_str().unwrap()]);
+    assert!(
+        drill.contains("1 stories") || drill.contains("12 stories"),
+        "{drill}"
+    );
+    assert!(drill.contains("1 assets"), "{drill}");
+    // Missing sidecar fails closed before touching a live DB.
+    let broken = home.join("broken.sqlite3");
+    std::fs::copy(&backup, &broken).unwrap();
+    let bad = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["restore", broken.to_str().unwrap()])
+        .env("RAINBOW_HOME", &home2)
+        .output()
+        .unwrap();
+    assert!(!bad.status.success(), "incomplete backup must be refused");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(stderr.contains("missing asset"), "{stderr}");
+    // Restore into a fresh home carries both DB and asset files.
+    std::fs::create_dir_all(&home2).unwrap();
+    run(&home2, &["init"]);
+    let out = run(&home2, &["restore", backup.to_str().unwrap()]);
+    assert!(out.contains("1 asset(s)"), "{out}");
+    let restored = rusqlite::Connection::open(home2.join("rainbow.sqlite3")).unwrap();
+    let n: i64 = restored
+        .query_row(
+            "SELECT COUNT(*) FROM assets WHERE path='1-still.jpg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1, "restored DB keeps asset row");
+    assert_eq!(
+        std::fs::read(home2.join("assets/1-still.jpg")).unwrap(),
+        b"jpegdata",
+        "restored home has the asset file"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&home2);
+}
+
+#[test]
 fn cli_backup_script_prunes_by_timestamp_and_runs_on_failure() {
     let home = std::env::temp_dir().join(format!(
         "rainbow-backupscript-{}-{}",
@@ -1722,6 +1796,12 @@ fn cli_backup_script_prunes_by_timestamp_and_runs_on_failure() {
         let ts = format!("2026010110{:02}", 15 - (n % 10));
         let _ = Command::new("touch").args(["-t", &ts]).arg(&p).status();
     }
+    std::fs::create_dir_all(dir.join("rainbow-20260101-000000.assets")).unwrap();
+    std::fs::write(
+        dir.join("rainbow-20260101-000000.assets/1-still.jpg"),
+        b"old",
+    )
+    .unwrap();
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../scripts/rainbow-scheduled-backup.sh"
@@ -1747,6 +1827,10 @@ fn cli_backup_script_prunes_by_timestamp_and_runs_on_failure() {
         kept.first().is_some_and(|n| n.contains("000002"))
             && kept.last().is_some_and(|n| n.contains("000015")),
         "keeps newest by timestamp filename, not mtime: {kept:?}"
+    );
+    assert!(
+        !dir.join("rainbow-20260101-000000.assets").exists(),
+        "pruned backup's asset sidecar goes with it"
     );
     // A failed step must still run retention before exiting nonzero.
     make(16);

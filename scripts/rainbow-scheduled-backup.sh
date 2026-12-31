@@ -17,6 +17,7 @@ prune_backups() {
   fi
   printf '%s\n' "${files[@]}" | sort -r | tail -n +$((keep + 1)) | while IFS= read -r old; do
     rm -f -- "$old"
+    rm -rf -- "${old%.sqlite3}.assets"
   done
 }
 trap prune_backups EXIT
@@ -27,4 +28,4 @@ BIN="${RAINBOW_BIN:-$HOME/rainbow/target/release/rainbow}"
 [ -x "$BIN" ] || BIN="$HOME/rainbow/target/debug/rainbow"
 "$BIN" backup "$dest"
 "$BIN" maintain vacuum
-"$BIN" drill
+"$BIN" drill "$dest"

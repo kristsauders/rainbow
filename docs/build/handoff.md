@@ -2618,6 +2618,15 @@ determinism holds (byte-identical repeat /feed on the 1754+ story store);
 health warnings all known/expected (historical failed jobs, daily model
 budget -> extractive).
 
+Backup completeness (2026-12-30): ops audit found backups copied only
+SQLite and the scheduled drill checked scratch copies. `rainbow backup` now
+also snapshots every referenced asset into `<backup>.assets/`, failing
+closed on a missing file; restore verifies the sidecar before touching live
+data and restores the files; `rainbow drill <archive>` verifies the actual
+scheduled archive and compares story counts; the script drills the new
+archive and prunes old sidecars. E2E test covers backup/drill/restore with a
+file asset and refusal of a missing sidecar (182 unit + 34 e2e).
+
 Deploy 2026-12-30 (6f1adf7): release rebuilt and rainbow restarted. Live
 service active, /feed 200 in ~2 ms, health 1872 stories, 57/57 sources,
 no queued/leased jobs; only the known 21-job historical warn remains.
