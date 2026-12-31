@@ -675,10 +675,16 @@ dated line in the progress log.
   with an empty `<link>` gets no URL (never a content anchor) and is counted
   as unkeyed by G2; a normal item keeps its link. `guid isPermaLink` fallback
   is still optional future work if a real feed needs it.
-- [ ] **G5. Revision-churn health signal.** Add to `rainbow health`: stories
-  with more than 10 revisions in 24 h (warn), revision rows and bytes, and
-  the top 3 churning stories by id/title. Test with a seeded store.
-  Acceptance: health test + live output recorded in handoff.
+- [x] **G5. Revision-churn health signal.** Done: `health_revision_churn_issues`
+  in `rainbow health` warns when any story exceeds 10 revisions in 24h
+  (snapshot time = `story_revisions.saved_at`, kept even when G1 stubs
+  older bodies) and names the top 3 churners (`#id title xN`, title capped
+  at 40 chars). Row/byte counts already shipped with G1. Test
+  `g5_revision_churn_warning_names_top_churners` (churning/steady/old-churn
+  stories; exactly-10 does not warn). Live output recorded: "8 stories
+  revised >10 times in 24h; top churn: #1741 … x24; #1742 … x14; #1760 …
+  x13" — the G1 churning story leads, exactly the signal this task wanted.
+  Full gates green (202 unit + 44 e2e), deployed.
 - [ ] **G6. `related_versions` without full bodies.** It loads
   `load_stories_sorted` (all bodies) up to four times per story page. Build
   keys from `load_stories_lite`, resolve matches by id, and cache the cached
@@ -1051,6 +1057,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   validate (unsafe SIGPIPE reset rejected: workspace forbids unsafe code);
   e2e closed-pipe test; smoke_clean now panic-free; full gates green (201
   unit + 44 e2e), deployed.
+- 2026-12-30 G5: revision-churn health warning (>10 revisions/24h, top 3
+  churners named by id/title); unit test; live signal caught 8 churning
+  stories led by #1741 x24; full gates green (202 unit + 44 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

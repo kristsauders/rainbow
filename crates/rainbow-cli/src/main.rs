@@ -5722,6 +5722,7 @@ fn health_checks(conn: &Connection, now: i64) -> Vec<HealthIssue> {
     let mut issues = health_source_issues(conn, now, interval);
     issues.extend(health_feed_issues(conn, now));
     issues.extend(health_job_issues(conn, now));
+    issues.extend(health_revision_churn_issues(conn, now));
     issues.extend(health_budget_issues(conn, now, &entries));
     issues.extend(health_disk_issues());
     issues
@@ -5921,6 +5922,56 @@ fn health_job_issues(conn: &Connection, now: i64) -> Vec<HealthIssue> {
         });
     }
     issues
+}
+
+/// G5: revision-churn signal. A story rewritten many times a day points at
+/// an unstable source or a fetch problem; snapshot time is `saved_at` (kept
+/// even when G1 stubs older bodies). Warn when any story exceeds 10
+/// revisions in 24h and name the top 3 churners so the operator can check
+/// the source.
+fn health_revision_churn_issues(conn: &Connection, now: i64) -> Vec<HealthIssue> {
+    let churn_cutoff = now - 86_400;
+    let churny: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM (SELECT story_id FROM story_revisions WHERE saved_at > ?1 GROUP BY story_id HAVING COUNT(*) > 10)",
+            [churn_cutoff],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if churny == 0 {
+        return Vec::new();
+    }
+    let mut top = Vec::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT r.story_id, COALESCE(s.title, '(removed)'), COUNT(*) FROM story_revisions r LEFT JOIN stories s ON s.id = r.story_id WHERE r.saved_at > ?1 GROUP BY r.story_id HAVING COUNT(*) > 10 ORDER BY COUNT(*) DESC, r.story_id LIMIT 3",
+    ) && let Ok(rows) = st.query_map([churn_cutoff], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    }) {
+        for (id, title, n) in rows.flatten() {
+            let shown: String = title.chars().take(40).collect();
+            let ellipsis = if title.chars().count() > 40 { "…" } else { "" };
+            top.push(format!("#{id} {shown}{ellipsis} x{n}"));
+        }
+    }
+    let mut message = format!(
+        "{churny} stor{} revised >10 times in 24h",
+        if churny == 1 { "y" } else { "ies" }
+    );
+    {
+        use std::fmt::Write as _;
+        if !top.is_empty() {
+            let _ = write!(message, "; top churn: {}", top.join("; "));
+        }
+    }
+    vec![HealthIssue {
+        severity: "warn",
+        area: "revisions",
+        message,
+    }]
 }
 
 /// Model budgets exhausted today (informational: falls back to extractive).
@@ -9751,6 +9802,87 @@ mod tests {
                 .iter()
                 .any(|i| i.message.contains("failed in the last 24h")),
             "the threshold is unchanged"
+        );
+    }
+
+    #[test]
+    fn g5_revision_churn_warning_names_top_churners() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now: i64 = 1_000_000;
+        // A churning story (12 revisions in 24h), a steady story (2), and a
+        // story whose churn is all older than the window (must not warn).
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://churn','Churning story','world',1,?1)",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://steady','Steady story','world',1,?1)",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://old','Old churn','world',1,?1)",
+            params![now],
+        )
+        .unwrap();
+        for rev in 1..=12 {
+            conn.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,body,source,saved_at) VALUES(1,?1,'https://churn','Churning story','body','Src',?2)",
+                params![rev, now - 3600],
+            )
+            .unwrap();
+        }
+        for rev in 1..=2 {
+            conn.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,body,source,saved_at) VALUES(2,?1,'https://steady','Steady story','body','Src',?2)",
+                params![rev, now - 3600],
+            )
+            .unwrap();
+        }
+        for rev in 1..=12 {
+            conn.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,body,source,saved_at) VALUES(3,?1,'https://old','Old churn','body','Src',?2)",
+                params![rev, now - 3 * 86_400],
+            )
+            .unwrap();
+        }
+        let issues = health_checks(&conn, now);
+        let issue = issues
+            .iter()
+            .find(|i| i.area == "revisions")
+            .expect("churn warning present");
+        assert!(
+            issue.message.contains("1 stor") && issue.message.contains("#1"),
+            "the churning story is named: {}",
+            issue.message
+        );
+        assert!(
+            !issue.message.contains("#3") && !issue.message.contains("#2"),
+            "steady and old-churn stories are not named: {}",
+            issue.message
+        );
+        // Below the threshold: no warning at all.
+        let conn2 = Connection::open_in_memory().unwrap();
+        conn2.execute_batch(SCHEMA).unwrap();
+        conn2.execute(
+            "INSERT INTO stories(url,title,topic,significance,published) VALUES('https://s','t','world',1,?1)",
+            params![now],
+        )
+        .unwrap();
+        for rev in 1..=10 {
+            conn2.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,body,source,saved_at) VALUES(1,?1,'https://s','t','body','Src',?2)",
+                params![rev, now - 60],
+            )
+            .unwrap();
+        }
+        assert!(
+            !health_checks(&conn2, now)
+                .iter()
+                .any(|i| i.area == "revisions"),
+            "exactly 10 revisions a day does not warn"
         );
     }
 
