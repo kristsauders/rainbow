@@ -62,12 +62,20 @@ pub(crate) fn health_checks(conn: &Connection, now: i64) -> Vec<HealthIssue> {
 
 /// Sources: enabled ones failing, stuck, stale, or never fetched.
 pub(crate) fn health_source_issues(conn: &Connection, now: i64, interval: u64) -> Vec<HealthIssue> {
+    // A source whose feed keeps answering 200 but whose newest stored story
+    // is this old is a publisher that stopped writing: it still costs a fetch
+    // every tick and delivers nothing. 60 days is far beyond any low-frequency
+    // source in the roster (the stalest living one is ~2 weeks), so this only
+    // catches genuine zombies. It is a warning, not an action.
+    const DORMANT_SECS: i64 = 60 * 86_400;
     let mut issues = Vec::new();
     let stale_secs: i64 = i64::try_from(interval.max(600) * 6)
         .unwrap_or(i64::MAX)
         .max(3600);
     let Ok(mut st) = conn.prepare(
-        "SELECT name, url, last_checked, last_status, fail_count FROM sources WHERE enabled=1",
+        "SELECT s.name, s.url, s.last_checked, s.last_status, s.fail_count,
+                (SELECT MAX(published) FROM stories WHERE source = s.name) AS latest
+         FROM sources s WHERE s.enabled=1",
     ) else {
         return issues;
     };
@@ -78,6 +86,7 @@ pub(crate) fn health_source_issues(conn: &Connection, now: i64, interval: u64) -
             r.get::<_, i64>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, i64>(4)?,
+            r.get::<_, Option<i64>>(5)?,
         ))
     }) else {
         return issues;
@@ -85,8 +94,9 @@ pub(crate) fn health_source_issues(conn: &Connection, now: i64, interval: u64) -
     let mut failing: Vec<String> = Vec::new();
     let mut stale: Vec<String> = Vec::new();
     let mut never: Vec<String> = Vec::new();
+    let mut dormant: Vec<String> = Vec::new();
     for row in rows.filter_map(Result::ok) {
-        let (name, url, last_checked, last_status, fail_count) = row;
+        let (name, url, last_checked, last_status, fail_count, latest) = row;
         // Fixture sources are synthetic and never meant to be fetched, so
         // they are not "stale" or "never fetched" problems.
         if url.contains("fixture.rainbow.local") {
@@ -100,6 +110,11 @@ pub(crate) fn health_source_issues(conn: &Connection, now: i64, interval: u64) -
             stale.push(name);
         } else if !last_status.is_empty() && last_status != "ok" && last_status != "not-modified" {
             failing.push(format!("{name} ({last_status})"));
+        } else if let Some(latest) = latest {
+            // Fetched fine, but the publisher has not written in a long time.
+            if now - latest > DORMANT_SECS {
+                dormant.push(format!("{name} ({}d silent)", (now - latest) / 86_400));
+            }
         }
     }
     if !failing.is_empty() {
@@ -128,6 +143,17 @@ pub(crate) fn health_source_issues(conn: &Connection, now: i64, interval: u64) -
                 "{} source(s) never fetched yet: {}",
                 never.len(),
                 never.join(", ")
+            ),
+        });
+    }
+    if !dormant.is_empty() {
+        issues.push(HealthIssue {
+            severity: "warn",
+            area: "sources",
+            message: format!(
+                "dormant sources (feed answers but nothing new in {}d): {}",
+                DORMANT_SECS / 86_400,
+                dormant.join(", ")
             ),
         });
     }

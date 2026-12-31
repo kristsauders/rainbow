@@ -5298,3 +5298,19 @@ binary built 06:45:06; the two commits after it are docs/scripts only.
 Gaps restated truthfully in the receipt (live llama-swap not exercised,
 real phone R03 needs hardware, no embedding provider, no TLS crate,
 TTS deferred E03).
+
+## Dormant-source health check (2026-12-31, ops)
+
+Auditing source health found a blind spot: a publisher whose feed keeps
+answering 200 but stopped writing was invisible. `health_source_issues`
+sees only fetch-level problems; `source_anomalies` needs `prior >= 5`
+stories in the week before the silence, so a months-silent source (prior
+= 0) slips through. `health_source_issues` now has a dormancy branch: an
+enabled, non-fixture source whose newest story is >60 days old is a
+dormant-source warning. 60d is 4x the stalest living source (~2 weeks),
+so no false positives. Verified on a live-DB copy: flags Gödel's Lost
+Letter (241d) and Math with Bad Drawings (294d), spares LMS (15d) and
+Tao (9d). New test pins it. The two zombies stay on the roster pending an
+owner remove/keep decision (recorded as an Open item); the warning keeps
+surfacing them. Gates: fmt, clippy -D warnings, 408 tests 0 fail,
+validate_build, check_packet, check_public, live-DB-copy health run.

@@ -1606,7 +1606,34 @@ decision entry.
   connection error or panic line. Gates: syntax check, live run, fmt /
   clippy / 407 tests unchanged (no Rust touched).
 
+- 2026-12-31 Ops (self-found while auditing source health): a source
+  whose feed keeps answering 200 but whose publisher stopped writing was
+  invisible to every detector. `health_source_issues` only sees fetch-level
+  problems (fails, never-fetched, not-fetched-recently, bad status), and
+  `source_anomalies` only flags a source active in the prior 7 days that
+  went silent in the last 24h (`prior >= 5`), so a months-silent source has
+  `prior = 0` and slips through both. Added a dormancy branch to
+  `health_source_issues`: an enabled, non-fixture source whose newest stored
+  story is older than 60 days is reported as a dormant-source warning. 60
+  days is 4x beyond the stalest living source in the roster (~2 weeks), so
+  it catches genuine zombies with headroom and no false positives. Verified
+  on a copy of the live DB: flags Gödel's Lost Letter (241d silent) and
+  Math with Bad Drawings (294d silent), leaves London Math Society (15d),
+  Terence Tao (9d) and everything fresher alone. Test
+  `health_checks_flags_dormant_sources_but_not_low_frequency_ones`. The two
+  zombies stay on the roster (removal is the owner's call; the warning keeps
+  surfacing them). Gates: fmt, clippy -D warnings, 408 tests 0 fail,
+  validate_build, check_packet, check_public, live-DB-copy health run.
+
 ## Open
+- Dormant sources on the live roster (2026-12-31, found by the new
+  dormancy health check): Gödel's Lost Letter (last story 2026-05-03, 241d
+  silent) and Math with Bad Drawings (last story 2026-03-11, 294d silent).
+  Both feeds still answer 200, so the publishers simply stopped writing;
+  they cost a fetch each tick and deliver nothing new. The health check now
+  warns about them every run. Awaiting the owner: remove them (`rainbow
+  sources` disable/delete) or keep them. London Math Society (15d) and
+  Terence Tao (9d) are sparse but alive, not flagged.
 
 - Ask scope (product question, 2026-12-31, found during the input-validation
   audit): `/api/ask` ignores the `story_id` the sheet and story page send;

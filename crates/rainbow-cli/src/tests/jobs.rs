@@ -113,6 +113,56 @@ fn health_checks_flags_failing_stale_and_stuck_sources_and_jobs() {
 }
 
 #[test]
+fn health_checks_flags_dormant_sources_but_not_low_frequency_ones() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_000_000;
+    // A source fetched fine whose newest story is 90 days old (a publisher
+    // that stopped writing), a low-frequency source whose newest story is 15
+    // days old (legitimately sparse), and a healthy source with fresh stories.
+    let src = |name: &str, latest: i64| {
+        conn.execute(
+            "INSERT INTO sources(name,url,enabled,last_checked,last_status,fail_count) VALUES(?1,?2,1,?3,'ok',0)",
+            params![name, format!("https://{name}"), now - 60],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,topic,published) VALUES(?1,'t',?2,'world',?3)",
+            params![format!("https://{name}/1"), name, latest],
+        )
+        .unwrap();
+    };
+    src("zombie", now - 90 * 86_400);
+    src("sparse", now - 15 * 86_400);
+    src("fresh", now - 3600);
+
+    let issues = health_checks(&conn, now);
+    let msgs: Vec<String> = issues.iter().map(|i| i.message.clone()).collect();
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("dormant") && m.contains("zombie")),
+        "dormant source named: {msgs:?}"
+    );
+    assert!(
+        !msgs
+            .iter()
+            .any(|m| m.contains("sparse") && m.contains("dormant")),
+        "low-frequency source not flagged dormant: {msgs:?}"
+    );
+    assert!(
+        !msgs
+            .iter()
+            .any(|m| m.contains("fresh") && m.contains("dormant")),
+        "healthy source not flagged dormant: {msgs:?}"
+    );
+    // The dormant warning is a warn, not an error.
+    let dormant_issue = issues
+        .iter()
+        .find(|i| i.message.contains("dormant"))
+        .expect("dormant issue present");
+    assert_eq!(dormant_issue.severity, "warn");
+}
+
+#[test]
 fn h8_failed_job_warning_breaks_down_by_kind_and_names_newest() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
