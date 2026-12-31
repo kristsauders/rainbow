@@ -79,6 +79,13 @@ Optional local model (loopback/LAN only, never remote by default):
    extractive fallback when no model is configured
 ```
 
+A story's identity is the link its publisher's feed declares: the Atom
+`<link href>`, the RSS `<link>`, the JSON Feed `url`. Links inside article
+content (banners, related-story links) are never used as a story URL. That
+rule is hard-won: one feed's banner link once keyed every article under two
+Google URLs and grew a single story to 1,376 fake revisions (the Chalkbeat
+case, `docs/decisions.md`).
+
 ## Grounded by design
 
 - **Grounded or silent.** Generated text (gist, coverage comparison) is

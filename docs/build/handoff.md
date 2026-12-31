@@ -2963,3 +2963,13 @@ G29: prompt-version decision check (2026-12-30). New test g29_every_prompt_versi
 G30: hide without opening (2026-12-30). Per-card "Read" control (data-action="hide", title "Mark as read without opening") plus keyboard x on the selected card; JS hideStory POSTs /api/read for the current revision, removes the card and toasts. Reads rows exclude the story from fresh heads (unseen_stories filters is_read), same as opening. Shortcut help updated. Tests: http_hide_marks_read_without_opening_and_leaves_fresh_head (e2e; exact id="story-N" assertions after fixing an ambiguous /story/1 substring that also matched /story/10), render study test's stale !contains(">Read<") guard replaced with a hide-presence assert, reading_flow_check.py hide step (click -> card leaves -> reads row -> fresh head gone) green against the release binary (rebuilt; service not restarted). Gates: fmt OK, clippy -D warnings clean, 227 unit + 56 e2e 0 fail, validate_build ok (46 packets), check_packet.sh pass, node --check on changed JS and both bundles. Next: G31 (skip link, landmarks, safe areas).
 
 G31: skip link, landmarks and safe areas (2026-12-30). page() now emits a "Skip to feed" link (class='skip', single-quoted attributes because the layout literal is r#""# and href="#main" would close it) as the first tab stop, targeting <main id="main" tabindex="-1">. CSS: .skip shows on focus; #sheet .bar pads by safe-area-inset-top; #sheet height 100dvh with bottom inset padding; #listen-panel bottom/padding lift over the inset and max-height 45dvh (vh fallback first). reading_flow_check.py gains a keyboard-only step (focus skip link, dispatch Enter, assert hash #main and focus on main) placed last because fragment navigation pushes history entries; green against the rebuilt release binary. New test g31_page_has_skip_link_and_labelled_landmarks. docs/ui.md section 13 rewritten with x key, skip link and safe-area notes. Gates: fmt OK, clippy -D warnings clean, 228 unit + 56 e2e 0 fail, validate_build ok (46 packets), check_packet.sh pass. Next: G32 (docs truth after the Atom fix).
+
+G32: docs truth after the Atom fix (2026-12-30). Standing statement, now in
+both the README and here: a story's identity is the feed-declared link (Atom
+<link href>, RSS <link>, JSON Feed url); content links are never a story URL.
+The Chalkbeat case (one banner link keyed every article under two Google
+URLs; one story reached revision 1,376; 8 MB of duplicated bodies) is the
+recorded reason in docs/decisions.md and the rainbow-extract atom_entry_link
+tests. README gained the statement after the pipeline diagram. No code
+change; docs only. Full gates unchanged from G31 (this packet is docs-only;
+suite + check_packet still run green).

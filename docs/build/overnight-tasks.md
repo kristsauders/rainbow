@@ -934,7 +934,7 @@ dated line in the progress log.
   link, landmark roles/labels where missing, `env(safe-area-inset-*)` padding
   for the sheet bar and listen panel on phones, and `100dvh` sizing. Verify
   keyboard-only navigation in the browser check. Acceptance: script + notes.
-- [ ] **G32. Docs truth after the Atom fix.** README and `docs/build/handoff.md`
+- [x] **G32. Docs truth after the Atom fix.** README and `docs/build/handoff.md`
   should say that story identity is the feed link (Atom `<link>`, RSS `<link>`,
   JSON Feed `url`) and that content links are never used; add the Chalkbeat
   case to `docs/decisions.md` as the reason. Acceptance: docs updated.
@@ -1436,6 +1436,14 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   history assertions. New render test asserts the skip link precedes the
   header and main is focusable. docs/ui.md §13 updated. Full gates green
   (228 unit + 56 e2e), suite + check_packet pass.
+- 2026-12-30 G32: docs truth after the Atom fix. README and handoff now
+  state the standing rule: story identity is the feed-declared link (Atom
+  `<link href>`, RSS `<link>`, JSON Feed `url`); content links are never a
+  story URL. The Chalkbeat case is the recorded reason in
+  docs/decisions.md (banner link keyed every article under two Google URLs;
+  one story at revision 1,376; 8 MB of duplicated bodies) and in the
+  rainbow-extract atom_entry_link tests. Docs-only packet; suite +
+  check_packet green.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
