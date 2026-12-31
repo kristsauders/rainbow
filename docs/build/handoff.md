@@ -2827,3 +2827,5 @@ judgments). Expanded `docs/build/overnight-tasks.md` into a 30-task queue
 across phases A-E with explicit keep-going loop, rotating audit checklist,
 hard rules, blocked owner decisions, and a progress log. Full gates green
 (184 unit + 37 e2e, fmt/clippy/validate_build/check_packet clean).
+
+Timeline/figure dedupe (2026-12-30, 95ea6bd): story render and /api/story now use `figures_html_for_story`, which drops figure sentences already visible in the timeline while leaving `figures_for_story` extraction unchanged. Unit test `figures_do_not_repeat_timeline_sentences`; live story 906 shows 0 figures (all 4 date sentences were timeline entries), story 208 shows 5 timeline entries + 4 figures with 0 overlap. Deployed release and restarted rainbow; /feed 200. Full gates green (185 unit + 37 e2e).

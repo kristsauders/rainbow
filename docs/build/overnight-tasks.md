@@ -104,14 +104,12 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
 
 ## Phase A: quick wins (small, low risk)
 
-- [ ] **A1. Timeline/figure dedupe.** Weak units and letter-attached tokens
-  are already filtered in `crates/rainbow-enrich/src/lib.rs` (done in
-  `ed93a39`). Remaining: when a story page renders both a timeline and
-  figures, drop any figure sentence whose text already appears in the
-  timeline. Pass the timeline sentence set into the figure renderer (keep the
-  enrich function pure by filtering at the call site or with a small helper).
-  Add unit tests for overlap and non-overlap. Acceptance: story 906-style
-  text in a temp home shows no sentence twice; gates green.
+- [x] **A1. Timeline/figure dedupe.** Done `95ea6bd`: `figures_html_for_story`
+  drops any figure sentence already shown in the story timeline (extraction
+  stays pure); unit test covers overlap, non-timeline body figure, and summary
+  figure. Live story 906 now shows 0 duplicate figures; story 208 shows 5
+  timeline entries + 4 figures with 0 overlap. Gates green (185 unit + 37
+  e2e).
 - [ ] **A2. Gist and comparison coverage diagnostic.** Run a read-only check
   over the live store and a temp fixture: for visible stories
   (`significance > 0`), how many have a current-revision gist; for
@@ -321,3 +319,5 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 
 - 2026-12-30 A1 (partial): weak units and letter-attached tokens filtered in
   `ed93a39`; timeline/figure overlap still open.
+- 2026-12-30 A1: commit `95ea6bd`, timeline/figure dedupe on story page and
+  sheet, unit + live story 906/208 checks, full gates green.

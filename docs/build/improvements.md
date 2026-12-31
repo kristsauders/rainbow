@@ -9,6 +9,13 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Reading surface: story pages and the story sheet no longer
+  repeat a timeline sentence as a figure. Figure extraction stays pure;
+  the render helper drops any figure whose sentence is already shown in
+  the timeline. Verified live on stories 906 (0 duplicate figures) and 208
+  (5 timeline entries, 4 figures, 0 overlap). Test:
+  `figures_do_not_repeat_timeline_sentences`. Gates green (185 unit + 37
+  e2e).
 - 2026-12-30 Reading flow: reload now gives a fresh head by default
   (`ingest.head_refresh_secs` default 0; any positive value restores a
   window), infinite scroll appends frozen-visit pages via an
