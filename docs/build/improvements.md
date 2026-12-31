@@ -1334,6 +1334,17 @@ decision entry.
   three ways: disabling the job drain, the retention call and the gist
   top-up each redden a distinct assertion. Gates: fmt, clippy -D warnings,
   386 tests, validate_build, check_packet.
+- 2026-12-31 Testing: the operator commands are covered (self-found).
+  `rainbow doctor` and `rainbow validate` are the first-response commands
+  but had no binary-level coverage. New e2e
+  `cli_doctor_and_validate_report_honestly`: on a temp home, doctor reports
+  the honest shape (stories/sources counts, schema version, default
+  scheduler line, `model_tasks=none (extractive)` with no model, free
+  disk, ok line) and validate accepts the config init writes; an unknown
+  key makes validate exit 2 naming the key while doctor keeps answering
+  and just flags `config_unknown=`. Mutation-proven: dropping validate's
+  exit(2) reddens the test. Gates: fmt, clippy -D warnings, 387 tests,
+  validate_build, check_packet.
 
 ## Open
 

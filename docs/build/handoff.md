@@ -4815,3 +4815,19 @@ jobs=2/auto_pruned=1/gist_jobs=1. Mutation-proven three ways: disabling the
 job drain, the retention call and the gist top-up each redden a distinct
 assertion; restored, zero residue. Gates: fmt, clippy -D warnings, 386 tests
 0 fail (was 385), validate_build ok, check_packet.
+
+## The operator commands are covered (2026-12-31, testing, ops)
+
+Self-found gap: `rainbow doctor` and `rainbow validate` are the
+operator's first-response commands when something looks wrong, but neither
+had binary-level coverage. New e2e
+`cli_doctor_and_validate_report_honestly` on a temp home: doctor reports the
+honest shape (story/source counts, schema version, the default scheduler
+line `on/600/0`, `model_tasks=none (extractive)` when no model is
+configured, free disk, and the ok line), and validate accepts the config
+`init` writes. Appending an unknown key makes validate exit 2 and name the
+key (TOML-scoped, so `retention.bogus.key` when appended inside the last
+table), while doctor keeps answering and just flags `config_unknown=`.
+Mutation-proven: dropping validate's exit(2) reddens the test; restored,
+zero residue. Gates: fmt, clippy -D warnings, 387 tests 0 fail (was 386),
+validate_build ok, check_packet.

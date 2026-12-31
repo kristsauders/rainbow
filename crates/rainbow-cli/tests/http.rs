@@ -5264,3 +5264,65 @@ fn http_media_requires_pairing_from_a_non_local_peer() {
     assert_eq!(yes.status, 200, "paired off-loopback media: {}", yes.body);
     drop(srv);
 }
+
+#[test]
+fn cli_doctor_and_validate_report_honestly() {
+    // The operator's first-response commands. On a fresh home, doctor must
+    // report the real shape (no stories, no sources, extractive only) and
+    // validate must accept the config init writes; an unknown key must be
+    // named and exit non-zero from validate while doctor keeps working and
+    // just flags it.
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    run(&home, &["init"]);
+    // init seeds the welcome pack, so the counts are whatever it made; the
+    // shape lines are what must stay honest.
+    let doc = run(&home, &["doctor"]);
+    assert!(
+        doc.contains("stories=") && doc.contains("sources="),
+        "{doc}"
+    );
+    assert!(doc.contains("schema_version="), "{doc}");
+    assert!(
+        doc.contains("scheduler=on interval_secs=600 visit_refresh_secs=0"),
+        "default scheduler shape: {doc}"
+    );
+    assert!(
+        doc.contains("model_tasks=none (extractive)"),
+        "no model configured: {doc}"
+    );
+    assert!(doc.contains("disk_free_mb="), "{doc}");
+    assert!(doc.contains("ok:"), "{doc}");
+    let val = run(&home, &["validate"]);
+    assert!(val.contains("config valid"), "{val}");
+    // An unknown key: validate refuses with exit 2 and names it; doctor
+    // still answers but flags it.
+    let cfg = home.join("config.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str("\nbogus.key = \"1\"\n");
+    std::fs::write(&cfg, text).unwrap();
+    let bad = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["validate"])
+        .env("RAINBOW_HOME", &home)
+        .output()
+        .expect("run validate");
+    assert!(!bad.status.success(), "unknown key must fail validate");
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        err.contains("unknown config key") && err.contains("bogus.key"),
+        "the key is named: {err}"
+    );
+    let doc2 = run(&home, &["doctor"]);
+    assert!(
+        doc2.contains("config_unknown=") && doc2.contains("bogus.key"),
+        "doctor flags it without failing: {doc2}"
+    );
+    std::fs::remove_dir_all(&home).ok();
+}
