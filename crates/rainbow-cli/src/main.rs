@@ -6073,6 +6073,13 @@ fn cmd_ingest(args: &[String]) -> bool {
             Ok(FetchOutcome::Fresh(body, etag, lm)) => {
                 record_source_health(&conn, url, "ok", &etag, &lm);
                 let items = parse_feed(&body, name, topic);
+                let parsed = items.len();
+                let (items, collapsed, unkeyed) = collapse_feed_items(items);
+                if collapsed > 0 || unkeyed > 0 {
+                    eprintln!(
+                        "{url}: warning: {collapsed} item(s) share a link and {unkeyed} had no link; kept one per link"
+                    );
+                }
                 for it in items.iter().take(max_per_feed) {
                     if insert_story(&conn, it).is_ok() {
                         total += 1;
@@ -6091,7 +6098,7 @@ fn cmd_ingest(args: &[String]) -> bool {
                         }
                     }
                 }
-                println!("{url}: {} stories", items.len());
+                println!("{url}: {parsed} stories");
             }
             Ok(FetchOutcome::NotModified) => {
                 record_source_health(&conn, url, "not-modified", "", "");
@@ -6105,6 +6112,31 @@ fn cmd_ingest(args: &[String]) -> bool {
     }
     println!("Ingest complete: {total} stored (deduped by URL, revisions bumped).");
     true
+}
+
+/// One story per link per feed pass. Items that share a URL would otherwise
+/// become "revisions" of one row inside a single ingest (a broken link field
+/// once stacked 1,300 unrelated articles on one story), and an item without
+/// any http(s) link cannot be keyed at all. Order is kept; the first item
+/// for a link wins. Returns the kept items, the number of dropped
+/// duplicates and the number of items without a usable link.
+fn collapse_feed_items(items: Vec<Story>) -> (Vec<Story>, usize, usize) {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    let (mut collapsed, mut unkeyed) = (0, 0);
+    for it in items {
+        let key = it.url.trim().to_string();
+        if !(key.starts_with("http://") || key.starts_with("https://")) {
+            unkeyed += 1;
+            continue;
+        }
+        if seen.insert(key) {
+            out.push(it);
+        } else {
+            collapsed += 1;
+        }
+    }
+    (out, collapsed, unkeyed)
 }
 
 fn cmd_add_source(args: &[String]) {
@@ -14528,6 +14560,63 @@ mod tests {
         assert!(html.contains("&lt;b&gt;math&lt;/b&gt;"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn g2_collapse_feed_items_keeps_one_story_per_link_and_skips_unkeyed() {
+        let mk = |url: &str, title: &str| Story {
+            id: 0,
+            url: url.into(),
+            title: title.into(),
+            summary: "s".into(),
+            body: "b".into(),
+            source: "Src".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 1,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        let items = vec![
+            mk("https://ex.com/a", "First"),
+            mk("https://ex.com/a", "Second, same broken link"),
+            mk("", "No link"),
+            mk("mailto:x@ex.com", "Not http"),
+            mk(" https://ex.com/b ", "Third"),
+            mk("https://ex.com/a", "Third duplicate"),
+        ];
+        let (kept, collapsed, unkeyed) = collapse_feed_items(items);
+        assert_eq!(kept.len(), 2, "one story per link");
+        assert_eq!(kept[0].title, "First", "first item for a link wins");
+        assert_eq!(kept[1].url, " https://ex.com/b ");
+        assert_eq!(collapsed, 2);
+        assert_eq!(unkeyed, 2);
+        // Nothing shared and nothing unkeyed: input order and items unchanged.
+        let clean = vec![mk("https://ex.com/1", "A"), mk("https://ex.com/2", "B")];
+        let (kept, collapsed, unkeyed) = collapse_feed_items(clean);
+        assert_eq!((kept.len(), collapsed, unkeyed), (2, 0, 0));
+    }
+
+    #[test]
+    fn g4_rss_item_without_link_never_takes_a_content_href() {
+        // The RSS twin of the Atom bug: an item whose <link> is empty must
+        // not borrow an anchor from its content as its identity.
+        let rss = "<rss><channel><item><title>Story without a link</title><link></link><description>&lt;a href=\"https://ads.example/click?id=7\"&gt;read more&lt;/a&gt; Body text about schools.</description></item><item><title>Normal</title><link>https://ex.com/normal</link><description>Text.</description></item></channel></rss>";
+        let items = parse_feed(rss, "Src", "world");
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0].url, "",
+            "no link element means no URL, never a content href"
+        );
+        assert_eq!(items[1].url, "https://ex.com/normal");
+        let (_, collapsed, unkeyed) = collapse_feed_items(items);
+        assert_eq!(
+            (collapsed, unkeyed),
+            (0, 1),
+            "the unkeyed item is counted, not stored"
+        );
+    }
+
     #[test]
     fn c3_hot_query_indexes_are_created_on_old_db_and_idempotent() {
         let dir = std::env::temp_dir().join(format!("rb-c3idx-{}", std::process::id()));

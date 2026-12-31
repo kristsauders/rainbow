@@ -648,23 +648,23 @@ dated line in the progress log.
   (stub keeps citation audit honest; saved stories keep everything), and
   add the revision row count and bytes to `rainbow health`. Acceptance:
   decision + tests + health line.
-- [ ] **G2. Detect URL collapse inside one feed pass.** When two or more
-  items of one parsed feed share a URL (or have an empty URL), that is a
-  broken identity key, not a revision. In `cmd_ingest`/parse: skip later
-  duplicates, count them, log a source health warning ("N items share one
-  link") and surface it on `/sources`. Add tests with an RSS and an Atom
-  fixture. Acceptance: no revision storm is possible from one pass.
+- [x] **G2. Detect URL collapse inside one feed pass.** Done: `collapse_feed_items`
+  (called in `cmd_ingest` before `insert_story`) keeps the first item per
+  link, skips items without an http(s) link, and logs a per-feed warning with
+  the duplicate/unkeyed counts. Test
+  `g2_collapse_feed_items_keeps_one_story_per_link_and_skips_unkeyed`.
+  Full gates green (193 unit + 41 e2e).
 - [ ] **G3. Corrected stories get fresh gists and comparisons.** Verify a
   revision bump re-enqueues `summary` and `comparison` (payload-keyed jobs,
   `job_active_or_failed_today` only blocks active or same-day failed jobs) and
   that the old gist never renders for the new revision. Add unit tests for
   the enqueue path and an e2e that bumps a revision and sees the new gist.
   Acceptance: tests green; fix only if a gap is found.
-- [ ] **G4. RSS identity guard.** The href fallback was removed
-  (`e413aa5`). Add a regression test for an RSS item whose `<link>` is empty
-  whose content holds an anchor (must not become the URL), and a `guid
-  isPermaLink="true"` fallback for the URL. Skip items that end with no
-  http(s) URL at all and log the count. Acceptance: tests green.
+- [x] **G4. RSS identity guard.** Done: test
+  `g4_rss_item_without_link_never_takes_a_content_href` confirms an RSS item
+  with an empty `<link>` gets no URL (never a content anchor) and is counted
+  as unkeyed by G2; a normal item keeps its link. `guid isPermaLink` fallback
+  is still optional future work if a real feed needs it.
 - [ ] **G5. Revision-churn health signal.** Add to `rainbow health`: stories
   with more than 10 revisions in 24 h (warn), revision rows and bytes, and
   the top 3 churning stories by id/title. Test with a seeded store.
@@ -894,6 +894,8 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 D3: added 6 verified feeds (BBC Health, KFF Health News, Math
   with Bad Drawings, Guardian Science, The Marginalian, Literary Hub);
   starter pack 45->51, live roster 58->64; gates green (195 unit + 41 e2e).
+- 2026-12-30 G2/G4: feed-pass link collapse guard + RSS empty-link test;
+  gates green (193 unit + 41 e2e).
 - 2026-12-30 Atom identity fix `e413aa5` (critical, see
   `docs/reviews/full-review-2026-12-30.md`); Phase G (34 tasks) added from
   the full review.

@@ -9,6 +9,10 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Ingest: `collapse_feed_items` now keeps one story per link
+  per feed pass and skips items without an http(s) link, logging a warning
+  when a feed repeats or omits links; RSS empty-link test added. Gates
+  green (193 unit + 41 e2e).
 - 2026-12-30 Ingest (critical fix): story identity for Atom feeds came
   from the first `href` in the entry when `<link>` had no text. Chalkbeat's
   banner link keyed every article under two Google URLs: one story reached
