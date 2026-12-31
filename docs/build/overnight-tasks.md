@@ -424,7 +424,7 @@ evaluation result plus a `docs/decisions.md` entry.
   escaping, add tests for empty/escaped/old rows, and note the choice in
   `docs/decisions.md`. No prompt change needed for option A/B. Acceptance:
   proposal + implementation with tests.
-- [ ] **F4. Story brief structure proposal (our own readable product, not the
+- [x] **F4. Story brief structure proposal (our own readable product, not the
   original repackaged).** Write `docs/proposals-story-brief-2026-12-30.md`
   for a cleaner story page: headline/deck; "The short version" (3 concise
   points or a tight gist); "What happened" (cleaned summary of the stored
@@ -1540,6 +1540,13 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   gist_html/comparison_html render `.checked-line` + `cites-quiet`;
   corrupt/old rows degrade quietly; unit test + temp-home e2e. Full gates
   green (238 unit + 57 e2e), suite + check_packet pass.
+- 2026-12-30 F4: story-brief proposal written
+  (docs/proposals-story-brief-2026-12-30.md): the story page as our own
+  brief (short version + what happened as the primary read, publisher
+  prose in a disclosure, conditional grounded sections, meta panels tucked
+  into one Reader-tools details), with per-section grounding rules, ranked
+  small ideas (reading time, updated-since chip, TL;DR), and a mechanical
+  F4a-F4f split. Proposal-only; implementation waits on owner review.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

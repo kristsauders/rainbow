@@ -3079,3 +3079,15 @@ Gates: fmt OK, clippy clean, 238 unit + 57 e2e + 5 + 6 0 fail,
 validate_build ok (46 packets), check_packet pass. Live service not
 restarted; picks this up on the next deploy. Next open: F4 (story brief
 structure proposal) or the improvements.md follow-ups.
+
+F4: story-brief structure proposal written (2026-12-30), proposal-only.
+docs/proposals-story-brief-2026-12-30.md: the story page as our own brief
+("The short version" 3 validated points + "What happened" cleaned summary
+as the primary read, publisher prose in a "full original, cleaned"
+disclosure, conditional grounded sections Key numbers/Quotes/Timeline/Why
+it matters/How coverage differs/Other sources/Earlier coverage, meta
+panels feedback/why/ask/go-deeper tucked into one Reader-tools details,
+reading time + updated-since chip as free deterministic ideas, per-section
+grounding table, F4a-F4f mechanical split). Not implemented until the
+owner reviews it. Gates green (238 unit + 57 e2e, validate_build,
+check_packet). Next: F5 (earlier coverage / background, deterministic).
