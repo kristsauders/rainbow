@@ -879,6 +879,11 @@ const EMBEDDING_SCAN_CAP: i64 = 20_000;
 // it 20 ids per page.
 const SEARCH_RANK_CAP: usize = 200;
 const SEARCH_PAGE_SIZE: usize = 20;
+// Input validation for /api/ask, not a ranking threshold: real questions
+// are short, but the 1 MB body cap allows ~140k words, and the extractive
+// term scan burns ~6 s of CPU per such request (measured 2026-12-31).
+// Overlong questions are refused with a 400 instead.
+const MAX_QUESTION_CHARS: usize = 2000;
 /// Deterministic in-process CPU embedding: hashed keyword buckets.
 /// No network, no model files; replaced by a real provider behind the
 /// same partition/reindex contract when one is configured.

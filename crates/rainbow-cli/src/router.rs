@@ -1,12 +1,12 @@
 //! HTTP routing: the request dispatch and route handlers (G19 step 2, moved
 //! verbatim out of main.rs).
 use crate::{
-    CSS, DESIGN_CSS, DESIGN_JS, DESIGN_STUDY, EMBEDDING_MODEL, HEAD_ONLY, JS, PAGE_SIZE, PAIR_RATE,
-    Read, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP, SECURITY_HEADERS, Story, TcpStream, Value, Write,
-    active_visit, add_source_packs, add_source_row, anchor_page, ask, assets_html, background_html,
-    card_inner, catchup_stories, changed_since_read, chat_completion, comparison_for,
-    comparison_html, config_entries, consume_pairing, correction_notice, data_dir, deck_summary,
-    delete_source, detect_trends, diary_html, discover_source_feeds, display_body,
+    CSS, DESIGN_CSS, DESIGN_JS, DESIGN_STUDY, EMBEDDING_MODEL, HEAD_ONLY, JS, MAX_QUESTION_CHARS,
+    PAGE_SIZE, PAIR_RATE, Read, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP, SECURITY_HEADERS, Story,
+    TcpStream, Value, Write, active_visit, add_source_packs, add_source_row, anchor_page, ask,
+    assets_html, background_html, card_inner, catchup_stories, changed_since_read, chat_completion,
+    comparison_for, comparison_html, config_entries, consume_pairing, correction_notice, data_dir,
+    deck_summary, delete_source, detect_trends, diary_html, discover_source_feeds, display_body,
     enqueue_research, ensure_visit, esc, esc_js, exhaustion_state, figures_html_for_story,
     get_story, gist_html, gists_for, has_full_article, head_only, host_without_port, install_opml,
     is_local_host, issue_session, json, keywords, layout_script, listen_cache_key, listen_segments,
@@ -1252,6 +1252,18 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             }
             "/api/ask" => {
                 let q = v.get("question").and_then(Value::as_str).unwrap_or("");
+                // Input validation, not a ranking threshold: the 1 MB body
+                // cap allows ~140k words and the extractive term scan burns
+                // ~6 s of CPU per such request; refuse overlong questions.
+                if q.chars().count() > MAX_QUESTION_CHARS {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"question too long\"}",
+                    );
+                    return;
+                }
                 let mut ans = ask(&conn, q);
                 let entries = config_entries();
                 let (strategy, mut fallback) = resolve_strategy(&entries, &conn, "ask", now());

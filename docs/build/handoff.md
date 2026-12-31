@@ -3833,3 +3833,34 @@ Conclusion: the roster is complete for the news model as it stands.
 Further expansion needs either a new verified feed outside the probed
 set or an owner decision on the significance-scorer broadening (the
 open item that would make research/essay content visible).
+
+## /api/ask overlong-question CPU bound (2026-12-31, security pass)
+
+Security pass on the request surfaces. /search is bounded by the 8 KB
+request-line cap (MAX_LINE_BYTES=8192 -> ~1100 words worst case, ~0.05 s),
+and /media/ is ID-keyed with safe_asset_rel (bare filenames only, no
+traversal) plus pairing for non-loopback peers. The one real exposure was
+/api/ask: a POST body may be up to 1 MB (the existing cap), which is
+~140k words; ask() scores every stored story against every keyword, and a
+990 KB question measured 6.35 s of CPU per request (2012-story temp home,
+release binary, HTTP path). A few concurrent such requests would degrade
+feed latency on the LAN bind.
+
+Fix: MAX_QUESTION_CHARS = 2000 (main.rs); the /api/ask handler refuses
+questions over that with a 400 "question too long". Input validation, not
+a ranking threshold (same category as the 1 MB body cap); no guard
+weakened; legitimate questions (typically <200 chars) unaffected. The CLI
+`rainbow ask` is untouched (local, owner's own terminal).
+
+Evidence: new e2e http_ask_refuses_overlong_questions (2001 chars -> 400,
+exactly 2000 -> 200). Red -> green: removing the guard makes the test fail
+(2001 chars returns 200 via the slow scan); restored it passes. Gates: fmt
+OK, clippy clean (-D warnings), 363 tests 0 fail (was 362), validate_build
+ok (46 packets), check_packet full suite passed.
+
+Also checked and clean (no change needed): open_db sets WAL +
+busy_timeout=5000 on every connection (write contention handled); browser
+profile dirs are always removed (no early return between create and
+cleanup); release binary is 4.0 MB, fat LTO, stripped; respond_redirect
+targets are numeric/literal only (no header injection); the scale-check
+release binary was rebuilt from current code (26 s incremental).

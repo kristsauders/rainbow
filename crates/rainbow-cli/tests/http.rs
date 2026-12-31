@@ -1277,6 +1277,42 @@ fn http_ask_answers_from_stored_evidence_and_abstains_when_unsupported() {
 }
 
 #[test]
+fn http_ask_refuses_overlong_questions() {
+    let srv = start();
+    // MAX_QUESTION_CHARS (2000, main.rs) bounds the extractive term scan:
+    // the 1 MB body cap allows ~140k words and such a question burns ~6 s
+    // of CPU per request (measured 2026-12-31). Overlong questions are
+    // refused; the boundary itself is accepted. Input validation, not a
+    // ranking threshold.
+    let over = serde_json::to_string(&serde_json::json!({"question": "a".repeat(2001)})).unwrap();
+    let bad = req(
+        &srv.base,
+        "POST",
+        "/api/ask",
+        &[("Origin", &srv.base)],
+        Some(&over),
+    )
+    .unwrap();
+    assert_eq!(bad.status, 400, "overlong question refused: {}", bad.body);
+    assert!(bad.body.contains("too long"), "{}", bad.body);
+
+    let at_cap = serde_json::to_string(&serde_json::json!({"question": "a".repeat(2000)})).unwrap();
+    let ok = req(
+        &srv.base,
+        "POST",
+        "/api/ask",
+        &[("Origin", &srv.base)],
+        Some(&at_cap),
+    )
+    .unwrap();
+    assert_eq!(
+        ok.status, 200,
+        "a 2000-char question is accepted: {}",
+        ok.body
+    );
+}
+
+#[test]
 fn http_research_job_runs_and_unknown_story_404s() {
     let srv = start();
     let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
