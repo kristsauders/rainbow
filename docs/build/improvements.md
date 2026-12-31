@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Search/saved fixes: a no-match query on a store with
+  embeddings returned 20 junk stories from hashed-bucket collisions; the
+  embedding fallback now keeps a hit only when the story actually contains
+  a query term (live: nonsense -> 0 result(s), "quantum" -> 11). `/saved`
+  no longer uses `load_stories()` (which drops significance-0 filler), so
+  saved low-significance stories stay listed and counted in saved order.
+  Tests: `http_search_zero_state_survives_embedding_fallback_collisions`,
+  `http_saved_page_keeps_low_significance_stories`. Gates green (189 unit +
+  41 e2e).
 - 2026-12-30 Testing: committed `scripts/reading_flow_check.py`, a
   headless-Chrome CDP check for the reading flow. In a temp home with 55
   unique stories it verifies infinite scroll appends page 2 without

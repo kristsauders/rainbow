@@ -197,13 +197,17 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   desktop-light-reloaded, desktop-dark, mobile-dark, mobile-light). Usage:
   `python3 scripts/reading_flow_check.py` (optional `RAINBOW_BIN`,
   `RAINBOW_CHECK_OUT`). Gates green (189 unit + 39 e2e).
-- [ ] **B4. Search, saved, and caught-up UX pass.** In a temp home, inspect
-  `/search` (empty state, no-match state, snippet highlighting, submit
-  behavior), `/saved` (saving/unsaving count, empty state, flatten/list
-  request state), and the caught-up page/reset controls. Fix concrete UX or
-  accessibility bugs with tests; do not restyle taste-sensitive visuals
-  without light/dark screenshots. Acceptance: list of checks and fixes in
-  handoff.
+- [x] **B4. Search, saved, and caught-up UX pass.** Done `bfc88ef`: found two
+  real bugs. (1) `/search?q=<nonsense>` on a store with embeddings returned
+  20 junk stories because hashed embeddings shared a random bucket; embedding
+  fallback hits now require the story to contain a query term, so a no-match
+  query returns `0 result(s)` (`http_search_zero_state_survives_embedding_fallback_collisions`;
+  live verified 0 for nonsense, 11 for "quantum"). (2) `/saved` used
+  `load_stories()` which drops significance-0 filler, hiding saved stories
+  and undercounting; now loads by saved ids in saved order
+  (`http_saved_page_keeps_low_significance_stories`, includes unsave/empty
+  state). Caught-up reset button and reading reset e2e already covered.
+  Deployed release; gates green (189 unit + 41 e2e).
 - [ ] **B5. Source pages and health UX.** Review `/sources` and `/source/<id>`
   (add-source guard errors, failed-source telemetry, empty feeds, OPML
   import/export feedback). Make sure error messages say what actually failed
@@ -361,3 +365,6 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 B3: `scripts/reading_flow_check.py` added and run: infinite
   scroll 20->40 cards, 20 seen rows, no dups/navigation, fresh head rotates,
   five screenshots; gates green.
+- 2026-12-30 B4: commit `bfc88ef`, fixed junk embedding-fallback search
+  matches and saved page dropping low-significance stories; live verified;
+  gates green (189 unit + 41 e2e).
