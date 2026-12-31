@@ -834,6 +834,94 @@ fn http_story_kicker_has_no_source_and_feedback_note_is_plain() {
 }
 
 #[test]
+fn http_corrected_story_requeues_and_rerenders_fresh_gist() {
+    // G3 end to end: after a publisher correction the old pinned gist must
+    // never render, the enqueue path must pick the story up again, and the
+    // worker must produce a fresh gist pinned to the new revision.
+    let srv = start();
+    let old_gist = "Old gist about the first budget.";
+    let id = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/g3-e2e','Marfa facility budget','The original body runs well past the thin floor so the summary path has real grounded text to work with, and the Marfa facility budget stayed flat through the quarter.','TestWire','world','en',1,40,1,1,0,1)",
+            [],
+        )
+        .unwrap();
+        let id: i64 = conn
+            .query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO story_summaries(story_id,revision,body,model,citations,created)
+             VALUES(?1,1,?2,'extractive','[]',1)",
+            rusqlite::params![id, old_gist],
+        )
+        .unwrap();
+        id
+    };
+    // Sanity: the current-revision gist renders before the correction.
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert!(
+        page.body.contains(old_gist),
+        "the pinned gist renders before the correction"
+    );
+    // Publisher correction: new body, revision bump, snapshot preserved.
+    {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "UPDATE stories SET body='The corrected body runs well past the thin floor so the summary path has real grounded text to work with, and the Marfa facility budget was revised upward after the quarterly audit closed.', revision=2, corrected=1 WHERE id=?1",
+            rusqlite::params![id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at)
+             VALUES(?1,1,'https://example.com/g3-e2e','Marfa facility budget','','The original body, superseded.','TestWire',1)",
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+    // The stale gist must not render for the new revision.
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        !page.body.contains(old_gist),
+        "the stale gist never renders after the correction"
+    );
+    // Enqueue through the CLI and drain with the worker: the fresh gist is
+    // generated from the corrected text (extractive fallback, no provider).
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["enqueue", "summary", &id.to_string()])
+        .env("RAINBOW_HOME", &srv.home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "enqueue accepted");
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow"))
+        .args(["worker", "run", "g3", "5"])
+        .env("RAINBOW_HOME", &srv.home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "worker ran");
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert!(
+        page.body.contains("The gist"),
+        "a fresh gist panel renders after the worker"
+    );
+    assert!(
+        !page.body.contains(old_gist),
+        "the old gist is replaced, not kept beside it"
+    );
+    let gist_body = page
+        .body
+        .split_once("<p class=\"gist-body\">")
+        .and_then(|(_, rest)| rest.split_once("</p>"))
+        .map_or_default(|(body, _)| body.to_string());
+    assert!(
+        gist_body.contains("Marfa facility budget"),
+        "the fresh gist is grounded in the corrected text: {gist_body}"
+    );
+}
+
+#[test]
 fn http_single_source_comparison_says_so_and_unrelated_gets_no_panel() {
     let srv = start();
     // Fixture story 1 has a related version (story 2) but it is a wire

@@ -662,12 +662,17 @@ dated line in the progress log.
   the duplicate/unkeyed counts. Test
   `g2_collapse_feed_items_keeps_one_story_per_link_and_skips_unkeyed`.
   Full gates green (193 unit + 41 e2e).
-- [ ] **G3. Corrected stories get fresh gists and comparisons.** Verify a
-  revision bump re-enqueues `summary` and `comparison` (payload-keyed jobs,
-  `job_active_or_failed_today` only blocks active or same-day failed jobs) and
-  that the old gist never renders for the new revision. Add unit tests for
-  the enqueue path and an e2e that bumps a revision and sees the new gist.
-  Acceptance: tests green; fix only if a gap is found.
+- [x] **G3. Corrected stories get fresh gists and comparisons.** Verified, no
+  gap found. `summary_for` is keyed by `(story_id, revision)`, so a revision
+  bump invalidates the pinned summary and `enqueue_head_summaries`/
+  `enqueue_visible_summaries` requeue the story (blocked only by an active or
+  same-day-failed job, the documented cooldown). New unit test
+  `g3_revised_story_requeues_summary_and_never_shows_a_stale_gist` and e2e
+  `http_corrected_story_requeues_and_rerenders_fresh_gist` (stale gist never
+  renders, CLI enqueue + worker produce a fresh extractive gist grounded in
+  the corrected text). Comparison pinning was already covered by
+  `s03_comparison_job_runs_and_pins_revision`. Full gates green (200 unit +
+  43 e2e).
 - [x] **G4. RSS identity guard.** Done: test
   `g4_rss_item_without_link_never_takes_a_content_href` confirms an RSS item
   with an empty `<link>` gets no URL (never a content anchor) and is counted
@@ -1028,6 +1033,8 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 J3: kicker dedupe (source out of kicker on page and sheet) +
   plain feedback-note wording ("Show more or less of X: More/Less"); new e2e;
   live story 2013 verified; full gates green (199 unit + 42 e2e), deployed.
+- 2026-12-30 G3: verified revision-bump re-enqueue + stale-gist suppression;
+  no gap found; unit + e2e added (200 unit + 43 e2e).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

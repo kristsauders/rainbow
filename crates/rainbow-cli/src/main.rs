@@ -9941,6 +9941,58 @@ mod tests {
     }
 
     #[test]
+    fn g3_revised_story_requeues_summary_and_never_shows_a_stale_gist() {
+        // G3: a corrected revision invalidates the pinned summary. The
+        // enqueue path must see no current-revision summary and requeue,
+        // and the render path must show nothing rather than the old gist.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let long = |tag: &str| {
+            format!(
+                "The {tag} body runs well past the thin floor so the summary path has real grounded text to work with, and it keeps going with plain sentences about the budget figure so the extractive fallback has something verifiable to select."
+            )
+        };
+        conn.execute(
+            "INSERT INTO stories(url,title,body,topic,significance,published) VALUES('https://ex.com/g3','T',?1,'world',1,1)",
+            params![long("original")],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        start_visit(&conn, &[id], 1);
+        store_summary(&conn, id, 1, "old gist", "extractive", "[]");
+        // Current revision has a summary: nothing to enqueue.
+        assert_eq!(enqueue_head_summaries(&conn, 10), 0);
+        // The publisher revises: revision bumps, the old gist is stale.
+        conn.execute(
+            "UPDATE stories SET body=?1, revision=2, corrected=1 WHERE id=?2",
+            params![long("corrected"), id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,1,'https://ex.com/g3','T','s',?2,'',1)",
+            params![id, long("original")],
+        )
+        .unwrap();
+        let s = get_story(&conn, id).unwrap();
+        assert_eq!(s.revision, 2);
+        assert_eq!(gist_html(&conn, &s), "", "the stale gist is not shown");
+        // The enqueue path requeues the story for its new revision.
+        assert_eq!(
+            enqueue_head_summaries(&conn, 10),
+            1,
+            "the revised story is enqueued again"
+        );
+        let queued: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND status='queued' AND payload=?1",
+                params![id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 1);
+    }
+
+    #[test]
     fn job_active_or_failed_today_cooldown() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
