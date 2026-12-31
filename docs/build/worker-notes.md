@@ -54,6 +54,7 @@ This is the shared notebook for small models working through
 | T79 | host-opencode | 2026-12-31 22:33 | see note below | done |
 | T80 | host-opencode | 2026-12-31 22:37 | see note below | done |
 | T81 | host-opencode | 2026-12-31 22:42 | see note below | done |
+| T82 | host-opencode | 2026-12-31 22:46 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1127,6 +1128,41 @@ This is the shared notebook for small models working through
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed
   200.
 - Follow-ups noticed: none.
+
+### T82 — Two-voices metadata in API and HTML (done)
+- Files: `crates/rainbow-cli/src/router.rs` (`/api/story/{id}` voices map,
+  story-page `data-voice`), `crates/rainbow-ui/src/ui.css` (voice tokens +
+  mapping), `crates/rainbow-ui/src/js/35-sheet.js` (sheet `data-voice`),
+  `tests/http.rs` (1 test), `scripts/experiment_run.py` (already registered
+  `voices`).
+- What changed (all behind `feature.voices`, default off):
+  - `/api/story/{id}` gains a structured `"voices"` map (title/paragraphs/
+    quotes = source; summary/gist/comparison/timeline/figures/why/answer =
+    system) plus a top-level `"voice": "mixed"`, so the shape stays backward
+    compatible. Flag off: the legacy shape, no voices/voice keys.
+  - Story page and reader sheet add `data-voice="source|system"` to the
+    corresponding containers (title/h1, paragraphs/reader-body = source;
+    summary/deck, why, answer = system). The sheet reads the API's voices
+    map client-side.
+  - CSS `--voice-serif`/`--voice-sans` point at the existing serif/sans
+    tokens (system fonts, no downloads); `[data-voice=source]` reads serif
+    and `[data-voice=system]` reads sans.
+- No text content changes; clients distinguish publisher from generated text
+  without a badge; flag-off markup/JSON is unchanged.
+- Tests: 1 new (454 total). `t82_voices_metadata_in_story_api` asserts the
+  voices map fields, the top-level mixed voice, intact legacy fields (no text
+  change), and the flag-off legacy shape (no voices/voice keys).
+- Experiment: `experiment_run.py voices --seed-db <live>`. B's
+  /api/story/1 carries the voices map + `voice:mixed` and its /story/1
+  carries data-voice; A carries none. A/B differ.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 454 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; reading_flow_check.py passes end-to-end (flag off default).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: T83 (computed-font e2e check for two voices) depends
+  on this; the font split is now measurable via getComputedStyle on
+  [data-voice] containers.
 
 ## Task note template
 

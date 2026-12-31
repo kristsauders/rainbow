@@ -417,11 +417,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 .filter(|b| !b.is_empty())
                 .map(plain_text)
                 .collect();
-            respond(
-                stream,
-                200,
-                "application/json",
-                &json!({
+            let mut story_json = json!({
                     "id": s.id,
                     "title": s.title,
                     "source": s.source,
@@ -459,9 +455,27 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     "comparison": comparison_for(&conn, s.id, s.revision),
                     "gist_html": gist_html(&conn, &s),
                     "comparison_html": comparison_html(&conn, &s, &rel)
-                })
-                .to_string(),
-            );
+            });
+            // T82: two-voices metadata. With the flag on, add a structured
+            // voices map and a top-level mixed voice so clients can tell
+            // publisher text from generated text without a badge; with the
+            // flag off the shape is unchanged (backward compatible).
+            if feature_enabled(&config_entries(), "voices") {
+                story_json["voice"] = json!("mixed");
+                story_json["voices"] = json!({
+                    "title": "source",
+                    "paragraphs": "source",
+                    "quotes": "source",
+                    "summary": "system",
+                    "gist": "system",
+                    "comparison": "system",
+                    "timeline": "system",
+                    "figures": "system",
+                    "why": "system",
+                    "answer": "system"
+                });
+            }
+            respond(stream, 200, "application/json", &story_json.to_string());
             return;
         }
         if let Some(rest) = path.strip_prefix("/story/")
@@ -469,6 +483,18 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             && let Some(s) = get_story(&conn, id)
         {
             let full_body = display_body(&conn, &s);
+            // T82: two-voices metadata on the page. With the flag on, the
+            // publisher's containers carry data-voice="source" and the
+            // generated ones data-voice="system"; with the flag off every
+            // hook is empty and the markup is unchanged.
+            let voices = feature_enabled(&config_entries(), "voices");
+            let dv = |v: &str| {
+                if voices {
+                    format!(" data-voice=\"{v}\"")
+                } else {
+                    String::new()
+                }
+            };
             // G6: one cached SAME set and one related-list scan for the
             // whole request.
             let same = model_same_set(&conn);
@@ -477,7 +503,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let deck = if deck_src.is_empty() {
                 String::new()
             } else {
-                format!("<p class=\"deck\">{}</p>", esc(&deck_src))
+                format!("<p class=\"deck\"{}>{}</p>", dv("system"), esc(&deck_src))
             };
             let when = relative_time(s.published, now());
             let when_html = if when.is_empty() {
@@ -511,8 +537,12 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\">{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><section class=\"tool\"><h2>Why this story?</h2><p class=\"why\">{why}</p></section><section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><section class=\"tool\"><h2>Why this story?</h2><p class=\"why\"{dv_why}>{why}</p></section><section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
                     title = esc(&s.title),
+                    dv_h1 = dv("source"),
+                    dv_prose = dv("source"),
+                    dv_why = dv("system"),
+                    dv_ans = dv("system"),
                     source = esc(&s.source),
                     topic = esc(&s.topic),
                     topic_href = url_encode(&s.topic),

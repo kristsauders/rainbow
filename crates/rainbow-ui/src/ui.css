@@ -3,6 +3,9 @@
   --accent:#7a4a1f;--accent-text:#fff;--focus:#1d6fd1;
   --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,"Times New Roman",serif;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  /* T82: two voices. The voice tokens point at the existing system font
+     tokens (no downloads); data-voice marks publisher vs generated text. */
+  --voice-serif:var(--serif);--voice-sans:var(--sans);
   --s1:.5rem;--s2:1rem;--s3:1.5rem;--s4:2.5rem;
   --shadow:0 1px 2px rgba(26,24,21,.06),0 8px 24px rgba(26,24,21,.08);
 }
@@ -158,6 +161,11 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 .byline .src{color:var(--fg);font-weight:500}
 .badge{font-size:.78rem;color:var(--accent);border:1px solid currentColor;border-radius:4px;padding:.05rem .35rem}
 .reader-body p,.prose p{font:400 1.125rem/1.68 var(--serif);margin:0 0 1.15em;max-width:66ch}
+/* T82: the two voices map onto the system font tokens. Source text (the
+   publisher's) reads serif; generated text reads sans. Both stay system
+   fonts, so nothing is downloaded. */
+[data-voice=source]{font-family:var(--voice-serif)}
+[data-voice=system]{font-family:var(--voice-sans)}
 .reader-body h2,.prose h2{font:600 1.4rem/1.25 var(--serif);letter-spacing:-.01em;margin:1.9rem 0 .55rem;max-width:60ch}
 .reader img,.reader video,.article img,.article video{max-width:100%;height:auto;display:block;border-radius:6px}
 figure{margin:1.5rem 0}

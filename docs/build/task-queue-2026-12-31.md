@@ -99,7 +99,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T79 | P2 | 6 | Feed form selection (Brief/Long read/Lead) | `forms` | T63 | done |
 | T80 | P2 | 6 | Form CSS and two-picture rhythm | `forms` | T79 | done |
 | T81 | P2 | 6 | "Earlier than this morning" quiet marker | `quiet_marker` | T63 | done |
-| T82 | P2 | 6 | Two-voices metadata in API and HTML | `voices` | T63 | queued |
+| T82 | P2 | 6 | Two-voices metadata in API and HTML | `voices` | T63 | done |
 | T83 | P2 | 6 | Computed-font e2e check for two voices | `voices` | T82, T74 | queued |
 | T84 | P2 | 6 | Structured figure_spec extraction + verbatim check | `charts` | T49 | queued |
 | T85 | P2 | 6 | Code-drawn SVG bars and timeline | `charts` | T84 | queued |

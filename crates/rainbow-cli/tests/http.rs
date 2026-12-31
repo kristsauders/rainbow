@@ -6288,3 +6288,79 @@ fn t78_gravity_flag_orders_feed_and_explains_moves() {
     );
     drop(srv2);
 }
+
+/// T82: with `feature.voices` on, `/api/story/{id}` carries a structured
+/// voices map plus a top-level mixed voice so clients can tell publisher
+/// text from generated text; the text content is unchanged. With the flag
+/// off the shape is exactly the legacy one (no voices/voice keys).
+#[test]
+fn t82_voices_metadata_in_story_api() {
+    let seed = |home: &std::path::Path| {
+        let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+             VALUES(9101,'https://t82.example/1','T82 harvest story','A stored summary.','t82 fixture body','Fixture Wire (synthetic)','world','en',1735600000,50,1,1,0)",
+            [],
+        )
+        .unwrap();
+    };
+    // Flag on.
+    let srv = start();
+    seed(&srv.home);
+    let cfg = std::fs::read_to_string(srv.home.join("config.toml")).unwrap();
+    std::fs::write(
+        srv.home.join("config.toml"),
+        format!("{cfg}\n[feature]\nvoices = \"on\"\n"),
+    )
+    .unwrap();
+    let api = req(&srv.base, "GET", "/api/story/9101", &[], None)
+        .unwrap()
+        .body;
+    let d: serde_json::Value = serde_json::from_str(&api).unwrap();
+    assert_eq!(
+        d["voice"],
+        serde_json::json!("mixed"),
+        "top-level mixed voice"
+    );
+    let voices = d["voices"].as_object().expect("voices map present");
+    for field in ["title", "paragraphs", "quotes"] {
+        assert_eq!(
+            voices[field],
+            serde_json::json!("source"),
+            "{field} is source"
+        );
+    }
+    for field in [
+        "summary",
+        "gist",
+        "comparison",
+        "timeline",
+        "figures",
+        "why",
+        "answer",
+    ] {
+        assert_eq!(
+            voices[field],
+            serde_json::json!("system"),
+            "{field} is system"
+        );
+    }
+    // No text content changed: the legacy fields are intact.
+    assert_eq!(d["title"], serde_json::json!("T82 harvest story"));
+    assert_eq!(d["source"], serde_json::json!("Fixture Wire (synthetic)"));
+    drop(srv);
+    // Flag off: legacy shape, no voices/voice keys.
+    let srv2 = start();
+    seed(&srv2.home);
+    let api2 = req(&srv2.base, "GET", "/api/story/9101", &[], None)
+        .unwrap()
+        .body;
+    let d2: serde_json::Value = serde_json::from_str(&api2).unwrap();
+    assert!(d2.get("voices").is_none(), "flag off adds no voices map");
+    assert!(
+        d2.get("voice").is_none(),
+        "flag off adds no top-level voice"
+    );
+    assert_eq!(d2["title"], serde_json::json!("T82 harvest story"));
+    drop(srv2);
+}
