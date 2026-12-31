@@ -128,12 +128,11 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   fixed: `fail_job` now sets `done_at` when a job exhausts attempts (was
   NULL), so health/prune use the real failure time; test updated. Gates
   green (186 unit + 37 e2e).
-- [ ] **A4. Seen API and ranking e2e.** Add HTTP-level tests for `/api/seen`:
-  malformed JSON returns 400, unknown story ids are ignored safely, marking a
-  story seen downgrades it only on a fresh visit, and resetting reading
-  history clears seen state. Review `crates/rainbow-cli/src/main.rs` and
-  `crates/rainbow-cli/tests/http.rs` first. Acceptance: tests cover the
-  above and pass in a temp home; no change to ranking thresholds.
+- [x] **A4. Seen API and ranking e2e.** Existing tests already covered the
+  fresh-visit downgrade and reading reset; added
+  `http_seen_api_validates_input_and_ignores_unknown_ids` for malformed JSON
+  (400), unknown ids (200 marked 0, nothing stored), and mixed known/unknown
+  ids (only existing story stored). Gates green (186 unit + 38 e2e).
 - [ ] **A5. Security regression tests.** Add focused tests if missing for:
   provider endpoint credential redaction in config/validate output, one-time
   pairing code reuse rejection, cross-site `GET /feed?refresh=1` rejection,
@@ -331,3 +330,5 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 A3/A7: commit `c9bf5cc`, failed jobs record done_at; old cluster
   failures explained by pre-guard budget exhaustion; prune wiring + test
   verified; gates green.
+- 2026-12-30 A4: seen API validation e2e added (malformed JSON 400, unknown
+  ids ignored, mixed ids store only existing); full gates green.

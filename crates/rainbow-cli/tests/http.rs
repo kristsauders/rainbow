@@ -1779,6 +1779,52 @@ fn http_seen_downgrades_visible_story_until_reading_reset() {
 }
 
 #[test]
+fn http_seen_api_validates_input_and_ignores_unknown_ids() {
+    let srv = start();
+    let story_id: i64 = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) VALUES('https://example.com/seen-api','Seen API story','s','body long enough for a feed card','TestWire','world',3100,20,0)",
+            [],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let origin = [("Origin", srv.base.as_str())];
+    let malformed = req(&srv.base, "POST", "/api/seen", &origin, Some("{not json")).unwrap();
+    assert_eq!(malformed.status, 400, "{}", malformed.body);
+    let unknown = req(
+        &srv.base,
+        "POST",
+        "/api/seen",
+        &origin,
+        Some("{\"ids\":[999999]}"),
+    )
+    .unwrap();
+    assert_eq!(unknown.status, 200, "{}", unknown.body);
+    assert!(unknown.body.contains("\"marked\":0"), "{}", unknown.body);
+    let mixed = req(
+        &srv.base,
+        "POST",
+        "/api/seen",
+        &origin,
+        Some(&format!("{{\"ids\":[{story_id},999999]}}")),
+    )
+    .unwrap();
+    assert_eq!(mixed.status, 200, "{}", mixed.body);
+    assert!(mixed.body.contains("\"marked\":1"), "{}", mixed.body);
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    let seen: Vec<i64> = conn
+        .prepare("SELECT story_id FROM seen ORDER BY story_id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(seen, vec![story_id], "only existing ids are stored");
+}
+
+#[test]
 fn http_reading_reset_clears_memory_and_restarts_fresh_head() {
     let srv = start();
     let first = req(&srv.base, "GET", "/feed", &[], None).unwrap();

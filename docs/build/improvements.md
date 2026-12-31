@@ -9,6 +9,12 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: added HTTP e2e for `/api/seen` input handling:
+  malformed JSON returns 400, unknown ids return 200 with `marked: 0` and
+  store nothing, and mixed known/unknown ids store only existing stories
+  (`http_seen_api_validates_input_and_ignores_unknown_ids`). Existing tests
+  cover fresh-visit downgrade and reading-reset clearing. Gates green (186
+  unit + 38 e2e).
 - 2026-12-30 Operations/jobs: `fail_job` now records `done_at` when a job
   exhausts its attempts (it stayed NULL before), so health counts and job
   pruning use the real failure time. Triage of live failed jobs: the 20
