@@ -235,6 +235,11 @@ fn t31_pager_has_previous_and_next_and_sheet_traps_focus() {
     assert!(p2.contains("Next page") && p2.contains("/feed?page=3"));
     assert_eq!(pager_html(1, false), "");
     assert!(pager_html(2, false).contains("Previous page"));
+    // The infinite-scroll hook: 40-feed.js queries `a.next` inside the
+    // pager and replaces it with a scroll sentinel; if the class drops,
+    // the feed silently loses endless scroll and becomes plain links.
+    assert!(p1.contains("class=\"btn next\""));
+    assert!(JS.contains("pager.querySelector('a.next')"));
     assert!(JS.contains("e.key==='Tab'") && JS.contains("querySelectorAll('a[href],button"));
 }
 

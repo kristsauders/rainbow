@@ -1068,9 +1068,19 @@ decision entry.
     Escape and the back button are all wired per ui.md §6 (35-sheet.js,
     60-listeners.js); a bundle test (`ui_sheet_getting_back_gestures_are_in_the_bundle`)
     now pins the wiring.
-  - Feed uses Previous/Next links while ui.md says one endless feed; decide
-    infinite scroll vs an explicit interim pagination decision (no ranking
-    change either way).
+  - Feed pagination: verified resolved (2026-12-31). The static review
+    saw the Previous/Next links and missed that `initInfiniteFeed`
+    (40-feed.js, wired in 70-init.js) turns the feed into the endless
+    scroll ui.md §5 promises: an IntersectionObserver sentinel fetches
+    the next sealed page and appends its cards (dedupe, bounded retry
+    with a retry control, seen-marking via /api/seen, reading-position
+    restore that appends pages until the saved story is back). The
+    Previous/Next links remain the no-JS fallback. Verified server-side
+    on a temp home (page 1 renders the `a.next` hook the JS consumes;
+    the last page has none) and pinned by bundle tests
+    (`e03_feed_cards_have_per_story_listen_with_resume`,
+    `b8_reader_resilience_handles_scroll_seen_and_speech_failures`).
+    No ranking change was involved.
   - Extractive gists are terminal for their revision: when the daily model
     budget runs out late in the day, affected stories keep extractive gists
     (2026-12-31 live data: 193 of 657 gists that day). An upgrade path is

@@ -1847,3 +1847,16 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   job done in one attempt, extractive gist written (thin-source and
   term-overlap guards confirmed working as designed). Gates: fmt OK,
   clippy clean, 344 tests 0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 Product/UX verification: the feed's "Previous/Next vs
+  endless feed" open item was stale. Infinite scroll is fully
+  implemented (`initInfiniteFeed` in 40-feed.js, wired in 70-init.js):
+  IntersectionObserver sentinel fetches the next sealed page, appends
+  cards with dedupe, bounded retry + retry control, seen-marking via
+  /api/seen, and reading-position restore; Previous/Next links remain
+  the no-JS fallback. Verified server-side on a temp home (page 1
+  renders the `a.next` hook the JS consumes; the last page has none)
+  and closed the improvements.md item. Pinned the hook in
+  `t31_pager_has_previous_and_next_and_sheet_traps_focus` (the pager
+  class and the JS selector) so the wiring cannot silently break.
+  Gates: fmt OK, clippy clean, 344 tests 0 fail, validate_build ok,
+  check_packet pass.

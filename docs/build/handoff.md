@@ -3431,3 +3431,13 @@ to the 150 s summary lease. E2E temp home verified a summary job
 completes in one attempt. Gates: fmt OK, clippy clean, 344 tests 0
 fail, validate_build ok, check_packet pass. Release binary rebuilt
 (undeployed). No service restart performed.
+
+Endless-feed verification (2026-12-31): the improvements.md item
+"feed uses Previous/Next while ui.md says one endless feed" was stale.
+Infinite scroll is implemented and wired (`initInfiniteFeed`,
+40-feed.js -> 70-init.js): sentinel + IntersectionObserver appends the
+next sealed page with dedupe, bounded retry, seen-marking and position
+restore; the links are the no-JS fallback. Verified the server renders
+the `a.next` hook on a 25-story temp home and pinned pager class + JS
+selector in the t31 test. Item closed. Gates: fmt OK, clippy clean,
+344 tests 0 fail, validate_build ok, check_packet pass.
