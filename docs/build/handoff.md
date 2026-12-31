@@ -3091,3 +3091,18 @@ reading time + updated-since chip as free deterministic ideas, per-section
 grounding table, F4a-F4f mechanical split). Not implemented until the
 owner reviews it. Gates green (238 unit + 57 e2e, validate_build,
 check_packet). Next: F5 (earlier coverage / background, deterministic).
+
+F5: earlier coverage / background from the stored feed (2026-12-30).
+background_for(): older, same topic, different source, significance > 0,
+not same_event and not in the model SAME cluster, ranked by title
+content-keyword overlap (content_keywords vs candidate title+summary) then
+significance, cap 3; background_html() renders "Background from your feed"
+at >= 2 entries (one link is a footnote). Placed after Other sources on
+the page; the sheet payload and /api/story carry background_html so the
+sheet mirrors. Deterministic: no model call, no ranking change, every
+entry links to a stored story. Tests: f5_background_ranking_and_exclusions
+(six exclusion classes + ranking), f5_background_section_renders_only_with_
+two_or_more, e2e http_story_page_and_api_carry_background_from_feed, plus
+a temp-home check on the release binary. Gates: fmt OK, clippy clean,
+240 unit + 58 e2e + rest 0 fail, validate_build ok, check_packet pass.
+Live service not restarted. Next: F6 (verbatim direct-quote extraction).

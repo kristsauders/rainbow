@@ -3270,3 +3270,74 @@ fn http_model_timeline_renders_in_gist_and_none_suppresses() {
         "the stale model timeline is hidden after a correction"
     );
 }
+
+#[test]
+fn http_story_page_and_api_carry_background_from_feed() {
+    // F5 end to end: older, different-source stories on the same topic
+    // with meaningful title overlap render as "Background from your
+    // feed" on the page and travel in the API payload; a story without
+    // background gets no section.
+    let srv = start();
+    let (id_now, id_lone) = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        let ins = |url: &str, title: &str, source: &str, published: i64| {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,source,topic,lang,published,significance,independent,revision,corrected,created)
+                 VALUES(?1,?2,'',?3,'world','en',?4,40,1,1,0,1)",
+                rusqlite::params![url, title, source, published],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let now = ins(
+            "https://example.com/f5-now",
+            "City council votes on transit budget",
+            "SrcA",
+            100,
+        );
+        ins(
+            "https://example.com/f5-b1",
+            "Transit budget debate grows across the city",
+            "SrcB",
+            90,
+        );
+        ins(
+            "https://example.com/f5-b2",
+            "What the transit budget vote means for riders",
+            "SrcC",
+            80,
+        );
+        // A story with no older same-topic overlap: no section.
+        let lone = ins(
+            "https://example.com/f5-lone",
+            "Unrelated poetry reading",
+            "SrcA",
+            50,
+        );
+        (now, lone)
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{id_now}"), &[], None).unwrap();
+    assert!(
+        page.body.contains("Background from your feed"),
+        "the background section renders: {}",
+        &page.body[..page.body.len().min(200)]
+    );
+    assert!(
+        page.body
+            .contains("Transit budget debate grows across the city")
+    );
+    assert!(page.body.contains("SrcB"));
+    let api = req(&srv.base, "GET", &format!("/api/story/{id_now}"), &[], None).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&api.body).unwrap();
+    assert!(
+        v["background_html"]
+            .as_str()
+            .is_some_and(|h| h.contains("Background from your feed")),
+        "the API carries the section for the sheet"
+    );
+    let lone_page = req(&srv.base, "GET", &format!("/story/{id_lone}"), &[], None).unwrap();
+    assert!(
+        !lone_page.body.contains("Background from your feed"),
+        "no background, no section"
+    );
+}

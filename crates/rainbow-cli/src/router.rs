@@ -3,24 +3,24 @@
 use crate::{
     CSS, DESIGN_CSS, DESIGN_JS, DESIGN_STUDY, EMBEDDING_MODEL, HEAD_ONLY, JS, PAGE_SIZE, PAIR_RATE,
     Read, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP, SECURITY_HEADERS, Story, TcpStream, Value, Write,
-    active_visit, add_source_packs, add_source_row, anchor_page, ask, assets_html, card_inner,
-    catchup_stories, changed_since_read, chat_completion, comparison_for, comparison_html,
-    config_entries, consume_pairing, correction_notice, data_dir, deck_summary, delete_source,
-    detect_trends, diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit,
-    esc, esc_js, exhaustion_state, figures_html_for_story, get_story, gist_html, gists_for,
-    has_full_article, head_only, host_without_port, install_opml, is_local_host, issue_session,
-    json, keywords, layout_script, listen_cache_key, listen_segments, load_stories,
-    load_stories_by_ids, mark_read, mark_seen, media_content_type, model_same_set, now, open_db,
-    opml_export, page, pager_html, pair_page_html, pair_rate_allowed, pairing_valid, paragraphs,
-    params, parse_request, plain_text, preferences_html, prompt_for, provider_for, query_params,
-    read_map, readable_body, record_feedback, related_html, related_versions_same, relative_time,
-    remove_preference, render_catchup, render_feed_cards, research_result, reset_learned_state,
-    reset_source_backoff, resolve_strategy, respond, respond_not_found, respond_redirect,
-    respond_with_extra, safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config,
-    search_fts, search_ranked, set_preference, settings_html, sources_html, stories_for_ranked_ids,
-    story_timeline, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
-    unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
-    welcome_panel_html, why_clustered,
+    active_visit, add_source_packs, add_source_row, anchor_page, ask, assets_html, background_html,
+    card_inner, catchup_stories, changed_since_read, chat_completion, comparison_for,
+    comparison_html, config_entries, consume_pairing, correction_notice, data_dir, deck_summary,
+    delete_source, detect_trends, diary_html, discover_source_feeds, display_body,
+    enqueue_research, ensure_visit, esc, esc_js, exhaustion_state, figures_html_for_story,
+    get_story, gist_html, gists_for, has_full_article, head_only, host_without_port, install_opml,
+    is_local_host, issue_session, json, keywords, layout_script, listen_cache_key, listen_segments,
+    load_stories, load_stories_by_ids, mark_read, mark_seen, media_content_type, model_same_set,
+    now, open_db, opml_export, page, pager_html, pair_page_html, pair_rate_allowed, pairing_valid,
+    paragraphs, params, parse_request, plain_text, preferences_html, prompt_for, provider_for,
+    query_params, read_map, readable_body, record_feedback, related_html, related_versions_same,
+    relative_time, remove_preference, render_catchup, render_feed_cards, research_result,
+    reset_learned_state, reset_source_backoff, resolve_strategy, respond, respond_not_found,
+    respond_redirect, respond_with_extra, safe_asset_rel, safe_snippet, save_story, saved_ids,
+    scheduler_config, search_fts, search_ranked, set_preference, settings_html, sources_html,
+    stories_for_ranked_ids, story_timeline, summary_for, toggle_source, topic_feed_html,
+    topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since,
+    warm_head_jobs, welcome_panel_html, why_clustered,
 };
 
 #[allow(clippy::too_many_lines)]
@@ -394,6 +394,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         }))
                         .collect::<Vec<_>>(),
                     "figures": figures_html_for_story(&conn, &s),
+                    "background_html": background_html(&conn, &s),
                     "timeline": story_timeline(&conn, &s),
                     "notice": correction_notice(&conn, &s),
                     "assets": assets_html(&conn, s.id),
@@ -433,13 +434,14 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 ""
             };
             let related = related_html(&rel);
+            let background = background_html(&conn, &s);
             let gist = gist_html(&conn, &s);
             let comparison = comparison_html(&conn, &s, &rel);
             let why_text = why_clustered(&s, &rel);
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{timeline}<div class=\"prose\">{paras}</div>{figures}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{timeline}<div class=\"prose\">{paras}</div>{figures}{related}{background}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
                     title = esc(&s.title),
                     source = esc(&s.source),
                     topic = esc(&s.topic),

@@ -3601,3 +3601,148 @@ fn f2_model_timeline_renders_and_suppresses_extractive() {
         "extractive timeline takes over after a correction"
     );
 }
+
+// ---- F5: earlier coverage / background from the stored feed ----
+
+/// Seed one "now" story plus two good background stories and five
+/// excluded ones (same source, newer, sig 0, other topic, no overlap,
+/// related version). Returns the now story's id.
+fn f5_seed(conn: &Connection) -> i64 {
+    let rows = [
+        (
+            "https://ex.com/now",
+            "City council votes on transit budget",
+            "The vote passed after debate.",
+            "SrcA",
+            "world",
+            100,
+            50,
+        ),
+        (
+            "https://ex.com/b1",
+            "Transit budget debate grows across the city",
+            "Years of debate ended.",
+            "SrcB",
+            "world",
+            90,
+            20,
+        ),
+        (
+            "https://ex.com/b2",
+            "What the transit budget vote means for riders",
+            "Impact on fares.",
+            "SrcC",
+            "world",
+            80,
+            30,
+        ),
+        (
+            "https://ex.com/x1",
+            "Transit budget debate grows",
+            "Same source.",
+            "SrcA",
+            "world",
+            90,
+            20,
+        ),
+        (
+            "https://ex.com/x2",
+            "Transit budget vote later",
+            "Newer.",
+            "SrcB",
+            "world",
+            110,
+            20,
+        ),
+        (
+            "https://ex.com/x3",
+            "Transit budget vote",
+            "No significance.",
+            "SrcB",
+            "world",
+            90,
+            0,
+        ),
+        (
+            "https://ex.com/x4",
+            "Transit budget vote",
+            "Other topic.",
+            "SrcB",
+            "music",
+            90,
+            20,
+        ),
+        (
+            "https://ex.com/x5",
+            "Poetry reading draws a crowd",
+            "Unrelated filler.",
+            "SrcB",
+            "world",
+            90,
+            20,
+        ),
+        (
+            "https://ex.com/x6",
+            "Transit budget vote",
+            "Related version.",
+            "SrcB",
+            "world",
+            90,
+            20,
+        ),
+    ];
+    for (url, title, summary, source, topic, published, sig) in rows {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES(?1,?2,?3,?4,?5,'en',?6,?7,1,1,0,1)",
+            params![url, title, summary, source, topic, published, sig],
+        )
+        .unwrap();
+    }
+    store_cluster_judgment(conn, "https://ex.com/now", "https://ex.com/x6", true, "m");
+    conn.query_row(
+        "SELECT id FROM stories WHERE url='https://ex.com/now'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn f5_background_ranking_and_exclusions() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now_id = f5_seed(&conn);
+    let now = get_story(&conn, now_id).unwrap();
+    let bg = background_for(&conn, &now);
+    let urls: Vec<&str> = bg.iter().map(|o| o.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        vec!["https://ex.com/b1", "https://ex.com/b2"],
+        "only older, different-source, significant, overlapping, unrelated stories rank, most-overlap first: {urls:?}"
+    );
+}
+
+#[test]
+fn f5_background_section_renders_only_with_two_or_more() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now_id = f5_seed(&conn);
+    let now = get_story(&conn, now_id).unwrap();
+    let html = background_html(&conn, &now);
+    assert!(
+        html.contains("Background from your feed"),
+        "section present: {html}"
+    );
+    assert!(html.contains("Transit budget debate grows across the city"));
+    assert!(html.contains("SrcB"));
+    // Fewer than two: no section (one link is a footnote, not a section).
+    conn.execute("DELETE FROM stories WHERE url='https://ex.com/b2'", [])
+        .unwrap();
+    assert_eq!(
+        background_html(&conn, &now),
+        "",
+        "one background story renders nothing"
+    );
+    assert_eq!(background_for(&conn, &now).len(), 1);
+}

@@ -2437,9 +2437,75 @@ fn related_html(rel: &[Story]) -> String {
     )
 }
 
-/// S02: the "The gist" panel — a grounded generated summary with the
-/// passages it rests on as citations. Empty when the story's current
-/// revision has no gist (never fabricate, never promise).
+/// F5: earlier stored stories that give background for this one. Same
+/// topic, published before it, different source, significance > 0, and
+/// neither a duplicate nor a related version (not `same_event`, not in
+/// the same model cluster). Ranked by meaningful keyword overlap (title
+/// content terms against the candidate's title+summary), then by
+/// significance; at most 3. Deterministic: no model call, no ranking
+/// change, nothing invented — every line links to a stored story.
+fn background_for(conn: &Connection, s: &Story) -> Vec<Story> {
+    let terms = content_keywords(&s.title);
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let same = model_same_set(conn);
+    let s_canon = canonical_compare_key(&s.url);
+    let mut scored: Vec<(usize, i64, Story)> = Vec::new();
+    for o in load_stories_lite(conn) {
+        if o.id == s.id
+            || o.topic != s.topic
+            || o.published >= s.published
+            || o.significance <= 0
+            || o.source == s.source
+        {
+            continue;
+        }
+        if same_event(s, &o)
+            || same.contains(&cluster_key(&s_canon, &canonical_compare_key(&o.url)))
+        {
+            continue;
+        }
+        let hay = format!("{} {}", o.title, o.summary).to_lowercase();
+        let hits = terms.iter().filter(|t| hay.contains(t.as_str())).count();
+        if hits == 0 {
+            continue;
+        }
+        scored.push((hits, o.significance, o));
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    scored.into_iter().take(3).map(|(_, _, o)| o).collect()
+}
+
+/// F5: the compact "Background from your feed" section. Renders when at
+/// least two background stories exist (one link is a footnote, not a
+/// section); otherwise nothing.
+fn background_html(conn: &Connection, s: &Story) -> String {
+    use std::fmt::Write as _;
+    let bg = background_for(conn, s);
+    if bg.len() < 2 {
+        return String::new();
+    }
+    let mut items = String::new();
+    for o in &bg {
+        let _ = write!(
+            items,
+            "<li><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a><span class=\"src\">{source} · {ago}</span></li>",
+            id = o.id,
+            title = esc(&o.title),
+            source = esc(&o.source),
+            ago = relative_time(o.published, now())
+        );
+    }
+    format!(
+        "<section class=\"panel background\"><h2>Background from your feed</h2><ul class=\"others\">{items}</ul></section>"
+    )
+}
+
+/// S02: the "The gist" panel — a grounded generated summary; the quiet
+/// line and small disclosure (F3) keep the grounding signal, citations
+/// stay stored for audit. Empty when the story's current revision has no
+/// gist (never fabricate, never promise).
 fn gist_html(conn: &Connection, s: &Story) -> String {
     use std::fmt::Write as _;
     let Some(sum) = summary_for(conn, s.id, s.revision) else {
