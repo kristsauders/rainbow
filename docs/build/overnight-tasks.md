@@ -461,7 +461,7 @@ evaluation result plus a `docs/decisions.md` entry.
   capped, deduped; tests updated and live sample checked (Best Books piece
   has no timeline). No ranking change. If F2 lands first, this becomes the
   fallback rule. Acceptance met: unit + live sample check.
-- [ ] **F8. Declutter the story page footer.** Move the feedback row, "Why
+- [x] **F8. Declutter the story page footer.** Move the feedback row, "Why
   this story?", Ask and Go deeper into a compact footer or collapsible panels
   so the top of the story reads as our brief rather than a dashboard. Keep
   controls keyboard-accessible and working without JS where possible; keep
@@ -1564,6 +1564,16 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   the sheet mirrors. No invented text: spans are copied verbatim.
   Unit tests (boundaries, residue, curly/dedupe/exclude/cap, escaping) +
   e2e + temp-home check. Full gates green (243 unit + 59 e2e).
+- 2026-12-30 F8: story-page footer decluttered. Feedback, "Why this
+  story?", Ask and Go deeper now live in one collapsed "Reader tools"
+  disclosure at the end (page + sheet), so the story reads as a brief:
+  gist -> quotes/timeline -> prose -> other sources/background -> actions
+  -> tools. details/summary keeps it keyboard-accessible and JS-free for
+  the disclosure itself. E2E order assertion (brief -> prose -> sources
+  -> actions -> tools); sheet tail restructured (others before actions,
+  tools details last, balanced tags for empty d.why, node-checked).
+  Screenshots light/dark desktop + 390px mobile in
+  docs/shots/story-tools/. Full gates green (244 unit + 60 e2e).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

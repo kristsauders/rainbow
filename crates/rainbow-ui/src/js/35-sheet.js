@@ -54,7 +54,7 @@ function readerHtml(d){
     '<input id="sheet-q" aria-label="Question about this story" placeholder="What should I know?" required><button>Ask</button></form>'+
     '<div id="sheet-ans"></div></section><section class="panel"><h2>Go deeper</h2>'+
     '<button class="btn" data-action="research-sheet" data-id="'+d.id+'">Gather related evidence</button>'+
-    '<div id="sheet-res"></div></section><details class="panel"><summary>Why this story?</summary><p>'+esc(d.why)+'</p></details>':'');
+    '<div id="sheet-res"></div></section><section class="tool"><h2>Why this story?</h2><p>'+esc(d.why)+'</p></section>':'');
   return '<div class="bar"><a class="brand" href="/feed">Rainbow</a>'+
     '<button class="close" data-action="close-sheet">Close <span aria-hidden="true">✕</span></button></div>'+
     '<div class="reader" role="article"><p class="kicker"><span>'+esc(d.topic)+'</span></p><h1>'+esc(d.title)+'</h1>'+
@@ -62,13 +62,15 @@ function readerHtml(d){
     '<div class="byline"><span class="src">'+esc(d.source)+'</span>'+(meta.length?'<span>'+meta.join(' · ')+'</span>':'')+badges+'</div>'+
     (d.notice||'')+(d.assets||'')+(d.gist_html||'')+(d.comparison_html||'')+(d.timeline||'')+
     '<div class="reader-body">'+blocks(d.paragraphs)+'</div>'+(d.figures||'')+(d.quotes_html||'')+(d.background_html||'')+
-    '<div class="feedback-row"><span class="fb-label">Was this useful?</span>'+
-    '<button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="useful">More like this</button>'+
-    '<button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="not-useful">Less like this</button></div>'+
+    others+
     '<div class="reader-actions"><a class="btn primary" href="'+esc(d.url)+'" target="_blank" rel="noopener">Open original <span aria-hidden="true">↗</span></a>'+
     '<button class="btn" data-action="save" data-id="'+d.id+'">Save</button>'+
     '<button class="btn" data-action="listen" data-id="'+d.id+'">Listen</button>'+
-    '<a class="btn" href="/story/'+d.id+'">Full page</a></div>'+others+why+'</div>';
+    '<a class="btn" href="/story/'+d.id+'">Full page</a></div>'+
+    '<details class="panel tools"><summary>Reader tools</summary><div class="feedback-row"><span class="fb-label">Was this useful?</span>'+
+    '<button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="useful">More like this</button>'+
+    '<button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="not-useful">Less like this</button></div>'+
+    why+'</details></div>';
 }
 async function openSheet(e,id,el,replace){
   if(e)e.preventDefault();

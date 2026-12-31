@@ -232,6 +232,10 @@ figure{margin:1.5rem 0}
 /* F6: the verbatim quotes block. */
 .quotes .quotes-list{list-style:none;padding:0;margin:.4rem 0}
 .quotes .quotes-list li{margin:.5rem 0;max-width:66ch}
+/* F8: the reader tools tuck (feedback/why/ask/go deeper in one
+   disclosure so the story reads as a brief, not a dashboard). */
+.tools .tool{margin:1rem 0}
+.tools .tool h2{font-size:1.05rem}
 
 /* S03: the how-coverage-differs panel. */
 .comparison .cmp-lines{list-style:none;padding:0;margin:.5rem 0}

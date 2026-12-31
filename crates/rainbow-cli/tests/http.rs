@@ -3397,3 +3397,51 @@ fn http_story_quotes_render_verbatim_with_offsets() {
     let plain = req(&srv.base, "GET", &format!("/story/{id_plain}"), &[], None).unwrap();
     assert!(!plain.body.contains(">Quotes</h2>"), "no quotes, no block");
 }
+
+#[test]
+fn http_story_order_and_reader_tools_tuck() {
+    // F8: the page reads as a brief — gist, then timeline/figures, then
+    // prose, then other sources/background, then actions, and the meta
+    // controls (feedback/why/ask/go deeper) live in one tucked "Reader
+    // tools" disclosure at the end.
+    let srv = start();
+    let id = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f8','Bridge opens after debate','A deck.','The bridge opened after a long debate over the crossing. Engineers say the new span will cut travel times in half for the whole region.','TestWire','world','en',1,40,1,1,0,1)",
+            [],
+        )
+        .unwrap();
+        let id: i64 = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES('https://example.com/f8-rel','Bridge opens after debate ends','A deck.','The crossing opened after the debate ended, closing a long argument.','OtherWire','world','en',2,40,1,1,0,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO story_summaries(story_id,revision,body,model,citations,timeline,created)
+             VALUES(?1,1,'The bridge opened after debate.','extractive','[]','[]',1)",
+            rusqlite::params![id],
+        )
+        .unwrap();
+        id
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    let b = &page.body;
+    assert!(b.contains("Reader tools"), "the tuck is present");
+    assert!(
+        b.contains("data-action=\"feedback\""),
+        "feedback survives the tuck"
+    );
+    let gist = b.find("class=\"panel gist\"").expect("gist");
+    let prose = b.find("class=\"prose\"").expect("prose");
+    let others = b.find("Other sources").expect("other sources");
+    let actions = b.find("reader-actions").expect("actions");
+    let tools = b.find("Reader tools").expect("tools");
+    assert!(gist < prose, "brief before prose");
+    assert!(prose < others, "prose before other sources");
+    assert!(others < actions, "sources before actions");
+    assert!(actions < tools, "actions before the tucked tools");
+}

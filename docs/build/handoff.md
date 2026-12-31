@@ -3123,3 +3123,19 @@ release binary (block on page, offsets in API). Gates: fmt OK, clippy
 clean, 243 unit + 59 e2e + rest 0 fail, validate_build ok, check_packet
 pass. Live service not restarted. Next: F8 (footer declutter) per the
 queue, or F4-follow-ups once the proposal is reviewed.
+
+F8: story-page footer decluttered (2026-12-30). Feedback row, "Why this
+story?", Ask and Go deeper moved into one collapsed "Reader tools"
+details at the end of the page and the sheet, so the top reads as our
+brief (gist/quotes/timeline -> prose -> other sources/background ->
+actions -> tools). The disclosure is native details/summary: keyboard
+accessible, works without JS. E2E http_story_order_and_reader_tools_tuck
+asserts the order (gist < prose < other sources < actions < tools) and
+that feedback survives the tuck; the sheet tail was restructured so
+others precedes reader-actions and the tools details close unconditionally
+(node harness verified balanced tags for empty d.why). Screenshots:
+docs/shots/story-tools/{light,dark}-{desktop,mobile-390}.png from temp
+homes with the release binary. Gates: fmt OK, clippy clean, 244 unit +
+60 e2e + rest 0 fail, validate_build ok, check_packet pass. Live service
+not restarted. Next: F9 (structured brief eval, after F4 review) or the
+improvements.md follow-ups (jobs.last_error, client-side cancellation).
