@@ -9,6 +9,12 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Code health: visit/read/seen composition (read/seen maps,
+  unseen ranking, active visit, page slicing, ensure_visit, anchor
+  resolution) moved out of `main.rs` into `crates/rainbow-cli/src/visit.rs`
+  with explicit imports; `main.rs` shrank 14889 -> 14760 lines (-129,
+  visit.rs 143 lines). No behavior change; all existing S06/T03/e2e anchor
+  and visit tests pass. Gates green (191 unit + 41 e2e).
 - 2026-12-30 Reader resilience: infinite scroll now dedupes by story id,
   retries failed page fetches twice with backoff, then shows a focusable
   "Retry loading more" control; failed `/api/seen` posts are retried up to

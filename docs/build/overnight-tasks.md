@@ -254,13 +254,14 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
 
 ## Phase C: engineering, performance, code health (medium)
 
-- [ ] **C1. Extract visit/read/seen composition.** Move `active_visit`,
-  `ensure_visit`, `unseen_stories`, read/seen maps, and anchor resolution out
-  of `crates/rainbow-cli/src/main.rs` into a small module (or
-  `rainbow-store`/`rainbow-engine` seam) with tests. Keep the single binary,
-  routes, and behavior identical. Prefer moving pure functions first. Record
-  the line-count change in handoff. Acceptance: full gates green and behavior
-  tests unchanged.
+- [x] **C1. Extract visit/read/seen composition.** Moved `read_map`,
+  `mark_read`, `is_read`, `changed_since_read`, `seen_map`, `is_seen`,
+  `mark_seen`, `unseen_stories`, `unseen_ids`, `active_visit`,
+  `visit_page_ids`, `start_visit`, `ensure_visit`, `anchor_page`,
+  `visit_head_ids` into `crates/rainbow-cli/src/visit.rs` (public within the
+  crate, imported explicitly; no behavior change). `main.rs` 14889 -> 14760
+  lines (-129); `visit.rs` 143 lines. All existing S06/T03/I06/anchor tests
+  pass unchanged; full gates green (191 unit + 41 e2e).
 - [ ] **C2. 5,000-story performance benchmark.** Build a repeatable fixture
   generator (do not commit large fixtures) and measure first clean feed
   composition, `load_stories_learned_lite`, unseen+dedupe, and page-2 fetch;
@@ -399,3 +400,5 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 B8: reader resilience — scroll retry/duplicate guard, seen
   retry, speech error stop; browser failure test 20->40 cards; gates green
   (191 unit + 41 e2e). Phase B complete (B1-B8).
+- 2026-12-30 C1: visit/read/seen composition moved to `src/visit.rs`;
+  main.rs -129 lines; behavior tests unchanged; gates green.

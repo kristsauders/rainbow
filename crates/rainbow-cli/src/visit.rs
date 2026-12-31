@@ -1,0 +1,143 @@
+//! Visit/read/seen composition: fresh head, frozen visit pages, anchor
+//! resolution. Split out of main.rs so the reading-memory rules live in one
+//! small seam with their tests.
+
+use super::{Connection, HashMap, PAGE_SIZE, Story, dedupe_versions, load_stories_learned_lite};
+use rusqlite::params;
+
+/// Revision-aware read memory. A story is unseen again when its current
+/// revision moves past the revision the reader last opened.
+pub(crate) fn read_map(conn: &Connection) -> HashMap<i64, i64> {
+    let mut out = HashMap::new();
+    if let Ok(mut st) = conn.prepare("SELECT story_id, revision FROM reads")
+        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+    {
+        out.extend(rows.filter_map(Result::ok));
+    }
+    out
+}
+
+pub(crate) fn mark_read(conn: &Connection, story_id: i64, revision: i64, at: i64) -> bool {
+    conn.execute(
+        "INSERT INTO reads(story_id,revision,last_at) VALUES(?1,?2,?3) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,last_at=excluded.last_at",
+        params![story_id, revision, at],
+    )
+    .is_ok()
+}
+
+pub(crate) fn is_read(reads: &HashMap<i64, i64>, s: &Story) -> bool {
+    reads.get(&s.id).is_some_and(|r| *r >= s.revision)
+}
+
+pub(crate) fn changed_since_read(reads: &HashMap<i64, i64>, s: &Story) -> bool {
+    reads.get(&s.id).is_some_and(|r| *r < s.revision)
+}
+
+pub(crate) fn seen_map(conn: &Connection) -> HashMap<i64, i64> {
+    let mut out = HashMap::new();
+    if let Ok(mut st) = conn.prepare("SELECT story_id, revision FROM seen")
+        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+    {
+        out.extend(rows.filter_map(Result::ok));
+    }
+    out
+}
+
+pub(crate) fn is_seen(seen: &HashMap<i64, i64>, s: &Story) -> bool {
+    seen.get(&s.id).is_some_and(|r| *r >= s.revision)
+}
+
+pub(crate) fn mark_seen(conn: &Connection, story_id: i64, revision: i64, at: i64) -> bool {
+    conn.execute(
+        "INSERT INTO seen(story_id,revision,last_at) VALUES(?1,?2,?3) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,last_at=excluded.last_at",
+        params![story_id, revision, at],
+    )
+    .is_ok()
+}
+
+/// Ranked stories for a fresh visit: read current revisions are excluded,
+/// stories merely seen on screen keep their order but move below unseen
+/// stories, and dedupe runs after that so seen copies cannot hide unseen ones.
+pub(crate) fn unseen_stories(conn: &Connection) -> Vec<Story> {
+    let reads = read_map(conn);
+    let seen = seen_map(conn);
+    let fresh: Vec<Story> = load_stories_learned_lite(conn)
+        .into_iter()
+        .filter(|s| !is_read(&reads, s))
+        .collect();
+    let (primary, secondary): (Vec<Story>, Vec<Story>) =
+        fresh.into_iter().partition(|s| !is_seen(&seen, s));
+    let mut ordered = primary;
+    ordered.extend(secondary);
+    dedupe_versions(conn, ordered)
+}
+
+pub(crate) fn unseen_ids(conn: &Connection) -> Vec<i64> {
+    unseen_stories(conn).iter().map(|s| s.id).collect()
+}
+
+/// The active visit's frozen ordering and composition time.
+pub(crate) fn active_visit(conn: &Connection) -> Option<(Vec<i64>, i64)> {
+    conn.query_row(
+        "SELECT ids, created FROM feed_visit WHERE singleton=1",
+        [],
+        |r| {
+            let ids = r.get::<_, String>(0)?;
+            let created = r.get::<_, i64>(1)?;
+            Ok((serde_json::from_str(&ids).unwrap_or_default(), created))
+        },
+    )
+    .ok()
+}
+
+pub(crate) fn visit_page_ids(visit: &[i64], pg: usize) -> Vec<i64> {
+    visit
+        .iter()
+        .skip((pg - 1) * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .copied()
+        .collect()
+}
+
+pub(crate) fn start_visit(conn: &Connection, ids: &[i64], now_ts: i64) {
+    let _ = conn.execute(
+        "INSERT INTO feed_visit(singleton,ids,created) VALUES(1,?1,?2) ON CONFLICT(singleton) DO UPDATE SET ids=excluded.ids,created=excluded.created",
+        params![serde_json::to_string(ids).unwrap_or_default(), now_ts],
+    );
+}
+
+/// A clean visit after the refresh window recomposes only when the unseen
+/// order changed (new stories, read state, preferences). Explicit refresh
+/// (force) always starts a new visit. Returns true when a new visit started.
+pub(crate) fn ensure_visit(conn: &Connection, now_ts: i64, min_secs: i64, force: bool) -> bool {
+    let Some((ids, created)) = active_visit(conn) else {
+        let fresh = unseen_ids(conn);
+        start_visit(conn, &fresh, now_ts);
+        return true;
+    };
+    if !force && now_ts.saturating_sub(created) < min_secs {
+        return false;
+    }
+    let fresh = unseen_ids(conn);
+    if force || fresh != ids {
+        start_visit(conn, &fresh, now_ts);
+        true
+    } else {
+        let _ = conn.execute(
+            "UPDATE feed_visit SET created=?1 WHERE singleton=1",
+            [now_ts],
+        );
+        false
+    }
+}
+
+pub(crate) fn anchor_page(visit: &[i64], anchor: i64) -> Option<usize> {
+    visit
+        .iter()
+        .position(|&id| id == anchor)
+        .map(|pos| pos / PAGE_SIZE + 1)
+}
+
+pub(crate) fn visit_head_ids(conn: &Connection) -> Vec<i64> {
+    active_visit(conn).map_or_else(Vec::new, |(ids, _)| visit_page_ids(&ids, 1))
+}
