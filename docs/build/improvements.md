@@ -9,6 +9,14 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Operations/jobs: job result writes and lease-checked
+  completion are now one transaction per job kind (research, summary,
+  comparison, cluster, article). A stale owner cannot overwrite results
+  after another worker reclaims the lease; a failed write rolls back and
+  leaves the job leased for retry. Article fetching was split into
+  `fetch_article_text` + transactional result write. Test:
+  `w05_stale_owner_result_write_is_rejected_and_error_rolls_back`. Full
+  gates green (183 unit + 35 e2e).
 - 2026-12-30 Product/UX: owner control over read memory. Settings now has a
   "Reading memory" row with Reset reading history, and the caught-up feed
   note offers "Show all stories again". POST /api/reading/reset clears
@@ -827,9 +835,6 @@ decision entry.
 - Operations/retention audit remaining items (fixed above: atomic claim,
   fail-closed disk guard + ingest job, transactional retention with asset
   cascade):
-  - Result writes happen before the owner-checked commit, so a stale worker
-    can still overwrite result rows; make result write + lease-checked
-    completion one transaction per job kind.
   - Worker lease/retry contract is weaker than architecture.md: fixed 60 s
     lease, MAX_JOB_ATTEMPTS 3, no renewal/dedupe key/priority/dead state;
     failed jobs have no done_at (pruning uses COALESCE(done_at,created)).

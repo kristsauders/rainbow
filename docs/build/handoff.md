@@ -2621,6 +2621,11 @@ budget -> extractive).
 Deploy 2026-12-30 (f5a7d31): release rebuilt and rainbow restarted;
 service active, /feed 200, reading-reset control live.
 
+Atomic job results (2026-12-30): result writes and lease-checked completion
+now share one transaction for research/summary/comparison/cluster/article;
+stale workers are rejected before writing and failed writes roll back to
+leased. Tests: w05_stale_owner_result_write_is_rejected_and_error_rolls_back.
+
 Reading memory reset (2026-12-30): Settings gains Reset reading history and
 the caught-up feed offers Show all stories again; POST /api/reading/reset
 clears reads and the active visit (owner control over the S06 memory). E2E

@@ -1982,6 +1982,22 @@ fn generate_summary(conn: &Connection, s: &Story) -> Option<(String, String, Str
     ))
 }
 
+fn write_summary(
+    conn: &Connection,
+    story_id: i64,
+    revision: i64,
+    body: &str,
+    model: &str,
+    citations: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO story_summaries(story_id,revision,body,model,citations,created) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,created=excluded.created",
+        params![story_id, revision, body, model, citations, now()],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+#[cfg(test)]
 fn store_summary(
     conn: &Connection,
     story_id: i64,
@@ -1990,10 +2006,7 @@ fn store_summary(
     model: &str,
     citations: &str,
 ) {
-    let _ = conn.execute(
-        "INSERT INTO story_summaries(story_id,revision,body,model,citations,created) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,created=excluded.created",
-        params![story_id, revision, body, model, citations, now()],
-    );
+    let _ = write_summary(conn, story_id, revision, body, model, citations);
 }
 
 /// The gist for a story at its current revision, or None when stale (a
@@ -2222,6 +2235,22 @@ fn generate_comparison(conn: &Connection, s: &Story) -> Option<(String, String, 
     ))
 }
 
+fn write_comparison(
+    conn: &Connection,
+    story_id: i64,
+    revision: i64,
+    body: &str,
+    model: &str,
+    citations: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO story_comparisons(story_id,revision,body,model,citations,created) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,created=excluded.created",
+        params![story_id, revision, body, model, citations, now()],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+#[cfg(test)]
 fn store_comparison(
     conn: &Connection,
     story_id: i64,
@@ -2230,10 +2259,7 @@ fn store_comparison(
     model: &str,
     citations: &str,
 ) {
-    let _ = conn.execute(
-        "INSERT INTO story_comparisons(story_id,revision,body,model,citations,created) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,created=excluded.created",
-        params![story_id, revision, body, model, citations, now()],
-    );
+    let _ = write_comparison(conn, story_id, revision, body, model, citations);
 }
 
 /// The comparison for a story at its current revision, or None when a
@@ -2412,11 +2438,23 @@ fn model_same_set(conn: &Connection) -> HashSet<String> {
     out
 }
 
-fn store_cluster_judgment(conn: &Connection, a: &str, b: &str, same: bool, model: &str) {
-    let _ = conn.execute(
+fn write_cluster_judgment(
+    conn: &Connection,
+    a: &str,
+    b: &str,
+    same: bool,
+    model: &str,
+) -> Result<(), String> {
+    conn.execute(
         "INSERT INTO cluster_judgments(key,verdict,model,created) VALUES(?1,?2,?3,?4) ON CONFLICT(key) DO UPDATE SET verdict=excluded.verdict,model=excluded.model,created=excluded.created",
         params![cluster_key(a, b), i64::from(same), model, now()],
-    );
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+#[cfg(test)]
+fn store_cluster_judgment(conn: &Connection, a: &str, b: &str, same: bool, model: &str) {
+    let _ = write_cluster_judgment(conn, a, b, same, model);
 }
 
 /// Strict JSON verdict ({\"same\": true/false}); anything else is None so
@@ -5039,17 +5077,44 @@ fn enqueue_thin_article_fetches(conn: &Connection, budget: usize) -> i64 {
     enqueued
 }
 
-fn store_article_success(conn: &Connection, story_id: i64, url: &str, body: &str) {
-    let _ = conn.execute(
+fn write_article_success(
+    conn: &Connection,
+    story_id: i64,
+    url: &str,
+    body: &str,
+) -> Result<(), String> {
+    conn.execute(
         "INSERT INTO article_texts(story_id,body,url,fetched,error) VALUES(?1,?2,?3,?4,'') ON CONFLICT(story_id) DO UPDATE SET body=excluded.body,url=excluded.url,fetched=excluded.fetched,error=''",
         params![story_id, body, url, now()],
-    );
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
-fn store_article_failure(conn: &Connection, story_id: i64, url: &str, error: &str) {
-    let _ = conn.execute(
+fn write_article_failure(
+    conn: &Connection,
+    story_id: i64,
+    url: &str,
+    error: &str,
+) -> Result<(), String> {
+    conn.execute(
         "INSERT INTO article_texts(story_id,body,url,fetched,error) VALUES(?1,'',?2,?3,?4) ON CONFLICT(story_id) DO UPDATE SET fetched=excluded.fetched,error=excluded.error WHERE article_texts.body=''",
         params![story_id, url, now(), error],
-    );
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+fn store_article_success(conn: &Connection, story_id: i64, url: &str, body: &str) {
+    let _ = write_article_success(conn, story_id, url, body);
+}
+fn store_article_failure(conn: &Connection, story_id: i64, url: &str, error: &str) {
+    let _ = write_article_failure(conn, story_id, url, error);
+}
+fn fetch_article_text(url: &str) -> Result<String, String> {
+    check_url(url)?;
+    match fetch_url(url, ingest_limits().0) {
+        Ok(html) => extract_article(&html).ok_or_else(|| "no clean article text found".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 fn article_body(conn: &Connection, story_id: i64) -> Option<String> {
     conn.query_row(
@@ -5072,22 +5137,13 @@ fn maybe_fetch_article(conn: &Connection, story_id: i64, url: &str) -> bool {
     if has_full_article(conn, story_id) {
         return true;
     }
-    if let Err(e) = check_url(url) {
-        store_article_failure(conn, story_id, url, &e);
-        return false;
-    }
-    match fetch_url(url, ingest_limits().0) {
-        Ok(html) => {
-            if let Some(text) = extract_article(&html) {
-                store_article_success(conn, story_id, url, &text);
-                true
-            } else {
-                store_article_failure(conn, story_id, url, "no clean article text found");
-                false
-            }
+    match fetch_article_text(url) {
+        Ok(text) => {
+            store_article_success(conn, story_id, url, &text);
+            true
         }
         Err(e) => {
-            store_article_failure(conn, story_id, url, &e.to_string());
+            store_article_failure(conn, story_id, url, &e);
             false
         }
     }
@@ -8007,18 +8063,21 @@ fn research_story(conn: &Connection, id: i64) -> Value {
     ans
 }
 
-fn store_research_result(conn: &Connection, story_id: i64, ans: &Value) {
+fn write_research_result(conn: &Connection, story_id: i64, ans: &Value) -> Result<(), String> {
     let answer = ans.get("answer").and_then(Value::as_str).unwrap_or("");
     let citations = ans
         .get("citations")
         .cloned()
         .unwrap_or_else(|| json!([]))
         .to_string();
-    let _ = conn.execute(
+    conn.execute(
         "INSERT INTO research_runs(story_id,status,answer,citations,updated) VALUES(?1,'done',?2,?3,?4) ON CONFLICT(story_id) DO UPDATE SET status='done',answer=excluded.answer,citations=excluded.citations,updated=excluded.updated",
         params![story_id, answer, citations, now()],
-    );
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
+
 fn research_result(conn: &Connection, story_id: i64) -> Option<Value> {
     conn.query_row(
         "SELECT status,answer,citations,updated FROM research_runs WHERE story_id=?1",
@@ -8072,6 +8131,7 @@ fn spawn_job_worker(stop: Arc<AtomicBool>) {
     });
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
     let id = claim_job(conn, owner, now)?;
     let kind: String = conn
@@ -8094,8 +8154,11 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             && get_story(conn, story_id).is_some()
         {
             let ans = research_story(conn, story_id);
-            store_research_result(conn, story_id, &ans);
-            commit_job(conn, id, owner, now);
+            if !commit_with_result(conn, id, owner, now, |c| {
+                write_research_result(c, story_id, &ans)
+            }) {
+                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            }
         } else {
             fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
         }
@@ -8107,8 +8170,11 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             && let Some(story) = get_story(conn, story_id)
             && let Some((body, model, citations)) = generate_summary(conn, &story)
         {
-            store_summary(conn, story_id, story.revision, &body, &model, &citations);
-            commit_job(conn, id, owner, now);
+            if !commit_with_result(conn, id, owner, now, |c| {
+                write_summary(c, story_id, story.revision, &body, &model, &citations)
+            }) {
+                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            }
         } else {
             fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
         }
@@ -8120,8 +8186,11 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             && let Some(story) = get_story(conn, story_id)
             && let Some((body, model, citations)) = generate_comparison(conn, &story)
         {
-            store_comparison(conn, story_id, story.revision, &body, &model, &citations);
-            commit_job(conn, id, owner, now);
+            if !commit_with_result(conn, id, owner, now, |c| {
+                write_comparison(c, story_id, story.revision, &body, &model, &citations)
+            }) {
+                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            }
         } else {
             fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
         }
@@ -8131,24 +8200,23 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             .unwrap_or_default();
         // Payload is the canonical URL-pair key (pipe-joined; '|' never
         // appears in a valid URL).
-        let judged = payload
-            .split_once('|')
-            .and_then(|(au, bu)| {
-                let (a, b) = (story_by_url(conn, au)?, story_by_url(conn, bu)?);
-                let (same, model) = generate_cluster_verdict(conn, &a, &b)?;
-                store_cluster_judgment(conn, &a.url, &b.url, same, &model);
-                Some(())
-            })
-            .is_some();
-        if judged {
-            commit_job(conn, id, owner, now);
+        let computed = payload.split_once('|').and_then(|(au, bu)| {
+            let (a, b) = (story_by_url(conn, au)?, story_by_url(conn, bu)?);
+            let (same, model) = generate_cluster_verdict(conn, &a, &b)?;
+            Some((a.url, b.url, same, model))
+        });
+        if let Some((au, bu, same, model)) = computed {
+            if !commit_with_result(conn, id, owner, now, |c| {
+                write_cluster_judgment(c, &au, &bu, same, &model)
+            }) {
+                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            }
         } else {
             fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
         }
     } else if kind == "article" {
-        // Backlog drain: one guarded fetch attempt per story. maybe_fetch_article
-        // records success or a failure row (which also excludes the story
-        // from future drains), so the job commits once the attempt ran.
+        // Backlog drain: one guarded fetch attempt per story; the success or
+        // failure row commits atomically with the job completion.
         let payload: String = conn
             .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
             .unwrap_or_default();
@@ -8156,8 +8224,13 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             && let Some(story) = get_story(conn, story_id)
             && !has_full_article(conn, story_id)
         {
-            let _ = maybe_fetch_article(conn, story_id, &story.url);
-            commit_job(conn, id, owner, now);
+            let attempt = fetch_article_text(&story.url);
+            if !commit_with_result(conn, id, owner, now, |c| match &attempt {
+                Ok(text) => write_article_success(c, story_id, &story.url, text),
+                Err(e) => write_article_failure(c, story_id, &story.url, e),
+            }) {
+                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            }
         } else {
             fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
         }
@@ -8173,6 +8246,38 @@ const MAX_JOB_ATTEMPTS: i64 = 3;
 
 fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
     conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
+}
+
+/// Write a job's result and complete the job in one lease-checked
+/// transaction. A stale owner cannot overwrite another worker's result or
+/// complete a job it no longer owns.
+fn commit_with_result<F>(conn: &Connection, id: i64, owner: &str, now: i64, write: F) -> bool
+where
+    F: FnOnce(&Connection) -> Result<(), String>,
+{
+    let Ok(tx) = conn.unchecked_transaction() else {
+        return false;
+    };
+    let lease_count: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE id=?1 AND status='leased' AND lease_owner=?2",
+            params![id, owner],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if lease_count != 1 {
+        return false;
+    }
+    if write(&tx).is_err() {
+        return false;
+    }
+    let done = tx
+        .execute(
+            "UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3",
+            params![now, id, owner],
+        )
+        .is_ok_and(|n| n == 1);
+    done && tx.commit().is_ok()
 }
 fn enqueue_job(conn: &Connection, kind: &str, payload: &str) -> i64 {
     conn.execute(
@@ -12778,6 +12883,35 @@ mod tests {
         }
         assert!(verify_db(empty).is_err()); // valid SQLite, missing Rainbow tables
     }
+    #[test]
+    fn w05_stale_owner_result_write_is_rejected_and_error_rolls_back() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let id = enqueue_job(&conn, "summary", "1");
+        assert_eq!(claim_job(&conn, "w1", 100), Some(id));
+        assert_eq!(claim_job(&conn, "w2", 200), Some(id));
+        // The original worker wakes up late: its result write and commit
+        // must both be refused, leaving no stale gist behind.
+        assert!(!commit_with_result(&conn, id, "w1", 210, |c| {
+            write_summary(c, 1, 1, "stale", "extractive", "[]")
+        }));
+        assert!(summary_for(&conn, 1, 1).is_none());
+        assert!(commit_with_result(&conn, id, "w2", 210, |c| {
+            write_summary(c, 1, 1, "fresh", "extractive", "[]")
+        }));
+        assert_eq!(summary_for(&conn, 1, 1).unwrap()["body"], "fresh");
+        // A failing result write rolls back and leaves the job leased, not done.
+        let id2 = enqueue_job(&conn, "summary", "2");
+        assert_eq!(claim_job(&conn, "w3", 300), Some(id2));
+        assert!(!commit_with_result(&conn, id2, "w3", 310, |_c| {
+            Err("write failed".to_string())
+        }));
+        let status: String = conn
+            .query_row("SELECT status FROM jobs WHERE id=?1", [id2], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "leased");
+    }
+
     #[test]
     fn w05_concurrent_claims_hand_out_one_job_once() {
         let dir = std::env::temp_dir().join(format!("rb-w05race-{}", std::process::id()));
