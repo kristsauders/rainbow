@@ -9,6 +9,14 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Operations/jobs: `fail_job` now records `done_at` when a job
+  exhausts its attempts (it stayed NULL before), so health counts and job
+  pruning use the real failure time. Triage of live failed jobs: the 20
+  cluster failures predate the enqueue budget guard (they hit the old
+  10/day cluster budget); comparison failures are thin-source abstentions
+  (fewer than two >=160-char texts after the bounded article fetch). Live
+  comparison queue progressed to 17 done / 13 stored comparisons after the
+  whole-visit enqueue. Gates green (186 unit + 37 e2e).
 - 2026-12-30 Coverage: comparison enqueue now scans the whole active visit
   instead of stopping at the first three pages, so clustered events lower
   in the feed get their "How coverage differs" note. Live check found 13

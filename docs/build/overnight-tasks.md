@@ -119,12 +119,15 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   Live after deploy: refresh queued 10 comparison jobs beyond the old cutoff.
   Failed jobs observed: 20 cluster + 1 comparison, attempts 3, done_at NULL
   (followed up in A3/A7). Gates green (186 unit + 37 e2e).
-- [ ] **A3. Job failure triage.** Inspect failed jobs in the live DB
-  (`SELECT kind, payload, attempts, done_at FROM jobs WHERE status='failed'`)
-  and the worker logs. Cluster failures (e.g. malformed payloads, model
-  timeouts, unreachable URLs) and fix the smallest safe cause with a test.
-  Never change prompts or thresholds here; propose those separately. Record
-  remaining failure classes. Acceptance: cause and fix documented, test green.
+- [x] **A3. Job failure triage.** Done `c9bf5cc`: 20 cluster failures were
+  created 13:41-14:20 before the enqueue budget guard existed (daily cluster
+  budget was 10 then; now enqueue peeks the 500/day budget and skips spent
+  budgets). Comparison failures are thin sources without two >=160-char
+  texts (stories 12/155 chars, 282/155 chars, 995) after the bounded article
+  fetch; they are honest abstentions and cool down for the day. Safe bug
+  fixed: `fail_job` now sets `done_at` when a job exhausts attempts (was
+  NULL), so health/prune use the real failure time; test updated. Gates
+  green (186 unit + 37 e2e).
 - [ ] **A4. Seen API and ranking e2e.** Add HTTP-level tests for `/api/seen`:
   malformed JSON returns 400, unknown story ids are ignored safely, marking a
   story seen downgrades it only on a fresh visit, and resetting reading
@@ -143,12 +146,13 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   retention keeps 14 archive/sidecar pairs, and `rainbow drill <archive>`
   passes. No live-data restore. Acceptance: test skips cleanly if a required
   tool is absent and passes locally.
-- [ ] **A7. Jobs-table pruning verification.** Confirm the scheduler and/or
-  worker actually prunes finished jobs (the prune helper was added in
-  `fabad18`), add a unit test covering the age cutoff and the
-  `COALESCE(done_at, created)` path, and make sure failed jobs do not grow
-  without bound. Acceptance: test proves old done/failed jobs are deleted and
-  recent/active jobs survive.
+- [x] **A7. Jobs-table pruning verification.** Verified: the scheduler tick
+  calls `prune_finished_jobs` every tick (`main.rs` scheduler tick), and
+  `prune_finished_jobs_bounds_the_table_and_keeps_recent_and_open` covers old
+  done + old failed with NULL done_at deleted, recent done and queued/leased
+  kept. Failed jobs now get real `done_at` (A3). No code change needed beyond
+  A3; live scheduler logs show `jobs_pruned=0` because no finished job is
+  older than a week yet.
 - [ ] **A8. Figure quality sweep on stored text.** Write a read-only test or
   script that runs `extract_figures` over a sample of stored bodies (or a
   fixture corpus) and prints suspicious units/values. Add regression cases
@@ -324,3 +328,6 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   sheet, unit + live story 906/208 checks, full gates green.
 - 2026-12-30 A2: commit `527e6cf`, whole-visit comparison enqueue + coverage
   diagnostics; live refresh queued 10 comparisons; gates green.
+- 2026-12-30 A3/A7: commit `c9bf5cc`, failed jobs record done_at; old cluster
+  failures explained by pre-guard budget exhaustion; prune wiring + test
+  verified; gates green.
