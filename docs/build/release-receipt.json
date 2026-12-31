@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-31T01:59:45.397591+00:00",
+  "generated": "2026-12-31T11:49:53.283658+00:00",
   "gates": {
     "fmt": {
       "ok": true,
@@ -24,21 +24,21 @@
     "clean-smoke": {
       "ok": true,
       "exit": 0,
-      "last_line": "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+      "last_line": "    Finished `release` profile [optimized] target(s) in 0.04s"
     },
     "release-package": {
       "ok": true,
       "exit": 0,
-      "last_line": "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+      "last_line": "    Finished `release` profile [optimized] target(s) in 0.02s"
     }
   },
   "all_gates_ok": true,
   "budgets_s": {
-    "fmt": 0.2,
+    "fmt": 0.3,
     "clippy": 0.1,
-    "test": 8.6,
+    "test": 18.7,
     "build-registry": 0.0,
-    "clean-smoke": 1.3,
+    "clean-smoke": 2.7,
     "release-package": 0.4
   },
   "validate_exit": 0,

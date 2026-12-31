@@ -1,6 +1,6 @@
 # Release receipt
 
-Generated: 2026-12-31T01:59:45.397591+00:00
+Generated: 2026-12-31T11:49:53.283658+00:00
 
 | Gate | Result | Exit |
 |---|---|---|
@@ -15,11 +15,11 @@ Generated: 2026-12-31T01:59:45.397591+00:00
 
 | Gate | Seconds |
 |---|---|
-| fmt | 0.2 |
+| fmt | 0.3 |
 | clippy | 0.1 |
-| test | 8.6 |
+| test | 18.7 |
 | build-registry | 0.0 |
-| clean-smoke | 1.3 |
+| clean-smoke | 2.7 |
 | release-package | 0.4 |
 
 ## Gaps (separately marked, not blockers for the local release)

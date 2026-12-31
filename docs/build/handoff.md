@@ -5286,3 +5286,15 @@ req/s). Finding recorded: there is no /api/feed endpoint by design (the
 feed pages are the API; infinite scroll lifts cards from /feed?page=N),
 so the script documents that instead of probing it. The tool is
 on-demand, not wired into CI (CI has no real corpus).
+
+## Release receipt re-run at HEAD (2026-12-31)
+
+`scripts/release_receipt.py` run fresh after the stress tool landed: all
+six gates ok (fmt 0.3s, clippy 0.1s, test 18.7s, build-registry,
+clean-smoke 2.7s, release-package 0.4s), exit 0. `docs/build/release-
+receipt.{md,json}` regenerated and committed. The on-disk release binary
+(4.1M) is current with HEAD: last Rust change was 7194fc2 (06:44:41),
+binary built 06:45:06; the two commits after it are docs/scripts only.
+Gaps restated truthfully in the receipt (live llama-swap not exercised,
+real phone R03 needs hardware, no embedding provider, no TLS crate,
+TTS deferred E03).
