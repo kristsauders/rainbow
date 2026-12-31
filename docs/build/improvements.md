@@ -1775,9 +1775,8 @@ decision entry.
   Prefer the already-loaded
   model; ranking/threshold changes still need an evaluation result plus a
   decision entry.
-- Thin topics: the feed roster is 63 real sources (64 with the synthetic
-  fixture) as of 2026-12-31; math now carries 5 (Tao, arXiv math.HO, LMS,
-  Gödel's Lost Letter, Math with Bad Drawings). The 2026-12-30 round added London
+- Thin topics: the feed roster is 64 real sources (65 with the synthetic
+  fixture) as of 2026-12-31; math carries 5, music 4, astronomy 4. The 2026-12-30 round added London
   Math Society for math; Quanta main feed already covers a lot of math;
   STAT News for health — curl probe 200/53KB RSS, temp-home re-fetch
   stored 20 stories with real excerpts, live add as source 52; BBC Sport
@@ -1786,7 +1785,17 @@ decision entry.
   day, live adds 53-55; Gödel's Lost Letter for math — curl probe 200
   after redirect, temp-home re-fetch stored 10 stories, 7 of 10
   significance > 0 (blog commentary fits the news-marker scorer), live
-  add as source 56). arXiv
+  add as source 56). 2026-12-31 round (thinnest topics: astronomy 4, music 3 sources):
+  probed five candidates with curl, then re-fetched the passers through
+  the real ingest path in a temp home. Added: NME (music) - 10 stories
+  stored, 7 significance > 0 with real article bodies (the same visible
+  ratio Gödel's Lost Letter passed on), full text ~2.8 KB average, live
+  add as source 65. Rejected: SpaceNews (9 stories, 1 significance > 0,
+  trade-press releases carry no news markers), Astronomy Magazine (10
+  stories, 1 significance > 0, sky-guide columns), space.com/feeds.xml
+  (1.18 MB, over the 1 MB fetch guard), Pitchfork /rss (returns HTML,
+  not a feed), Sky & Telescope .com (403; the .org feed is already in
+  the roster). Stereogum re-probed: already in the roster. arXiv
   math.GM was evaluated the same day (curl probe 200, 22KB, temp-home
   re-fetch stored 13 stories) but NOT added: paper abstracts carry no
   news markers, so 12 of 13 score significance 0 and the filler drop

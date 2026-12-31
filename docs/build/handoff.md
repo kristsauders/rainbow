@@ -5259,3 +5259,18 @@ plain text; both now wrap them in `<time datetime>` with the same
 fallback. The existing g16 catch-up render test pins the markup.
 Gates: fmt, clippy -D warnings, 407 tests 0 fail, validate_build,
 check_packet, check_public.
+
+## Source round: NME added live, four candidates rejected (2026-12-31)
+
+Thin-topics task (astronomy 4 / music 3 sources were thinnest). Curl
+probes plus a temp-home re-fetch through the real ingest path, same
+acceptance pattern as the recorded rounds. Added NME (music, live source
+65): 10 stories stored in the temp home, 7 significance > 0 with real
+bodies, matching the Gödel's Lost Letter visible-ratio precedent. The
+live scheduler ingests it on its next 10-minute tick, no restart.
+Rejected under the established content-fit rule: SpaceNews (1/9
+visible), Astronomy Magazine (1/10 visible, sky-guide columns), space.com
+(1.18 MB over the fetch guard), Pitchfork (serves HTML, not a feed),
+Sky & Telescope .com (403). Stereogum turned out to be already in the
+roster. The improvements.md item is rewritten with the round; roster is
+now 64 real sources.
