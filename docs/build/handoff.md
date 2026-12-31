@@ -4124,3 +4124,53 @@ service). Recommendation for the owner: deploy soon (cargo build --release &&
 systemctl --user restart rainbow) — it is de-risked and stops the live
 degradation; `rainbow maintain prune 30` can be run manually first if the old
 stories should go before the deploy, on the owner's word.
+
+## Retention-backlog health check (2026-12-31, proactive)
+
+The live audit (previous entry) had to find the retention backlog by hand:
+`rainbow health` checks sources/feeds/jobs/churn/budget/disk/backup but not
+retention. Added `health_retention_issues` (main.rs), wired into
+`health_checks` so both `rainbow health` and the scheduler tick run it.
+
+Design (grounded, not arbitrary):
+- Auto-prune runs at most once a day (`auto_prune_due`, gated by
+  `last_auto_prune`), so on a healthy DB the oldest unsaved story is at most
+  ~window+1d. The check warns (severity warn, area retention) when the oldest
+  unsaved story is past window+2d — one day beyond the healthy worst case, so
+  a transient same-day backlog stays silent.
+- Predicate identical to `try_prune_old_at` (`published < cutoff AND id NOT IN
+  saved`), so the backlog count is exactly what a prune now would remove.
+  Saved stories are kept by design and excluded.
+- Skipped when retention is disabled (`retention_days` is None).
+- Saturating arithmetic throughout; one indexed query, early return on empty
+  backlog (cheap enough for every tick, like the other health checks).
+- Message is actionable (H8 style): backlog count, window, oldest age, and
+  when auto-prune last ran (from `last_auto_prune`, or "never").
+
+This is an operational diagnostic, not a feed/ranking/model threshold, so it
+needs no evaluation + decision entry (same judgment-call band as the existing
+`queued > 100` / `failed_day > 20` health thresholds). On the live shape it
+would have caught the 60-story backlog (oldest 5,224d) automatically instead
+of requiring manual SQL.
+
+Test `health_flags_retention_backlog_only_when_prune_is_behind`
+(src/tests/misc.rs): flags a 40d-old unsaved story (window 30d); stays silent
+for a 31d transient backlog, for a saved 40d story, and when retention is
+disabled; and confirms `health_checks` includes it. Proven red -> green by
+tightening the grace to window+0 (the 31d case then wrongly flags). Test env
+has no RAINBOW_HOME set (no test uses set_var), so config_entries()
+deterministically defaults to the 30d window.
+
+Gates: fmt OK, clippy clean (-D warnings), 365 tests 0 fail (was 364),
+validate_build ok (46 packets), check_packet full suite passed. Release
+binary rebuilt (4.15 MB) with the check.
+
+Note: on a fresh unserved home the check correctly warns about the fixture
+corpus (its stories are dated to Oct 2025, so all 12 are past the 30d window
+and auto-prune has not run yet). That is accurate, not a false positive, and
+matches the existing fresh-home warnings (`feed: no story in the last 24h`,
+`backup: no backup yet`); it clears at the first scheduler prune. On a served
+healthy home the oldest unsaved story stays within window+1d and the check is
+silent. The fixture corpus being older than the retention window is pre-existing
+(init dates them to a fixed snapshot); a served fresh home with no real sources
+would prune them at the first tick, an edge case, not changed here.

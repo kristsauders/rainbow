@@ -1076,6 +1076,19 @@ decision entry.
   by removing the steady-state drop. The copy (live personal state) was
   deleted after the check. Gates: fmt, clippy -D warnings, 364 tests 0
   fail, validate_build ok, check_packet full suite.
+- 2026-12-31 Observability: `rainbow health` (and the scheduler tick that
+  shares `health_checks`) now flags a retention backlog — the one degradation
+  the live audit had to find by hand. Auto-prune runs at most once a day, so
+  the oldest unsaved story on a healthy DB stays within about window+1d; the
+  check warns when an unsaved story is past window+2d (predicate identical to
+  `try_prune_old_at`, so the count is what a prune now would remove; saved
+  stories excluded; disabled retention skipped). On the live shape it would
+  have caught the 60-story backlog (oldest 5,224d) automatically. New test
+  `health_flags_retention_backlog_only_when_prune_is_behind` covers flag,
+  healthy-transient silence, saved exclusion, disabled skip and the
+  health_checks wiring, proven red -> green by tightening the grace. Gates:
+  fmt, clippy -D warnings, 365 tests 0 fail, validate_build ok, check_packet
+  full suite.
 
 ## Open
 

@@ -4965,6 +4965,7 @@ fn health_checks(conn: &Connection, now: i64) -> Vec<HealthIssue> {
     let mut issues = health_source_issues(conn, now, interval);
     issues.extend(health_feed_issues(conn, now));
     issues.extend(health_job_issues(conn, now));
+    issues.extend(health_retention_issues(conn, now, &entries));
     issues.extend(health_revision_churn_issues(conn, now));
     issues.extend(health_budget_issues(conn, now, &entries));
     issues.extend(health_disk_issues());
@@ -5163,6 +5164,63 @@ fn health_job_issues(conn: &Connection, now: i64) -> Vec<HealthIssue> {
             severity: "warn",
             area: "jobs",
             message,
+        });
+    }
+    issues
+}
+
+/// Retention-backlog signal. Auto-prune runs at most once a day (S01, gated
+/// by `last_auto_prune`), so on a healthy system the oldest unsaved story is
+/// at most about window+1d — anything older should already be gone. Unsaved
+/// stories well past that mean auto-prune is not keeping up (scheduler off,
+/// repeated prune failures, or a pre-retention binary). The predicate matches
+/// `try_prune_old_at` exactly, so the count is what a prune now would remove;
+/// saved stories are kept by design and excluded. Skipped when retention is
+/// disabled (`retention_days` is None), where old stories are expected. The
+/// grace (window + 2d) is one day past the healthy worst case, so a transient
+/// same-day backlog stays silent. Operational diagnostic, not a feed
+/// threshold: same judgment-call band as the jobs/disk checks.
+fn health_retention_issues(
+    conn: &Connection,
+    now: i64,
+    entries: &[(String, String)],
+) -> Vec<HealthIssue> {
+    let mut issues = Vec::new();
+    let Some(days) = retention_days(entries) else {
+        return issues;
+    };
+    let window = days.saturating_mul(86_400);
+    let cutoff = now.saturating_sub(window);
+    let Ok(mut st) = conn.prepare(
+        "SELECT COUNT(*), MIN(published) FROM stories WHERE published < ?1 AND id NOT IN (SELECT story_id FROM saved)",
+    ) else {
+        return issues;
+    };
+    let Ok((backlog, oldest)) = st.query_row([cutoff], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+    }) else {
+        return issues;
+    };
+    if backlog == 0 {
+        return issues;
+    }
+    let oldest_age = oldest.map_or(0, |o| now.saturating_sub(o));
+    if oldest_age > window + 2 * 86_400 {
+        let last = maintenance_value(conn, "last_auto_prune")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        let since = if last > 0 {
+            relative_time(last, now)
+        } else {
+            "never".to_string()
+        };
+        let oldest_days = oldest_age / 86_400;
+        issues.push(HealthIssue {
+            severity: "warn",
+            area: "retention",
+            message: format!(
+                "retention backlog: {backlog} unsaved stories past the {days}d window, oldest {oldest_days}d (auto-prune last ran {since})"
+            ),
         });
     }
     issues

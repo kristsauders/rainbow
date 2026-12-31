@@ -629,6 +629,83 @@ fn g5_revision_churn_warning_names_top_churners() {
 }
 
 #[test]
+fn health_flags_retention_backlog_only_when_prune_is_behind() {
+    // Auto-prune runs at most once a day, so on a healthy system the oldest
+    // unsaved story stays within about window+1d. Only stories well past that
+    // mean prune is not keeping up. The predicate matches try_prune_old_at;
+    // saved stories are kept by design; disabled retention expects old ones.
+    let now: i64 = 100_000_000;
+    let days30 = vec![("retention.story_days".to_string(), "30".to_string())];
+    let disabled = vec![("retention.story_days".to_string(), "0".to_string())];
+    let with_story = |age_days: i64, saved: bool| {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,topic,published) VALUES('https://a','A','world',?1)",
+            params![now - age_days * 86_400],
+        )
+        .unwrap();
+        if saved {
+            conn.execute(
+                "INSERT INTO saved(story_id,saved_at) VALUES(1,?1)",
+                params![now],
+            )
+            .unwrap();
+        }
+        conn
+    };
+
+    // 40d old, unsaved -> beyond window+grace (32d) -> flagged.
+    let conn = with_story(40, false);
+    let flagged: Vec<_> = health_retention_issues(&conn, now, &days30)
+        .into_iter()
+        .filter(|i| i.area == "retention")
+        .collect();
+    assert_eq!(flagged.len(), 1, "backlog flagged");
+    assert_eq!(flagged[0].severity, "warn");
+    assert!(
+        flagged[0].message.contains("retention backlog")
+            && flagged[0].message.contains("1 unsaved"),
+        "message names the backlog: {}",
+        flagged[0].message
+    );
+
+    // Saved story of the same age is kept by design -> silent.
+    let conn_saved = with_story(40, true);
+    assert!(
+        !health_retention_issues(&conn_saved, now, &days30)
+            .iter()
+            .any(|i| i.area == "retention"),
+        "saved stories are not a backlog"
+    );
+
+    // Within grace (31d, window 30d): healthy transient backlog -> silent.
+    let conn_fresh = with_story(31, false);
+    assert!(
+        !health_retention_issues(&conn_fresh, now, &days30)
+            .iter()
+            .any(|i| i.area == "retention"),
+        "a same-day transient backlog stays silent"
+    );
+
+    // Retention disabled: old stories expected -> silent.
+    assert!(
+        !health_retention_issues(&conn, now, &disabled)
+            .iter()
+            .any(|i| i.area == "retention"),
+        "disabled retention does not warn"
+    );
+
+    // Wiring: health_checks runs the check (test env defaults to the 30d window).
+    assert!(
+        health_checks(&conn, now)
+            .iter()
+            .any(|i| i.area == "retention"),
+        "health_checks includes the retention backlog check"
+    );
+}
+
+#[test]
 fn g18_backup_age_warning_and_storage_helpers() {
     let now: i64 = 1_760_000_000;
     let at = |secs: i64| {
