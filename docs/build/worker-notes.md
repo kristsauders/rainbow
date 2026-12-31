@@ -60,6 +60,7 @@ This is the shared notebook for small models working through
 | T85 | host-opencode | 2026-12-31 22:58 | see note below | done |
 | T86 | host-opencode | 2026-12-31 23:02 | see note below | done |
 | T87 | host-opencode | 2026-12-31 23:10 | see note below | done |
+| T88 | host-opencode | 2026-12-31 23:12 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1376,6 +1377,31 @@ This is the shared notebook for small models working through
   validate_build ok (46 packets); check_packet full suite ok; check_public
   clean; reading_flow_check.py passes end-to-end (voices_font_split=yes,
   console_errors=0).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
+
+### T88 — Seasonal publisher support list in private report (done)
+- Files: `crates/rainbow-cli/src/main.rs` (`write_season_publications`,
+  plus `write_worth_it` split out to keep `render_private_report` within
+  the clippy line limit), `src/tests/misc.rs` (1 test).
+- What changed: the private report (already `data/private-report.md` at
+  mode 0600) gains a "Publications relied on this season" section: the top
+  10 sources by `COUNT(*) FROM reads JOIN stories` over the last 90 days
+  (`reads.last_at >= now - 90d`), ordered by count then source name, with
+  source name and count only. No story titles, no reading details, no
+  public page, no UI nag. Empty window says "no reads in the last 90
+  days".
+- Test: 1 new (464 total).
+  `t88_private_report_lists_season_publications`: three sources in count
+  order (3/2/1), a 91-day-old read excluded from its source's count, a
+  source whose reads all fall outside the window absent entirely, no story
+  titles inside the section, and the report file stays mode 0600.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 464 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean (nothing new is public). No experiment or UI change, so no
+  browser-flow run; the live report regenerates on the next maintenance
+  tick after deploy.
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed
   200.
 - Follow-ups noticed: none.

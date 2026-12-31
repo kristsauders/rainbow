@@ -6523,6 +6523,7 @@ fn render_private_report(conn: &Connection, now_ts: i64) -> String {
             );
         }
     }
+    write_season_publications(&mut out, conn, now_ts);
     let mut topics: Vec<(String, i64)> = Vec::new();
     if let Ok(mut st) =
         conn.prepare("SELECT topic,COUNT(*) FROM stories GROUP BY topic ORDER BY COUNT(*) ASC")
@@ -6572,6 +6573,14 @@ fn render_private_report(conn: &Connection, now_ts: i64) -> String {
     if let Some(alarm) = narrowing_alarm(conn) {
         let _ = writeln!(out, "\n## Narrowing alarm\n\n- {alarm}");
     }
+    write_worth_it(&mut out, conn, now_ts);
+    out
+}
+
+/// T88 follow-up: the weekly "was this worth your time?" pick, split out
+/// of `render_private_report` to keep it within the line limit.
+fn write_worth_it(out: &mut String, conn: &Connection, now_ts: i64) {
+    use std::fmt::Write as _;
     if let Some(id) = weekly_worth_it(conn, now_ts) {
         let title: String = conn
             .query_row("SELECT title FROM stories WHERE id=?1", [id], |r| r.get(0))
@@ -6581,7 +6590,30 @@ fn render_private_report(conn: &Connection, now_ts: i64) -> String {
             "\n## Was this worth your time?\n\n- story #{id}: {title}"
         );
     }
-    out
+}
+
+/// T88: which publications this reader actually leaned on over the last
+/// 90 days, top 10 by read count. Source name and count only — no story
+/// titles, no reading details; the report stays in data/ at 0600 and
+/// nothing here is public.
+fn write_season_publications(out: &mut String, conn: &Connection, now_ts: i64) {
+    use std::fmt::Write as _;
+    let _ = writeln!(out, "\n## Publications relied on this season");
+    let mut relied: Vec<(String, i64)> = Vec::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT s.source, COUNT(*) FROM reads r JOIN stories s ON s.id = r.story_id \
+         WHERE r.last_at >= ?1 GROUP BY s.source ORDER BY COUNT(*) DESC, s.source ASC LIMIT 10",
+    ) && let Ok(rows) = st.query_map([now_ts - 90 * 86_400], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    }) {
+        relied.extend(rows.flatten());
+    }
+    if relied.is_empty() {
+        let _ = writeln!(out, "- no reads in the last 90 days");
+    }
+    for (name, n) in &relied {
+        let _ = writeln!(out, "- {name}: {n}");
+    }
 }
 
 fn write_private_report(conn: &Connection, now_ts: i64, dir: &Path) -> std::path::PathBuf {

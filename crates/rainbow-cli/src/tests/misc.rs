@@ -2116,6 +2116,119 @@ fn t16_maintenance_finalizes_experiments_and_writes_private_report() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// T88: the private report gains a "Publications relied on this season"
+/// section: the top sources by reads over the last 90 days, ordered by
+/// count, with source name and count only. Reads older than the window are
+/// excluded, sources whose reads all fall outside it do not appear, and no
+/// story titles or reading details leak in. The file stays 0600.
+#[test]
+fn t88_private_report_lists_season_publications() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now = now();
+    let day = 86_400;
+    // Stories are all published > 7 days ago so the weekly worth-it
+    // section (which prints a title) stays empty; titles are unmistakable
+    // so any leak would fail the assertion below.
+    let mut sid = 0;
+    for source in ["Alpha Wire", "Beta Press", "Gamma Daily", "Delta News"] {
+        for _ in 0..3 {
+            sid += 1;
+            conn.execute(
+                "INSERT INTO stories(id,url,title,summary,body,source,topic,published) \
+                 VALUES(?1,?2,?3,'s','b',?4,'world',?5)",
+                rusqlite::params![
+                    sid,
+                    format!("https://ex.com/{sid}"),
+                    format!("ZZTITLE{sid}ZZ"),
+                    source,
+                    now - 10 * day
+                ],
+            )
+            .unwrap();
+        }
+    }
+    // ids 1-3 Alpha (3 recent reads), 4-6 Beta (2 recent reads),
+    // 7-9 Gamma (1 recent read + 1 read 91 days ago), 10-12 Delta
+    // (all reads 91 days ago, entirely outside the window).
+    let reads = [
+        (1, now - day),
+        (2, now - day),
+        (3, now - 2 * day),
+        (4, now - 2 * day),
+        (5, now - 3 * day),
+        (7, now - 3 * day),
+        (8, now - 91 * day),
+        (10, now - 91 * day),
+        (11, now - 92 * day),
+    ];
+    for (id, at) in reads {
+        conn.execute(
+            "INSERT INTO reads(story_id,revision,last_at) VALUES(?1,1,?2)",
+            rusqlite::params![id, at],
+        )
+        .unwrap();
+    }
+    let dir = std::env::temp_dir().join(format!("rb-t88-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let path = write_private_report(&conn, now, &dir);
+    let report = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        report.contains("## Publications relied on this season"),
+        "section present: {report}"
+    );
+    // Ordering by count, ties (none here) broken by source name.
+    let pos_alpha = report
+        .find("- Alpha Wire: 3")
+        .expect("Alpha Wire counted 3: {report}");
+    let pos_beta = report
+        .find("- Beta Press: 2")
+        .expect("Beta Press counted 2: {report}");
+    let pos_gamma = report
+        .find("- Gamma Daily: 1")
+        .expect("Gamma Daily counted 1: {report}");
+    assert!(
+        pos_alpha < pos_beta && pos_beta < pos_gamma,
+        "ordered by count: {report}"
+    );
+    // The 91-day-old Gamma read is outside the window (an all-time count
+    // would say 2), and Delta News — every read outside the window — does
+    // not appear at all.
+    assert!(
+        !report.contains("- Gamma Daily: 2"),
+        "window excludes old reads"
+    );
+    assert!(
+        !report.contains("Delta News"),
+        "source with no in-window reads is absent"
+    );
+    // The season section itself carries no story titles or reading
+    // details (the weekly worth-it section above is pre-existing and
+    // prints one title by design).
+    let season = report
+        .split("## Publications relied on this season")
+        .nth(1)
+        .and_then(|s| s.split_once("\n## "))
+        .map_or("", |(s, _)| s);
+    assert!(
+        !season.contains("ZZTITLE"),
+        "no story titles leak: {season}"
+    );
+    assert!(
+        !season.contains("story #"),
+        "no reading details leak: {season}"
+    );
+    // The report file stays private: mode 0600.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "report stays 0600: {mode:o}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn g15_local_offset_parsing() {
     assert_eq!(parse_z_offset("-0500"), -5 * 3600);
