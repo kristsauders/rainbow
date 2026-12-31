@@ -1625,6 +1625,22 @@ decision entry.
   surfacing them). Gates: fmt, clippy -D warnings, 408 tests 0 fail,
   validate_build, check_packet, check_public, live-DB-copy health run.
 
+- 2026-12-31 Data quality (self-found while reading the churn health
+  warning): the live revision storm (14 stories revised >10x in 24h,
+  dominated by Lemmy.world and Hacker News) is version skew, not a code
+  bug. The churned bodies carry the volatile Reddit/Lemmy lead-in
+  "submitted by <user> to <community> N points | M comments" whose counts
+  change on every fetch, so the pre-F17 binary snapshotted a new revision
+  each time. F17 (`980fce3`, already in HEAD) normalizes that lead-in away
+  at parse time and guards thin stubs; the live service (started
+  2026-12-30 22:46) predates F17 (2026-12-31 01:06), which is why the
+  storm is still live. Verified HEAD's `strip_submitted_by_lead_in` drops
+  the exact live shape (space-separated trailing URL) and keeps real post
+  text after it; added those two cases to the F17 test so the shape that
+  caused the storm stays pinned. The churn warning will clear once the
+  owner deploys HEAD. Gates: fmt, clippy -D warnings, 408 tests 0 fail,
+  validate_build, check_packet, check_public.
+
 ## Open
 - Dormant sources on the live roster (2026-12-31, found by the new
   dormancy health check): Gödel's Lost Letter (last story 2026-05-03, 241d

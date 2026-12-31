@@ -5317,3 +5317,19 @@ Tao (9d). New test pins it. The two zombies stay on the roster pending an
 owner remove/keep decision (recorded as an Open item); the warning keeps
 surfacing them. Gates: fmt, clippy -D warnings, 408 tests 0 fail,
 validate_build, check_packet, check_public, live-DB-copy health run.
+
+## The live revision storm is version skew, and F17 fixes it (2026-12-31)
+
+Read the churn health warning ("14 stories revised >10x in 24h") to its
+source. The churned stories are Lemmy.world and Hacker News; their stored
+bodies carry the volatile lead-in "submitted by <user> to <community> N
+points | M comments" (diffed story 1781 rev 8->9: "71 points | 7 comments"
+-> "82 points | 8 comments", text otherwise identical). The counts change
+every fetch, so the pre-F17 binary snapshotted a revision each time and
+set corrected=1. F17 (`980fce3`, in HEAD) strips that lead-in at parse
+time and guards thin stubs. The live service started 2026-12-30 22:46,
+before F17 landed (2026-12-31 01:06), and its binary file is deleted
+(replaced by rebuilds) - classic version skew. HEAD's strip was verified
+against the exact live shape (space-separated trailing URL drops to
+empty; post text after the URL survives); two test cases pin it. No code
+change was needed. The churn warning clears once the owner deploys HEAD.

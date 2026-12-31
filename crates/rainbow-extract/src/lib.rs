@@ -758,6 +758,24 @@ mod tests {
             ),
             ""
         );
+        // The live Lemmy.world shape (the revision-storm source): lead-in
+        // with a space-separated trailing URL. The counts churn on every
+        // fetch, so the whole lead-in + URL must drop, leaving the post text
+        // (here: nothing after the URL, so empty).
+        assert_eq!(
+            strip_submitted_by_lead_in(
+                "submitted by Corvidae to politics 71 points | 7 comments https://lemmy.world/post/1"
+            ),
+            ""
+        );
+        // Same shape with real post text after the URL: only the volatile
+        // lead-in and URL drop, the text survives.
+        assert_eq!(
+            strip_submitted_by_lead_in(
+                "submitted by x to y 71 points | 7 comments https://ex.com/p The actual post text."
+            ),
+            "The actual post text."
+        );
     }
 
     #[test]
