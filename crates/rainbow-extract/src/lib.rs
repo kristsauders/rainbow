@@ -15,6 +15,51 @@ fn now() -> i64 {
         .try_into()
         .unwrap_or(i64::MAX)
 }
+
+/// Atom entries carry their story URL on a self-closing `<link href="..."/>`
+/// child (rel="alternate", or no rel). Escaped HTML inside `<content>` can
+/// also hold `href="..."`, so the URL must come from a real `<link` tag and
+/// never from the first href in the entry: a publisher's "search engines are
+/// changing" banner once keyed 1,300+ revisions of unrelated articles under
+/// one Google preferences URL.
+fn atom_entry_link(entry: &str) -> Option<String> {
+    let mut plain = None;
+    let mut rest = entry;
+    while let Some(i) = rest.find("<link") {
+        let after = &rest[i..];
+        // A real element: `<link` followed by whitespace, `/` or `>`
+        // (never `<linked…` or another tag that merely starts alike).
+        let boundary = after
+            .chars()
+            .nth(5)
+            .is_some_and(|c| c.is_whitespace() || c == '/' || c == '>');
+        let end = after.find('>')?;
+        let tag = after[..end].to_string();
+        rest = &after[end..];
+        if !boundary {
+            continue;
+        }
+        let attr = |key: &str| {
+            tag.split(key)
+                .nth(1)
+                .and_then(|r| r.split('"').next().map(str::to_string))
+        };
+        let Some(href) = attr("href=\"") else {
+            continue;
+        };
+        if !(href.starts_with("http://") || href.starts_with("https://")) {
+            continue;
+        }
+        let rel = attr("rel=\"").unwrap_or_default();
+        if rel == "alternate" {
+            return Some(decode(&href));
+        }
+        if rel.is_empty() && plain.is_none() {
+            plain = Some(decode(&href));
+        }
+    }
+    plain
+}
 use serde_json::Value;
 
 /// I05: personalization-free significance baseline. Major-event markers raise
@@ -146,11 +191,7 @@ pub fn parse_feed(body: &str, source_name: &str, topic: &str) -> Vec<Story> {
             continue;
         }
         let url = tag_inner(b, "link")
-            .or_else(|| {
-                b.split("href=\"")
-                    .nth(1)
-                    .map(|r| r.split('"').next().unwrap_or("").to_string())
-            })
+            .or_else(|| atom_entry_link(b))
             .unwrap_or_default();
         let raw_body = cdata(b, "content:encoded")
             .or_else(|| tag_inner(b, "content"))
@@ -537,4 +578,51 @@ pub fn extract_article(html: &str) -> Option<String> {
         return None;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atom_entry_link_comes_from_the_link_element_not_content_hrefs() {
+        // Shape of a live Chalkbeat entry (2026-12-30): the real URL sits on a
+        // self-closing <link href>; the escaped content carries a banner
+        // anchor first, which used to become the story URL.
+        let entry = "<entry><published>2026-12-29T23:09:44+00:00</published><title>Whitmer opts Michigan into federal tax credit</title><content type=\"html\">&lt;p&gt;&lt;a href=\"https://www.google.com/preferences/source?q=chalkbeat.org\"&gt;clicking here&lt;/a&gt;&lt;/p&gt;Gov. Gretchen Whitmer has opted Michigan into the Federal Scholarship Tax Credit.&lt;/p&gt;</content><link href=\"https://www.chalkbeat.org/michigan/2026/12/29/whitmer-federal-scholarship-tax-credit/\"/></entry>";
+        let stories = parse_feed(
+            &format!(
+                "<?xml version=\"1.0\"?><feed xmlns=\"http://www.w3.org/2005/Atom\">{entry}</feed>"
+            ),
+            "Chalkbeat",
+            "education",
+        );
+        assert_eq!(stories.len(), 1);
+        assert_eq!(
+            stories[0].url,
+            "https://www.chalkbeat.org/michigan/2026/12/29/whitmer-federal-scholarship-tax-credit/"
+        );
+        assert!(stories[0].body.contains("Gretchen Whitmer"));
+        assert!(!stories[0].body.contains("google.com/preferences"));
+    }
+
+    #[test]
+    fn atom_entry_link_prefers_alternate_then_plain_and_ignores_others() {
+        let alt = "<entry><link rel=\"self\" href=\"https://ex.com/feed\"/><link rel=\"enclosure\" href=\"https://ex.com/a.mp3\"/><link rel=\"alternate\" type=\"text/html\" href=\"https://ex.com/a\"/></entry>";
+        assert_eq!(atom_entry_link(alt).as_deref(), Some("https://ex.com/a"));
+        let plain = "<entry><link rel=\"edit\" href=\"https://ex.com/e\"/><link href=\"https://ex.com/p\"/></entry>";
+        assert_eq!(atom_entry_link(plain).as_deref(), Some("https://ex.com/p"));
+        let none =
+            "<entry><content>&lt;a href=\"https://x.example/c\"&gt;c&lt;/a&gt;</content></entry>";
+        assert_eq!(
+            atom_entry_link(none),
+            None,
+            "content hrefs are never a story URL"
+        );
+        assert_eq!(
+            atom_entry_link("<entry><linked href=\"https://ex.com/z\"/></entry>"),
+            None,
+            "a look-alike tag is not a link element"
+        );
+    }
 }
