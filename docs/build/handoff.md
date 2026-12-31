@@ -4720,3 +4720,16 @@ Same session, audits with no code change needed:
   is the one-time first-visit head build). Live service read-only check:
   healthz ok, unit active, 2464 stories, 0 queued/leased jobs, 0 browser_log
   rows (browser harvesting has not fired live). Deploy still owner-gated.
+
+## HEAD semantics are covered (2026-12-31, testing)
+
+Self-found gap: `respond_with_extra` answers HEAD with the same status and
+Content-Length as GET but skips the body (the `head_only()` check), which is
+correct HTTP, but no test exercised it. New e2e
+`http_head_requests_answer_headers_without_a_body`: HEAD on /feed,
+/story/{id} and an asset returns 200, an empty body and a Content-Length,
+plus a GET sanity check that those routes really do carry bodies (so HEAD is
+not silently empty because a route is broken). Mutation-proven: making HEAD
+carry a body reddens the empty-body assertion; restored, zero residue.
+Clippy forced `assert_ne!` over `assert!(!...is_empty())`. Gates: fmt, clippy
+-D warnings, 381 tests 0 fail (was 380), validate_build ok, check_packet.

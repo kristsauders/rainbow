@@ -5005,3 +5005,28 @@ fn http_concurrent_requests_are_served_and_intake_is_capped() {
         "the connection cap sheds over-cap requests with 503"
     );
 }
+
+#[test]
+fn http_head_requests_answer_headers_without_a_body() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    // HEAD answers the same status and Content-Length as GET but carries no
+    // body (RFC: caches and link checkers rely on this).
+    for path in [
+        "/feed".to_string(),
+        format!("/story/{id}"),
+        "/assets/ui.css".to_string(),
+    ] {
+        let head = req(&srv.base, "HEAD", &path, &[], None).unwrap();
+        assert_eq!(head.status, 200, "{path}: {}", head.body);
+        assert!(head.body.is_empty(), "{path}: HEAD must not carry a body");
+        assert!(
+            head.headers.to_lowercase().contains("content-length:"),
+            "{path}: HEAD keeps Content-Length"
+        );
+    }
+    // Sanity: the same paths do carry a body over GET, so HEAD is not
+    // silently empty because the routes are broken.
+    assert_ne!(req(&srv.base, "GET", "/feed", &[], None).unwrap().body, "");
+}

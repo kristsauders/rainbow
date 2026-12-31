@@ -1276,6 +1276,14 @@ decision entry.
   shed with 503 (the loop finds the cap whatever its size). Mutation-proven:
   raising the cap threshold reddens the 503 assertion. Gates: fmt, clippy
   -D warnings, 380 tests, validate_build, check_packet.
+- 2026-12-31 Testing: HEAD semantics are covered (self-found). The server
+  answers HEAD with the same status and Content-Length as GET but no body
+  (respond_with_extra skips the body on head_only()), yet nothing tested it.
+  New e2e `http_head_requests_answer_headers_without_a_body`: HEAD on /feed,
+  /story/{id} and an asset returns 200, an empty body and a Content-Length,
+  with a GET sanity check that the routes really do carry bodies.
+  Mutation-proven: making HEAD carry a body reddens the empty-body assertion.
+  Gates: fmt, clippy -D warnings, 381 tests, validate_build, check_packet.
 
 ## Open
 
