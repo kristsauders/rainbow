@@ -14450,6 +14450,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn u01_sheet_gestures_and_escape_are_wired() {
+        assert!(
+            JS.contains("function attachSheetGestures") && JS.contains("function sheetFeedIds")
+        );
+        assert!(
+            JS.contains("touchstart")
+                && JS.contains("touchmove")
+                && JS.contains("touchend")
+                && JS.contains("dy>80"),
+            "swipe-down close is wired"
+        );
+        assert!(
+            JS.contains("axis==='x'") && JS.contains("history.replaceState({sheet:id}"),
+            "horizontal swipe replaces the sheet story without stacking history"
+        );
+        assert!(
+            JS.contains("e.target===sh") && JS.contains("closeSheet(true)"),
+            "tap on the gutter outside the reader closes"
+        );
+        assert!(
+            JS.contains(
+                "if(e.key==='Escape'&&sh){e.preventDefault();closeSheet(true);return;}if(sh||help)return;"
+            ),
+            "Escape closes the sheet before modal shortcut blocking"
+        );
+        assert!(CSS.contains("#sheet.dragging"));
+    }
+
+    #[test]
     fn e03_feed_cards_have_per_story_listen_with_resume() {
         assert!(JS.contains("function speakStory(id"));
         assert!(JS.contains("'rb-listen-'+id"));

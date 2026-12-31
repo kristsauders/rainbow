@@ -94,7 +94,8 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 [data-layout=index] main>h1,[data-layout=index] main>form{margin-top:1rem}
 
 /* ── Reader: full-screen article sheet + /story page share this typography ── */
-#sheet{position:fixed;inset:0;z-index:50;background:var(--bg);color:var(--fg);overflow-y:auto;overscroll-behavior:contain;box-shadow:var(--shadow)}
+#sheet{position:fixed;inset:0;z-index:50;background:var(--bg);color:var(--fg);overflow-y:auto;overscroll-behavior:contain;box-shadow:var(--shadow);transition:transform .18s ease}
+#sheet.dragging{transition:none}
 #sheet .bar{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.35rem clamp(.75rem,4vw,1.75rem);background:var(--bg);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 #sheet .bar .brand{font-size:1rem}
 #sheet .bar .close{background:transparent;color:var(--fg);border:1px solid var(--line);padding:.35rem .7rem;min-height:44px;font-size:.85rem}
