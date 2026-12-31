@@ -65,6 +65,7 @@ This is the shared notebook for small models working through
 | T90 | host-opencode | 2026-12-31 23:18 | see note below | done |
 | T91 | host-opencode | 2026-12-31 23:21 | see note below | done |
 | T92 | host-opencode | 2026-12-31 23:24 | see note below | done |
+| T93 | host-opencode | 2026-12-31 23:28 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1537,6 +1538,39 @@ This is the shared notebook for small models working through
 - Experiment: `header_autohide` runs clean; B's /feed carries the body
   hook, A none (A/B differ).
 - Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 467 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean.
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
+
+### T93 — Structured "Why this?" view (done)
+- Files: `crates/rainbow-cli/src/main.rs` (`why_structured` next to the
+  T78 why helpers), `crates/rainbow-cli/src/router.rs` (story page +
+  sheet API), `crates/rainbow-cli/src/tests/render.rs` (3 tests),
+  `crates/rainbow-cli/tests/http.rs` (1 test).
+- What changed (all behind `feature.why_view`, default off): the story
+  page's "Why this story?" section becomes a `<details>` disclosure of
+  plain stored-reason lines, and the sheet API's `why` field carries the
+  same lines joined. The lines: significance as a sentence (major/solid/
+  everyday coverage, no raw score unless the owner asks), the topic line
+  (explicit choice with its diary source, or the learned delta with its
+  feedback count), cluster/independence status, dedupe grouping count,
+  and the T78 gravity/adjacency move sentence when the pass moved the
+  story. Every line is a deterministic function of stored data; no clock,
+  no scores, no model opinions. Flag off keeps the T78 paragraph exactly
+  as before.
+- Tests: 4 new (471 total). Explicit preference (line + diary source, no
+  raw score, deterministic); learned delta (3 signals, net +1, counts
+  shown); cluster move (sentence appended last, only with one; grouping
+  line counts related versions); HTTP flag off/on (old paragraph stays /
+  disclosure replaces it, no duplication).
+- Sheet API spot check (temp instance, flag on): `why` field carries the
+  structured lines ("It ranks here because it reads as everyday
+  coverage. ...").
+- Experiment: `why_view` runs clean; B's /story/1 carries the disclosure,
+  A none (A/B differ).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 471 pass;
   validate_build ok (46 packets); check_packet full suite ok; check_public
   clean.
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed

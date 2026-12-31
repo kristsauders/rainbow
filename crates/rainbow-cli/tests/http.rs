@@ -6850,3 +6850,45 @@ fn t92_header_autohide_body_hook() {
     );
     drop(srv);
 }
+
+/// T93: with `feature.why_view` on the story page's "Why this story?"
+/// section becomes a disclosure of plain stored-reason lines; with the
+/// flag off the T78 paragraph stays exactly as before.
+#[test]
+fn t93_why_view_disclosure() {
+    let srv = start();
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap().body;
+    let id = first_story_id(&feed);
+    let off = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(off.status, 200, "{}", off.body);
+    assert!(
+        off.body
+            .contains("<h2>Why this story?</h2><p class=\"why\""),
+        "flag off keeps the T78 paragraph"
+    );
+    assert!(
+        !off.body.contains("why-view"),
+        "flag off adds no disclosure"
+    );
+    let cfg = std::fs::read_to_string(srv.home.join("config.toml")).unwrap();
+    std::fs::write(
+        srv.home.join("config.toml"),
+        format!("{cfg}\n[feature]\nwhy_view = \"on\"\n"),
+    )
+    .unwrap();
+    let on = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert!(
+        on.body.contains("<details class=\"tool why-view\""),
+        "flag on renders the disclosure"
+    );
+    assert!(
+        on.body.contains("It ranks here because it reads as"),
+        "disclosure carries the significance sentence"
+    );
+    assert!(
+        !on.body.contains("<h2>Why this story?</h2><p class=\"why\""),
+        "the old paragraph is replaced, not duplicated"
+    );
+    drop(srv);
+}

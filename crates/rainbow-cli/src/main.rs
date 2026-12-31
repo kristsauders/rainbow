@@ -3105,6 +3105,96 @@ fn gravity_move_reason(conn: &Connection, story_id: i64) -> Option<String> {
     let (_, moved) = unseen_ordering_with_moves(conn);
     moved.get(&story_id).cloned()
 }
+
+/// T93: the structured "Why this story?" lines. Every line is a
+/// deterministic function of stored data — the significance band, the
+/// explicit preference or learned topic delta with its feedback count,
+/// the cluster/independence status, the dedupe grouping, and the gravity
+/// pass move sentence. No scores, no model opinions, no clock: identical
+/// inputs always produce identical text.
+fn why_structured(conn: &Connection, s: &Story, rel: &[Story], moved: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    // 1. Significance as a sentence (a raw score only if the owner asks).
+    let band = if s.significance >= 70 {
+        "major coverage"
+    } else if s.significance >= 40 {
+        "solid coverage"
+    } else {
+        "everyday coverage"
+    };
+    out.push(format!("It ranks here because it reads as {band}."));
+    // 2. Topic: the explicit choice first; otherwise the learned delta
+    //    and its source (the feedback count; the choice itself is kept
+    //    in the diary).
+    let explicit = conn
+        .query_row(
+            "SELECT weight FROM preferences WHERE topic=?1",
+            [s.topic.as_str()],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok();
+    match explicit {
+        Some(w) if w != 0 => out.push(format!(
+            "Its topic ({}) is one you chose yourself; the feed keeps that choice in your diary.",
+            s.topic
+        )),
+        _ => {
+            let (useful, negative) = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(CASE WHEN kind IN ('useful','worth-it') THEN 1 ELSE 0 END),0), \
+                     COALESCE(SUM(CASE WHEN kind IN ('not-useful','too-many','not-worth-it') THEN 1 ELSE 0 END),0) \
+                     FROM feedback JOIN stories ON stories.id=feedback.story_id WHERE stories.topic=?1",
+                    [s.topic.as_str()],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                )
+                .unwrap_or((0, 0));
+            let signals = useful + negative;
+            if signals >= 3 {
+                let delta = (useful - negative).clamp(-3, 3);
+                out.push(match delta.signum() {
+                    sgn if sgn > 0 => format!(
+                        "Its topic ({}) is learned: {} feedback signals on this topic, net +{}.",
+                        s.topic, signals, delta
+                    ),
+                    sgn if sgn < 0 => format!(
+                        "Its topic ({}) is learned: {} feedback signals on this topic, net {}.",
+                        s.topic, signals, delta
+                    ),
+                    _ => format!(
+                        "Its topic ({}) is learned from your feedback, and your signals balance out.",
+                        s.topic
+                    ),
+                });
+            } else {
+                out.push(format!(
+                    "Its topic ({}) is not one you have taught the feed about yet.",
+                    s.topic
+                ));
+            }
+        }
+    }
+    // 3. Cluster / independence status.
+    if s.independent == 1 {
+        out.push("It is independent reporting, not a copy of another outlet's wire.".to_string());
+    } else {
+        out.push("Its independence is uncertain, so same-text copies count once.".to_string());
+    }
+    // 4. Dedupe grouping.
+    if rel.is_empty() {
+        out.push("No other stored version of this event yet.".to_string());
+    } else {
+        out.push(format!(
+            "It is grouped with {} other stored version{} of the same event.",
+            rel.len(),
+            if rel.len() == 1 { "" } else { "s" }
+        ));
+    }
+    // 5. The gravity/adjacency move sentence (T78), when the pass moved it.
+    if let Some(m) = moved {
+        out.push(m.to_string());
+    }
+    out
+}
 fn listen_segments(text: &str) -> Vec<String> {
     let cleaned: String = text
         .split_whitespace()

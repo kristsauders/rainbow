@@ -1578,3 +1578,122 @@ fn t85_figures_fall_back_to_typed_sentences_without_spec() {
     );
     assert!(!html.contains("<svg"), "no chart without a spec: {html}");
 }
+
+fn t93_conn() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn
+}
+
+fn t93_story(id: i64, topic: &str, significance: i64, independent: i64) -> Story {
+    Story {
+        id,
+        url: format!("https://e/{id}"),
+        title: "T93 story".to_string(),
+        summary: "s".to_string(),
+        body: "b".to_string(),
+        source: "Src".to_string(),
+        topic: topic.to_string(),
+        lang: "en".to_string(),
+        published: 1,
+        significance,
+        independent,
+        revision: 1,
+        corrected: false,
+    }
+}
+
+fn t93_seed(conn: &Connection, id: i64, topic: &str, significance: i64, independent: i64) {
+    conn.execute(
+        "INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+         VALUES(?1,'https://e/x','T','s','b','Src',?2,'en',1,?3,?4,1,0)",
+        rusqlite::params![id, topic, significance, independent],
+    )
+    .unwrap();
+}
+
+/// T93: the explicit-preference line appears with its diary source, the
+/// significance stays a sentence (no raw score), and identical inputs
+/// produce identical text.
+#[test]
+fn t93_why_structured_explicit_preference_and_no_score() {
+    let conn = t93_conn();
+    t93_seed(&conn, 1, "world", 85, 1);
+    conn.execute(
+        "INSERT INTO preferences(topic,weight,updated) VALUES('world',2,1)",
+        [],
+    )
+    .unwrap();
+    let s = t93_story(1, "world", 85, 1);
+    let lines = why_structured(&conn, &s, &[], None);
+    assert!(
+        lines[0].contains("major coverage"),
+        "significance stays a sentence: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("you chose yourself") && l.contains("diary")),
+        "explicit line with diary source: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("85")),
+        "no raw significance score: {lines:?}"
+    );
+    assert_eq!(lines, why_structured(&conn, &s, &[], None), "deterministic");
+}
+
+/// T93: the learned-delta line carries the feedback count and the net
+/// sign; an explicit choice never appears when there is none.
+#[test]
+fn t93_why_structured_learned_delta_counts_feedback() {
+    let conn = t93_conn();
+    t93_seed(&conn, 1, "world", 50, 0);
+    for kind in ["useful", "useful", "not-useful"] {
+        conn.execute(
+            "INSERT INTO feedback(story_id,kind,created) VALUES(1,?1,1)",
+            [kind],
+        )
+        .unwrap();
+    }
+    let s = t93_story(1, "world", 50, 0);
+    let lines = why_structured(&conn, &s, &[], None);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("3 feedback signals") && l.contains("net +1")),
+        "learned delta with counts: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("chose yourself")),
+        "no explicit line without a preference: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("independence is uncertain")),
+        "independence status line: {lines:?}"
+    );
+}
+
+/// T93: the gravity/adjacency move sentence is appended last (and only
+/// with one), and the dedupe grouping line counts the related versions.
+#[test]
+fn t93_why_structured_cluster_move_appends_sentence() {
+    let conn = t93_conn();
+    t93_seed(&conn, 1, "world", 80, 1);
+    let s = t93_story(1, "world", 80, 1);
+    let base = why_structured(&conn, &s, &[], None);
+    let sentence = "Moved down: two grave stories in a row.";
+    let with = why_structured(&conn, &s, &[], Some(sentence));
+    assert_eq!(with.len(), base.len() + 1);
+    assert_eq!(with.last().unwrap(), sentence);
+    let rel = vec![t93_story(2, "world", 75, 1)];
+    let grouped = why_structured(&conn, &s, &rel, None);
+    assert!(
+        grouped
+            .iter()
+            .any(|l| l.contains("1 other stored version of the same event")),
+        "grouping line: {grouped:?}"
+    );
+}

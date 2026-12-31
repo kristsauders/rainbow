@@ -25,7 +25,7 @@ use crate::{
     settings_html, sources_html, sse_event, sse_open, stories_for_ranked_ids, story_timeline,
     stream_bounded, suggested_questions_for, summary_for, toggle_source, topic_feed_html,
     topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since,
-    warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered,
+    warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered, why_structured,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -419,6 +419,14 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             // whole request instead of a full-body store reload per panel.
             let same = model_same_set(&conn);
             let rel = related_versions_same(&conn, &s, &same);
+            // T93: with the flag on the sheet carries the structured
+            // plain-sentence lines (joined); off, the T78 text as before.
+            let moved = gravity_move_reason(&conn, s.id);
+            let why_field = if feature_enabled(&config_entries(), "why_view") {
+                why_structured(&conn, &s, &rel, moved.as_deref()).join(" ")
+            } else {
+                why_clustered(&s, &rel, moved.as_deref())
+            };
             let quotes = quotes_for(&conn, &s);
             let full_text = has_full_article(&conn, s.id);
             let paras: Vec<String> = readable_body(&full_body, &s.title)
@@ -440,7 +448,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     "published_ago": relative_time(s.published, now()),
                     "paragraphs": paras,
                     "url": s.url,
-                    "why": why_clustered(&s, &rel, gravity_move_reason(&conn, s.id).as_deref()),
+                    "why": why_field,
                     "research": research_result(&conn, s.id),
                     "others": rel.iter()
                         .map(|o| json!({
@@ -553,7 +561,28 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 .map_or_else(String::new, |m| format!("<span>{m} min</span>"));
             let gist = gist_html(&conn, &s, voices);
             let comparison = comparison_html(&conn, &s, &rel);
-            let why_text = why_clustered(&s, &rel, gravity_move_reason(&conn, s.id).as_deref());
+            let moved = gravity_move_reason(&conn, s.id);
+            // T93: with the flag on, the reader-tools "Why this story?"
+            // section becomes a disclosure of plain stored-reason lines;
+            // off, the T78 paragraph stays exactly as before.
+            let why_section = if feature_enabled(&config_entries(), "why_view") {
+                use std::fmt::Write as _;
+                let mut items = String::new();
+                for l in why_structured(&conn, &s, &rel, moved.as_deref()) {
+                    let _ = write!(items, "<li>{}</li>", esc(&l));
+                }
+                format!(
+                    "<details class=\"tool why-view\"{dv_why}><summary>Why this story?</summary><ul>{items}</ul><p class=\"note\">Plain reasons from what the feed stores: significance, topic learning, cluster status, and any ordering move. No scores, no model opinions.</p></details>",
+                    dv_why = dv("system"),
+                    items = items
+                )
+            } else {
+                format!(
+                    "<section class=\"tool\"><h2>Why this story?</h2><p class=\"why\"{dv_why}>{why}</p></section>",
+                    dv_why = dv("system"),
+                    why = why_clustered(&s, &rel, moved.as_deref())
+                )
+            };
             // T86: quiet suggested-question buttons inside the ask form;
             // empty when the flag is off, so the markup is unchanged.
             let suggested = if feature_enabled(&config_entries(), "ask_questions") {
@@ -581,11 +610,10 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><section class=\"tool\"><h2>Why this story?</h2><p class=\"why\"{dv_why}>{why}</p></section><section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"{ask_stream}><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required>{suggested}<button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section>{why_section}<section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"{ask_stream}><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required>{suggested}<button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
                     title = esc(&s.title),
                     dv_h1 = dv("source"),
                     dv_prose = dv("source"),
-                    dv_why = dv("system"),
                     dv_ans = dv("system"),
                     suggested = suggested,
                     ask_stream = ask_stream,
@@ -603,7 +631,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     assets = assets_html(&conn, s.id),
                     timeline = story_timeline(&conn, &s),
                     changed = changed,
-                    why = why_text,
+                    why_section = why_section,
                     figures = figures_html_for_story(&conn, &s),
                     related = related,
                     comparison = comparison,
