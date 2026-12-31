@@ -3977,7 +3977,7 @@ const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; scr
 
 fn respond_redirect(stream: &mut TcpStream, location: &str) {
     let header = format!(
-        "HTTP/1.1 302 Found\r\nLocation: {location}\r\n{SECURITY_HEADERS}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 302 Found\r\nLocation: {location}\r\n{SECURITY_HEADERS}Cache-Control: no-cache\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let _ = stream.write_all(header.as_bytes());
 }
@@ -3989,8 +3989,17 @@ fn respond_with_extra(
     body: &str,
     extra_headers: &str,
 ) {
+    // G11: HTML/JSON/text must never be cached, so a phone's back/reload
+    // never shows a stale visit. Asset routes pass their own Cache-Control
+    // (immutable / short max-age) and keep it; everything else defaults to
+    // no-cache.
+    let cache = if extra_headers.contains("Cache-Control") {
+        ""
+    } else {
+        "Cache-Control: no-cache\r\n"
+    };
     let header = format!(
-        "HTTP/1.1 {status} {}\r\n{SECURITY_HEADERS}{extra_headers}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\n{SECURITY_HEADERS}{cache}{extra_headers}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         status_reason(status),
         body.len()
     );

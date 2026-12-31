@@ -306,6 +306,13 @@ fn http_sealed_page_byte_identical_on_repeat() {
         first.body, second.body,
         "sealed page 1 must be byte-identical"
     );
+    // G11: the sealed HTML page must not be cached, so a phone back/reload
+    // never shows a stale visit (assets keep their own immutable/short cache).
+    assert!(
+        first.headers.contains("cache-control: no-cache"),
+        "sealed page must send Cache-Control: no-cache, got: {}",
+        first.headers
+    );
     // Beyond-the-end pages are not sealed and return 200 with no story links.
     let beyond = req(&srv.base, "GET", "/feed?page=99", &[], None).unwrap();
     assert_eq!(beyond.status, 200);

@@ -739,10 +739,15 @@ dated line in the progress log.
   source, and a 16-byte source that yields a 32-char hex token; live path
   works). `t12_pair_issues_session_cookie_and_session_validates` updated.
   Full gates green (204 unit + 46 e2e), deployed; live feed + /pair 200.
-- [ ] **G11. `Cache-Control` for HTML.** Send `Cache-Control: no-cache` on
-  HTML responses (assets keep `immutable`), so back/reload on a phone never
-  shows a stale visit. Add an assertion to the sealed-page e2e. Acceptance:
-  header present in tests.
+- [x] **G11. `Cache-Control` for HTML.** Done: `respond_with_extra` now
+  defaults to `Cache-Control: no-cache` unless the caller supplies its own,
+  so every HTML/JSON/text response is uncacheable while asset routes keep
+  their `immutable` / short `max-age`. `respond_redirect` also sends
+  `no-cache` (a stale redirect would misroute a reload). Assertion added to
+  `http_sealed_page_byte_identical_on_repeat`; `http_feed_whole_card_opens_
+  and_assets_cached` still confirms assets keep immutable/max-age=300. Live:
+  /feed and /story -> `no-cache`, /assets/ui.css -> `public, max-age=31536000,
+  immutable`. Full gates green (204 unit + 46 e2e), deployed.
 - [ ] **G12. Validate and cap source input.** `install_opml` and
   `add_source_row`: run `check_url` at import time (reject and count bad
   URLs), cap name 120 chars, topic 60, URL 2048, and cap one import at 500
@@ -1110,6 +1115,10 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 G10: random_session_token fails closed (Option, no clock+pid
   fallback); pairing refuses 503 when urandom is unavailable; injectable
   reader tested; full gates green (204 unit + 46 e2e), deployed.
+- 2026-12-30 G11: HTML/JSON/text default to Cache-Control: no-cache (assets
+  keep immutable/max-age); redirect no-cache too; sealed-page e2e asserts it;
+  live /feed + /story no-cache, /assets/ui.css immutable; full gates green
+  (204 unit + 46 e2e), deployed.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
