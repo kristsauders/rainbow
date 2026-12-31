@@ -1,0 +1,1231 @@
+//! HTTP routing: the request dispatch and route handlers (G19 step 2, moved
+//! verbatim out of main.rs).
+use crate::{
+    CSS, DESIGN_CSS, DESIGN_JS, DESIGN_STUDY, EMBEDDING_MODEL, HEAD_ONLY, JS, PAGE_SIZE, PAIR_RATE,
+    Read, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP, SECURITY_HEADERS, Story, TcpStream, Value, Write,
+    active_visit, add_source_row, anchor_page, ask, assets_html, card_inner, catchup_stories,
+    changed_since_read, chat_completion, comparison_for, comparison_html, config_entries,
+    consume_pairing, correction_notice, data_dir, deck_summary, delete_source, detect_trends,
+    diary_html, display_body, enqueue_research, ensure_visit, esc, esc_js, exhaustion_state,
+    figures_html_for_story, get_story, gist_html, gists_for, has_full_article, head_only,
+    host_without_port, install_opml, is_local_host, issue_session, json, keywords, layout_script,
+    listen_cache_key, listen_segments, load_stories, load_stories_by_ids, mark_read, mark_seen,
+    media_content_type, model_same_set, now, open_db, opml_export, page, pager_html,
+    pair_page_html, pair_rate_allowed, pairing_valid, paragraphs, params, parse_request,
+    plain_text, preferences_html, prompt_for, provider_for, query_params, read_map, readable_body,
+    record_feedback, related_html, related_versions_same, relative_time, remove_preference,
+    render_catchup, render_feed_cards, research_result, reset_learned_state, resolve_strategy,
+    respond, respond_not_found, respond_redirect, respond_with_extra, safe_asset_rel, safe_snippet,
+    save_story, saved_ids, scheduler_config, search_fts, search_ranked, set_preference,
+    settings_html, sources_html, stories_for_ranked_ids, story_timeline, summary_for,
+    toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story,
+    url_encode, visit_page_ids, visit_since, warm_head_jobs, why_clustered,
+};
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn handle(stream: &mut TcpStream) {
+    let (method, target, body, headers) = match parse_request(stream) {
+        Ok(Some(v)) => v,
+        Ok(None) => return,
+        Err(()) => {
+            respond(stream, 400, "text/plain; charset=utf-8", "bad request");
+            return;
+        }
+    };
+    HEAD_ONLY.with(|c| c.set(method == "HEAD"));
+    // X01: assets from a non-loopback peer need a live pairing code.
+    let peer_local = match stream.peer_addr() {
+        Ok(a) => a.ip().is_loopback(),
+        Err(_) => false,
+    };
+    // I07: Host must be loopback or a private LAN address; POST Origin,
+    // when present, must match the full Host authority including port
+    // (blocks cross-site and cross-port mutation).
+    let host_header = headers
+        .get("host")
+        .map_or_else(String::new, |h| h.trim().to_string());
+    let host = host_without_port(&host_header);
+    if !is_local_host(&host) {
+        respond(stream, 403, "text/plain", "forbidden host");
+        return;
+    }
+    if method == "POST"
+        && let Some(origin) = headers.get("origin")
+    {
+        let authority = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+            .and_then(|rest| rest.split('/').next());
+        if !authority.is_some_and(|a| a.eq_ignore_ascii_case(&host_header)) {
+            respond(stream, 403, "text/plain", "forbidden origin");
+            return;
+        }
+    }
+    let path = target.split('?').next().unwrap_or("/").to_string();
+    // LAN safety: only GET/HEAD read; mutations POST only. Host is
+    // enforced above (I07): loopback or private LAN only, POST Origin
+    // must match Host.
+    // T04: one SQLite connection per request; WAL + busy_timeout lets
+    // readers and short writes proceed while a model call is in flight.
+    let conn = open_db();
+    if method == "GET" || method == "HEAD" {
+        if path == "/assets/ui.css" {
+            respond_with_extra(
+                stream,
+                200,
+                "text/css; charset=utf-8",
+                CSS,
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            );
+            return;
+        }
+        if path == "/assets/ui.js" {
+            respond_with_extra(
+                stream,
+                200,
+                "text/javascript; charset=utf-8",
+                JS,
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            );
+            return;
+        }
+        if path == "/assets/design.js" {
+            respond_with_extra(
+                stream,
+                200,
+                "text/javascript; charset=utf-8",
+                DESIGN_JS,
+                "Cache-Control: public, max-age=300\r\n",
+            );
+            return;
+        }
+        if path == "/assets/design.css" {
+            respond_with_extra(
+                stream,
+                200,
+                "text/css; charset=utf-8",
+                DESIGN_CSS,
+                "Cache-Control: public, max-age=300\r\n",
+            );
+            return;
+        }
+        if path == "/assets/boot.js" {
+            respond_with_extra(
+                stream,
+                200,
+                "text/javascript; charset=utf-8",
+                &layout_script(),
+                "Cache-Control: public, max-age=300\r\n",
+            );
+            return;
+        }
+        if path == "/healthz" {
+            respond(stream, 200, "text/plain", "ok");
+            return;
+        }
+        if path == "/" || path == "/feed" {
+            let params = query_params(&target);
+            // Topic browse view (improvements task): ?topic=<t> lists one
+            // topic in the learned feed order; a browse list, not sealed.
+            if let Some(topic) = params.get("topic").filter(|t| !t.is_empty()) {
+                let pg = params
+                    .get("page")
+                    .and_then(|p| p.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                let html = page(
+                    &format!("Feed · {topic}"),
+                    &topic_feed_html(&conn, topic, pg, now()),
+                );
+                respond(stream, 200, "text/html; charset=utf-8", &html);
+                return;
+            }
+            let pg: usize = params
+                .get("page")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1)
+                .max(1);
+            let entries = config_entries();
+            let (_, _, refresh_secs) = scheduler_config(&entries);
+            let refresh_secs = i64::try_from(refresh_secs).unwrap_or(600);
+            // Resume: an anchor in the active visit jumps to its page. If the
+            // story is no longer in the visit (read or merged), keep the
+            // story anchor by opening its page; unknown ids fall through.
+            if let Some(anchor) = params.get("anchor").and_then(|v| v.parse::<i64>().ok()) {
+                if let Some((visit_ids, _)) = active_visit(&conn)
+                    && let Some(page_no) = anchor_page(&visit_ids, anchor)
+                {
+                    respond_redirect(stream, &format!("/feed?page={page_no}"));
+                    return;
+                }
+                if let Some(story) = get_story(&conn, anchor) {
+                    respond_redirect(stream, &format!("/story/{}", story.id));
+                    return;
+                }
+            }
+            // Explicit refresh starts a new visit immediately (read-aware).
+            // Reject cross-site browser fetches; this GET mutates the visit.
+            if params.contains_key("refresh") && params.get("page").is_none_or(|p| p == "1") {
+                if headers
+                    .get("sec-fetch-site")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
+                {
+                    respond(stream, 403, "text/plain", "forbidden cross-site refresh");
+                    return;
+                }
+                let _ = ensure_visit(&conn, now(), 0, true);
+                warm_head_jobs(&conn);
+                respond_redirect(stream, "/feed");
+                return;
+            }
+            // A clean visit to page 1 starts/recomposes the visit after the
+            // refresh window when the unseen ordering changed. Later pages
+            // always slice the same frozen visit ordering and never change.
+            if pg == 1
+                && !params.contains_key("anchor")
+                && ensure_visit(&conn, now(), refresh_secs, false)
+            {
+                warm_head_jobs(&conn);
+            } else if active_visit(&conn).is_none() {
+                let _ = ensure_visit(&conn, now(), 0, true);
+                warm_head_jobs(&conn);
+            }
+            let (visit_ids, visit_created) = active_visit(&conn).unwrap_or_default();
+            let ids = visit_page_ids(&visit_ids, pg);
+            let stories = load_stories_by_ids(&conn, &ids);
+            // G15: day dividers follow the host's local day (the reader's
+            // lived day) anchored to the frozen visit, so a sealed page
+            // keeps its dividers; the previous page's last day keeps
+            // infinite scroll consistent when a page starts mid-day.
+            let ref_day = unix_day_local(visit_created);
+            let prev_day = if pg > 1 {
+                visit_ids
+                    .get((pg - 1).saturating_mul(PAGE_SIZE).saturating_sub(1))
+                    .and_then(|id| {
+                        conn.query_row("SELECT published FROM stories WHERE id=?1", [*id], |r| {
+                            r.get::<_, i64>(0)
+                        })
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .map(unix_day_local)
+                    })
+            } else {
+                None
+            };
+            let cards = render_feed_cards(&conn, &stories, now(), ref_day, prev_day);
+            // G16: "Since you were last here" digest. Page 1 only, and only
+            // for a returning reader (a prior visit anchored `since`). It is
+            // bounded by the frozen visit time so the page stays sealed;
+            // stories arriving mid-visit join the next digest, not this one.
+            let catchup = if pg == 1 {
+                let since = visit_since(&conn);
+                if since > 0 {
+                    render_catchup(&catchup_stories(&conn, since, visit_created), now())
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            let db_stories: i64 = conn
+                .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+                .unwrap_or(0);
+            let state = exhaustion_state(usize::try_from(db_stories).unwrap_or(0), ids.len());
+            let (empty, exhausted) = match state {
+                "empty" => (
+                    "<p class=\"empty\">No stories yet. Run <code>rainbow ingest</code> or add a source. The feed fills progressively.</p>".to_string(),
+                    String::new(),
+                ),
+                "past-end" if pg == 1 && visit_ids.is_empty() => (
+                    String::new(),
+                    "<p class=\"note\">You are caught up. New stories will appear here as they arrive. <button class=\"ghost\" data-action=\"reset-reading\">Show all stories again</button></p>".to_string(),
+                ),
+                "past-end" => (
+                    String::new(),
+                    "<p class=\"note\">You have reached the end of the current feed. New stories appear on page 1.</p>".to_string(),
+                ),
+                _ => (String::new(), String::new()),
+            };
+            let next = pager_html(
+                pg,
+                ids.len() == PAGE_SIZE && pg * PAGE_SIZE < visit_ids.len(),
+            );
+            let html = page("Feed", &format!("{catchup}{empty}{exhausted}{cards}{next}"));
+            respond(stream, 200, "text/html; charset=utf-8", &html);
+            return;
+        }
+        if let Some(rest) = path.strip_prefix("/api/research/")
+            && let Ok(id) = rest.parse::<i64>()
+        {
+            if let Some(v) = research_result(&conn, id) {
+                respond(stream, 200, "application/json", &v.to_string());
+            } else {
+                let queued: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM jobs WHERE kind='research' AND payload=?1 AND status IN ('queued','leased')",
+                        [id.to_string()],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                respond(
+                    stream,
+                    200,
+                    "application/json",
+                    &json!({"status": if queued > 0 { "queued" } else { "none" }}).to_string(),
+                );
+            }
+            return;
+        }
+
+        if let Some(rest) = path.strip_prefix("/media/")
+            && let Ok(id) = rest.parse::<i64>()
+        {
+            if !peer_local {
+                let presented = headers
+                    .get("authorization")
+                    .and_then(|h| h.strip_prefix("Bearer "))
+                    .map(str::to_string)
+                    .or_else(|| {
+                        headers.get("cookie").and_then(|c| {
+                            c.split(';').find_map(|kv| {
+                                kv.trim().strip_prefix("rainbow_pair=").map(str::to_string)
+                            })
+                        })
+                    });
+                if !presented.is_some_and(|c| pairing_valid(&conn, &c)) {
+                    respond(stream, 403, "text/plain", "pairing required for assets");
+                    return;
+                }
+            }
+            let row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT path,kind FROM assets WHERE id=?1 AND licensed=1",
+                    [id],
+                    |r| Ok((r.get::<usize, String>(0)?, r.get::<usize, String>(1)?)),
+                )
+                .ok();
+            if let Some((rel, kind)) = row
+                && safe_asset_rel(&rel)
+                && let Ok(file) = std::fs::File::open(data_dir().join("assets").join(&rel))
+            {
+                let len = file.metadata().map_or(0, |m| m.len());
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\n{SECURITY_HEADERS}Content-Type: {}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                    media_content_type(&kind),
+                );
+                let _ = stream.write_all(header.as_bytes());
+                if !head_only() {
+                    // Stream in bounded chunks: never load a whole video into RAM.
+                    let mut reader = std::io::BufReader::new(file);
+                    let mut buf = vec![0u8; 64 * 1024];
+                    loop {
+                        match reader.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if stream.write_all(&buf[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            respond_not_found(stream, &path);
+            return;
+        }
+        if let Some(rest) = path.strip_prefix("/api/story/")
+            && let Ok(id) = rest.parse::<i64>()
+            && let Some(s) = get_story(&conn, id)
+        {
+            let full_body = display_body(&conn, &s);
+            // G6: one cached SAME set and one related-list scan for the
+            // whole request instead of a full-body store reload per panel.
+            let same = model_same_set(&conn);
+            let rel = related_versions_same(&conn, &s, &same);
+            let full_text = has_full_article(&conn, s.id);
+            let paras: Vec<String> = readable_body(&full_body, &s.title)
+                .split("\n\n")
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .map(plain_text)
+                .collect();
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "source": s.source,
+                    "topic": s.topic,
+                    "revision": s.revision,
+                    "corrected": s.corrected,
+                    "summary": deck_summary(&s, &full_body),
+                    "full_text": full_text,
+                    "published": s.published,
+                    "published_ago": relative_time(s.published, now()),
+                    "paragraphs": paras,
+                    "url": s.url,
+                    "why": why_clustered(&s, &rel),
+                    "research": research_result(&conn, s.id),
+                    "others": rel.iter()
+                        .map(|o| json!({
+                            "id": o.id, "title": o.title, "source": o.source,
+                            "revision": o.revision, "corrected": o.corrected, "url": o.url
+                        }))
+                        .collect::<Vec<_>>(),
+                    "figures": figures_html_for_story(&conn, &s),
+                    "timeline": story_timeline(&s),
+                    "notice": correction_notice(&conn, &s),
+                    "assets": assets_html(&conn, s.id),
+                    "gist": summary_for(&conn, s.id, s.revision),
+                    "comparison": comparison_for(&conn, s.id, s.revision),
+                    "gist_html": gist_html(&conn, &s),
+                    "comparison_html": comparison_html(&conn, &s, &rel)
+                })
+                .to_string(),
+            );
+            return;
+        }
+        if let Some(rest) = path.strip_prefix("/story/")
+            && let Ok(id) = rest.parse::<i64>()
+            && let Some(s) = get_story(&conn, id)
+        {
+            let full_body = display_body(&conn, &s);
+            // G6: one cached SAME set and one related-list scan for the
+            // whole request.
+            let same = model_same_set(&conn);
+            let rel = related_versions_same(&conn, &s, &same);
+            let deck_src = deck_summary(&s, &full_body);
+            let deck = if deck_src.is_empty() {
+                String::new()
+            } else {
+                format!("<p class=\"deck\">{}</p>", esc(&deck_src))
+            };
+            let when = relative_time(s.published, now());
+            let when_html = if when.is_empty() {
+                String::new()
+            } else {
+                format!("<span>{}</span>", esc(&when))
+            };
+            let badge = if s.corrected {
+                "<span class=\"badge\">Corrected</span>"
+            } else {
+                ""
+            };
+            let related = related_html(&rel);
+            let gist = gist_html(&conn, &s);
+            let comparison = comparison_html(&conn, &s, &rel);
+            let why_text = why_clustered(&s, &rel);
+            let html = page(
+                &s.title,
+                &format!(
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{timeline}<div class=\"prose\">{paras}</div>{figures}{related}<div class=\"reader-actions\"><a class=\"btn primary\" href=\"{url}\" target=\"_blank\" rel=\"noopener\">Open original <span aria-hidden=\"true\">↗</span></a><button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div><section class=\"panel\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_js}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><details class=\"panel\"><summary>Why this story?</summary><p class=\"why\">{why}</p></details><section class=\"panel\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"></div></section><section class=\"panel\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></article>",
+                    title = esc(&s.title),
+                    source = esc(&s.source),
+                    topic = esc(&s.topic),
+                    topic_href = url_encode(&s.topic),
+                    rev = s.revision,
+                    when_html = when_html,
+                    badge = badge,
+                    deck = deck,
+                    url = esc(&s.url),
+                    paras = paragraphs(&readable_body(&full_body, &s.title)),
+                    notice = correction_notice(&conn, &s),
+                    assets = assets_html(&conn, s.id),
+                    timeline = story_timeline(&s),
+                    why = why_text,
+                    figures = figures_html_for_story(&conn, &s),
+                    related = related,
+                    comparison = comparison,
+                    gist = gist,
+                    research_initial = research_result(&conn, s.id).map_or_default(|r| esc(r
+                        .get("answer")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""))),
+                    topic_js = esc_js(&s.topic),
+                    id = s.id,
+                ),
+            );
+            respond(stream, 200, "text/html; charset=utf-8", &html);
+            return;
+        }
+        if path == "/topics" {
+            let tiles = topic_tiles(&conn);
+            let mut cards = String::new();
+            for (t, n, latest_id, latest) in &tiles {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    cards,
+                    "<div class=\"topic-tile\"><a class=\"t-name\" href=\"/feed?topic={}\">{}</a><span class=\"t-count\">{} {}</span>{}",
+                    url_encode(t),
+                    esc(t),
+                    n,
+                    if *n == 1 { "story" } else { "stories" },
+                    if *latest_id > 0 && !latest.is_empty() {
+                        format!(
+                            "<a class=\"t-latest\" href=\"/story/{latest_id}\">{}</a>",
+                            esc(latest)
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+                cards.push_str("</div>");
+            }
+            let body = if cards.is_empty() {
+                "<p class=\"empty\">No topics yet. Add sources, then ingest.</p>".to_string()
+            } else {
+                format!(
+                    "<div class=\"page-head\"><h1 class=\"page-title\">Topics</h1><p>browse the feed by topic; counts are live stories</p></div><div class=\"topic-grid\">{cards}</div>"
+                )
+            };
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Topics", &body),
+            );
+            return;
+        }
+        if path == "/search" {
+            let params = query_params(&target);
+            let q = params.get("q").cloned().unwrap_or_default();
+            let terms = keywords(&q);
+            // G14: 1-based page number; saturating math keeps a huge
+            // page= value from overflowing.
+            let page_num = params
+                .get("page")
+                .and_then(|p| p.parse::<usize>().ok())
+                .unwrap_or(1)
+                .max(1);
+            // Rank the whole match set (capped), then paginate the id
+            // list so only one page of rows is ever loaded.
+            let ranked: Vec<i64> = if q.trim().is_empty() {
+                vec![]
+            } else {
+                let fts = search_fts(&conn, &q, SEARCH_RANK_CAP);
+                if fts.is_empty() {
+                    let emb: Vec<i64> = search_ranked(&conn, &q, EMBEDDING_MODEL, SEARCH_RANK_CAP)
+                        .into_iter()
+                        .filter(|id| {
+                            // Hashed embeddings can share a random bucket with
+                            // an unrelated query and return junk "matches" when
+                            // FTS found nothing. Keep an embedding fallback hit
+                            // only when the story actually contains a query term.
+                            get_story(&conn, *id).is_some_and(|s| {
+                                let hay =
+                                    format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
+                                terms.iter().any(|t| hay.contains(t))
+                            })
+                        })
+                        .collect();
+                    if emb.is_empty() {
+                        load_stories(&conn)
+                            .into_iter()
+                            .filter(|s| {
+                                let hay =
+                                    format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
+                                terms.iter().any(|t| hay.contains(t))
+                            })
+                            .map(|s| s.id)
+                            .collect()
+                    } else {
+                        emb
+                    }
+                } else {
+                    fts
+                }
+            };
+            let total = ranked.len();
+            let total_pages = total.div_ceil(SEARCH_PAGE_SIZE);
+            let start = (page_num - 1).saturating_mul(SEARCH_PAGE_SIZE);
+            let page_ids: &[i64] = if start < total {
+                &ranked[start.min(total)..total.min(start + SEARCH_PAGE_SIZE)]
+            } else {
+                &[]
+            };
+            let results = stories_for_ranked_ids(&conn, page_ids);
+            let now_ts = now();
+            let result_ids: Vec<i64> = results.iter().map(|s| s.id).collect();
+            let gists = gists_for(&conn, &result_ids);
+            let reads = read_map(&conn);
+            let mut cards = String::new();
+            for s in &results {
+                let snip = safe_snippet(&s.body, &terms, 60);
+                cards.push_str(
+                    &card_inner(
+                        s,
+                        now_ts,
+                        false,
+                        false,
+                        gists.get(&s.id).map(String::as_str),
+                        changed_since_read(&reads, s),
+                    )
+                    .replace(
+                        "</article>",
+                        &format!("<p class=\"snippet\">{snip}</p></article>"),
+                    ),
+                );
+            }
+            // G14: honest count line (total matches, not just this page)
+            // and a page indicator when there is more than one page.
+            let summary_line = if q.trim().is_empty() {
+                "Search titles, summaries and full text.".to_string()
+            } else {
+                let base = if total >= SEARCH_RANK_CAP {
+                    format!("{SEARCH_RANK_CAP}+ result(s)")
+                } else {
+                    format!("{total} result(s)")
+                };
+                if total_pages > 1 {
+                    format!("{base}, page {page_num} of {total_pages}")
+                } else {
+                    base
+                }
+            };
+            // G14: Next/Previous controls, only when they go somewhere.
+            let mut pager = String::new();
+            if total_pages > 1 {
+                if page_num > 1 {
+                    let _ = std::fmt::Write::write_fmt(
+                        &mut pager,
+                        format_args!(
+                            "<a class=\"btn\" href=\"/search?q={}&page={}\">Previous</a> ",
+                            esc(&q),
+                            page_num - 1
+                        ),
+                    );
+                }
+                if page_num < total_pages {
+                    let _ = std::fmt::Write::write_fmt(
+                        &mut pager,
+                        format_args!(
+                            "<a class=\"btn\" href=\"/search?q={}&page={}\">Next</a>",
+                            esc(&q),
+                            page_num + 1
+                        ),
+                    );
+                }
+            }
+            let pager_html = if pager.is_empty() {
+                String::new()
+            } else {
+                format!("<div class=\"pager\">{pager}</div>")
+            };
+            let html = page(
+                "Search",
+                &format!(
+                    "<div class=\"page-head\"><h1 class=\"page-title\">Search</h1><p>{summary_line}</p></div><form class=\"search-form\" method=\"get\"><input name=\"q\" value=\"{q}\" placeholder=\"Search stored stories\" aria-label=\"Search\"><button>Search</button></form>{cards}{pager_html}",
+                    q = esc(&q),
+                ),
+            );
+            respond(stream, 200, "text/html; charset=utf-8", &html);
+            return;
+        }
+        if path == "/saved" {
+            let ids = saved_ids(&conn);
+            // Saved stories are kept regardless of feed filler filtering
+            // (significance 0 stories can be saved from search) and stay in
+            // saved order (newest saved first).
+            let saved_stories: Vec<Story> = load_stories_by_ids(&conn, &ids);
+            let cards = if saved_stories.is_empty() {
+                "<p class=\"empty\">Nothing saved yet. Open a story and press Save, or press <kbd>s</kbd> on a card.</p>".to_string()
+            } else {
+                let now_ts = now();
+                let saved_gists = gists_for(
+                    &conn,
+                    &saved_stories.iter().map(|s| s.id).collect::<Vec<i64>>(),
+                );
+                let reads = read_map(&conn);
+                let mut out = String::new();
+                for (i, s) in saved_stories.iter().enumerate() {
+                    out.push_str(&card_inner(
+                        s,
+                        now_ts,
+                        i == 0,
+                        true,
+                        saved_gists.get(&s.id).map(String::as_str),
+                        changed_since_read(&reads, s),
+                    ));
+                }
+                out
+            };
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page(
+                    "Saved",
+                    &format!(
+                        "<div class=\"page-head\"><h1 class=\"page-title\">Saved</h1><p><span id=\"saved-count\">{}</span> saved</p></div>{cards}",
+                        saved_stories.len()
+                    ),
+                ),
+            );
+            return;
+        }
+        if path == "/design" {
+            respond(stream, 200, "text/html; charset=utf-8", DESIGN_STUDY);
+            return;
+        }
+        if path == "/what-changed" {
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("What changed", &diary_html(&conn)),
+            );
+            return;
+        }
+        if path == "/pair" {
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Pair", &pair_page_html()),
+            );
+            return;
+        }
+        if path == "/sources" {
+            let body = sources_html(&conn);
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Sources", &body),
+            );
+            return;
+        }
+        if path == "/sources/export" {
+            let xml = opml_export(&conn);
+            respond(stream, 200, "text/x-opml; charset=utf-8", &xml);
+            return;
+        }
+        if path == "/preferences" {
+            let body = preferences_html(&conn);
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Preferences", &body),
+            );
+            return;
+        }
+        if path == "/settings" {
+            let body = settings_html();
+            respond(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                &page("Settings", &body),
+            );
+            return;
+        }
+        if path == "/api/sources" {
+            let list: Vec<Value> = match conn
+                .prepare("SELECT id,name,url,topic,enabled,last_status,last_checked FROM sources ORDER BY name")
+            {
+                Ok(mut st) => st
+                    .query_map([], |r| {
+                        Ok(json!({
+                            "id": r.get::<_, i64>(0)?,
+                            "name": r.get::<_, String>(1)?,
+                            "url": r.get::<_, String>(2)?,
+                            "topic": r.get::<_, String>(3)?,
+                            "enabled": r.get::<_, i64>(4)? != 0,
+                            "last_status": r.get::<_, String>(5).unwrap_or_default(),
+                            "last_checked": r.get::<_, i64>(6).unwrap_or(0)
+                        }))
+                    })
+                    .map_or_default(|it| it.filter_map(Result::ok).collect()),
+                Err(_) => Vec::new(),
+            };
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({"sources": list}).to_string(),
+            );
+            return;
+        }
+        if path == "/api/preferences" {
+            let list: Vec<Value> =
+                match conn.prepare("SELECT topic,weight FROM preferences ORDER BY topic") {
+                    Ok(mut st) => st
+                        .query_map([], |r| {
+                            Ok(json!({
+                                "topic": r.get::<_, String>(0)?,
+                                "weight": r.get::<_, i64>(1)?
+                            }))
+                        })
+                        .map_or_default(|it| it.filter_map(Result::ok).collect()),
+                    Err(_) => Vec::new(),
+                };
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({"preferences": list}).to_string(),
+            );
+            return;
+        }
+        if path == "/api/saved" {
+            let ids = saved_ids(&conn);
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({"ids": ids}).to_string(),
+            );
+            return;
+        }
+        if path == "/api/trends" {
+            let stories = load_stories(&conn);
+            let trends: Vec<Value> = detect_trends(&stories)
+                .iter()
+                .map(|(t, n, srcs)| json!({"topic": t, "stories": n, "sources": srcs}))
+                .collect();
+            respond(
+                stream,
+                200,
+                "application/json",
+                &json!({"trends": trends}).to_string(),
+            );
+            return;
+        }
+        respond_not_found(stream, &path);
+        return;
+    }
+    if method == "POST" {
+        let Ok(v) = serde_json::from_str::<Value>(&body) else {
+            respond(
+                stream,
+                400,
+                "application/json",
+                "{\"error\":\"invalid json\"}",
+            );
+            return;
+        };
+        if let Some(rest) = path.strip_prefix("/api/listen/")
+            && let Ok(id) = rest.parse::<i64>()
+        {
+            let Some(s) = get_story(&conn, id) else {
+                respond_not_found(stream, &path);
+                return;
+            };
+            let _ = conn.execute_batch("CREATE TABLE IF NOT EXISTS listen_cache(key TEXT PRIMARY KEY, segments TEXT NOT NULL);");
+            // Cache partitioned by story, revision, voice and rate.
+            let key = listen_cache_key(s.id, s.revision, "default", 1.0);
+            let cached: Option<String> = conn
+                .query_row(
+                    "SELECT segments FROM listen_cache WHERE key=?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .ok();
+            let segments = if let Some(v) = cached {
+                v
+            } else {
+                let segs = listen_segments(&format!("{} {}", s.title, s.body));
+                let v = serde_json::to_string(&segs).unwrap_or_else(|_| "[]".into());
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO listen_cache(key,segments) VALUES(?1,?2)",
+                    params![key, v],
+                );
+                v
+            };
+            respond(
+                stream,
+                200,
+                "application/json",
+                &format!(
+                    "{{\"story_id\":{},\"revision\":{},\"segments\":{}}}",
+                    s.id, s.revision, segments
+                ),
+            );
+            return;
+        }
+        match path.as_str() {
+            "/api/sources/add" => {
+                let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+                let url = v.get("url").and_then(Value::as_str).unwrap_or("");
+                let topic = v.get("topic").and_then(Value::as_str).unwrap_or("world");
+                match add_source_row(&conn, name, url, topic) {
+                    Ok(added) => respond(
+                        stream,
+                        200,
+                        "application/json",
+                        &json!({"ok": true, "added": added}).to_string(),
+                    ),
+                    Err(e) => respond(
+                        stream,
+                        400,
+                        "application/json",
+                        &json!({"error": e}).to_string(),
+                    ),
+                }
+            }
+            "/api/sources/toggle" => {
+                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                let enabled = v.get("enabled").and_then(Value::as_bool);
+                if toggle_source(&conn, id, enabled) {
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"source not found\"}",
+                    );
+                }
+            }
+            "/api/sources/delete" => {
+                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                if delete_source(&conn, id) {
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"source not found\"}",
+                    );
+                }
+            }
+            "/api/sources/import" => {
+                let xml = v.get("opml").and_then(Value::as_str).unwrap_or("");
+                if xml.trim().is_empty() {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"opml required\"}",
+                    );
+                } else {
+                    let res = install_opml(&conn, xml);
+                    respond(
+                        stream,
+                        200,
+                        "application/json",
+                        &json!({
+                            "ok": true,
+                            "added": res.inserted,
+                            "rejected": res.rejected,
+                            "capped": res.capped
+                        })
+                        .to_string(),
+                    );
+                }
+            }
+            "/api/preference/remove" => {
+                if let Some(topic) = v.get("topic").and_then(Value::as_str) {
+                    remove_preference(&conn, topic.trim());
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"topic required\"}",
+                    );
+                }
+            }
+            "/api/read" => {
+                let Some(id) = v.get("story_id").and_then(Value::as_i64) else {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"story_id required\"}",
+                    );
+                    return;
+                };
+                if let Some(s) = get_story(&conn, id) {
+                    mark_read(&conn, id, s.revision, now());
+                    respond(
+                        stream,
+                        200,
+                        "application/json",
+                        &json!({"ok": true, "revision": s.revision}).to_string(),
+                    );
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"story not found\"}",
+                    );
+                }
+            }
+            "/api/save" => {
+                let Some(id) = v.get("story_id").and_then(Value::as_i64) else {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"story_id required\"}",
+                    );
+                    return;
+                };
+                let already: bool = conn
+                    .query_row("SELECT COUNT(*) FROM saved WHERE story_id=?1", [id], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .is_ok_and(|n| n > 0);
+                if save_story(&conn, id) {
+                    if !already {
+                        let _ = record_feedback(&conn, id, "useful");
+                    }
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"story not found\"}",
+                    );
+                }
+            }
+            "/api/unsave" => {
+                if let Some(id) = v.get("story_id").and_then(Value::as_i64) {
+                    unsave_story(&conn, id);
+                }
+                respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/feedback" => {
+                let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
+                if ![
+                    "useful",
+                    "not-useful",
+                    "too-many",
+                    "error",
+                    "worth-it",
+                    "not-worth-it",
+                ]
+                .contains(&kind)
+                {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"invalid kind\"}",
+                    );
+                    return;
+                }
+                let sid = v.get("story_id").and_then(Value::as_i64).unwrap_or(-1);
+                let _ = record_feedback(&conn, sid, kind);
+                respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/topic/adjust" => {
+                if let (Some(topic), Some(delta)) = (
+                    v.get("topic").and_then(Value::as_str),
+                    v.get("delta").and_then(Value::as_i64),
+                ) {
+                    let cur: i64 = conn
+                        .query_row(
+                            "SELECT weight FROM preferences WHERE topic=?1",
+                            [topic],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+                    set_preference(&conn, topic, (cur + delta).clamp(-5, 5));
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        400,
+                        "application/json",
+                        "{\"error\":\"topic and delta required\"}",
+                    );
+                }
+            }
+            "/api/diary/undo" => {
+                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                if undo_diary(&conn, id) {
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                } else {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"nothing to undo\"}",
+                    );
+                }
+            }
+            "/api/learning/reset" => {
+                reset_learned_state(&conn);
+                respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/reading/reset" => {
+                let _ = conn.execute("DELETE FROM reads", []);
+                let _ = conn.execute("DELETE FROM seen", []);
+                let _ = conn.execute("DELETE FROM feed_visit", []);
+                respond(stream, 200, "application/json", "{\"ok\":true}");
+            }
+            "/api/seen" => {
+                let mut marked = 0;
+                if let Some(ids) = v.get("ids").and_then(Value::as_array) {
+                    for id in ids.iter().filter_map(Value::as_i64).take(200) {
+                        if let Some(s) = get_story(&conn, id) {
+                            mark_seen(&conn, id, s.revision, now());
+                            marked += 1;
+                        }
+                    }
+                } else if let Some(id) = v.get("story_id").and_then(Value::as_i64)
+                    && let Some(s) = get_story(&conn, id)
+                {
+                    mark_seen(&conn, id, s.revision, now());
+                    marked = 1;
+                }
+                respond(
+                    stream,
+                    200,
+                    "application/json",
+                    &json!({"ok": true, "marked": marked}).to_string(),
+                );
+            }
+            "/api/prefer" => {
+                if let (Some(topic), Some(weight)) = (
+                    v.get("topic").and_then(Value::as_str),
+                    v.get("weight").and_then(Value::as_i64),
+                ) {
+                    set_preference(&conn, topic, weight);
+                    respond(stream, 200, "application/json", "{\"ok\":true}");
+                    return;
+                }
+                respond(
+                    stream,
+                    400,
+                    "application/json",
+                    "{\"error\":\"topic and weight required\"}",
+                );
+            }
+            "/api/pair" => {
+                let allowed = PAIR_RATE
+                    .lock()
+                    .is_ok_and(|mut g| pair_rate_allowed(&mut g, now()));
+                if !allowed {
+                    respond(
+                        stream,
+                        429,
+                        "application/json",
+                        "{\"error\":\"too many pairing attempts; wait a minute\"}",
+                    );
+                    return;
+                }
+                let code = v.get("code").and_then(Value::as_str).unwrap_or("");
+                if consume_pairing(&conn, code) {
+                    // G10: fail closed — if the random source is unavailable,
+                    // refuse instead of minting a guessable session cookie.
+                    match issue_session(&conn) {
+                        Some(token) => {
+                            let cookie = format!(
+                                "Set-Cookie: rainbow_pair={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000\r\n"
+                            );
+                            respond_with_extra(
+                                stream,
+                                200,
+                                "application/json",
+                                "{\"ok\":true}",
+                                &cookie,
+                            );
+                        }
+                        None => respond(
+                            stream,
+                            503,
+                            "application/json",
+                            "{\"error\":\"random source unavailable\"}",
+                        ),
+                    }
+                } else {
+                    respond(
+                        stream,
+                        403,
+                        "application/json",
+                        "{\"error\":\"pairing code expired or revoked\"}",
+                    );
+                }
+            }
+            "/api/ask" => {
+                let q = v.get("question").and_then(Value::as_str).unwrap_or("");
+                let mut ans = ask(&conn, q);
+                let entries = config_entries();
+                let (strategy, mut fallback) = resolve_strategy(&entries, &conn, "ask", now());
+                if strategy == "model" {
+                    // Grounded only: the model sees validated excerpts and
+                    // citations stay the extractive ones. Any failure falls
+                    // back to the extractive answer, never to invention.
+                    if let (Some(pr), Some((_, sys))) =
+                        (provider_for(&entries, "ask"), prompt_for("ask"))
+                    {
+                        let evidence: Vec<String> = ans
+                            .get("citations")
+                            .and_then(Value::as_array)
+                            .map_or_default(|cs| {
+                                cs.iter()
+                                    .filter_map(|c| c.get("excerpt").and_then(Value::as_str))
+                                    .map(str::to_string)
+                                    .collect()
+                            });
+                        if evidence.is_empty() {
+                            fallback = Some("no validated evidence to ground model answer");
+                        } else if let Some(reply) = chat_completion(
+                            &pr.endpoint,
+                            &pr.model,
+                            sys,
+                            &format!("Question: {q}\nEvidence:\n{}", evidence.join("\n")),
+                        ) {
+                            if let Some(obj) = ans.as_object_mut() {
+                                obj.insert("answer".into(), Value::String(reply));
+                            }
+                        } else {
+                            fallback = Some("model call failed");
+                        }
+                    }
+                }
+                if let Some(obj) = ans.as_object_mut() {
+                    obj.insert(
+                        "strategy".into(),
+                        Value::String(
+                            if fallback.is_some() && strategy == "model" {
+                                "extractive"
+                            } else {
+                                strategy
+                            }
+                            .into(),
+                        ),
+                    );
+                    if let Some(reason) = fallback {
+                        obj.insert("fallback".into(), Value::String(reason.into()));
+                    }
+                }
+                respond(stream, 200, "application/json", &ans.to_string());
+            }
+            "/api/research" => {
+                let id = v.get("story_id").and_then(Value::as_i64).unwrap_or(0);
+                if get_story(&conn, id).is_none() {
+                    respond(
+                        stream,
+                        404,
+                        "application/json",
+                        "{\"error\":\"story not found\"}",
+                    );
+                    return;
+                }
+                let job = enqueue_research(&conn, id);
+                respond(
+                    stream,
+                    200,
+                    "application/json",
+                    &json!({"queued": true, "story_id": id, "job": job, "status": "queued"})
+                        .to_string(),
+                );
+            }
+            _ => respond(stream, 404, "application/json", "{\"error\":\"not found\"}"),
+        }
+        return;
+    }
+    respond(stream, 405, "text/plain", "method not allowed");
+}

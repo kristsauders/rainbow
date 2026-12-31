@@ -1260,6 +1260,12 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   assertions; no abort mechanism exists client- or server-side) — real
   client cancellation filed as a follow-up task in improvements.md. Unit
   count 215 -> 214 accordingly. Full gates green, suite + check_packet pass.
+- 2026-12-30 G19 step 2: routing seam extracted. `handle` (the request
+  dispatch + all route handlers, 1207 lines) moved verbatim to
+  `crates/rainbow-cli/src/router.rs` as `pub(crate) fn handle`; `serve` calls
+  `router::handle`. main.rs 9624 -> 8417 lines. Import surface made explicit
+  (clippy denies wildcards); one unused import (BufRead) dropped. Full gates
+  green (214 unit + 51 e2e), suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
