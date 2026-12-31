@@ -631,6 +631,189 @@ the eval + `docs/decisions.md` entry.
   tasks, and prototype only the smallest safe piece. Acceptance: proposals +
   tasks (or a small tested prototype).
 
+## Phase G: findings from the full review (2026-12-30)
+
+Source: `docs/reviews/full-review-2026-12-30.md`. Work top to bottom; G1-G5
+come from the Atom-link bug that corrupted story identity (`e413aa5`), the
+rest from the security, performance, product, code, ops and test passes.
+Finish each with the usual gates, a regression test where code changed, and a
+dated line in the progress log.
+
+- [ ] **G1. Bound `story_revisions` growth (decision first).** Every body
+  change snapshots the full old body forever (citations point at revisions).
+  Write a short decision entry proposing: keep the newest 5 revisions per
+  story in full, keep older revisions as title/revision/date stubs without
+  bodies, and drop revisions whose story was pruned after 30 more days.
+  Then implement in `rainbow-store` + `cmd_maintain`/auto-prune with tests
+  (stub keeps citation audit honest; saved stories keep everything), and
+  add the revision row count and bytes to `rainbow health`. Acceptance:
+  decision + tests + health line.
+- [ ] **G2. Detect URL collapse inside one feed pass.** When two or more
+  items of one parsed feed share a URL (or have an empty URL), that is a
+  broken identity key, not a revision. In `cmd_ingest`/parse: skip later
+  duplicates, count them, log a source health warning ("N items share one
+  link") and surface it on `/sources`. Add tests with an RSS and an Atom
+  fixture. Acceptance: no revision storm is possible from one pass.
+- [ ] **G3. Corrected stories get fresh gists and comparisons.** Verify a
+  revision bump re-enqueues `summary` and `comparison` (payload-keyed jobs,
+  `job_active_or_failed_today` only blocks active or same-day failed jobs) and
+  that the old gist never renders for the new revision. Add unit tests for
+  the enqueue path and an e2e that bumps a revision and sees the new gist.
+  Acceptance: tests green; fix only if a gap is found.
+- [ ] **G4. RSS identity guard.** The href fallback was removed
+  (`e413aa5`). Add a regression test for an RSS item whose `<link>` is empty
+  whose content holds an anchor (must not become the URL), and a `guid
+  isPermaLink="true"` fallback for the URL. Skip items that end with no
+  http(s) URL at all and log the count. Acceptance: tests green.
+- [ ] **G5. Revision-churn health signal.** Add to `rainbow health`: stories
+  with more than 10 revisions in 24 h (warn), revision rows and bytes, and
+  the top 3 churning stories by id/title. Test with a seeded store.
+  Acceptance: health test + live output recorded in handoff.
+- [ ] **G6. `related_versions` without full bodies.** It loads
+  `load_stories_sorted` (all bodies) up to four times per story page. Build
+  keys from `load_stories_lite`, resolve matches by id, and cache the cached
+  SAME set per request. Keep `s03`/related tests green and record before/after
+  `/story/<id>` timings from `scripts/perf_scale_check.sh`. Acceptance:
+  numbers + unchanged behavior tests.
+- [ ] **G7. Search maps ids without loading the whole store.**
+  `stories_for_ranked_ids` builds a map of every story with bodies; select the
+  ranked ids directly in SQL (`WHERE id IN (...)`) preserving rank order.
+  Test that significance-0 hits still appear. Acceptance: test + timing.
+- [ ] **G8. Cache `config_entries()` by mtime.** 19 call sites re-read
+  `config.toml`; some run per card or per job. Add a small cache keyed by
+  (path, mtime, len) with a test that a config change is picked up and an
+  unchanged file is read once. Acceptance: test + no behavior change.
+- [ ] **G9. Request cap tests.** In `crates/rainbow-cli/tests/http.rs`: a
+  1 MB+ body is refused (400/413), `Transfer-Encoding: chunked` is refused
+  explicitly (400), a 9 KB header line and 101 headers are refused, and a
+  slow partial request is dropped by the 5 s timeout without blocking other
+  requests. Acceptance: tests green (fix the parser only if a gap is found).
+- [ ] **G10. Fail closed on missing randomness.** `random_session_token`
+  falls back to clock+pid hashing when `/dev/urandom` is unavailable. Return
+  `Option`, refuse pairing with 503 "random source unavailable", and test the
+  injected failure path. Never issue a guessable session. Acceptance: test.
+- [ ] **G11. `Cache-Control` for HTML.** Send `Cache-Control: no-cache` on
+  HTML responses (assets keep `immutable`), so back/reload on a phone never
+  shows a stale visit. Add an assertion to the sealed-page e2e. Acceptance:
+  header present in tests.
+- [ ] **G12. Validate and cap source input.** `install_opml` and
+  `add_source_row`: run `check_url` at import time (reject and count bad
+  URLs), cap name 120 chars, topic 60, URL 2048, and cap one import at 500
+  sources. Return the rejected list to the UI toast/summary. Tests for each
+  cap and for a mixed good/bad OPML. Acceptance: tests + UI feedback.
+- [ ] **G13. Graceful shutdown.** On SIGTERM/SIGINT stop accepting, let
+  in-flight requests finish (bounded wait), requeue leased jobs owned by this
+  process and exit; avoids 60 s stale leases and lost model calls on every
+  deploy. Test the requeue helper; document the signal in README. Acceptance:
+  test + a deploy shows no "stuck lease" warning.
+- [ ] **G14. Search "more results".** Add `page` to `/search` (20 per page,
+  offset on the ranked id list), a Next/Previous control, and keep the count
+  line honest. Tests for page 2, last page and a no-match page. Acceptance:
+  e2e tests.
+- [ ] **G15. Day markers in the feed.** In the reading layout insert small
+  "Today", "Yesterday", "Monday, Dec 28" dividers between cards based on
+  `published`; keep sealed pages byte-identical (derive from the same frozen
+  visit slice) and infinite scroll consistent (a page can start mid-day, so
+  compare with the last rendered card). Screenshots light/dark desktop/mobile.
+  Acceptance: order tests + screenshots.
+- [ ] **G16. "Since you were last here" (spec item).** `docs/ui.md` promises
+  it for a returning reader. Design (one page or a top-of-feed section):
+  stories published since the last visit's `created`, ranked, capped at 10,
+  with a "mark all as seen" action. Deterministic, no model. Proposal with a
+  screenshot, then implement with tests if it reads well. Acceptance:
+  proposal + tests or a recorded reason to defer.
+- [ ] **G17. Reading position restore.** `docs/ui.md` promises that a reload
+  restores position. Store the first visible story id in `sessionStorage`
+  and pass it as `?anchor=<id>` on reload (or restore scroll after load with
+  infinite scroll accounted for). Extend `scripts/reading_flow_check.py`.
+  Acceptance: script asserts the same story is visible after reload.
+- [ ] **G18. Health and drill additions.** Add database size, WAL size,
+  revision churn (G5), days since the newest backup (warn after 2), and a
+  cheap model-endpoint reachability line to `rainbow health`; run
+  `PRAGMA quick_check` in the weekly drill path. Tests for each line.
+  Acceptance: tests + live output in handoff.
+- [ ] **G19. Split `main.rs`.** Move the inline test module into
+  `src/tests/*.rs` files (one per area) first, then extract routing
+  (`router.rs`), page rendering (`render.rs`), jobs (`jobs.rs`), media
+  (`media.rs`), pairing/session (`auth.rs`) and ingest CLI (`ingest.rs`)
+  exactly like `visit.rs`, behavior-identical, one seam per commit with full
+  gates. Record line counts before/after. Acceptance: gates green after each
+  extraction.
+- [ ] **G20. Split `ui.js` into readable modules.** Create
+  `crates/rainbow-ui/src/js/00-util.js … 40-listen.js` and concatenate them at
+  build time into the single served asset (one URL, same CSP), or at least
+  reformat the two 1,500-character lines. Keep `node --check` and the JS
+  content assertions passing. Acceptance: no line over 200 chars; tests green.
+- [ ] **G21. Remove stale `#[allow(unused_imports)]`.** The import block at
+  the top of `main.rs` carries blanket allows. Delete the allows, fix the
+  resulting warnings by importing only what is used (or moving items with the
+  G19 seams). Acceptance: clippy clean with no blanket import allows.
+- [ ] **G22. Backup hygiene.** Add `rainbow maintain backups-audit` that lists
+  database copies outside the retention scheme (`.bak-*`,
+  `.pre-migration`, manual names) with sizes and ages, and a
+  `--prune-older-than <days>` action that moves them into `backups/` (dry run
+  by default). Do not delete live copies without the owner. Acceptance:
+  tests in a temp home.
+- [ ] **G23. Clean orphaned derived rows.** `cluster_judgments` keyed by URL
+  pairs, `listen_cache` keys and expired `pairings` can outlive their
+  stories. Add a maintenance sweep (in auto-prune) that deletes judgments
+  whose URLs no longer exist, expired pairings and listen cache rows for
+  missing stories; report counts in `maintain audit`. Tests with orphans.
+  Acceptance: tests.
+- [ ] **G24. Source health UX.** On `/sources` show the last error reason
+  (not just a status word), consecutive failure count, next retry time and
+  a "Retry now" button (POST `/api/sources/retry` clearing `next_retry`
+  and `fail_count`); add a "quiet for 7 days" marker. Tests for the API and
+  page markup. Acceptance: tests + screenshot.
+- [ ] **G25. Feed autodiscovery for adding a source.** Given a site URL,
+  fetch it with the same guarded fetch (SSRF rules, 1 MB cap) and read
+  `<link rel="alternate" type="application/rss+xml">` to suggest feed URLs
+  and titles in the Add form. No auto-subscribe. Tests with a fixture page;
+  skip cleanly offline. Acceptance: tests + UI.
+- [ ] **G26. First-run welcome.** When the store has zero sources, `/feed`
+  shows a welcome panel with topic packs (news, tech, science, culture,
+  health) built from `STARTER_OPML`, each with a checkbox and one "Add
+  selected" POST. Keep the CLI starter install. Tests for the empty state,
+  adding a pack, duplicates ignored. Acceptance: e2e.
+- [ ] **G27. Parser and date fuzz loops.** Deterministic (fixed seed) loops
+  feeding truncated XML, nested CDATA, huge attributes, bad entities, odd
+  encodings and random byte strings into `parse_feed`, `parse_date`,
+  `url_decode` and `strip_tags`; assert no panic, bounded output and no
+  panic on malformed dates. Keep each loop under a second. Acceptance:
+  tests green.
+- [ ] **G28. Concurrency: scheduler ingest versus manual ingest.** Test two
+  ingests over the same fixture feed at once (threads sharing a temp home,
+  WAL on): stories stored exactly once, no duplicate revisions, no locked
+  errors surfaced. Fix with the existing job claim if a race shows.
+  Acceptance: test.
+- [ ] **G29. Prompt-version decision check.** Add a test that every prompt
+  version returned by `prompt_for(task)` (for example `summary@1`) appears
+  in `docs/decisions.md` or `docs/synthesis.md`, so a prompt bump without a
+  recorded decision fails the build. Acceptance: test green today; document
+  the rule in AGENTS.md notes.
+- [ ] **G30. "Mark as read without opening" (hide).** Add a per-card
+  `Read`/`Hide` control (and keyboard `x`) that posts `/api/read` for the
+  current revision without opening the sheet; the story leaves the fresh head
+  like an opened one. Update the shortcut help, tests for the API path (reuse
+  `/api/read`), and `reading_flow_check.py`. Acceptance: e2e + script.
+- [ ] **G31. Skip link, landmarks and safe areas.** Add a "Skip to feed"
+  link, landmark roles/labels where missing, `env(safe-area-inset-*)` padding
+  for the sheet bar and listen panel on phones, and `100dvh` sizing. Verify
+  keyboard-only navigation in the browser check. Acceptance: script + notes.
+- [ ] **G32. Docs truth after the Atom fix.** README and `docs/build/handoff.md`
+  should say that story identity is the feed link (Atom `<link>`, RSS `<link>`,
+  JSON Feed `url`) and that content links are never used; add the Chalkbeat
+  case to `docs/decisions.md` as the reason. Acceptance: docs updated.
+- [ ] **G33. Offline reading on the phone (proposal).** `docs/ui.md` wants
+  "what is loaded stays readable". Evaluate a minimal service worker for the
+  shell plus already-loaded pages (CSP `worker-src 'self'`, no background
+  fetching, cache cleared on "reset reading history"). Write the proposal
+  with privacy and storage notes; implement only after a decision entry.
+- [ ] **G34. Reading-history export (proposal).** `export-data` deliberately
+  omits reads/seen. Propose an opt-in `export-data --include-reading` for
+  moving between machines, with a privacy note and a round-trip import
+  command. Decision entry before any import path is built.
+
 ## Blocked / owner decisions (document only; do not silently implement)
 
 - **Significance scorer direction**: existing evaluation in
@@ -711,6 +894,9 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - 2026-12-30 D3: added 6 verified feeds (BBC Health, KFF Health News, Math
   with Bad Drawings, Guardian Science, The Marginalian, Literary Hub);
   starter pack 45->51, live roster 58->64; gates green (195 unit + 41 e2e).
+- 2026-12-30 Atom identity fix `e413aa5` (critical, see
+  `docs/reviews/full-review-2026-12-30.md`); Phase G (34 tasks) added from
+  the full review.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

@@ -9,6 +9,16 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Ingest (critical fix): story identity for Atom feeds came
+  from the first `href` in the entry when `<link>` had no text. Chalkbeat's
+  banner link keyed every article under two Google URLs: one story reached
+  revision 1,376 and 8 MB of duplicated bodies were stored as revisions.
+  `atom_entry_link` now reads real `<link>` elements only; content hrefs are
+  never a story URL. Temp-home check against the live feed: 100 stories, 0
+  Google rows. Live repair after a verified backup removed the two bogus
+  rows (revisions 2,000 -> 562) and the next ingest stored 55 real Chalkbeat
+  stories. Full review in `docs/reviews/full-review-2026-12-30.md`; 34 new
+  tasks in Phase G.
 - 2026-12-30 Sources: starter pack 45 -> 51 and live roster 58 -> 64.
   Six curl-probed and temp-home-ingested feeds added: BBC Health (49
   stories, 10 sig>0), KFF Health News (10/5), Math with Bad Drawings

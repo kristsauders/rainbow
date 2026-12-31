@@ -825,3 +825,35 @@ answer. The first four change what he will experience or something he decided.
   all providers available. Guardrails unchanged: loopback/local-only, extracts
   fallback when unreachable, no model on the feed read path.
 - **Status:** accepted (owner direction 2026-12-30).
+
+## 2026-12-30 — Story identity is the feed's link element (bug fix)
+- **Decision:** A story's URL comes only from the feed item's link element:
+  RSS `<link>` text, Atom `<link href="..."/>` (rel="alternate" first, then a
+  link with no rel), or JSON Feed `url`. A link found inside the article
+  content is never used as a story URL. An Atom entry without a usable link
+  element yields no story URL rather than a wrong one.
+- **Why:** `parse_feed` fell back to the first `href` in an entry when the
+  Atom `<link>` element had no inner text. Chalkbeat's feed opens every
+  article body with a banner that links to a Google preferences page, so
+  every Chalkbeat article was stored under one of two Google URLs. One row
+  accumulated revision 1,376 with unrelated article bodies, each flagged
+  `Corrected`; 1,438 revision rows (8 MB, half the database) held duplicated
+  text; every real Chalkbeat article was lost from the feed.
+- **How:** `atom_entry_link` in `rainbow-extract` reads real `<link` tags only
+  (http(s) only); the href fallback is removed. Tests cover the Chalkbeat
+  shape and the rel precedence. Live repair: the two bogus rows and their
+  revisions were deleted after a verified backup
+  (`backups/rainbow-20261230-205157-manual-atomfix.sqlite3`).
+- **Status:** accepted (bug fix, `e413aa5`). Follow-ups G1-G5 in
+  `docs/build/overnight-tasks.md`.
+
+## 2026-12-30 — Story page: minimal correction badge, no redundant notices
+- **Decision:** The story page and sheet keep the small `Corrected` badge,
+  the changed-since-read hint and the collapsed previous-versions list. The
+  explanatory "Correction: this story has been updated..." card and the
+  "Publisher description only" notice are removed.
+- **Why:** Owner feedback 2026-12-30: the badge already says it; the
+  description notice appeared on nearly every story and said nothing useful.
+  The reading page should be Rainbow's own clean brief, not an aggregator
+  wall (direction recorded in Phase F tasks).
+- **Status:** accepted (owner direction 2026-12-30).
