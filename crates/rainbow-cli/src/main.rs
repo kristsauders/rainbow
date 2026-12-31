@@ -1493,9 +1493,108 @@ fn citations_json(cites: &[EvidencePassage]) -> String {
     serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_string())
 }
 
+/// Sentence-level citations (docs/proposals-sentence-citations): one
+/// validated passage per displayed sentence, in order. Extractive gists
+/// and comparison lines are exact by construction: sentence i is the
+/// passage at citation i, so each entry binds to its own index.
+fn extractive_sentence_citations(sentences: &[String]) -> String {
+    let arr: Vec<Value> = sentences
+        .iter()
+        .enumerate()
+        .map(|(i, s)| json!({"sentence": s, "citation_ids": [i]}))
+        .collect();
+    serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Model-written sentences bind only when the support is unambiguous: a
+/// verbatim quoted span, a shared number run, or at least two shared
+/// content terms. Anything weaker is honest absence (empty
+/// `citation_ids`), never a guess. The grounding guard is unchanged;
+/// this only links kept sentences to the row's existing passages.
+fn model_sentence_citations(sentences: &[String], cites: &[EvidencePassage]) -> String {
+    let arr: Vec<Value> = sentences
+        .iter()
+        .map(|s| {
+            json!({
+                "sentence": s,
+                "citation_ids": bind_sentence_citations(s, cites),
+            })
+        })
+        .collect();
+    serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn bind_sentence_citations(sentence: &str, cites: &[EvidencePassage]) -> Vec<usize> {
+    let s = fold_typographic(sentence);
+    let s_low = s.to_lowercase();
+    let mut terms = content_keywords(&s_low);
+    terms.sort();
+    terms.dedup();
+    let numbers = digit_runs(&s_low);
+    let quotes = quoted_spans(&s_low);
+    let mut out = Vec::new();
+    for (i, c) in cites.iter().enumerate() {
+        let e = fold_typographic(&c.excerpt).to_lowercase();
+        let bound = quotes.iter().any(|q| e.contains(q.as_str()))
+            || numbers.iter().any(|n| e.contains(n.as_str()))
+            || terms.iter().filter(|t| e.contains(t.as_str())).count() >= 2;
+        if bound {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Maximal runs of ASCII digits of two or more characters. Single
+/// digits ("7", "2") carry no signal and are excluded.
+fn digit_runs(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            cur.push(c);
+        } else if cur.len() >= 2 {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.clear();
+        }
+    }
+    if cur.len() >= 2 {
+        out.push(cur);
+    }
+    out
+}
+
+/// Verbatim spans between double quote marks (typographic quotes are
+/// folded first), four or more characters long. Single quotes are not
+/// scanned: apostrophes would create false spans.
+fn quoted_spans(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('"') {
+        let after = &rest[start + 1..];
+        match after.find('"') {
+            Some(end) => {
+                let span = &after[..end];
+                if span.chars().count() >= 4 {
+                    out.push(span.to_string());
+                }
+                rest = &after[end + 1..];
+            }
+            None => break,
+        }
+    }
+    out
+}
+
 /// S02: produce the gist for a story, pinned to its current revision. The
 /// model path keeps only guard-passing sentences; any failure falls back to
 /// the validated extractive passages. None means nothing grounded exists.
+/// The fifth element is sentence-level citations (see
+/// docs/proposals-sentence-citations): a JSON array parallel to the
+/// displayed sentences, each binding a sentence to indices of the
+/// aggregate citations; model sentences bind only on unambiguous
+/// support.
 /// F2: typographic folding for grounding. The store carries curly
 /// apostrophes and quotes; the model often writes straight ones (and
 /// vice versa). Folding both sides before comparison keeps good entries
@@ -1639,7 +1738,10 @@ fn parse_summary_reply(reply: &str, body: &str) -> Option<(String, Vec<String>)>
     Some((summary, timeline))
 }
 
-fn generate_summary(conn: &Connection, s: &Story) -> Option<(String, String, String, Vec<String>)> {
+fn generate_summary(
+    conn: &Connection,
+    s: &Story,
+) -> Option<(String, String, String, Vec<String>, String)> {
     let body = display_body(conn, s);
     if body.chars().count() < 160 {
         return None; // thin sources are not summarized
@@ -1674,6 +1776,7 @@ fn generate_summary(conn: &Connection, s: &Story) -> Option<(String, String, Str
                     pr.model.clone(),
                     citations_json(&cites),
                     timeline,
+                    model_sentence_citations(&kept, &cites),
                 ));
             }
         }
@@ -1681,14 +1784,17 @@ fn generate_summary(conn: &Connection, s: &Story) -> Option<(String, String, Str
     if passage_gist.is_empty() {
         return None;
     }
+    let gist_sentences: Vec<String> = cites.iter().map(|c| c.excerpt.clone()).collect();
     Some((
         passage_gist,
         "extractive".to_string(),
         citations_json(&cites),
         Vec::new(),
+        extractive_sentence_citations(&gist_sentences),
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_summary(
     conn: &Connection,
     story_id: i64,
@@ -1697,11 +1803,12 @@ fn write_summary(
     model: &str,
     citations: &str,
     timeline: &[String],
+    sentence_citations: &str,
 ) -> Result<(), String> {
     let timeline_json = serde_json::to_string(timeline).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
-        "INSERT INTO story_summaries(story_id,revision,body,model,citations,timeline,created) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,timeline=excluded.timeline,created=excluded.created",
-        params![story_id, revision, body, model, citations, timeline_json, now()],
+        "INSERT INTO story_summaries(story_id,revision,body,model,citations,timeline,sentence_citations,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,timeline=excluded.timeline,sentence_citations=excluded.sentence_citations,created=excluded.created",
+        params![story_id, revision, body, model, citations, timeline_json, sentence_citations, now()],
     )
     .map(|_| ())
     .map_err(|e| e.to_string())
@@ -1715,7 +1822,7 @@ fn store_summary(
     model: &str,
     citations: &str,
 ) {
-    let _ = write_summary(conn, story_id, revision, body, model, citations, &[]);
+    let _ = write_summary(conn, story_id, revision, body, model, citations, &[], "[]");
 }
 
 /// The gist for a story at its current revision, or None when stale (a
@@ -1802,8 +1909,12 @@ fn fill_thin_members(conn: &Connection, cluster: &[Story], articles_enabled: boo
 /// revision. Grounded only in the stored texts of the cluster's sources.
 /// The model path keeps only guard-passing lines; any failure falls back
 /// to the validated per-source passages. None means nothing grounded
-/// exists (single source, thin texts, or no validated passages).
-fn generate_comparison(conn: &Connection, s: &Story) -> Option<(String, String, String)> {
+/// exists (single source, thin texts, or no validated passages). The
+/// fourth element is sentence-level citations (see
+/// docs/proposals-sentence-citations): one binding per displayed line;
+/// extractive lines bind to their own passage, model lines only on
+/// unambiguous support.
+fn generate_comparison(conn: &Connection, s: &Story) -> Option<(String, String, String, String)> {
     use std::fmt::Write as _;
     let cluster = comparison_cluster(conn, s)?;
     fill_thin_members(conn, &cluster, article_fetch_config(&config_entries()).0);
@@ -1821,6 +1932,7 @@ fn generate_comparison(conn: &Connection, s: &Story) -> Option<(String, String, 
     // Extractive passages: each source's own best sentence on the event,
     // validated at exact offsets. Never an invention.
     let mut lines = String::new();
+    let mut line_texts: Vec<String> = Vec::new();
     let mut cites: Vec<EvidencePassage> = Vec::new();
     for (source, body, story) in &texts {
         let terms = keywords(&story.title);
@@ -1841,6 +1953,7 @@ fn generate_comparison(conn: &Connection, s: &Story) -> Option<(String, String, 
             continue;
         }
         let _ = writeln!(lines, "{source}: {sent}");
+        line_texts.push(format!("{source}: {sent}"));
         cites.push(ev);
     }
     if cites.len() < 2 {
@@ -1867,7 +1980,12 @@ fn generate_comparison(conn: &Connection, s: &Story) -> Option<(String, String, 
         {
             let kept = guard_summary_sentences(&reply, &combined);
             if !kept.is_empty() {
-                return Some((kept.join("\n"), pr.model.clone(), citations_json(&cites)));
+                return Some((
+                    kept.join("\n"),
+                    pr.model.clone(),
+                    citations_json(&cites),
+                    model_sentence_citations(&kept, &cites),
+                ));
             }
         }
     }
@@ -1875,6 +1993,7 @@ fn generate_comparison(conn: &Connection, s: &Story) -> Option<(String, String, 
         extractive_body,
         "extractive".to_string(),
         citations_json(&cites),
+        extractive_sentence_citations(&line_texts),
     ))
 }
 
@@ -1885,10 +2004,11 @@ fn write_comparison(
     body: &str,
     model: &str,
     citations: &str,
+    sentence_citations: &str,
 ) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO story_comparisons(story_id,revision,body,model,citations,created) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,created=excluded.created",
-        params![story_id, revision, body, model, citations, now()],
+        "INSERT INTO story_comparisons(story_id,revision,body,model,citations,sentence_citations,created) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(story_id) DO UPDATE SET revision=excluded.revision,body=excluded.body,model=excluded.model,citations=excluded.citations,sentence_citations=excluded.sentence_citations,created=excluded.created",
+        params![story_id, revision, body, model, citations, sentence_citations, now()],
     )
     .map(|_| ())
     .map_err(|e| e.to_string())
@@ -1902,7 +2022,7 @@ fn store_comparison(
     model: &str,
     citations: &str,
 ) {
-    let _ = write_comparison(conn, story_id, revision, body, model, citations);
+    let _ = write_comparison(conn, story_id, revision, body, model, citations, "[]");
 }
 
 /// The comparison for a story at its current revision, or None when a

@@ -2209,11 +2209,11 @@ fn w05_stale_owner_result_write_is_rejected_and_error_rolls_back() {
     // The original worker wakes up late: its result write and commit
     // must both be refused, leaving no stale gist behind.
     assert!(!commit_with_result(&conn, id, "w1", 210, |c| {
-        write_summary(c, 1, 1, "stale", "extractive", "[]", &[])
+        write_summary(c, 1, 1, "stale", "extractive", "[]", &[], "[]")
     }));
     assert!(summary_for(&conn, 1, 1).is_none());
     assert!(commit_with_result(&conn, id, "w2", 210, |c| {
-        write_summary(c, 1, 1, "fresh", "extractive", "[]", &[])
+        write_summary(c, 1, 1, "fresh", "extractive", "[]", &[], "[]")
     }));
     assert_eq!(summary_for(&conn, 1, 1).unwrap()["body"], "fresh");
     // A failing result write rolls back and leaves the job leased, not done.
@@ -2363,6 +2363,58 @@ fn w03_migrate_adds_missing_tables_to_v1_db() {
         .unwrap();
     assert_eq!(title, "Keep me");
     migrate(&path, &conn).unwrap(); // still idempotent
+}
+
+#[test]
+fn w03_migrate_adds_sentence_citation_columns_to_old_tables() {
+    // An old DB whose gist/comparison tables predate sentence-level
+    // citations gains the column with '[]' on existing rows; old rows
+    // render exactly as before (the column stays dormant until the
+    // pressable rendering lands).
+    let path = tmp_db("w03-sentcite");
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+                "CREATE TABLE story_summaries(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', timeline TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
+                 INSERT INTO story_summaries(story_id,revision,body,created) VALUES(1,1,'old gist',1);
+                 CREATE TABLE story_comparisons(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
+                 INSERT INTO story_comparisons(story_id,revision,body,created) VALUES(1,1,'old comparison',1);",
+            )
+            .unwrap();
+    }
+    let conn = Connection::open(&path).unwrap();
+    migrate(&path, &conn).unwrap();
+    for t in ["story_summaries", "story_comparisons"] {
+        let has: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM pragma_table_info('{t}') WHERE name='sentence_citations'"
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has, 1, "{t} gains sentence_citations");
+    }
+    let sc: String = conn
+        .query_row(
+            "SELECT sentence_citations FROM story_summaries WHERE story_id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sc, "[]", "old summary row defaults to []");
+    let cc: String = conn
+        .query_row(
+            "SELECT sentence_citations FROM story_comparisons WHERE story_id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cc, "[]", "old comparison row defaults to []");
+    migrate(&path, &conn).unwrap(); // idempotent
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -3637,6 +3689,7 @@ fn f2_model_timeline_renders_and_suppresses_extractive() {
             "Dec 2, 2026: The council voted".to_string(),
             "Dec 9, 2026: The budget passed".to_string(),
         ],
+        "[]",
     )
     .unwrap();
     let g = gist_html(&conn, &s);
@@ -3665,12 +3718,23 @@ fn f2_model_timeline_renders_and_suppresses_extractive() {
         "strata-qwen4",
         "[]",
         &[],
+        "[]",
     )
     .unwrap();
     assert_eq!(story_timeline(&conn, &s), "");
     assert!(!gist_html(&conn, &s).contains("class=\"timeline\""));
     // Extractive summary (honest degradation): the extractive path stays.
-    write_summary(&conn, s.id, 1, "Fallback gist.", "extractive", "[]", &[]).unwrap();
+    write_summary(
+        &conn,
+        s.id,
+        1,
+        "Fallback gist.",
+        "extractive",
+        "[]",
+        &[],
+        "[]",
+    )
+    .unwrap();
     assert!(story_timeline(&conn, &s).contains("class=\"timeline\""));
     // No summary at all: extractive path.
     conn.execute("DELETE FROM story_summaries WHERE story_id=?1", [s.id])
@@ -3686,6 +3750,7 @@ fn f2_model_timeline_renders_and_suppresses_extractive() {
         "strata-qwen4",
         "[]",
         &["Dec 2, 2026: The council voted".to_string()],
+        "[]",
     )
     .unwrap();
     conn.execute("UPDATE stories SET revision=2 WHERE id=?1", [s.id])

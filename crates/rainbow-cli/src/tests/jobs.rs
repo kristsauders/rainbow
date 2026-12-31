@@ -259,6 +259,110 @@ fn s02_extractive_gist_demotes_furniture_piles() {
 }
 
 #[test]
+fn sentence_citations_extractive_gist_binds_each_sentence_to_its_passage() {
+    // The extractive gist is exact by construction: every displayed
+    // sentence is one validated passage, so each binding points at its
+    // own citation index and the sentence text is the excerpt.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let body = "The council approved the transit measure 7-2 on Tuesday. The measure funds new bus service through 2028. Council members debated the proposal for three hours before the final vote. Riders said the wait had been long.";
+    conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected)
+             VALUES('https://ex.com/sc1','Council votes on the transit measure','s',?1,'Src','world','en',1,40,1,1,0)",
+            [body],
+        )
+        .unwrap();
+    let s = get_story(&conn, conn.last_insert_rowid()).unwrap();
+    let (gist, model, cites, timeline, sent_json) = generate_summary(&conn, &s).unwrap();
+    assert_eq!(model, "extractive", "no provider in tests: extractive");
+    assert!(timeline.is_empty(), "extractive path carries no timeline");
+    write_summary(&conn, s.id, 1, &gist, &model, &cites, &timeline, &sent_json).unwrap();
+    let stored: String = conn
+        .query_row(
+            "SELECT sentence_citations FROM story_summaries WHERE story_id=?1",
+            [s.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let sent: Value = serde_json::from_str(&stored).unwrap();
+    let cite_arr: Value = serde_json::from_str(&cites).unwrap();
+    let sent_arr = sent.as_array().unwrap();
+    let cites_len = cite_arr.as_array().unwrap().len();
+    assert!(!sent_arr.is_empty(), "gist has sentences: {gist}");
+    assert_eq!(sent_arr.len(), cites_len, "one binding per sentence");
+    for (i, entry) in sent_arr.iter().enumerate() {
+        let ids = entry["citation_ids"].as_array().unwrap();
+        assert_eq!(ids.len(), 1, "sentence {i} binds exactly one passage");
+        assert_eq!(
+            ids[0].as_u64(),
+            Some(i as u64),
+            "sentence {i} binds its own index"
+        );
+        let excerpt = cite_arr[i]["excerpt"].as_str().unwrap();
+        assert_eq!(entry["sentence"].as_str().unwrap(), excerpt);
+        assert!(gist.contains(excerpt), "sentence is displayed in the gist");
+    }
+}
+
+#[test]
+fn sentence_citation_binding_is_conservative_and_unambiguous() {
+    // Model-written sentences bind only on unambiguous support: a
+    // verbatim quoted span, a shared number run, or >=2 shared content
+    // terms. Weaker overlap is honest absence, never a guess.
+    let cite = |excerpt: &str| EvidencePassage {
+        story_id: 1,
+        revision: 1,
+        start: 0,
+        end: excerpt.len(),
+        excerpt: excerpt.to_string(),
+    };
+    let cites = vec![
+        cite("The council approved the measure 7-2 on Tuesday."),
+        cite("Riders said the vote was long overdue."),
+        cite("The tally reached 45 in favor."),
+    ];
+    // Unrelated sentence: nothing binds.
+    assert!(
+        bind_sentence_citations("The weather turned cold and rainy.", &cites).is_empty(),
+        "unrelated sentence binds nothing"
+    );
+    // One shared content term is below the minimum.
+    assert!(
+        bind_sentence_citations("The council meeting ran late.", &cites).is_empty(),
+        "single shared term does not bind"
+    );
+    // Two or more shared content terms bind.
+    assert_eq!(
+        bind_sentence_citations("The council approved a similar measure.", &cites),
+        vec![0]
+    );
+    // A verbatim quoted span binds (typographic quotes fold first).
+    assert_eq!(
+        bind_sentence_citations("One rider called the result \"long overdue\".", &cites),
+        vec![1],
+        "quote span binds its passage"
+    );
+    assert_eq!(
+        bind_sentence_citations(
+            "One rider called the result \u{201c}long overdue\u{201d}.",
+            &cites
+        ),
+        vec![1],
+        "folded quote still binds"
+    );
+    // A shared number run binds.
+    assert!(
+        bind_sentence_citations("The final tally was 45 in favor.", &cites).contains(&2),
+        "number run binds"
+    );
+    // Single digits carry no signal.
+    assert!(
+        bind_sentence_citations("Three members voted 2 to 1.", &cites).is_empty(),
+        "single digits do not bind"
+    );
+}
+
+#[test]
 fn s06_article_backlog_drain_selects_visible_thin_untried() {
     // Backlog drain (2026-12-30): the ingest budget only fetches the
     // first stories inserted per run, leaving visible thin stories
@@ -815,8 +919,28 @@ fn s03_generate_comparison_is_extractive_and_cites_each_source() {
         .unwrap();
     let _b = conn.last_insert_rowid();
     let sa = get_story(&conn, a).unwrap();
-    let (body, model, cites_json) = generate_comparison(&conn, &sa).unwrap();
+    let (body, model, cites_json, sent_json) = generate_comparison(&conn, &sa).unwrap();
     assert_eq!(model, "extractive", "no provider in tests: extractive");
+    // Sentence-level citations: each per-source line binds to its own
+    // passage index, in display order.
+    let sent_cites: Value = serde_json::from_str(&sent_json).unwrap();
+    let sent_arr = sent_cites.as_array().unwrap();
+    let cite_arr: Value = serde_json::from_str(&cites_json).unwrap();
+    let cite_len = cite_arr.as_array().unwrap().len();
+    assert_eq!(
+        sent_arr.len(),
+        cite_len,
+        "one binding per comparison line: {sent_arr:?}"
+    );
+    for (i, entry) in sent_arr.iter().enumerate() {
+        let ids = entry["citation_ids"].as_array().unwrap();
+        assert_eq!(ids.len(), 1, "line {i} binds exactly one passage");
+        assert_eq!(ids[0].as_u64(), Some(i as u64), "line {i} binds its index");
+        assert!(
+            body.contains(entry["sentence"].as_str().unwrap()),
+            "sentence is a displayed line: {entry:?}"
+        );
+    }
     assert!(body.contains("Alpha:"), "per-source line: {body}");
     assert!(body.contains("Beta:"), "per-source line: {body}");
     let cites: Value = serde_json::from_str(&cites_json).unwrap();
@@ -2011,8 +2135,8 @@ fn f10_comparison_hides_when_cited_member_revises() {
     .unwrap();
     let b = conn.last_insert_rowid();
     let sa = get_story(&conn, a).unwrap();
-    let (body, model, cites) = generate_comparison(&conn, &sa).unwrap();
-    write_comparison(&conn, a, 1, &body, &model, &cites).unwrap();
+    let (body, model, cites, _sent) = generate_comparison(&conn, &sa).unwrap();
+    write_comparison(&conn, a, 1, &body, &model, &cites, "[]").unwrap();
     let fresh = comparison_for(&conn, a, 1).expect("fresh comparison renders");
     assert!(
         !comparison_stale(&conn, &fresh["citations"]),
@@ -2049,7 +2173,7 @@ fn f10_comparison_hides_when_cited_member_revises() {
         0
     );
     // Body overwritten at the same revision also breaks the offsets.
-    write_comparison(&conn, a, 1, &body, &model, &cites).unwrap();
+    write_comparison(&conn, a, 1, &body, &model, &cites, "[]").unwrap();
     conn.execute(
         "UPDATE stories SET body=?1 WHERE id=?2",
         params![format!("PREFIX {body_b}"), b],

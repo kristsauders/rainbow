@@ -1,6 +1,9 @@
 # Proposal: sentence-level citations for gists and coverage notes (2026-12-30)
 
-Status: proposal only, not implemented. Read `docs/ui.md` ("Each sentence of a
+Status: data layer implemented (rollout tasks 1-4, 2026-12-31); rendering and
+interaction (task 5) await owner review of the open product questions below.
+Old rows and the read path are untouched, so the columns stay dormant until
+task 5 lands. Read `docs/ui.md` ("Each sentence of a
 summary can be pressed to show the passage that supports it") and the S02/S03
 decision entries in `docs/decisions.md` first.
 

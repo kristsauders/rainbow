@@ -3365,3 +3365,18 @@ jobs whose retry_after window has not passed — so a queue spacing out recent
 transient faults is distinguishable from one stuck or ready to run. E2E temp
 home: one future-retry + one ready job -> `queued=2 backing_off=1`. Gates:
 fmt OK, clippy clean, 338 tests 0 fail, validate_build ok, check_packet pass.
+
+Sentence-citations data layer (2026-12-31): rollout tasks 1-4 of
+docs/proposals-sentence-citations-2026-12-30.md are implemented. Both gist
+and comparison tables carry a `sentence_citations` column (additive
+migration, default `[]`); generate_summary/generate_comparison return the
+bindings and the job worker stores them. Extractive bindings are exact
+(sentence i = passage i); model bindings are conservative (verbatim quote
+span, shared number run, or >=2 content terms, else empty). Read path and
+rendering untouched, so old rows and the live UI are unaffected; task 5
+(pressable rendering) still needs owner input on interaction taste.
+Evidence: 3 new tests + extended s03 test, 341 workspace tests 0 fail,
+fmt/clippy/validate_build/check_packet all pass; temp-home worker e2e stored
+exact bindings; live DB copy migrated cleanly (2291 stories intact,
+integrity ok, original not touched). Not done: rendering, CSS/JS, browser
+check (task 5).

@@ -182,6 +182,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_summary_timeline_column(conn)?;
         add_jobs_last_error_column(conn)?;
         add_jobs_retry_after_column(conn)?;
+        add_sentence_citation_columns(conn)?;
         ensure_indexes(conn);
         let _ = cleanup_stored_text(conn);
         conn.execute(
@@ -199,6 +200,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_summary_timeline_column(conn)?;
         add_jobs_last_error_column(conn)?;
         add_jobs_retry_after_column(conn)?;
+        add_sentence_citation_columns(conn)?;
         ensure_indexes(conn);
     }
     Ok(())
@@ -300,6 +302,37 @@ pub fn add_jobs_retry_after_column(conn: &Connection) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Sentence-level citations (docs/proposals-sentence-citations): a JSON array
+/// parallel to the rendered sentences, each `{sentence, citation_ids}` binding
+/// a displayed sentence to indices of the row's aggregate `citations`. Additive
+/// and backward compatible: old rows keep `[]` and render as before. Added to
+/// both `story_summaries` and `story_comparisons` without a version bump (no
+/// existing table is rewritten), same add-column pattern as the others.
+pub fn add_sentence_citation_columns(conn: &Connection) -> Result<(), String> {
+    for (table, column) in [
+        ("story_summaries", "sentence_citations"),
+        ("story_comparisons", "sentence_citations"),
+    ] {
+        let cols: Vec<String> = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .map_err(|e| e.to_string())?
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        if cols.is_empty() {
+            continue; // table not present yet; SCHEMA creates it
+        }
+        if !cols.iter().any(|c| c == column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
+            ))
+            .map_err(|e| format!("add {table}.{column}: {e}"))?;
+        }
+    }
+    Ok(())
+}
 pub const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0, note TEXT DEFAULT '');
@@ -322,8 +355,8 @@ CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS article_texts(story_id INTEGER PRIMARY KEY, body TEXT DEFAULT '', url TEXT DEFAULT '', fetched INTEGER DEFAULT 0, error TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS research_runs(story_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'queued', answer TEXT DEFAULT '', citations TEXT DEFAULT '[]', updated INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS story_summaries(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', timeline TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS story_comparisons(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS story_summaries(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', timeline TEXT NOT NULL DEFAULT '[]', sentence_citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS story_comparisons(story_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', citations TEXT NOT NULL DEFAULT '[]', sentence_citations TEXT NOT NULL DEFAULT '[]', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS cluster_judgments(key TEXT PRIMARY KEY, verdict INTEGER NOT NULL, model TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS maintenance(key TEXT PRIMARY KEY, value TEXT DEFAULT '');
 CREATE VIRTUAL TABLE IF NOT EXISTS stories_fts USING fts5(title, summary, body, content='stories', content_rowid='id');

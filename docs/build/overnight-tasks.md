@@ -1776,3 +1776,19 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   faults from one stuck or ready to run. E2E temp home: one future-retry job
   + one ready job -> `queued=2 backing_off=1`. Gates: fmt OK, clippy clean,
   338 tests 0 fail, validate_build ok, check_packet pass.
+- 2026-12-31 Sentence-citations data layer (proposal rollout tasks 1-4):
+  `story_summaries` and `story_comparisons` gain a `sentence_citations`
+  column (additive migration, no version bump; old rows keep `[]`). The write
+  path now fills it: extractive gists and comparison lines bind each displayed
+  sentence to its own validated passage index (exact by construction);
+  model-written sentences bind only on unambiguous support (verbatim quoted
+  span, shared number run, or >=2 shared content terms), else honest absence.
+  The grounding guard, prompts, ranking and rendering are unchanged, so the
+  columns stay dormant until the pressable UI (task 5, owner-gated). Tests:
+  migration on old tables (idempotent, old rows `[]`), extractive 1:1 binding,
+  conservative binding rules (quote/number/terms, single digits and single
+  terms do not bind), per-line comparison binding. E2E: temp-home worker
+  processed a summary job and stored exact sentence-to-passage bindings;
+  live 2291-story DB copy migrated cleanly (columns added, stories intact,
+  integrity ok, original untouched). Gates: fmt OK, clippy clean, 341 tests
+  0 fail, validate_build ok, check_packet pass.
