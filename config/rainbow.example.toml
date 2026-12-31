@@ -1,81 +1,51 @@
-# Rainbow example config. A draft of the schema: the loader does not exist yet.
-# Every value shown is a default and can be left out, except where marked.
-# Rainbow works with no [providers] or [tasks] at all.
-# Sources are managed in the app, the CLI or by OPML, not here.
-# Secrets come from RAINBOW_* variables or secrets.toml (mode 0600).
-
-[server]
-bind = "127.0.0.1:8787"
-allowed_hosts = ["127.0.0.1:8787", "localhost:8787"]
-
-[storage]
-data_dir = "./data"
-raw_days = 30
-full_text_days = 180
-feed_days = 90
-event_months = 12
-backups_kept = 14
-
-[fetch]
-per_host_concurrency = 1
-min_interval_minutes = 10
-max_interval_minutes = 1440
-max_response_mb = 10
-max_decompressed_mb = 50
-contact_url = "https://github.com/kristsauders/rainbow"
-
-[topics]
-enabled = ["world", "us", "ai-tech", "education", "math-science", "astronomy", "culture"]
-
-[feed]
-page_size = 20
-pages_ahead = 3
-recompose_minutes = 10
-discovery_min_share = 0.10
-depth_min_share = 0.10
-topic_max_share = 0.35
-source_max_share = 0.15
-plates = true
-
-[interest]
-half_life_days = 45
-dwell_cap = 0.05
-
-[scout]
-enabled = true
-max_watched = 200
-max_trial = 10
-trial_max_share = 0.05
-watch_days = 21
-
-[tuner]
-learn_interests = true
-experiments = false # turn on after a few months of history
+# Rainbow local config example.
+# Every value shown is a default unless noted. Unknown keys are rejected by
+# `rainbow validate` with a fix hint. Sources are managed in the app, the CLI
+# or OPML, not here. Secrets come from RAINBOW_* variables or secrets.toml
+# (mode 0600) and are redacted in `rainbow validate` output.
 
 [ui]
 theme = "auto" # auto | light | dark
 layout = "reading" # reading | index
 
-[embedding]
-provider = "builtin" # runs in-process on the CPU; the model is chosen by benchmark
+[ingest]
+max_per_feed = "50"
+timeout_secs = "20"
+interval_secs = "600"
+head_refresh_secs = "600"
 
-[speech]
-provider = "piper"
-# voice = "..." # init lists the voices it finds
-rate = 1.0
+[scheduler]
+enabled = "true"
 
-[browser]
-enabled = false
+[retention]
+# Stories older than this many days are pruned once a day; saved stories are
+# kept. Set 0 to disable pruning.
+story_days = "30"
 
-[research]
-search_provider = "none"
+[fetch]
+# Full-article download where a feed only carries the description (opt-in;
+# SSRF guard, 1 MB cap and one attempt per story remain enforced).
+articles.enabled = "false"
+articles.max_per_ingest = "5"
+articles.backlog_per_tick = "5"
+# Anonymous browser harvesting is off by default and needs an isolated proxy.
+browser.enabled = "false"
+# browser.allow = "example.com"
+# browser.proxy = "http://127.0.0.1:3128"
 
-# Example only. See config/examples/ for a full local setup.
-# [providers.local]
-# kind = "openai-compatible" # openai-compatible | ollama | mock
-# url = "http://127.0.0.1:8080/v1"
-# background_policy = "loaded-only" # loaded-only | window | on-demand
-# tokens_per_day = 2000000
-#
-# [tasks.summarize]
-# candidates = ["local/your-model"]
+# Optional local model providers (loopback/LAN only; remote endpoints are
+# refused by default). Each task falls back to extractive code when the model
+# is absent, unreachable, or its daily budget is spent.
+# [agent]
+# ask.strategy = "model"
+# research.strategy = "model"
+# figures.strategy = "model"
+# summary.strategy = "model"
+# comparison.strategy = "model"
+# cluster.strategy = "model"
+# [model.ask]
+# endpoint = "http://127.0.0.1:9292/v1"
+# model = "your-local-model"
+# policy = "local"
+# daily_limit = "10"
+# Repeat [model.<task>] for research, figures, summary, comparison, cluster.

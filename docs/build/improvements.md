@@ -9,6 +9,14 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Operations/docs: scheduled backup script now prunes on an
+  EXIT trap (even after a failed backup/vacuum/drill, preserving the
+  failure exit) and sorts by backup timestamp filename instead of mtime;
+  e2e test `cli_backup_script_prunes_by_timestamp_and_runs_on_failure`
+  proves 14-newest retention and retention-on-failure. Rewrote
+  `config/rainbow.example.toml` to the real loader keys (no more draft
+  storage/sqlite-unrelated keys); test `config_example_uses_only_known_keys`
+  keeps it validating. Full gates green (181 unit + 31 e2e).
 - 2026-12-30 Security: exact local-host parsing replaces prefix checks
   (`127.attacker.example`, `10.evil.com` etc. now 403; Host port and
   `[IPv6]` handled); POST Origin must match the full Host authority
@@ -790,11 +798,8 @@ decision entry.
     not copied/verified, so restore to a clean home loses media. Drill checks
     story count on scratch copies, not the scheduled archive. Pre-restore
     raw file copy can miss WAL-only commits.
-  - Scheduled backup script uses set -e so a failed step skips retention;
-    `ls -1t` sorts by mtime not backup timestamp.
-  - config/rainbow.example.toml still says loader does not exist and lists
-    unknown storage/backups_kept keys; architecture timer docs say weekly but
-    timer is daily.
+  - Architecture timer text still says weekly restore while the supplied
+    timer is daily (docs note only; behavior matches the daily script).
 - Read-aware feed rotation and a real visit seam (owner question
   2026-12-30, product/ranking direction needs owner confirmation):
   current feed has no read state and no `reads`/`events`/`position`

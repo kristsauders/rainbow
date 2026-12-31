@@ -1528,6 +1528,74 @@ fn http_head_refreshes_on_clean_visit_and_explicit_refresh() {
 }
 
 #[test]
+fn cli_backup_script_prunes_by_timestamp_and_runs_on_failure() {
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-backupscript-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dir = home.join("backups");
+    std::fs::create_dir_all(&dir).unwrap();
+    let make = |n: u32| {
+        let p = dir.join(format!("rainbow-20260101-{n:06}.sqlite3"));
+        std::fs::write(&p, b"dummy").unwrap();
+        // Deliberately reverse mtime so `ls -1t` would keep the wrong files.
+        p
+    };
+    for n in 0..16 {
+        let p = make(n);
+        let ts = format!("2026010110{:02}", 15 - (n % 10));
+        let _ = Command::new("touch").args(["-t", &ts]).arg(&p).status();
+    }
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/rainbow-scheduled-backup.sh"
+    );
+    let out = Command::new(script)
+        .env("RAINBOW_HOME", &home)
+        .env("RAINBOW_BIN", "/bin/true")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stub backup script succeeds");
+    let names = |dir: &std::path::Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let kept = names(&dir);
+    assert_eq!(kept.len(), 14, "keeps 14 backups: {kept:?}");
+    assert!(
+        kept.first().is_some_and(|n| n.contains("000002"))
+            && kept.last().is_some_and(|n| n.contains("000015")),
+        "keeps newest by timestamp filename, not mtime: {kept:?}"
+    );
+    // A failed step must still run retention before exiting nonzero.
+    make(16);
+    make(17);
+    let failed = Command::new(script)
+        .env("RAINBOW_HOME", &home)
+        .env("RAINBOW_BIN", "/bin/false")
+        .output()
+        .unwrap();
+    assert!(!failed.status.success(), "failed backup exits nonzero");
+    let kept = names(&dir);
+    assert_eq!(kept.len(), 14, "retention runs even on failure: {kept:?}");
+    assert!(
+        kept.first().is_some_and(|n| n.contains("000004"))
+            && kept.last().is_some_and(|n| n.contains("000017")),
+        "newest 14 kept after failed run: {kept:?}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn http_corrected_story_shows_notice_and_preserved_prior_version() {
     // End-to-end guard for the correction/revision trust path: when a
     // story has been revised, the story page must show the "Correction:"

@@ -12650,6 +12650,23 @@ mod tests {
         assert!(!commit_job(&conn, id, "worker-b", 220)); // idempotent: already done
     }
     #[test]
+    fn config_example_uses_only_known_keys() {
+        let (entries, unknown) = parse_config(include_str!("../../../config/rainbow.example.toml"));
+        assert!(
+            unknown.is_empty(),
+            "example config must validate; unknown: {unknown:?}"
+        );
+        assert!(
+            entries.iter().any(|(k, _)| k == "retention.story_days"),
+            "example documents retention"
+        );
+        assert!(
+            entries.iter().any(|(k, _)| k == "fetch.articles.enabled"),
+            "example documents article fetch"
+        );
+    }
+
+    #[test]
     fn i02_parser_bounds_and_malformed() {
         assert!(
             parse_feed(

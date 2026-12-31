@@ -2642,6 +2642,13 @@ and local LLM use. Findings for the next session:
   article extraction/cleanup, hash embeddings (T43), significance markers,
   learned preferences, Scout transitions; TTS deferred.
 
+Backup script and example config fixed (2026-12-30): ops audit found
+`set -e` skipped retention after a failed step and `ls -1t` sorted by
+mtime. The script now prunes on an EXIT trap and sorts by timestamp
+filename, keeping 14; e2e covers normal and failed runs. Rewrote
+config/rainbow.example.toml to the actual loader keys with a validation
+test. Remaining ops/security items are in improvements.md ## Open.
+
 Security hardening (2026-12-30): security audit confirmed Host prefix
 bypass (`127.attacker.example`) and hostname-only Origin compare. Fixed
 with exact `IpAddr`/localhost parsing (with `[IPv6]` and port handling)
