@@ -3682,3 +3682,46 @@ without DNS); no test fetches anything. Responses are parsed with
 matching. Gates: fmt OK, clippy clean (-D warnings), 357 tests 0 fail,
 validate_build ok (46 packets), check_packet full suite passed. Test-only
 change; no production code touched; live service untouched.
+
+## Search-highlight panic on case-folded Unicode (2026-12-31, self-found, robustness)
+
+Security/robustness pass found a reachable panic in the `/search` highlighter.
+`safe_snippet` (render.rs) took a byte offset from the *lowercased* window
+(`window.to_lowercase().find(term)`) and used it to `split_at` the **original**
+string. Unicode case-folding changes byte length (ẞ U+1E9E -> ß U+00DF is 3->2
+bytes; İ -> i̇ is 2->3; ß <-> ss), so that offset can land mid-character and
+`split_at` panics. There is no `catch_unwind` and each connection is its own
+thread, so the panic kills the request thread: the server survives but that
+search returns nothing (connection drops).
+
+Reachability: a story body carrying case-changing Unicode (German sharp-s,
+Turkish dotted capital I, ... - the system ingests multilingual feeds by design)
+plus a query whose keyword aligns badly with its case-folded expansion. Keywords
+are lowercased and filtered only by `len>2` bytes, so a term like `ßx` (3 bytes)
+survives. Reproduced: body `grüße ẞẞx straße`, term `ßx` -> "end byte index 10
+is not a char boundary; it is inside 'ẞ'".
+
+Fix: clamp the case-fold-derived offsets to char boundaries before splitting
+(`floor_char_boundary` / `ceil_char_boundary`). Byte-identical for ASCII (the
+common case), panic-free for any Unicode; in the exotic case the marked span may
+sit slightly off but is always valid and escaped.
+
+Evidence (red -> green for both, verified by temporarily reverting the fix):
+- Unit `safe_snippet_survives_case_folding_length_changes` (tests/render.rs):
+  panics pre-fix, passes post-fix; also exercises the length-INCREASE shape (İ).
+- E2E `http_search_highlights_case_folding_unicode_without_panicking` (tests/http.rs):
+  seeds body `grüße ẞẞx straße`, searches `q=%E1%BA%9EX` (browser form of `ẞX`).
+  Pre-fix: non-200 (request thread dies). Post-fix: 200 + story + `<mark>`.
+- Existing escaping test `u02_fts_search_snippet...` still passes, so the
+  common-case behaviour is unchanged.
+
+Gates: fmt OK, clippy clean (-D warnings), 359 tests 0 fail (was 357),
+validate_build ok (46 packets), check_packet full suite passed. Render- and
+test-only change; no ranking/prompt/threshold change; live service untouched.
+
+Finding reviewed, NOT fixed: `find_evidence` (main.rs) also returns offsets from
+the lowercased body. It is panic-safe (`excerpt` is `seg.to_string()`, and
+`validate_evidence` uses `body.get(..)`, which returns None rather than panicking),
+and for case-changing Unicode the validation simply fails and the citation is
+dropped - fail-closed, which is correct for a grounding path. Changing it would be
+a grounding change needing an evaluation, so it is left as-is.

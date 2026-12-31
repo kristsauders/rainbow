@@ -352,11 +352,17 @@ pub(crate) fn safe_snippet(text: &str, terms: &[String], radius: usize) -> Strin
         }
     }
     let window = &text[start..end];
-    let Some(mp) = window.to_lowercase().find(term.as_str()) else {
+    let Some(raw) = window.to_lowercase().find(term.as_str()) else {
         return esc(window);
     };
+    // `raw` is a byte offset into the *lowercased* window. Case-folding can
+    // change byte length (ẞ<->ß, İ<->i̇, ß<->ss), so it can land mid-character
+    // in the original and panic `split_at`. Clamp to char boundaries: this is
+    // byte-identical for ASCII and stays panic-free for any Unicode.
+    let mp = window.floor_char_boundary(raw.min(window.len()));
+    let mark_end = window.ceil_char_boundary((mp + term.len()).min(window.len()));
     let (pre, mid_rest) = window.split_at(mp);
-    let (mid, post) = mid_rest.split_at(term.len());
+    let (mid, post) = mid_rest.split_at(mark_end - mp);
     format!("{}<mark>{}</mark>{}", esc(pre), esc(mid), esc(post))
 }
 

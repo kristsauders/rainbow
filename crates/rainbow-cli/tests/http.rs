@@ -385,6 +385,39 @@ fn http_search_returns_matches_and_zero_state() {
 }
 
 #[test]
+fn http_search_highlights_case_folding_unicode_without_panicking() {
+    let srv = start();
+    // A story whose body carries case-changing Unicode: ẞ (U+1E9E) lowercases
+    // to ß (U+00DF), a 3->2 byte change, so a highlight offset taken from the
+    // lowercased text can land mid-character in the original. That used to
+    // panic the request thread on /search; it must now render a clean 200 with
+    // the span highlighted. Query is the browser form of "ẞX" (percent-encoded).
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,source,body,topic,published,significance,independent)
+         VALUES('https://casefold.example/sharp-s','Casefold probe','A probe.','Casefold Wire',
+                'grüße ẞẞx straße','world',1,10,1)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let hit = req(&srv.base, "GET", "/search?q=%E1%BA%9EX", &[], None).unwrap();
+    assert_eq!(
+        hit.status, 200,
+        "case-folded search must not crash the request"
+    );
+    assert!(
+        hit.body.contains("Casefold probe"),
+        "the probe story is a search result"
+    );
+    assert!(
+        hit.body.contains("<mark>"),
+        "the matched span is highlighted, body: {}",
+        &hit.body[..hit.body.len().min(300)]
+    );
+}
+
+#[test]
 fn http_search_zero_state_survives_embedding_fallback_collisions() {
     let srv = start();
     run(&srv.home, &["reindex"]);

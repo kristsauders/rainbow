@@ -598,6 +598,31 @@ fn u02_fts_search_snippet_escape_and_saved_idempotency() {
 }
 
 #[test]
+fn safe_snippet_survives_case_folding_length_changes() {
+    // Regression: search highlighting used to take a byte offset from the
+    // lowercased text and split the ORIGINAL string at it. Unicode
+    // case-folding changes byte length (ẞ U+1E9E -> ß U+00DF is 3 -> 2
+    // bytes; İ -> i̇ is 2 -> 3), so that offset can land mid-character and
+    // panic the request thread. safe_snippet now clamps to char boundaries.
+    // ẞẞx lowercases to ßßx; the term "ßx" matches at a lowercase offset
+    // that is not a char boundary in the original.
+    let text = "grüße ẞẞx straße";
+    let terms = keywords("ẞX"); // -> ["ßx"] (3 bytes, survives the len>2 rule)
+    assert_eq!(terms, vec!["ßx".to_string()]);
+    let snip = safe_snippet(text, &terms, 60);
+    // The real assertion is that this returns at all. Body text must survive
+    // and highlighting must still work (the marked span is char-aligned).
+    assert!(
+        snip.contains("ẞ") || snip.contains("ß"),
+        "body survives: {snip}"
+    );
+    assert!(snip.contains("<mark>"), "a span is highlighted: {snip}");
+    // A length-INCREASE shape (İ -> i̇) must also not panic, even when the
+    // folded term no longer matches and the function falls back to plain text.
+    let _ = safe_snippet("İstanbul Ankara", &keywords("ISTANBUL"), 60);
+}
+
+#[test]
 fn i07_untrusted_story_text_is_escaped() {
     let dirty = "<script>alert(1)</script> & \"quoted\"";
     let out = esc(dirty);
