@@ -486,6 +486,11 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
     // syndicated copy, not a second independent source; record 0 so
     // the UI never presents repetition as corroboration.
     let mut independent = s.independent;
+    // T47/F3: the old title/summary feed the FTS refresh decision below;
+    // a metadata-only re-ingest still has to reindex when they change.
+    let mut old_title = String::new();
+    let mut old_summary = String::new();
+    let mut old_id: i64 = 0;
     if !s.body.trim().is_empty() {
         let norm = |t: &str| -> String {
             t.split_whitespace()
@@ -519,6 +524,9 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
         },
     ) {
         existed = true;
+        old_id = old.0;
+        old_title.clone_from(&old.3);
+        old_summary.clone_from(&old.4);
         // I04: revise only when the body actually changes. An unchanged
         // re-ingest is a metadata refresh: no snapshot, no revision
         // bump, no FTS churn, no correction flag.
@@ -542,9 +550,6 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
             }
         }
         if body_changed {
-            // Drop the stale FTS entry now, while stories still holds
-            // the old body (see the FTS insert below).
-            let _ = conn.execute("DELETE FROM stories_fts WHERE rowid=?1", params![old.0]);
             let _ = conn.execute("INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![old.0, old.1, old.2, old.3, old.4, old.5, old.6, now()]);
             // Correction propagation: a changed body means the story
             // was corrected even if the new text does not say so, and
@@ -557,8 +562,30 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
             );
         }
     }
-    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,revision=CASE WHEN ?14 THEN stories.revision+1 ELSE stories.revision END,corrected=CASE WHEN ?14 THEN excluded.corrected ELSE stories.corrected END",
-        params![s.url, s.title, final_summary, final_body, s.source, s.topic, s.lang, s.published, s.significance, independent, s.revision, i64::from(corrected), now(), body_changed])
+    // T47/F3: the FTS index describes title+summary+body, so any of them
+    // changing must reindex, not just body revisions. A title-only
+    // re-ingest used to leave stale terms ranked in search. The delete
+    // runs before the upsert: for an external-content table, DELETE reads
+    // the old terms from the content row, so deleting after the update
+    // would remove the new terms and leave stale ones indexed.
+    let indexed_changed =
+        !existed || body_changed || old_title != s.title || old_summary != final_summary;
+    if indexed_changed && old_id > 0 {
+        let _ = conn.execute("DELETE FROM stories_fts WHERE rowid=?1", params![old_id]);
+    }
+    // T47/F3: keep significance in step with the stored text on re-ingest.
+    // The baseline score is the existing deterministic marker score,
+    // recomputed from the final title/body the upsert writes (stub-degraded
+    // re-ingests score the stored substance, not the thin incoming stub).
+    // First inserts keep the pipeline-provided score: the parser already
+    // scored the text, and fixture seeds carry curated values.
+    let significance = if existed {
+        rainbow_extract::score_significance(&s.title, &final_body)
+    } else {
+        s.significance
+    };
+    conn.execute("INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(url) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,significance=excluded.significance,independent=excluded.independent,revision=CASE WHEN ?14 THEN stories.revision+1 ELSE stories.revision END,corrected=CASE WHEN ?14 THEN excluded.corrected ELSE stories.corrected END",
+        params![s.url, s.title, final_summary, final_body, s.source, s.topic, s.lang, s.published, significance, independent, s.revision, i64::from(corrected), now(), body_changed])
         .map_err(|e| e.to_string())?;
     // External-content FTS: index by the real story rowid, looked up by
     // URL after the upsert. last_insert_rowid() is unreliable on an
@@ -569,13 +596,11 @@ fn insert_story_body(conn: &Connection, s: &Story) -> Result<(), String> {
             r.get::<usize, i64>(0)
         })
         .unwrap_or(0);
-    if rowid > 0 && (!existed || body_changed) {
-        // Insert the fresh index entry. The stale one was deleted
-        // above, before the upsert: for an external-content table,
-        // DELETE reads the old terms from the content row, so deleting
-        // after the update removes the new terms and leaves stale ones
-        // indexed; and deleting a rowid with no index entry errors.
-        // Unchanged re-ingests skip this entirely: the entry is current.
+    if rowid > 0 && indexed_changed {
+        // Insert the fresh index entry. The stale one was deleted above,
+        // before the upsert, for the same external-content reason noted
+        // there. Unchanged re-ingests skip this entirely: the entry is
+        // current.
         let _ = conn.execute(
             "INSERT INTO stories_fts(rowid,title,summary,body) VALUES(?1,?2,?3,?4)",
             params![rowid, s.title, final_summary, final_body],

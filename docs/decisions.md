@@ -1232,3 +1232,27 @@ answer. The first four change what he will experience or something he decided.
   removing the ask gate reddens the hammer (22x200 instead of 20x200+429).
   Gates: fmt, clippy -D warnings, 404 tests 0 fail, validate_build,
   check_packet, smoke_clean ok.
+
+## 2026-12-31 — Metadata-only revisions stay revision-neutral (T47)
+
+- **Decision:** a re-ingest of an existing URL whose body is unchanged but
+  whose title or summary changed updates the stored text, the FTS index,
+  and the recomputed significance baseline, without bumping the revision,
+  without writing a story_revisions snapshot, and without setting the
+  correction flag. This keeps the I04 semantics pinned by
+  `i04_same_url_revises_and_distinct_urls_stay_separate` while fixing the
+  F3 defect that title-only re-ingests left stale FTS terms and a stale
+  significance score.
+- **Why:** revisions and snapshots exist to track article-text corrections;
+  a headline refresh is metadata. But the search index and the significance
+  score describe the stored text, so they must follow it or search ranks
+  stale terms. Significance is recomputed from the stored text on
+  re-ingest only; first inserts keep the pipeline-provided score (the
+  parser already scores parsed text, and fixture seeds carry curated
+  values). The duplicate-body independence scan result is now also
+  persisted on the conflict update, matching what the insert path already
+  computed.
+- **Status:** accepted. Evidence: extended `i04_fts_matches_after_insert_and_revision`
+  (title-only reindex, no revision bump) and
+  `i04_same_url_revises_and_distinct_urls_stay_separate` (baseline
+  significance on insert, significance follows a marker title, no snapshot).

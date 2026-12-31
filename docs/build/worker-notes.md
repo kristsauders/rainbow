@@ -23,6 +23,7 @@ This is the shared notebook for small models working through
 | T63 | host-opencode | 2026-12-31 14:55 | see note below | done |
 | T45 | host-opencode | 2026-12-31 15:10 | see note below | done |
 | T46 | host-opencode | 2026-12-31 15:25 | see note below | done |
+| T47 | host-opencode | 2026-12-31 15:40 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -82,6 +83,27 @@ This is the shared notebook for small models working through
   quick_check. `scripts/smoke_clean.sh` ok (init, sources, doctor, serve
   200, backup/restore).
 - Follow-ups noticed: T53 will centralize the 0600 permission handling.
+
+### T47 — Refresh FTS and significance on re-ingest (done)
+- Files: `crates/rainbow-store/src/lib.rs`, `crates/rainbow-store/Cargo.toml`,
+  `crates/rainbow-cli/src/tests/misc.rs`, `docs/decisions.md`.
+- What changed: `insert_story` now rebuilds the FTS entry whenever title,
+  summary, or body changes (delete-before-upsert for external-content FTS),
+  recomputes significance from the stored text on the conflict path, and
+  persists the duplicate-body independence result on the conflict update.
+  Metadata-only revisions stay revision-neutral, as pinned.
+- Decision / deviation from card: significance recomputes on re-ingest only;
+  first inserts keep the pipeline-provided score (the parser already scores
+  parsed text, and the fixture seed carries curated values — recomputing
+  there zeroed the seed corpus and broke day-marker tests). Recorded in
+  `docs/decisions.md`.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 415 pass
+  (1 new test + extended FTS test); validate_build ok; check_public ok.
+- End-to-end: `smoke_clean.sh` ok. New `t47_significance_follows_reingested_text`
+  (pipeline score kept on insert, marker title recomputes up, plain re-ingest
+  recomputes down, no revision bump or snapshot); extended
+  `i04_fts_matches_after_insert_and_revision` (title-only reindex).
+- Follow-ups noticed: none.
 
 ## Task note template
 

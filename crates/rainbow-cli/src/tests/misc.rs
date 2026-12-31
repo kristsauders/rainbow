@@ -1475,6 +1475,77 @@ fn i04_same_url_revises_and_distinct_urls_stay_separate() {
     );
 }
 
+/// T47/F3: significance follows the stored text on re-ingest. First inserts
+/// keep the pipeline-provided score; the conflict path recomputes the
+/// deterministic baseline from the final title/body, and metadata-only
+/// refreshes stay revision-neutral (see docs/decisions.md).
+#[test]
+fn t47_significance_follows_reingested_text() {
+    let conn = Connection::open(":memory:").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let mk = |url: &str, title: &str, body: &str| Story {
+        id: 0,
+        url: url.into(),
+        title: title.into(),
+        summary: "s".into(),
+        body: body.into(),
+        source: "Wire".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1,
+        significance: 10,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    insert_story(&conn, &mk("https://ex.com/a", "Quiet day", "first body")).unwrap();
+    let sig: i64 = conn
+        .query_row(
+            "SELECT significance FROM stories WHERE url='https://ex.com/a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sig, 10, "first insert keeps the pipeline score");
+    // Metadata-only re-ingest with a marker title: significance recomputes,
+    // revision and snapshots stay put.
+    insert_story(
+        &conn,
+        &mk("https://ex.com/a", "Ceasefire talks", "first body"),
+    )
+    .unwrap();
+    let (rev, sig): (i64, i64) = conn
+        .query_row(
+            "SELECT revision, significance FROM stories WHERE url='https://ex.com/a'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rev, 1, "metadata-only refresh: no revision bump");
+    assert_eq!(sig, 40, "significance recomputed from the new title");
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM story_revisions", [], |r| r
+            .get::<usize, i64>(0))
+            .unwrap(),
+        0,
+        "no snapshot for a metadata-only refresh"
+    );
+    // A plain re-ingest brings the score back down with the text.
+    insert_story(
+        &conn,
+        &mk("https://ex.com/a", "Quiet day again", "first body"),
+    )
+    .unwrap();
+    let sig: i64 = conn
+        .query_row(
+            "SELECT significance FROM stories WHERE url='https://ex.com/a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sig, 0, "significance follows the stored text down too");
+}
+
 fn f17_story(url: &str, body: &str) -> Story {
     Story {
         id: 0,
@@ -1795,6 +1866,36 @@ fn i04_fts_matches_after_insert_and_revision() {
         )
         .unwrap();
     assert_eq!(n, 1);
+    // T47/F3: a title-only re-ingest (same body) must reindex too: the
+    // old title leaves the index, the new one matches, and the revision
+    // does not bump (metadata-only semantics, see docs/decisions.md).
+    let mut title_only = mk("https://ex.com/a", "Markets rose on earnings");
+    title_only.title = "Headline change only".into();
+    insert_story(&conn, &title_only).unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories_fts WHERE stories_fts MATCH 'Story'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1, "only story b keeps the old title in the index");
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stories_fts WHERE stories_fts MATCH 'Headline'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1, "the new title is indexed");
+    let rev: i64 = conn
+        .query_row(
+            "SELECT revision FROM stories WHERE url='https://ex.com/a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rev, 2, "metadata-only refresh: no revision bump");
 }
 
 #[test]
