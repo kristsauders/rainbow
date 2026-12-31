@@ -2624,6 +2624,9 @@ service active, /feed 200, reading-reset control live.
 Deploy 2026-12-30 (d10ab21): release rebuilt and rainbow restarted;
 service active, /feed 200; listen POST-only and cross-site refresh guard live.
 
+Deploy 2026-12-30 (e9bf324): release rebuilt and rainbow restarted;
+service active, /feed 200, listen sentence panel live.
+
 Listen sentence UI (2026-12-30): Listen opens a compact panel listing the
 spoken sentences; the current sentence is marked via aria-current and
 accent style, tapping another jumps there, Stop saves the resume index, and
