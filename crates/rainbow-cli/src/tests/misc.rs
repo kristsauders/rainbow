@@ -3923,3 +3923,64 @@ fn f14_what_changed_diffs_only_when_reader_is_behind() {
         "markup escaped: {html}"
     );
 }
+
+#[test]
+fn f15_read_next_follows_the_frozen_visit() {
+    // F15: "Read next" walks the frozen visit order past the current
+    // story, skipping stories already read at their current revision;
+    // it never recomposes anything.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for (url, title) in [
+        ("https://ex.com/a", "A"),
+        ("https://ex.com/b", "B"),
+        ("https://ex.com/c", "C"),
+        ("https://ex.com/d", "D"),
+        ("https://ex.com/e", "E"),
+    ] {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES(?1,?2,'s','body','Src','world','en',100,10,1,1,0,1)",
+            params![url, title],
+        )
+        .unwrap();
+    }
+    // No visit yet: nothing to walk.
+    let a = get_story(&conn, 1).unwrap();
+    assert!(read_next(&conn, &a).is_none());
+    conn.execute(
+        "INSERT INTO feed_visit(singleton,ids,created) VALUES(1,'[1,2,3,4]',1)",
+        [],
+    )
+    .unwrap();
+    // B read at its current revision: skipped. C is next.
+    conn.execute(
+        "INSERT INTO reads(story_id,revision,last_at) VALUES(2,1,1)",
+        [],
+    )
+    .unwrap();
+    let a = get_story(&conn, 1).unwrap();
+    let next = read_next(&conn, &a).expect("C follows A");
+    assert_eq!(next.id, 3);
+    // The last story in the visit has nothing after it.
+    let d = get_story(&conn, 4).unwrap();
+    assert!(read_next(&conn, &d).is_none());
+    // A story outside the visit gets no link.
+    let e = get_story(&conn, 5).unwrap();
+    assert!(read_next(&conn, &e).is_none());
+    // Once C and D are read at their current revision, A has no next.
+    conn.execute(
+        "INSERT INTO reads(story_id,revision,last_at) VALUES(3,1,1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO reads(story_id,revision,last_at) VALUES(4,1,1)",
+        [],
+    )
+    .unwrap();
+    assert!(read_next(&conn, &a).is_none());
+    // The visit order is untouched by any of this (S06).
+    let (ids, _) = active_visit(&conn).unwrap();
+    assert_eq!(ids, vec![1, 2, 3, 4]);
+}

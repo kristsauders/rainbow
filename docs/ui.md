@@ -183,9 +183,10 @@ in the order questions occur to people:
 7. **Every source**, with its own headline, so differences in framing are
    visible; then **background from your feed** — older stories on the same
    topic from other sources, at most three.
-8. **Actions, then tools**: open original, save, listen; feedback, why this
-   story, ask and go deeper live in one tucked "Reader tools" disclosure at
-   the end, so the page reads as a brief until he reaches for the tools.
+8. **Actions, then tools**: open original, save, listen; a single "Read
+   next" link when the story sits in the current frozen visit; feedback, why
+   this story, ask and go deeper live in one tucked "Reader tools" disclosure
+   at the end, so the page reads as a brief until he reaches for the tools.
 
 Listen, Ask and Save stay within thumb reach. **Go deeper** starts a research job
 that keeps running if he leaves, and shows up on the story when it is ready.

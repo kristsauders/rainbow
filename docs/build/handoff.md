@@ -3218,3 +3218,13 @@ screenshot verified light (hint line, preserved-versions disclosure,
 accent added line). docs/ui.md section 6 gained the section. Gates: fmt
 OK, clippy clean, 246 unit + 62 e2e + rest 0 fail, validate_build ok,
 check_packet pass. Live service not restarted. Next: F15 (read next).
+
+F15: "Read next" from the frozen visit (2026-12-31). read_next() walks the
+active feed_visit past the current story to the next story not read at its
+current revision; navigation only, the visit is never recomposed (the e2e
+asserts the frozen ids are untouched after opening stories). One labelled
+"Read next:" link after the actions, escaped title, hidden outside the
+visit or when nothing unread follows. Unit + e2e green; docs/ui.md section 6
+updated. Gates: fmt OK, clippy clean, 247 unit + 63 e2e + rest 0 fail,
+validate_build ok, check_packet pass. Live service not restarted. Next:
+F16 (reading time in the byline).

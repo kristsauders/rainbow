@@ -3622,3 +3622,69 @@ fn http_story_what_changed_section() {
         "an unread story shows no diff"
     );
 }
+
+#[test]
+fn http_story_read_next_link() {
+    // F15: the story page links the next unread story in the frozen
+    // visit; the visit itself is never touched by opening a story.
+    let srv = start();
+    let ids = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        let mut ids = Vec::new();
+        for (url, title) in [
+            ("https://example.com/f15-a", "First"),
+            ("https://example.com/f15-b", "Second"),
+            ("https://example.com/f15-c", "Third"),
+            ("https://example.com/f15-out", "Outside"),
+        ] {
+            conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+                 VALUES(?1,?2,'s','body','Src','world','en',100,10,1,1,0,1)",
+                rusqlite::params![url, title],
+            )
+            .unwrap();
+            ids.push(conn.last_insert_rowid());
+        }
+        // The visit holds the first three only.
+        conn.execute(
+            "INSERT INTO feed_visit(singleton,ids,created) VALUES(1,?1,1)",
+            rusqlite::params![serde_json::to_string(&ids[..3]).unwrap()],
+        )
+        .unwrap();
+        // The middle story is read at its current revision: skipped.
+        conn.execute(
+            "INSERT INTO reads(story_id,revision,last_at) VALUES(?1,1,1)",
+            [ids[1]],
+        )
+        .unwrap();
+        ids
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{}", ids[0]), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains(&format!("/story/{}", ids[2])),
+        "the link points at the next unread story"
+    );
+    assert!(page.body.contains("Read next:"), "the link is labelled");
+    let last = req(&srv.base, "GET", &format!("/story/{}", ids[2]), &[], None).unwrap();
+    assert!(
+        !last.body.contains("Read next:"),
+        "the last story in the visit has no next"
+    );
+    let outside = req(&srv.base, "GET", &format!("/story/{}", ids[3]), &[], None).unwrap();
+    assert!(
+        !outside.body.contains("Read next:"),
+        "a story outside the visit gets no link"
+    );
+    // S06: opening stories never recomposes the frozen visit.
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    let after: String = conn
+        .query_row("SELECT ids FROM feed_visit WHERE singleton=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Vec<i64>>(&after).unwrap(),
+        ids[..3].to_vec()
+    );
+}

@@ -3088,6 +3088,37 @@ fn what_changed_html(conn: &Connection, s: &Story) -> String {
     )
 }
 
+/// F15: "Read next" — the next story in the frozen visit after this one
+/// that the reader has not read at its current revision. Navigation only:
+/// the visit is never recomposed here (S06 rule), and a story read at an
+/// older revision still counts as worth reading again.
+fn read_next(conn: &Connection, s: &Story) -> Option<Story> {
+    let (ids, _) = active_visit(conn)?;
+    let pos = ids.iter().position(|id| *id == s.id)?;
+    let reads = read_map(conn);
+    for id in ids.iter().skip(pos + 1) {
+        let Some(story) = get_story(conn, *id) else {
+            continue; // pruned or gone: keep looking
+        };
+        let read_rev = reads.get(&story.id).copied().unwrap_or(0);
+        if read_rev != story.revision {
+            return Some(story);
+        }
+    }
+    None
+}
+
+fn read_next_html(conn: &Connection, s: &Story) -> String {
+    let Some(next) = read_next(conn, s) else {
+        return String::new();
+    };
+    format!(
+        "<p class=\"note read-next\">Read next: <a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></p>",
+        id = next.id,
+        title = esc(&next.title)
+    )
+}
+
 fn correction_notice(conn: &Connection, s: &Story) -> String {
     if !s.corrected && s.revision <= 1 {
         return String::new();
