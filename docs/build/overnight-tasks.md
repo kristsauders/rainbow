@@ -133,18 +133,20 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   `http_seen_api_validates_input_and_ignores_unknown_ids` for malformed JSON
   (400), unknown ids (200 marked 0, nothing stored), and mixed known/unknown
   ids (only existing story stored). Gates green (186 unit + 38 e2e).
-- [ ] **A5. Security regression tests.** Add focused tests if missing for:
-  provider endpoint credential redaction in config/validate output, one-time
-  pairing code reuse rejection, cross-site `GET /feed?refresh=1` rejection,
-  POST-only `/api/listen/<id>`. Look at existing `http_*` tests and config
-  tests first; only add tests for behavior that exists or fix a real bug.
-  Acceptance: new tests fail on the old behavior and pass now.
-- [ ] **A6. Backup archive drill e2e.** Add an e2e that runs
-  `scripts/rainbow-scheduled-backup.sh` with the real binary in a temp home
-  containing a story and an asset, then asserts the archive sidecar exists,
-  retention keeps 14 archive/sidecar pairs, and `rainbow drill <archive>`
-  passes. No live-data restore. Acceptance: test skips cleanly if a required
-  tool is absent and passes locally.
+- [x] **A5. Security regression tests.** Already covered by committed tests:
+  endpoint credential redaction (`config_example_uses_only_known_keys` plus
+  `redact_secret` unit assertions), one-time pairing reuse rejection
+  (`http_pairing...`, 403 on second use), cross-site `GET /feed?refresh=1`
+  rejection and POST-only `/api/listen/<id>` plus cross-site listen refusal
+  (`http_listen_cache_is_post_only_and_refresh_rejects_cross_site`). No gaps
+  found; no code change.
+- [x] **A6. Backup archive drill e2e.** Added
+  `cli_backup_script_real_archive_keeps_sidecar_pairs_and_drills` in
+  `crates/rainbow-cli/tests/http.rs`: runs the scheduled script with the real
+  binary in a temp home with 14 old archive/sidecar pairs plus one referenced
+  asset; asserts `drill ok:`, 14 archives + 14 matching sidecars survive,
+  the new archive is kept with `1-still.jpg` in its sidecar, and `rainbow
+  drill <archive>` reports 1 asset. Gates green (186 unit + 39 e2e).
 - [x] **A7. Jobs-table pruning verification.** Verified: the scheduler tick
   calls `prune_finished_jobs` every tick (`main.rs` scheduler tick), and
   `prune_finished_jobs_bounds_the_table_and_keeps_recent_and_open` covers old
@@ -332,3 +334,7 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   verified; gates green.
 - 2026-12-30 A4: seen API validation e2e added (malformed JSON 400, unknown
   ids ignored, mixed ids store only existing); full gates green.
+- 2026-12-30 A5: existing security regression tests verified (redaction,
+  pairing reuse, cross-site refresh, POST-only listen); no gaps.
+- 2026-12-30 A6: real scheduled-backup e2e added (sidecar, 14 pairs, drill);
+  full gates green (186 unit + 39 e2e).

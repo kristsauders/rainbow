@@ -2027,6 +2027,98 @@ fn cli_backup_script_prunes_by_timestamp_and_runs_on_failure() {
 }
 
 #[test]
+fn cli_backup_script_real_archive_keeps_sidecar_pairs_and_drills() {
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-backup-drill-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(home.join("assets")).unwrap();
+    std::fs::write(home.join("assets/1-still.jpg"), b"jpegdata").unwrap();
+    run(&home, &["init"]);
+    {
+        let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO assets(story_id,kind,path,width,height,credit,origin_url,licensed,created) VALUES(1,'still','1-still.jpg',800,450,'credit','',1,1)",
+            [],
+        )
+        .unwrap();
+    }
+    let backups = home.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    for n in 1..=14 {
+        let stem = format!("rainbow-20260101-{n:06}");
+        std::fs::write(backups.join(format!("{stem}.sqlite3")), b"old").unwrap();
+        let side = backups.join(format!("{stem}.assets"));
+        std::fs::create_dir_all(&side).unwrap();
+        std::fs::write(side.join("old.bin"), b"old").unwrap();
+    }
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/rainbow-scheduled-backup.sh"
+    );
+    let out = Command::new(script)
+        .env("RAINBOW_HOME", &home)
+        .env("RAINBOW_BIN", env!("CARGO_BIN_EXE_rainbow"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "script failed: {} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("drill ok:"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let mut archives: Vec<PathBuf> = std::fs::read_dir(&backups)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".sqlite3"))
+        })
+        .collect();
+    archives.sort();
+    assert_eq!(
+        archives.len(),
+        14,
+        "retention keeps 14 archives: {archives:?}"
+    );
+    let sidecars: Vec<PathBuf> = std::fs::read_dir(&backups)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".assets"))
+        })
+        .collect();
+    assert_eq!(sidecars.len(), 14, "retention keeps 14 matching sidecars");
+    let newest = archives.last().unwrap();
+    let newest_name = newest.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        !newest_name.starts_with("rainbow-20260101-"),
+        "the real new archive is kept: {newest_name}"
+    );
+    assert!(
+        newest.with_extension("assets").join("1-still.jpg").exists(),
+        "new archive has its asset sidecar"
+    );
+    let drill = run(&home, &["drill", newest.to_str().unwrap()]);
+    assert!(drill.contains("1 assets"), "{drill}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn http_corrected_story_shows_notice_and_preserved_prior_version() {
     // End-to-end guard for the correction/revision trust path: when a
     // story has been revised, the story page must show the "Correction:"

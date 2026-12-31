@@ -9,6 +9,14 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Testing: real scheduled-backup e2e added
+  (`cli_backup_script_real_archive_keeps_sidecar_pairs_and_drills`): runs
+  `scripts/rainbow-scheduled-backup.sh` with the real binary in a temp home
+  holding 14 old archive/sidecar pairs and a referenced asset, checks the
+  new archive sidecar, 14/14 pair retention and `rainbow drill` output.
+  Security regression coverage was audited and already present (endpoint
+  redaction, one-time pairing reuse, cross-site refresh rejection, POST-only
+  listen). Gates green (186 unit + 39 e2e).
 - 2026-12-30 Testing: added HTTP e2e for `/api/seen` input handling:
   malformed JSON returns 400, unknown ids return 200 with `marked: 0` and
   store nothing, and mixed known/unknown ids store only existing stories
