@@ -2618,6 +2618,10 @@ determinism holds (byte-identical repeat /feed on the 1754+ story store);
 health warnings all known/expected (historical failed jobs, daily model
 budget -> extractive).
 
+Deploy 2026-12-30 (6f1adf7): release rebuilt and rainbow restarted. Live
+service active, /feed 200 in ~2 ms, health 1872 stories, 57/57 sources,
+no queued/leased jobs; only the known 21-job historical warn remains.
+
 UX polish (2026-12-30): "Changed since you read it" now appears on card
 meta and story page for a revised story whose prior revision is in reads
 (feed, topics, search and saved all carry read state). Touch targets raised
