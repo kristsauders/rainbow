@@ -52,6 +52,7 @@ This is the shared notebook for small models working through
 | T77 | host-opencode | 2026-12-31 22:13 | see note below | done |
 | T78 | host-opencode | 2026-12-31 22:26 | see note below | done |
 | T79 | host-opencode | 2026-12-31 22:33 | see note below | done |
+| T80 | host-opencode | 2026-12-31 22:37 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1048,6 +1049,46 @@ This is the shared notebook for small models working through
   gravity and forms have been re-run since the fix. Other pending
   experiments (quiet_marker, voices, charts, ...) should be re-run before
   their decisions are made.
+
+### T80 — Form CSS and two-picture rhythm (done)
+- Files: `crates/rainbow-ui/src/ui.css` (form + picture rules),
+  `crates/rainbow-cli/src/render.rs` (`picture_rhythm` helper),
+  `src/tests/render.rs` (helper test), `scripts/forms_shots.sh` (new),
+  `docs/shots/forms/*.png` (8 screenshots).
+- What changed:
+  - CSS for the two feed forms in both layouts: `[data-form=brief]` tightens
+    the vertical rhythm (the lede is already absent server-side), and
+    `[data-form=long]` steps the headline up (serif in Reading, sans in the
+    Index direction, which is sans by design). Only spacing/type changes, so
+    the palette tokens keep light and dark in contrast; no new colours.
+  - A `[data-picture]` CSS hook for licensed media cards (none ship yet).
+  - `picture_rhythm`, a pure server-side helper for the "at most two
+    consecutive licensed media figures" rule: it demotes the third and later
+    consecutive picture to a plain card and restarts the run, so a stack
+    settles into a picture-picture-break rhythm. Only true -> false, so a
+    plain card is never promoted. Dormant (licensing is manual today), kept
+    tested on purpose, hence `#[allow(dead_code)]` with a comment.
+- Tests: 1 new (451 total). `t80_picture_rhythm_two_consecutive_max` pins
+  the six-picture stack settling to picture-picture-break twice, the
+  never-three-in-a-row invariant, fewer-than-three untouched, a break
+  resetting the run, demote-only, empty/all-plain no-ops, and determinism.
+- Contrast: `contrast_check.py` re-run, all four palettes (light, dark,
+  index-light, index-dark) pass; no palette change.
+- Screenshots: `scripts/forms_shots.sh` seeds a controlled synthetic deck
+  (lead/brief/standard/long/repeat, all significance 10 and one published
+  day so id-DESC order is known) with `feature.forms` on, and captures
+  Reading/Index x light/dark at 1280 and 390 into `docs/shots/forms/`.
+  Verified the deck renders lead, brief (no lede), standard and long (with
+  the "8 min" pace) in order, and eyeballed the reading-light and
+  index-dark shots.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 451 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; reading_flow_check.py passes end-to-end (flag off default).
+- Deploy: binary changed (CSS is embedded, helper is Rust) — release
+  rebuilt, service restarted, healthz/feed 200.
+- Follow-ups noticed: the two-picture rhythm is dormant until licensed media
+  lands (T85 territory); when pictures ship, wire `picture_rhythm` into the
+  feed and emit `data-picture`.
 
 ## Task note template
 

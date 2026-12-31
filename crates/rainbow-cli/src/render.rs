@@ -470,6 +470,31 @@ pub(crate) fn card_form(s: &Story, lead: bool, forms: bool) -> Option<&'static s
     Some("standard")
 }
 
+/// T80: the two-picture rhythm rule, as a pure server-side helper for when
+/// licensed media exists (picture licensing is manual today, so this is a
+/// tested helper, not yet wired into the live feed). Given a left-to-right
+/// sequence of "this card carries a licensed picture" flags, no more than
+/// two consecutive pictures may stand: the pass demotes the third and any
+/// later consecutive picture to a plain card, then restarts the run, so a
+/// stack of pictures settles into a picture-picture-break rhythm.
+/// Deterministic, allocation-free, and it only ever turns true into false
+/// (a plain card is never promoted to a picture).
+#[allow(dead_code)] // dormant until licensed media lands; kept tested on purpose
+pub(crate) fn picture_rhythm(has_picture: &mut [bool]) {
+    let mut run = 0usize;
+    for flag in has_picture.iter_mut() {
+        if *flag {
+            run += 1;
+            if run > 2 {
+                *flag = false;
+                run = 0;
+            }
+        } else {
+            run = 0;
+        }
+    }
+}
+
 /// Compact card: headline, one quiet meta line (source and time only),
 /// summary in Reading, and quiet Save/Listen actions. Topic, revision,
 /// significance and the Why sentence stay in the story view where they

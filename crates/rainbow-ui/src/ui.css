@@ -89,6 +89,19 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 .card a,.card button{cursor:pointer}
 .snippet{font-size:.88rem;line-height:1.5;color:var(--mut);margin:.35rem 0 0;padding:0;max-width:62ch}
 .snippet mark{background:color-mix(in srgb,var(--accent) 28%,transparent);color:var(--fg);border-radius:3px;padding:0 .1em}
+/* T80: feed forms (feature.forms). Brief = compact vertical rhythm (the
+   lede is already absent server-side); Long = a slightly larger serif
+   headline to signal a deeper read. Only spacing/type changes, so the
+   palette tokens keep light and dark in contrast. */
+.card[data-form=brief]{padding:.7rem 0}
+.card[data-form=brief] h2{margin-bottom:.15rem}
+.card[data-form=brief] .meta{margin-bottom:.15rem}
+.card[data-form=brief] .acts{margin-top:0}
+.card[data-form=long] h2{font-size:clamp(1.3rem,2.1vw,1.5rem);line-height:1.2}
+/* T80: the data-picture hook for licensed media cards. None ship yet; the
+   server-side two-picture rhythm rule (picture_rhythm) keeps them from
+   stacking three deep once assets exist. */
+.card[data-picture] img,.card[data-picture] figure{margin:.4rem 0;max-width:100%;height:auto;border-radius:6px}
 
 /* ── G16: "Since you were last here" catch-up digest ── a quiet labelled
    summary for a returning reader. Distinct from the full cards below (a
@@ -120,6 +133,12 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 [data-layout=index] .acts{margin-top:0}
 [data-layout=index] .ghost{min-height:44px;padding:.2rem .45rem;font-size:.8rem}
 [data-layout=index] main>h1,[data-layout=index] main>form{margin-top:1rem}
+/* T80: the same two forms in the Index direction. Index display type is
+   sans by design, so a Long read gets a slightly larger sans headline
+   rather than the serif step-up Reading uses; Brief tightens the row. */
+[data-layout=index] .card[data-form=brief]{padding:.45rem 0}
+[data-layout=index] .card[data-form=brief] h2,[data-layout=index] .card[data-form=brief] .meta{margin-bottom:.05rem}
+[data-layout=index] .card[data-form=long] h2{font-size:1.12rem}
 
 /* ── Reader: full-screen article sheet + /story page share this typography ── */
 #sheet{position:fixed;inset:0;z-index:50;background:var(--bg);color:var(--fg);overflow-y:auto;overscroll-behavior:contain;box-shadow:var(--shadow);transition:transform .18s ease;height:100dvh;padding-bottom:env(safe-area-inset-bottom)}

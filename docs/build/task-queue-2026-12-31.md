@@ -80,7 +80,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T58 | P2 | 4 | Content-version `boot.js` | — | — | done |
 | T59 | P2 | 4 | Reject duplicate Host/Origin and bad HTTP version | — | — | done |
 | T60 | P2 | 5 | Correct doc drift and wire hermetic checks into CI | — | T45–T59 | done |
-| T62 | P2 | 5 | Verify the lower-severity fix bundle | — | T64–T71 | queued |
+| T62 | P2 | 5 | Verify the lower-severity fix bundle | — | T64–T71 | blocked |
 | T64 | P2 | 5 | Validate `story_id` in `/api/feedback` | — | — | done |
 | T65 | P2 | 5 | ASCII-safe error truncation in Sources page | — | — | done |
 | T66 | P2 | 5 | Decode entities in JSON Feed `content_html` | — | — | done |
@@ -97,7 +97,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T77 | P1 | 6 | Gravity classifier (grave/serious/neutral/light) | `gravity` | T63 | done |
 | T78 | P1 | 6 | Adjacency ordering pass and Why reason | `gravity` | T77 | done |
 | T79 | P2 | 6 | Feed form selection (Brief/Long read/Lead) | `forms` | T63 | done |
-| T80 | P2 | 6 | Form CSS and two-picture rhythm | `forms` | T79 | queued |
+| T80 | P2 | 6 | Form CSS and two-picture rhythm | `forms` | T79 | done |
 | T81 | P2 | 6 | "Earlier than this morning" quiet marker | `quiet_marker` | T63 | queued |
 | T82 | P2 | 6 | Two-voices metadata in API and HTML | `voices` | T63 | queued |
 | T83 | P2 | 6 | Computed-font e2e check for two voices | `voices` | T82, T74 | queued |

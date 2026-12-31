@@ -3,7 +3,7 @@
 use super::*;
 use crate::render::{
     card_form, card_inner, civil_from_days, day_label, iso_day, iso_day_offset, local_offset_secs,
-    timeline_html, unix_day, weekday_name,
+    picture_rhythm, timeline_html, unix_day, weekday_name,
 };
 use rainbow_core::days_from_civil;
 use rainbow_store::SCHEMA;
@@ -1245,4 +1245,47 @@ fn t79_card_form_boundaries_and_flag_off() {
     let twice = card_form(&thin, false, true);
     assert_eq!(again, twice, "the form is deterministic");
     assert_eq!(again, Some("brief"));
+}
+
+/// T80: the two-picture rhythm rule. After the pass, no three licensed
+/// pictures stand in a row; the pass only demotes (true -> false), keeps as
+/// many pictures as it can by restarting the run after each demotion, and
+/// is deterministic.
+#[test]
+fn t80_picture_rhythm_two_consecutive_max() {
+    // A stack of six pictures settles into picture-picture-break twice.
+    let mut flags = vec![true; 6];
+    picture_rhythm(&mut flags);
+    assert_eq!(flags, vec![true, true, false, true, true, false]);
+    // The invariant: never three consecutive pictures.
+    let mut run = 0;
+    for f in &flags {
+        run = if *f { run + 1 } else { 0 };
+        assert!(run <= 2, "three pictures in a row survived: {flags:?}");
+    }
+    // Fewer than three pictures: untouched.
+    let mut two = vec![true, true];
+    picture_rhythm(&mut two);
+    assert_eq!(two, vec![true, true]);
+    // A picture break resets the run, so a later pair still stands.
+    let mut spaced = vec![true, true, false, true, true];
+    picture_rhythm(&mut spaced);
+    assert_eq!(spaced, vec![true, true, false, true, true]);
+    // Only demotions: a plain card is never promoted to a picture.
+    let mut mixed = vec![false, true, false, false, true, true, true];
+    picture_rhythm(&mut mixed);
+    assert_eq!(mixed, vec![false, true, false, false, true, true, false]);
+    // Empty and all-plain inputs are no-ops.
+    let mut empty: Vec<bool> = Vec::new();
+    picture_rhythm(&mut empty);
+    assert_eq!(empty.len(), 0);
+    let mut plain = vec![false, false, false];
+    picture_rhythm(&mut plain);
+    assert_eq!(plain, vec![false, false, false]);
+    // Determinism: the same input always yields the same output.
+    let mut a = vec![true; 5];
+    let mut b = vec![true; 5];
+    picture_rhythm(&mut a);
+    picture_rhythm(&mut b);
+    assert_eq!(a, b);
 }
