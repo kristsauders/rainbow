@@ -946,3 +946,59 @@ fn g28_concurrent_ingest_same_feed_stored_once_no_duplicate_revisions() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn h1_feed_anomaly_is_recorded_per_source_shown_and_cleared() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO sources(name,url,topic,enabled) VALUES('Chalky','https://ex.com/f.xml','world',1)",
+        [],
+    )
+    .unwrap();
+    // A repeated-link feed: two items share a link, one has none.
+    let mut items = parse_feed(
+        "<rss><channel>
+<item><title>A</title><link>https://ex.com/1</link></item>
+<item><title>B</title><link>https://ex.com/1</link></item>
+<item><title>C</title></item>
+</channel></rss>",
+        "Chalky",
+        "world",
+    );
+    items.extend(parse_feed(
+        "<rss><channel><item><title>D</title><link>   </link></item></channel></rss>",
+        "Chalky",
+        "world",
+    ));
+    let (_, collapsed, unkeyed) = collapse_feed_items(items);
+    assert_eq!(
+        (collapsed, unkeyed),
+        (1, 2),
+        "repeated link + unkeyed counted"
+    );
+    let note = format!("{collapsed} share a link, {unkeyed} without one");
+    record_feed_note(&conn, "https://ex.com/f.xml", &note);
+    let stored: String = conn
+        .query_row(
+            "SELECT note FROM sources WHERE url='https://ex.com/f.xml'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, note);
+    // Visible on /sources.
+    let html = sources_html(&conn);
+    assert!(html.contains(&note), "anomaly shown on the sources page");
+    // A clean fetch clears it.
+    record_feed_note(&conn, "https://ex.com/f.xml", "");
+    let stored: String = conn
+        .query_row(
+            "SELECT note FROM sources WHERE url='https://ex.com/f.xml'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "", "clean fetch clears the note");
+    assert!(!sources_html(&conn).contains(&note), "cleared note gone");
+}

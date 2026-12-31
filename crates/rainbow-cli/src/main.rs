@@ -209,6 +209,16 @@ fn record_source_health(
     }
 }
 
+/// H1: last feed anomaly per source (items sharing a link, items
+/// without one), cleared on the next clean fetch. Shown on /sources and
+/// in `rainbow health`.
+fn record_feed_note(conn: &Connection, url: &str, note: &str) {
+    let _ = conn.execute(
+        "UPDATE sources SET note=?1 WHERE url=?2",
+        params![note, url],
+    );
+}
+
 /// I05: baseline feed order. Major events lead regardless of taste;
 /// significance-0 filler is admitted only when the corpus is too thin
 /// (< 5 substantive stories); the first ten slots keep >= 3 topics when
@@ -4486,6 +4496,16 @@ fn cmd_health() {
         "db_mb={db_mb} wal_mb={wal_mb} newest_backup={backup_txt} model_endpoint={}",
         model_reachability(&entries)
     );
+    // H1: per-source feed anomalies (shared/missing item links) also show
+    // here; they clear on the next clean fetch of each source.
+    if let Ok(mut st) =
+        conn.prepare("SELECT name, note FROM sources WHERE note <> '' ORDER BY name")
+        && let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+    {
+        for (name, note) in rows.flatten() {
+            out_line!("source note {name}: {note}");
+        }
+    }
     if issues.is_empty() {
         out_line!("issues: none");
         return;
@@ -5059,7 +5079,7 @@ fn sources_html(conn: &Connection) -> String {
     let now_ts = now();
     let quiet = quiet_source_names(conn, now_ts);
     let rows: Vec<String> = match conn.prepare(
-        "SELECT id,name,url,topic,enabled,last_status,last_checked,fail_count,next_retry FROM sources ORDER BY enabled DESC, name",
+        "SELECT id,name,url,topic,enabled,last_status,last_checked,fail_count,next_retry,note FROM sources ORDER BY enabled DESC, name",
     ) {
         Ok(mut st) => st
             .query_map([], |r| {
@@ -5072,6 +5092,8 @@ fn sources_html(conn: &Connection) -> String {
                 let checked: i64 = r.get::<usize, i64>(6).unwrap_or(0);
                 let fails: i64 = r.get::<usize, i64>(7).unwrap_or(0);
                 let retry_at: i64 = r.get::<usize, i64>(8).unwrap_or(0);
+                // H1: last recorded feed anomaly, cleared on a clean fetch.
+                let note: String = r.get::<usize, String>(9).unwrap_or_default();
                 // G24: show the last error reason, not just a status word.
                 let (state, title) = if enabled == 0 {
                     ("disabled", String::new())
@@ -5105,6 +5127,11 @@ fn sources_html(conn: &Connection) -> String {
                     enabled != 0 && quiet.contains(&name),
                     now_ts,
                 );
+                let detail = if note.is_empty() {
+                    detail
+                } else {
+                    format!("{detail} · {note}")
+                };
                 let retry_btn = if enabled != 0 && (fails > 0 || retry_at > 0) {
                     format!(
                         "<button class=\"ghost\" data-action=\"retry-source\" data-id=\"{id}\">Retry now</button>"

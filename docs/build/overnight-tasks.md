@@ -952,7 +952,7 @@ dated line in the progress log.
 
 From `docs/reviews/followup-review-2026-12-30.md`.
 
-- [ ] **H1. Surface feed-ingest anomalies.** `collapse_feed_items` warns on
+- [x] **H1. Surface feed-ingest anomalies.** `collapse_feed_items` warns on
   stderr when items share a link or lack one. Record the last such event per
   source (e.g. in `sources.last_status` or a small `source_notes` row) and
   show it on `/sources` and in `rainbow health`; clear on the next clean
@@ -1444,6 +1444,16 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   one story at revision 1,376; 8 MB of duplicated bodies) and in the
   rainbow-extract atom_entry_link tests. Docs-only packet; suite +
   check_packet green.
+- 2026-12-30 H1: feed-ingest anomalies surfaced. `sources.note` column
+  (SCHEMA + idempotent ALTER with `DEFAULT ''` for text columns; the old
+  `DEFAULT 0` on TEXT would have stored '0'). The ingest Fresh branch
+  records "N share a link, M without one" per source via `record_feed_note`
+  and clears it on the next clean fetch; `/sources` appends the note to the
+  health detail and `rainbow health` prints "source note <name>: ...".
+  Unit test with a repeated-link feed (collapse counts, record, show,
+  clear). Verified on a temp home: old-schema DB migrates, health prints
+  the note, /sources shows it. Full gates green (229 unit + 56 e2e),
+  suite + check_packet pass.
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

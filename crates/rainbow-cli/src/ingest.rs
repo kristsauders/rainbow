@@ -3,7 +3,8 @@
 use crate::{
     FetchJob, FetchOutcome, OutcomeSlot, SharedResults, article_fetch_config, collapse_feed_items,
     config_entries, data_dir, disk_writes_ok, err_exit, has_full_article, ingest_limits,
-    is_forum_thread, maybe_fetch_article, now, open_db, record_source_health, seed,
+    is_forum_thread, maybe_fetch_article, now, open_db, record_feed_note, record_source_health,
+    seed,
 };
 use rainbow_core::strip_tags;
 use rainbow_extract::parse_feed;
@@ -280,11 +281,17 @@ pub(crate) fn cmd_ingest(args: &[String]) -> bool {
                     eprintln!("{url}: skipped {threads} forum thread item(s)");
                 }
                 let (items, collapsed, unkeyed) = collapse_feed_items(items);
-                if collapsed > 0 || unkeyed > 0 {
-                    eprintln!(
-                        "{url}: warning: {collapsed} item(s) share a link and {unkeyed} had no link; kept one per link"
-                    );
+                // H1: the anomaly outlives the stderr warning; it is
+                // recorded per source and cleared on the next clean fetch.
+                let note = if collapsed > 0 || unkeyed > 0 {
+                    format!("{collapsed} share a link, {unkeyed} without one")
+                } else {
+                    String::new()
+                };
+                if !note.is_empty() {
+                    eprintln!("{url}: warning: {note}; kept one per link");
                 }
+                record_feed_note(&conn, url, &note);
                 for it in items.iter().take(max_per_feed) {
                     if insert_story(&conn, it).is_ok() {
                         total += 1;

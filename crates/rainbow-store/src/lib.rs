@@ -205,15 +205,18 @@ pub fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
         "last_status",
         "next_retry",
         "fail_count",
+        "note",
     ] {
         if !cols.iter().any(|c| c == col) {
-            let ty = if ["last_checked", "next_retry", "fail_count"].contains(&col) {
-                "INTEGER"
+            // Integer counters default to 0, text fields to empty string
+            // (a TEXT column with DEFAULT 0 would store '0').
+            let (ty, default) = if ["last_checked", "next_retry", "fail_count"].contains(&col) {
+                ("INTEGER", "0")
             } else {
-                "TEXT"
+                ("TEXT", "''")
             };
             conn.execute(
-                &format!("ALTER TABLE sources ADD COLUMN {col} {ty} DEFAULT 0"),
+                &format!("ALTER TABLE sources ADD COLUMN {col} {ty} DEFAULT {default}"),
                 [],
             )
             .map_err(|e| format!("add sources.{col}: {e}"))?;
@@ -225,7 +228,7 @@ pub fn add_source_health_columns(conn: &Connection) -> Result<(), String> {
 pub const SCHEMA_VERSION: i64 = 6;
 pub const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0, note TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, summary TEXT DEFAULT '', body TEXT DEFAULT '', source TEXT DEFAULT '', topic TEXT DEFAULT 'world', lang TEXT DEFAULT 'en', published INTEGER DEFAULT 0, significance INTEGER DEFAULT 0, independent INTEGER DEFAULT 1, revision INTEGER DEFAULT 1, corrected INTEGER DEFAULT 0, created INTEGER DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stories_url ON stories(url);
 CREATE TABLE IF NOT EXISTS saved(story_id INTEGER PRIMARY KEY, saved_at INTEGER NOT NULL);
