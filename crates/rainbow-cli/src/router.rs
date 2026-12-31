@@ -14,18 +14,18 @@ use crate::{
     is_local_host, iso_day, issue_session, json, keywords, layout_script, listen_cache_key,
     listen_segments, load_stories_by_ids, load_stories_lite, load_stories_sorted, mark_read,
     mark_seen, media_content_type, model_same_set, now, open_db, open_original_button, opml_export,
-    page, pager_html, pair_page_html, pairing_valid, paragraphs, params, parse_byte_range,
-    parse_request, plain_text, preferences_html, prompt_for, provider_for, query_params,
-    quotes_for, quotes_html_for, read_map, read_next_html, readable_body, reading_time,
-    record_feedback, related_html, related_versions_same, relative_time, remove_preference,
-    render_catchup, render_feed_cards, research_result, reset_learned_state, reset_source_backoff,
-    resolve_strategy, respond, respond_not_found, respond_redirect, respond_with_extra,
-    route_label, safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config,
-    search_article_fts, search_fts, search_ranked, set_api_route, set_preference, settings_html,
-    sources_html, sse_event, sse_open, stories_for_ranked_ids, story_timeline, stream_bounded,
-    suggested_questions_for, summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary,
-    unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs,
-    welcome_panel_html, what_changed_html, why_clustered,
+    page, page_with_head, pager_html, pair_page_html, pairing_valid, paragraphs, params,
+    parse_byte_range, parse_request, plain_text, preferences_html, prompt_for, provider_for,
+    query_params, quotes_for, quotes_html_for, read_map, read_next_html, readable_body,
+    reading_time, record_feedback, related_html, related_versions_same, relative_time,
+    remove_preference, render_catchup, render_feed_cards, research_result, reset_learned_state,
+    reset_source_backoff, resolve_strategy, respond, respond_not_found, respond_redirect,
+    respond_with_extra, route_label, safe_asset_rel, safe_snippet, save_story, saved_ids,
+    scheduler_config, search_article_fts, search_fts, search_ranked, set_api_route, set_preference,
+    settings_html, sources_html, sse_event, sse_open, stories_for_ranked_ids, story_timeline,
+    stream_bounded, suggested_questions_for, summary_for, toggle_source, topic_feed_html,
+    topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since,
+    warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -286,11 +286,18 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 ),
                 _ => (String::new(), String::new()),
             };
-            let next = pager_html(
-                pg,
-                ids.len() == PAGE_SIZE && pg.saturating_mul(PAGE_SIZE) < visit_ids.len(),
-                "",
-            );
+            let has_next = ids.len() == PAGE_SIZE && pg.saturating_mul(PAGE_SIZE) < visit_ids.len();
+            let next = pager_html(pg, has_next, "");
+            // T91: page 1 prefetches the next page's HTML into the browser
+            // cache so it is ready before the reader reaches the sentinel.
+            // Gated by the flag, only when a next page actually exists, and
+            // read-only: page 2+ slices the frozen visit and never mutates.
+            let prefetch = if feature_enabled(&config_entries(), "prefetch") && pg == 1 && has_next
+            {
+                format!(r#"<link rel="prefetch" href="/feed?page={}">"#, pg + 1)
+            } else {
+                String::new()
+            };
             // G26: first run (no real sources yet; serve seeds only the
             // synthetic fixture source) gets the welcome panel on page 1.
             let real_sources: i64 = conn
@@ -305,9 +312,10 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             } else {
                 String::new()
             };
-            let html = page(
+            let html = page_with_head(
                 "Feed",
                 &format!("{welcome}{catchup}{empty}{exhausted}{cards}{next}"),
+                &prefetch,
             );
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;

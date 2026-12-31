@@ -197,8 +197,10 @@ async def main():
     # font split (serif publisher vs sans generated) can be measured.
     # T90: content_visibility on too, so the flow (position restore,
     # infinite scroll, screenshots) exercises the offscreen-draw skip.
+    # T91: prefetch on, so the head prefetch link and its loadMore update
+    # are exercised by the scroll and position-restore steps.
     with open(os.path.join(home, "config.toml"), "a") as f:
-        f.write('\n[feature]\nvoices = "on"\ncontent_visibility = "on"\n')
+        f.write('\n[feature]\nvoices = "on"\ncontent_visibility = "on"\nprefetch = "on"\n')
     db = os.path.join(home, "rainbow.sqlite3")
     conn = sqlite3.connect(db)
     # T57: spread stories across local days (published ~1 day apart) so the
@@ -255,6 +257,11 @@ async def main():
             # T89: desktop speed metrics for this fresh load (before any
             # scrolling or further navigation disturbs them).
             metrics_desktop = await collect_speed_metrics(cdp)
+            # T91: page 1 carries the next-page prefetch link in the head.
+            pf0 = await cdp.ev(
+                "(function(){var l=document.head.querySelector('link[rel=prefetch]');return l?l.getAttribute('href'):null;})()"
+            )
+            assert pf0 == "/feed?page=2", f"page 1 prefetch link missing or wrong: {pf0!r}"
             first_ids = await cdp.ev("JSON.stringify([].slice.call(document.querySelectorAll('main .card')).map(function(c){return parseInt(c.getAttribute('data-id')||c.id.replace('story-',''),10);}))")
             first_ids = json.loads(first_ids)
             initial_count = len(first_ids)
@@ -285,6 +292,18 @@ async def main():
             assert len(all_ids) > initial_count, f"page 2+ did not append: {len(all_ids)} vs {initial_count}"
             assert markers_after > markers_before, f"day markers did not grow across infinite scroll: {markers_after} vs {markers_before}"
             assert len(all_ids) == len(set(all_ids)), "duplicate story ids after infinite scroll"
+            # T91: after loading page 2 the prefetch link must not still
+            # point at page 2 (stale); it points one page ahead or is gone
+            # on the last page. The same URL may have been prefetched
+            # earlier, and the data-id dedupe above proves no duplicate
+            # cards resulted.
+            pf1 = await cdp.ev(
+                "(function(){var l=document.head.querySelector('link[rel=prefetch]');return l?l.getAttribute('href'):null;})()"
+            )
+            pf_page = None if pf1 is None else int(pf1.split("=")[-1])
+            assert pf_page is None or pf_page >= 3, (
+                f"prefetch link stale after loadMore: {pf1!r}"
+            )
             loc = await cdp.ev("location.pathname")
             assert loc == "/feed", f"infinite scroll navigated away: {loc}"
             assert await cdp.ev("history.length") == 2, "infinite scroll must not push history entries"

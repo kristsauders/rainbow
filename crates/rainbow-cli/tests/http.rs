@@ -6778,3 +6778,50 @@ fn t90_content_visibility_body_hook() {
     );
     drop(srv);
 }
+
+/// T91: with `feature.prefetch` on, feed page 1 carries the next page's
+/// URL as a head prefetch link; later pages and the flag-off state carry
+/// none. Seeded before the first GET so the frozen visit has more than
+/// `PAGE_SIZE` stories and page 1 really has a next page.
+#[test]
+fn t91_feed_prefetch_link() {
+    let srv = start();
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    for i in 0..25 {
+        conn.execute(
+            "INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+             VALUES(?1,?2,'T91 story','s','b','Fixture Wire (synthetic)','world','en',1735600000,50,1,1,0)",
+            rusqlite::params![9200 + i, format!("https://t91.example/{i}")],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    // Flag off: no prefetch link anywhere.
+    let off = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(off.status, 200, "{}", off.body);
+    assert!(
+        !off.body.contains("rel=\"prefetch\""),
+        "flag off adds no prefetch link"
+    );
+    let cfg = std::fs::read_to_string(srv.home.join("config.toml")).unwrap();
+    std::fs::write(
+        srv.home.join("config.toml"),
+        format!("{cfg}\n[feature]\nprefetch = \"on\"\n"),
+    )
+    .unwrap();
+    let on = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert!(
+        on.body
+            .contains("<link rel=\"prefetch\" href=\"/feed?page=2\">"),
+        "page 1 prefetches page 2: {}",
+        &on.body[..on.body.len().min(600)]
+    );
+    let p2 = req(&srv.base, "GET", "/feed?page=2", &[], None).unwrap();
+    assert_eq!(p2.status, 200, "{}", p2.body);
+    assert!(
+        !p2.body.contains("rel=\"prefetch\""),
+        "page 2 carries no prefetch link"
+    );
+    drop(srv);
+}

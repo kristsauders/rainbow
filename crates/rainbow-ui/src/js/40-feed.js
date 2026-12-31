@@ -37,6 +37,10 @@ function initInfiniteFeed(){
       syncSaved();observeSeenCards();
       var np=doc.querySelector('main .pager a.next');
       nextUrl=np?np.getAttribute('href'):null;if(!nextUrl)done=true;
+      // T91: keep the head prefetch link pointing one page ahead of the
+      // reader; drop it on the last page so nothing stale stays cached.
+      var pf=document.head.querySelector('link[rel="prefetch"]');
+      if(pf){if(nextUrl){pf.setAttribute('href',nextUrl);}else{pf.remove();}}
     }catch(e){
       loading=false;failures++;
       if(failures<=2){setTimeout(loadMore,1500*failures);}else{toast('Could not load more stories');showRetry();}

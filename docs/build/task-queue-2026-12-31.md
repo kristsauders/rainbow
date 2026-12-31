@@ -108,7 +108,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T88 | P3 | 6 | Seasonal publisher support list in private report | — | — | done |
 | T89 | P2 | 6 | Client-side speed measurement in reading_flow_check | — | T60 | done |
 | T90 | P2 | 6 | `content-visibility: auto` on offscreen cards | `content_visibility` | T89 | done |
-| T91 | P2 | 6 | Next-page prefetch | `prefetch` | T89 | queued |
+| T91 | P2 | 6 | Next-page prefetch | `prefetch` | T89 | done |
 | T92 | P3 | 6 | Header auto-hide on scroll | `header_autohide` | T63 | queued |
 | T93 | P2 | 6 | Structured "Why this?" view | `why_view` | T63, T78 | queued |
 | T96 | P2 | 6 | Mobile feed headline width optimization | `mobile_headlines` | T63 | queued |

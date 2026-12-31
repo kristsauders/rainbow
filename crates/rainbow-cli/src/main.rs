@@ -87,8 +87,8 @@ thread_local! {
 /// resolving these names from the crate root.
 pub(crate) use render::{
     background_html, card_inner, comparison_html, diary_html, figures_html_for_story, gist_html,
-    iso_day, layout_script, open_original_button, page, pager_html, paragraphs, preferences_html,
-    quotes_html_for, read_next_html, related_html, relative_time, render_catchup,
+    iso_day, layout_script, open_original_button, page, page_with_head, pager_html, paragraphs,
+    preferences_html, quotes_html_for, read_next_html, related_html, relative_time, render_catchup,
     render_feed_cards, safe_snippet, settings_html, sources_html, timeline_list_html,
     topic_feed_html, topic_tiles, unix_day_local, welcome_panel_html, what_changed_html,
 };

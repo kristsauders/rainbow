@@ -63,6 +63,7 @@ This is the shared notebook for small models working through
 | T88 | host-opencode | 2026-12-31 23:12 | see note below | done |
 | T89 | host-opencode | 2026-12-31 23:15 | see note below | done |
 | T90 | host-opencode | 2026-12-31 23:18 | see note below | done |
+| T91 | host-opencode | 2026-12-31 23:21 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1467,6 +1468,41 @@ This is the shared notebook for small models working through
 - Experiment: `content_visibility` runs clean; B's /feed and /feed?page=2
   carry `class="rb-cv"`, A none (A/B differ).
 - Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 465 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean.
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
+
+### T91 — Next-page prefetch (done)
+- Files: `crates/rainbow-cli/src/render.rs` (`page_with_head`; `page()`
+  delegates with an empty head fragment), `crates/rainbow-cli/src/router.rs`
+  (feed page 1 emits the prefetch link),
+  `crates/rainbow-ui/src/js/40-feed.js` (`loadMore` advances or drops the
+  link), `scripts/reading_flow_check.py` (flag on + link assertions),
+  `tests/http.rs` (1 test).
+- What changed (all behind `feature.prefetch`, default off): feed page 1
+  renders `<link rel="prefetch" href="/feed?page=N+1">` in the head when a
+  next page actually exists; later pages and the flag-off state render
+  none, and `page()` with an empty fragment stays byte-identical to before.
+  Inside `loadMore()`, after the new page's pager is read, the head link is
+  repointed at the new `nextUrl`, or removed on the last page. The
+  prefetch is read-only: page 2+ slices the frozen visit and never mutates,
+  and the DB read path stays the fast current-revision lookups (T55), so a
+  prefetch adds no noticeable load. No model calls anywhere.
+- Tests: 1 new (466 total). `t91_feed_prefetch_link`: flag off adds
+  nothing; flag on page 1 carries the page-2 link; page 2 carries none.
+- Browser network log (manual CDP run, flag on, 37-story fixture): a
+  fresh /feed load issues exactly one request for /feed?page=2 (the
+  prefetch); after `window.__rbFeed.load()` the same URL is fetched once
+  more by the loader — one prefetch per page, no extra requests.
+- reading_flow_check with the flag on: page 1 link is /feed?page=2, after
+  infinite scroll the link is no longer stale (points >= page 3 or gone),
+  data-id dedupe keeps cards unique, position restore exact, console
+  errors 0.
+- Experiment: `prefetch` runs clean; B's /feed carries the prefetch link,
+  A none (A/B differ).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 466 pass;
   validate_build ok (46 packets); check_packet full suite ok; check_public
   clean.
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed
