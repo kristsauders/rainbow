@@ -4205,3 +4205,31 @@ works. No Rust code changed.
 
 Gates: fmt OK, clippy clean (-D warnings), 365 tests 0 fail, validate_build
 ok (46 packets), check_packet full suite passed.
+
+## Live warnings traced to specific fixes (2026-12-31, read-only audit)
+
+Re-read the live health output and traced each warning to a concrete fix, to
+ground the pending deploy recommendation:
+
+- **Story #1741 serves a broken body.** Live `stories.body` for #1741 is the
+  8-char link-only stub "Comments" (title "USG Follow-Up Joint Statement..."),
+  overwriting the real 459-char article. The story oscillated between the two
+  across 25 revisions in 24h (top of the revision-churn warning). This exact
+  bug was already diagnosed and fixed by F17 (commit 980fce3, thin-stub
+  revision guard): the test `f17_thin_stub_cannot_overwrite_a_substantive_body`
+  (tests/misc.rs:1509) cites story 1741 by id. The live service runs the older
+  pre-F17 binary, so the stub kept winning. After deploy the guard holds, and
+  #1741 self-heals on the next NSA feed fetch: its stored body is 8 chars
+  (under the 160-char thin line), so the real 459-char body revises it back
+  (the guard only blocks thick->thin, never thin->thick).
+- **`latest_error=none` on 32 failed jobs.** The current code records a reason
+  on every failure path: `run_one_job` calls `fail_job(..., reason)` for each
+  kind, `fail_job` writes `last_error=reason` (jobs.rs:397), and the shutdown
+  path writes "process shut down with attempts exhausted" (jobs.rs:347). The
+  empty reasons are the old binary, which did not set the column; deploy fixes
+  the observability too.
+- The other two warnings (retention backlog, summary budget exhausted) are an
+  operational signal and version skew respectively, both already documented.
+
+No code changed; the live DB was read only (`mode=ro`). This is all deploy
+evidence, not new work.
