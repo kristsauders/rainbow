@@ -873,7 +873,7 @@ dated line in the progress log.
   exactly like `visit.rs`, behavior-identical, one seam per commit with full
   gates. Record line counts before/after. Acceptance: gates green after each
   extraction.
-- [ ] **G20. Split `ui.js` into readable modules.** Create
+- [x] **G20. Split `ui.js` into readable modules.** Create
   `crates/rainbow-ui/src/js/00-util.js … 40-listen.js` and concatenate them at
   build time into the single served asset (one URL, same CSP), or at least
   reformat the two 1,500-character lines. Keep `node --check` and the JS
@@ -1306,6 +1306,15 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   tests import browser_policy/browser_fetch/source_identity explicitly.
   Full gates green (214 unit + 51 e2e), suite + check_packet pass. G19 seams
   done: router, render, jobs, media, auth, ingest.
+- 2026-12-30 G20: `ui.js` split into modules. `crates/rainbow-ui/src/js/`
+  now holds 00-util, 10-theme, 20-save, 30-listen, 35-sheet, 40-feed,
+  50-actions, 60-listeners, 70-init; `build.rs` concatenates them (name
+  order, one IIFE wrapper) into the single served asset, so the page still
+  loads one /assets/ui.js under the same CSP. No line over 200 chars (was
+  35 lines, longest 805); every part and the concatenation pass
+  `node --check`. Full gates green (214 unit + 51 e2e), suite + check_packet
+  pass, browser reading-flow check re-run green (scroll, seen, position
+  restore).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).

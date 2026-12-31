@@ -1,0 +1,105 @@
+// One-shot actions behind data-action buttons and form submits.
+
+async function feedback(id,kind,btn){
+  if(await postJson('/api/feedback',{story_id:id,kind:kind})){
+    toast('Thanks, noted');
+    if(btn){btn.textContent='Noted';btn.disabled=true;}
+  }else toast('Could not send feedback');
+}
+async function topicWeight(topic,delta){
+  if(await postJson('/api/topic/adjust',{topic:topic,delta:delta}))toast('Topic weight updated');
+  else toast('Could not update weight');
+}
+async function undoDiary(id){
+  if(await postJson('/api/diary/undo',{id:id}))location.reload();else toast('Nothing to undo');
+}
+async function resetLearning(){
+  if(!confirm('Reset learned feedback state? Explicit topic weights stay.'))return;
+  if(await postJson('/api/learning/reset',{})){toast('Learned state reset');location.reload();}else toast('Could not reset');
+}
+async function resetReading(){
+  if(!confirm('Clear reading history? Stories you opened will appear in fresh heads again.'))return;
+  if(await postJson('/api/reading/reset',{})){toast('Reading history cleared');location.href='/feed';}else toast('Could not reset');
+}
+async function catchupSeen(btn){
+  var ids=(btn.getAttribute('data-ids')||'').split(',').map(function(s){return parseInt(s,10);}).filter(function(n){return n>0;});
+  if(!ids.length)return;
+  if(await postJson('/api/seen',{ids:ids})){
+    var sec=btn.closest('.catchup');if(sec)sec.remove();toast('Marked as seen');
+  }else toast('Could not mark as seen');
+}
+async function pairDevice(e){
+  e.preventDefault();
+  var r=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:document.getElementById('pair-code').value.trim()})});
+  var el=document.getElementById('pair-ans');
+  if(r.ok){el.textContent='Paired. This browser can load media on the LAN for 30 days.';toast('Paired');}
+  else{el.textContent='That code is expired or revoked. Generate a new one with: rainbow pair phone';}
+}
+async function addSource(e){
+  e.preventDefault();
+  try{
+    var r=await fetch('/api/sources/add',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name:document.getElementById('src-name').value,url:document.getElementById('src-url').value,topic:document.getElementById('src-topic').value})});
+    var d=await r.json().catch(function(){return {};});
+    if(!r.ok){toast(d.error||'Could not add source');return false;}
+    location.reload();return false;
+  }catch(err){toast('Could not add source');return false;}
+}
+async function toggleSource(id){if(await postJson('/api/sources/toggle',{id:id}))location.reload();else toast('Could not update');}
+async function deleteSource(id){
+  if(!confirm('Remove this source? Stories already stored stay.'))return;
+  if(await postJson('/api/sources/delete',{id:id}))location.reload();else toast('Could not remove');
+}
+async function importOpml(input){
+  var f=input.files&&input.files[0];if(!f)return;
+  var text=await f.text();
+  try{
+    var r=await fetch('/api/sources/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({opml:text})});
+    var d=await r.json().catch(function(){return {};});
+    if(!r.ok){toast(d.error||'Could not import');}
+    else if(!d.added&&(!d.rejected||!d.rejected.length)){toast('No new sources found in that file');}
+    else{
+      var msg='Imported '+d.added+' source(s)';
+      var rej=d.rejected||[];
+      if(rej.length){msg+='; '+rej.length+' rejected ('+rej.slice(0,3).join('; ')+(rej.length>3?' …':'')+')';}
+      if(d.capped){msg+='; import capped at 500, re-run for the rest';}
+      toast(msg);location.reload();
+    }
+  }catch(err){toast('Could not import');}
+  input.value='';
+}
+async function addPreference(e){
+  e.preventDefault();
+  var ok=await postJson('/api/prefer',{topic:document.getElementById('pref-topic').value.trim(),weight:parseInt(document.getElementById('pref-weight').value,10)});
+  if(ok)location.reload();else toast('Could not save');
+  return false;
+}
+async function removePreference(topic){
+  if(await postJson('/api/preference/remove',{topic:topic}))location.reload();else toast('Could not remove');
+}
+function askPage(form){
+  var id=storyIdFromPath();if(!id)return;
+  var q=form.querySelector('#q');var a=document.getElementById('ans');
+  fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id,question:q.value})})
+    .then(function(r){return r.json();})
+    .then(function(d){
+      a.textContent=d.answer+(d.citations&&d.citations.length?'\n\nSources: '+
+        d.citations.map(function(c){return c.title||c.url||'';}).join('; '):'');
+    })
+    .catch(function(){a.textContent='Could not ask right now.';});
+}
+async function researchPage(){
+  var id=storyIdFromPath();if(!id)return;
+  var el=document.getElementById('res');
+  el.textContent='Gathering related evidence…';
+  try{
+    await fetch('/api/research',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id})});
+    for(var i=0;i<25;i++){
+      await new Promise(function(ok){setTimeout(ok,1000);});
+      var r=await fetch('/api/research/'+id);
+      var d=await r.json();
+      if(d.status==='done'){el.textContent=d.answer;return;}
+    }
+    el.textContent='Still researching; check back shortly.';
+  }catch(e){el.textContent='Could not start research.';}
+}
