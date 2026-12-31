@@ -176,13 +176,18 @@ blocker (sudo, missing hardware, owner-only decision, irreversible change).
   check in a temp home verified Escape, outside tap, swipe-down, swipe
   next/previous and close back to `/feed`. Deployed release and restarted
   rainbow; live ui.js carries gestures. Gates green (188 unit + 39 e2e).
-- [ ] **B2. Accessibility and alt text.** Add an optional `alt` argument to
-  `rainbow media import`, carry it in asset metadata (idempotent schema
-  migration + render), fall back to empty alt only for decorative media; update
-  `assets_html` and tests. Separately verify keyboard focus order, 200% zoom,
-  44 px touch targets, and contrast on changed pages; run
-  `python3 scripts/contrast_check.py`. Acceptance: migration test on an old DB
-  and a render test; concrete fixes listed in handoff.
+- [x] **B2. Accessibility and alt text.** Done `fe42499`: `assets` gained an
+  `alt` column (SCHEMA updated, idempotent `add_asset_columns` migration on
+  old DBs with test), `rainbow media import <story_id> <url> [credit] [alt]`
+  stores optional alt (300-char cap), `assets_html` renders it on `<img>` and
+  uses `aria-label` for video, omitted alt renders decorative `alt=""` instead
+  of generic "Story image"; unit + x02 e2e updated. `contrast_check.py`
+  passes all four themes; headless-Chrome check in a temp home verified no
+  horizontal overflow and all buttons/inputs/selects/nav links >=44px at
+  200%-zoom desktop width and 390px mobile on /feed, /story/1, /settings,
+  /sources; Tab order starts brand, Feed, Topics, Saved, Sources, Search.
+  Deployed release; live DB has `assets.alt`. Gates green (189 unit + 39
+  e2e).
 - [ ] **B3. Browser e2e script for the reading flow.** Add a committed
   headless-Chrome (or documented Node/Playwright-free) script under
   `scripts/` that opens a temp-home `/feed` with >40 stories, scrolls to the
@@ -350,3 +355,6 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
 - Phase A complete (A1-A8; A5 already covered).
 - 2026-12-30 B1: commit `ac8bebc`, sheet gestures + Escape fix, headless
   Chrome check passed; gates green (188 unit + 39 e2e).
+- 2026-12-30 B2: commit `fe42499`, media alt metadata/migration/render +
+  accessibility check; contrast check passed; gates green (189 unit + 39
+  e2e).

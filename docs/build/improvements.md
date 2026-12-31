@@ -9,6 +9,15 @@ decision entry.
 
 ## Done
 
+- 2026-12-30 Accessibility/media: media assets now carry optional alt text
+  (`rainbow media import <story_id> <url> [credit] [alt]`), stored in a new
+  `assets.alt` column (idempotent migration for old DBs), rendered on images
+  and as `aria-label` on video; omitted alt renders decorative `alt=""`
+  instead of the generic "Story image". Contrast script passes all four
+  themes; headless-Chrome check found no horizontal overflow and all
+  controls >=44px at 200%-zoom width and 390px mobile across feed, story,
+  settings and sources, with sensible Tab order. Gates green (189 unit +
+  39 e2e).
 - 2026-12-30 UX: story-sheet gestures now match the spec: swipe down at
   scroll top closes (with finger-follow feedback and reduced-motion
   respect), tapping the gutter outside the reader closes, and horizontal
