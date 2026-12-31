@@ -1310,6 +1310,43 @@ fn http_ask_refuses_overlong_questions() {
         "a 2000-char question is accepted: {}",
         ok.body
     );
+
+    // The cap counts characters, not bytes. Rainbow serves cross-language
+    // content, so a legitimate 2000-character question built from multibyte
+    // characters (here 3-byte CJK, 6000 bytes total) must be accepted; a
+    // byte-based count (q.len()) would wrongly refuse it. This pins the
+    // q.chars().count() semantics, not just the ASCII boundary.
+    let over_mb =
+        serde_json::to_string(&serde_json::json!({"question": "\u{6f22}".repeat(2001)})).unwrap();
+    let bad_mb = req(
+        &srv.base,
+        "POST",
+        "/api/ask",
+        &[("Origin", &srv.base)],
+        Some(&over_mb),
+    )
+    .unwrap();
+    assert_eq!(
+        bad_mb.status, 400,
+        "2001 three-byte characters refused: {}",
+        bad_mb.body
+    );
+
+    let at_cap_mb =
+        serde_json::to_string(&serde_json::json!({"question": "\u{6f22}".repeat(2000)})).unwrap();
+    let ok_mb = req(
+        &srv.base,
+        "POST",
+        "/api/ask",
+        &[("Origin", &srv.base)],
+        Some(&at_cap_mb),
+    )
+    .unwrap();
+    assert_eq!(
+        ok_mb.status, 200,
+        "a 2000-character multibyte (6000-byte) question is accepted: {}",
+        ok_mb.body
+    );
 }
 
 #[test]

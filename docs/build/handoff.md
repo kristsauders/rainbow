@@ -3931,3 +3931,47 @@ validate_build ok (46 packets), check_packet full suite passed.
 With this, the whole UI fetch surface is audited: ask (error shown), save/
 unsave/pair/sources-add/pack/discover/import (r.ok or postJson + toast),
 research (terminal state honoured), story/feed fetches (throw on !r.ok).
+
+## Input-validation audit + ask-cap character pin (2026-12-31, security pass)
+
+Systematic audit of every POST endpoint for the shape that made /api/ask a
+gap (request input driving expensive per-request work or unbounded storage).
+Result: ask was the ONLY such gap and it is already capped (2830906). The rest
+are bounded and tested:
+- /api/sources/discover: check_url SSRF guard + fetch_conditional(url,"","",10)
+  where the last arg is timeout_secs (rainbow-fetch), so one guarded, 10 s
+  bounded fetch per request; e2e http_sources_discover_keeps_the_ssrf_guard.
+- /api/sources/add: validate_source_fields caps name 120 / topic 60 / url 2048
+  chars and runs check_url; tested in tests/ingest.rs (empty/long name/topic/
+  url + private URL + valid).
+- /api/sources/import: install_opml per-import cap (the "capped" response
+  field); e2e covers empty/private/duplicate/cross-site.
+No new gap found.
+
+find_evidence (main.rs:3178) verified, NOT changed: it returns offsets into the
+lowercased body, but all five callers (gist 1456, comparison 1942, ask 3125,
+ask-runner-up 3145, research 8027) build the excerpt from the needle and gate
+through validate_evidence, which uses body.get() (None, not a panic, on a bad
+boundary) and requires an exact excerpt match. Wrong lowercased offsets therefore
+fail closed into abstention, never a panic. The earlier "panic-safe,
+fail-closed" claim is confirmed true.
+
+README feed-count check: consistent. STARTER_OPML has exactly 51 outlines
+(51 unique xmlUrl, no dupes); `sources install` reports "Installed 51"; a fresh
+home holds 52 sources (51 + the fixture added at init). The earlier "53
+outlines" was a measurement artifact (an awk range bleeding into a code line).
+No doc change needed.
+
+Concrete pin: http_ask_refuses_overlong_questions now also exercises the
+multibyte boundary (2001 / 2000 three-byte CJK chars, 6003 / 6000 bytes). The
+cap counts q.chars(), not bytes; Rainbow serves cross-language content, so a
+byte-based regression (q.len()) would wrongly refuse a legitimate 2000-character
+non-ASCII question. Red -> green proven: mutating the cap to q.len() fails the
+new assertion (2000 CJK chars -> 400); restoring q.chars().count() passes.
+Gates: fmt OK, clippy clean (-D warnings), 363 tests 0 fail, validate_build ok
+(46 packets), check_packet full suite passed.
+
+Recorded for the owner (improvements.md ## Open): /api/ask ignores the story_id
+the UI sends (ask() is global by design, scoring all stored stories), while the
+sheet input is labelled "Question about this story". Not broken, but a story-
+scoped ask would be a behaviour/ranking change needing an eval + owner decision.

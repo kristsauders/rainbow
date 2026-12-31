@@ -1062,6 +1062,15 @@ decision entry.
 
 ## Open
 
+- Ask scope (product question, 2026-12-31, found during the input-validation
+  audit): `/api/ask` ignores the `story_id` the sheet and story page send.
+  `ask()` is global by design: it scores every stored story and cites the best
+  match. The sheet input, meanwhile, is labelled "Question about this story".
+  Nothing is broken, but a question asked from a story sheet is not guaranteed
+  to be answered from that story. A story-scoped or story-biased ask would
+  change which story answers, which is a behaviour/ranking change: it needs an
+  evaluation result and an owner decision before wiring. The unused `story_id`
+  in the UI payload and the aria-label are recorded with it.
 - Product/UX audit remaining items (static review 2026-12-30, recorded
   for follow-up; sheet parity/focus/saved-count fixed above):
   - Sentence-level grounding: the schema/generation half is done
