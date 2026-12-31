@@ -3149,6 +3149,68 @@ fn best_sentence(body: &str, terms: &[String]) -> Option<String> {
     best.map(|(_, seg)| seg)
 }
 
+/// T86: cap a suggested question at 120 characters, ellipsising if the
+/// generated text runs long so the button never overflows.
+fn trunc_question(q: &str) -> String {
+    if q.chars().count() <= 120 {
+        q.to_string()
+    } else {
+        let mut t: String = q.chars().take(119).collect();
+        t.push('\u{2026}');
+        t
+    }
+}
+
+/// T86: uncertainty markers that justify asking what is still unknown.
+/// Single words match whole tokens (so "mayor" is not "may"); "not yet"
+/// is a phrase.
+fn has_uncertainty(text_lower: &str) -> bool {
+    let tokens: Vec<&str> = text_lower
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|t| !t.is_empty())
+        .collect();
+    ["may", "unclear", "could", "investigating"]
+        .iter()
+        .any(|m| tokens.contains(m))
+        || text_lower.contains("not yet")
+}
+
+/// T86: build suggested Ask questions deterministically from the stored
+/// text, with no model call: one from the top numeric figure's sentence,
+/// one from the first verbatim quote, and "What is still not known?" only
+/// when the text carries an uncertainty marker. Returns nothing (never an
+/// invented question) when the story has no figures and no quotes and no
+/// uncertainty. Each question is capped at 120 characters.
+fn suggested_questions_for(conn: &Connection, s: &Story) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    // (1) the top numeric figure's sentence.
+    if let Some(f) = figures_for_story(conn, s).first() {
+        let unit = if f.unit.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", f.unit)
+        };
+        out.push(trunc_question(&format!(
+            "What does the {}{} figure describe?",
+            f.value, unit
+        )));
+    }
+    // (2) the first verbatim quote.
+    if let Some(q) = quotes_for(conn, s).first() {
+        let excerpt = q.excerpt.trim();
+        if !excerpt.is_empty() {
+            out.push(trunc_question(&format!(
+                "What is the context around \"{excerpt}\"?"
+            )));
+        }
+    }
+    // (3) uncertainty, only when the text actually carries the marker.
+    if has_uncertainty(&display_body(conn, s).to_lowercase()) {
+        out.push("What is still not known?".to_string());
+    }
+    out
+}
+
 fn ask(conn: &Connection, q: &str) -> Value {
     // M-eval (docs/eval-ask-2026-12-30.md): search EVERY stored story,
     // not the feed-display pool — feed_order drops significance-0 filler

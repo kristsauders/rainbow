@@ -22,10 +22,10 @@ use crate::{
     resolve_strategy, respond, respond_not_found, respond_redirect, respond_with_extra,
     route_label, safe_asset_rel, safe_snippet, save_story, saved_ids, scheduler_config,
     search_article_fts, search_fts, search_ranked, set_api_route, set_preference, settings_html,
-    sources_html, stories_for_ranked_ids, story_timeline, stream_bounded, summary_for,
-    toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story,
-    url_encode, visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html, what_changed_html,
-    why_clustered,
+    sources_html, stories_for_ranked_ids, story_timeline, stream_bounded, suggested_questions_for,
+    summary_for, toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local,
+    unsave_story, url_encode, visit_page_ids, visit_since, warm_head_jobs, welcome_panel_html,
+    what_changed_html, why_clustered,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -477,6 +477,11 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                     "answer": "system"
                 });
             }
+            // T86: suggested Ask questions, built deterministically from
+            // the stored text (no model call); absent when the flag is off.
+            if feature_enabled(&config_entries(), "ask_questions") {
+                story_json["suggested_questions"] = json!(suggested_questions_for(&conn, &s));
+            }
             respond(stream, 200, "application/json", &story_json.to_string());
             return;
         }
@@ -536,15 +541,33 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let gist = gist_html(&conn, &s, voices);
             let comparison = comparison_html(&conn, &s, &rel);
             let why_text = why_clustered(&s, &rel, gravity_move_reason(&conn, s.id).as_deref());
+            // T86: quiet suggested-question buttons inside the ask form;
+            // empty when the flag is off, so the markup is unchanged.
+            let suggested = if feature_enabled(&config_entries(), "ask_questions") {
+                use std::fmt::Write as _;
+                let mut out = String::new();
+                for q in suggested_questions_for(&conn, &s) {
+                    let _ = write!(
+                        out,
+                        "<button type=\"button\" class=\"ghost\" data-action=\"ask-suggested\" data-q=\"{}\">{}</button>",
+                        esc(&q),
+                        esc(&q)
+                    );
+                }
+                out
+            } else {
+                String::new()
+            };
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><section class=\"tool\"><h2>Why this story?</h2><p class=\"why\"{dv_why}>{why}</p></section><section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required><button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section><section class=\"tool\"><h2>Why this story?</h2><p class=\"why\"{dv_why}>{why}</p></section><section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required>{suggested}<button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
                     title = esc(&s.title),
                     dv_h1 = dv("source"),
                     dv_prose = dv("source"),
                     dv_why = dv("system"),
                     dv_ans = dv("system"),
+                    suggested = suggested,
                     source = esc(&s.source),
                     topic = esc(&s.topic),
                     topic_href = url_encode(&s.topic),

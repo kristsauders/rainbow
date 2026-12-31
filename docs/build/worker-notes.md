@@ -58,6 +58,7 @@ This is the shared notebook for small models working through
 | T83 | host-opencode | 2026-12-31 22:49 | see note below | done |
 | T84 | host-opencode | 2026-12-31 22:53 | see note below | done |
 | T85 | host-opencode | 2026-12-31 22:58 | see note below | done |
+| T86 | host-opencode | 2026-12-31 23:02 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -1287,6 +1288,41 @@ This is the shared notebook for small models working through
 - Follow-ups noticed: the bar value text is clipped if a unit is very
   long; plot width is sized for typical units. A future pass could wrap or
   truncate long value+unit strings.
+
+### T86 — Suggested Ask questions from story gaps (done)
+- Files: `crates/rainbow-cli/src/main.rs` (`suggested_questions_for`,
+  `has_uncertainty`, `trunc_question`), `crates/rainbow-cli/src/router.rs`
+  (API `suggested_questions` + story-page buttons),
+  `crates/rainbow-ui/src/js/35-sheet.js` (sheet buttons),
+  `50-actions.js` (`askSuggested`), `60-listeners.js` (dispatch),
+  `tests/http.rs` (1 test), `scripts/experiment_run.py` (already
+  registered `ask_questions`).
+- What changed (all behind `feature.ask_questions`, default off):
+  - `suggested_questions_for` builds questions deterministically from the
+    stored text with no model call: (1) from the top numeric figure's
+    sentence, (2) from the first verbatim quote, (3) "What is still not
+    known?" only when the text carries an uncertainty marker (`may`,
+    `unclear`, `could`, `investigating` as whole tokens, or the phrase
+    `not yet`). Each is capped at 120 chars. A story with no figures,
+    quotes or markers yields an empty list (never an invented question).
+  - `/api/story/{id}` adds `"suggested_questions": [...]` when the flag is
+    on; the story page and reader sheet render quiet
+    `data-action="ask-suggested"` buttons that fill the ask form's input
+    and `requestSubmit()`, so a click goes through the exact same validated
+    `/api/ask` path as typing the question. Global Ask scope is untouched
+    (the owner-gated decision stays open).
+- Tests: 1 new (460 total). `t86_suggested_questions_from_story_gaps`:
+  rich story yields 3 questions (figure + quote + uncertainty), each
+  <= 120 chars; flag off adds nothing; a plain story yields an empty list.
+- Experiment: `ask_questions` runs clean; B's /story/1 carries a suggested
+  button, A none (A/B differ).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 460 pass;
+  validate_build ok (46 packets); check_packet full suite ok; check_public
+  clean; reading_flow_check.py passes end-to-end (voices_font_split=yes,
+  console_errors=0).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200.
+- Follow-ups noticed: none.
 
 ## Task note template
 

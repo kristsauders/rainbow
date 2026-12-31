@@ -67,6 +67,7 @@ document.addEventListener('click',function(ev){
   else if(a==='undo-diary'){undoDiary(id);}
   else if(a==='research'){researchPage();}
   else if(a==='research-sheet'){researchSheet(id);}
+  else if(a==='ask-suggested'){askSuggested(el);}
   else if(a==='close-sheet'){closeSheet(true);}
   else if(a==='close-help'){closeHelp();}
 });

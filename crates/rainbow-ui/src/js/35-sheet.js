@@ -53,8 +53,9 @@ function readerHtml(d){
       return '<li><a href="/story/'+o.id+'" data-action="open-sheet" data-id="'+o.id+'">'+esc(o.title)+'</a>'+
         '<span class="src">'+esc(o.source)+' · revision '+o.revision+(o.corrected?' · corrected':'')+'</span></li>';
     }).join('')+'</ul></section>':'';
+  var sugg=(d.suggested_questions&&d.suggested_questions.length)?d.suggested_questions.map(function(q){return '<button type="button" class="ghost" data-action="ask-suggested" data-q="'+esc(q)+'">'+esc(q)+'</button>';}).join(''):'';
   var why=(d.why?'<section class="panel"><h2>Ask about this story</h2><form data-action="ask-sheet" data-id="'+d.id+'">'+
-    '<input id="sheet-q" aria-label="Question about this story" placeholder="What should I know?" required><button>Ask</button></form>'+
+    '<input id="sheet-q" aria-label="Question about this story" placeholder="What should I know?" required>'+sugg+'<button>Ask</button></form>'+
     '<div id="sheet-ans"'+dv('answer')+'></div></section><section class="panel"><h2>Go deeper</h2>'+
     '<button class="btn" data-action="research-sheet" data-id="'+d.id+'">Gather related evidence</button>'+
     '<div id="sheet-res"></div></section><section class="tool"><h2>Why this story?</h2><p>'+esc(d.why)+'</p></section>':'');

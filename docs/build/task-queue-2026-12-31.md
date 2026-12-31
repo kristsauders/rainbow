@@ -103,7 +103,7 @@ Legend: `queued` (ready), `doing`, `done`, `blocked` (owner/hardware), `deferred
 | T83 | P2 | 6 | Computed-font e2e check for two voices | `voices` | T82, T74 | done |
 | T84 | P2 | 6 | Structured figure_spec extraction + verbatim check | `charts` | T49 | done |
 | T85 | P2 | 6 | Code-drawn SVG bars and timeline | `charts` | T84 | done |
-| T86 | P2 | 6 | Suggested Ask questions from story gaps | `ask_questions` | T63 | queued |
+| T86 | P2 | 6 | Suggested Ask questions from story gaps | `ask_questions` | T63 | done |
 | T87 | P3 | 6 | Streamed Ask answers (SSE) | `ask_stream` | T86 | queued |
 | T88 | P3 | 6 | Seasonal publisher support list in private report | — | — | queued |
 | T89 | P2 | 6 | Client-side speed measurement in reading_flow_check | — | T60 | queued |

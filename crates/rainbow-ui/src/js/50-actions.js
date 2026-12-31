@@ -132,6 +132,16 @@ function askPage(form){
     })
     .catch(function(e){if(!rbAborted(e))a.textContent='Could not ask right now.';});
 }
+// T86: a suggested question fills the nearest ask form's input and
+// submits it, so it goes through the exact same validated path as typing
+// the question by hand (page form or sheet form).
+function askSuggested(el){
+  var q=el.getAttribute('data-q')||'';
+  var form=el.closest('form[data-action]');if(!form)return;
+  var input=form.querySelector('input');if(!input)return;
+  input.value=q;
+  if(form.requestSubmit)form.requestSubmit();
+}
 async function researchPage(){
   var id=storyIdFromPath();if(!id)return;
   var el=document.getElementById('res');

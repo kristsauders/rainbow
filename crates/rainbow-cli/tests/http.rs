@@ -6364,3 +6364,91 @@ fn t82_voices_metadata_in_story_api() {
     assert_eq!(d2["title"], serde_json::json!("T82 harvest story"));
     drop(srv2);
 }
+
+/// T86: with `feature.ask_questions` on, `/api/story/{id}` carries
+/// suggested questions built deterministically from the stored text: one
+/// from the top numeric figure, one from the first verbatim quote, and the
+/// uncertainty question only when the text carries a marker. Each is
+/// capped at 120 chars. With the flag off the key is absent, and a story
+/// with no figures/quotes/markers yields an empty list (never invented).
+#[test]
+fn t86_suggested_questions_from_story_gaps() {
+    let seed_rich = |home: &std::path::Path| {
+        let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            r#"INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected)
+               VALUES(9102,'https://t86.example/1','T86 harvest story','A stored summary.','Harvest yields rose 12 percent to 4.5 million tons, the ministry said. "The harvest is the best we have seen in a decade," the minister told reporters at a news conference this week. The outcome may still change.','Fixture Wire (synthetic)','world','en',1735600000,50,1,1,0)"#,
+            [],
+        )
+        .unwrap();
+    };
+    let seed_plain = |home: &std::path::Path| {
+        let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected) \
+             VALUES(9103,'https://t86.example/2','T86 plain story','A stored summary.','The council met on Tuesday and approved the budget without debate.','Fixture Wire (synthetic)','world','en',1735600000,50,1,1,0)",
+            [],
+        )
+        .unwrap();
+    };
+    // Flag on, rich story: three suggested questions, each <= 120 chars.
+    let srv = start();
+    seed_rich(&srv.home);
+    let cfg = std::fs::read_to_string(srv.home.join("config.toml")).unwrap();
+    std::fs::write(
+        srv.home.join("config.toml"),
+        format!("{cfg}\n[feature]\nask_questions = \"on\"\n"),
+    )
+    .unwrap();
+    let api = req(&srv.base, "GET", "/api/story/9102", &[], None)
+        .unwrap()
+        .body;
+    let d: serde_json::Value = serde_json::from_str(&api).unwrap();
+    let sq = d["suggested_questions"]
+        .as_array()
+        .expect("suggested_questions present");
+    assert_eq!(sq.len(), 3, "figure + quote + uncertainty: {sq:?}");
+    for q in sq {
+        let s = q.as_str().unwrap();
+        assert!(s.chars().count() <= 120, "question capped: {s}");
+    }
+    assert!(
+        sq.iter()
+            .any(|q| q.as_str().unwrap().contains("12 percent")),
+        "a question from the top figure: {sq:?}"
+    );
+    assert!(
+        sq.iter()
+            .any(|q| q.as_str().unwrap() == "What is still not known?"),
+        "the uncertainty question: {sq:?}"
+    );
+    drop(srv);
+    // Flag off: the key is absent (backward compatible).
+    let srv2 = start();
+    seed_rich(&srv2.home);
+    let api2 = req(&srv2.base, "GET", "/api/story/9102", &[], None)
+        .unwrap()
+        .body;
+    let d2: serde_json::Value = serde_json::from_str(&api2).unwrap();
+    assert!(
+        d2.get("suggested_questions").is_none(),
+        "flag off adds nothing"
+    );
+    drop(srv2);
+    // Flag on but a plain story: an empty list, never an invented question.
+    let srv3 = start();
+    seed_plain(&srv3.home);
+    let cfg3 = std::fs::read_to_string(srv3.home.join("config.toml")).unwrap();
+    std::fs::write(
+        srv3.home.join("config.toml"),
+        format!("{cfg3}\n[feature]\nask_questions = \"on\"\n"),
+    )
+    .unwrap();
+    let api3 = req(&srv3.base, "GET", "/api/story/9103", &[], None)
+        .unwrap()
+        .body;
+    let d3: serde_json::Value = serde_json::from_str(&api3).unwrap();
+    let sq3 = d3["suggested_questions"].as_array().expect("present");
+    assert_eq!(sq3.len(), 0, "no figures/quotes/markers: {sq3:?}");
+    drop(srv3);
+}
