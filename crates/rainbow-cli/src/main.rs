@@ -8194,7 +8194,7 @@ fn claim_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
 }
 /// Return a leased job to `queued` for retry, or mark it `failed`
 /// once it has used its attempts. Owner-checked like `commit_job`.
-fn fail_job(conn: &Connection, id: i64, owner: &str, max_attempts: i64) -> bool {
+fn fail_job(conn: &Connection, id: i64, owner: &str, now: i64, max_attempts: i64) -> bool {
     let attempts: Option<i64> = conn
         .query_row(
             "SELECT attempts FROM jobs WHERE id=?1 AND status='leased' AND lease_owner=?2",
@@ -8211,8 +8211,8 @@ fn fail_job(conn: &Connection, id: i64, owner: &str, max_attempts: i64) -> bool 
         "failed"
     };
     conn.execute(
-        "UPDATE jobs SET status=?1, lease_owner=NULL, lease_until=0 WHERE id=?2 AND status='leased' AND lease_owner=?3",
-        params![target, id, owner],
+        "UPDATE jobs SET status=?1, lease_owner=NULL, lease_until=0, done_at=CASE WHEN ?1='failed' THEN ?4 ELSE done_at END WHERE id=?2 AND status='leased' AND lease_owner=?3",
+        params![target, id, owner, now],
     )
     .is_ok_and(|n| n == 1)
 }
@@ -8387,7 +8387,7 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             commit_job(conn, id, owner, now);
         } else {
             // Low disk refused the work: retry later instead of claiming done.
-            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
         }
     } else if kind == "research" {
         let payload: String = conn
@@ -8400,10 +8400,10 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             if !commit_with_result(conn, id, owner, now, |c| {
                 write_research_result(c, story_id, &ans)
             }) {
-                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
             }
         } else {
-            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
         }
     } else if kind == "summary" {
         let payload: String = conn
@@ -8416,10 +8416,10 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             if !commit_with_result(conn, id, owner, now, |c| {
                 write_summary(c, story_id, story.revision, &body, &model, &citations)
             }) {
-                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
             }
         } else {
-            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
         }
     } else if kind == "comparison" {
         let payload: String = conn
@@ -8432,10 +8432,10 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             if !commit_with_result(conn, id, owner, now, |c| {
                 write_comparison(c, story_id, story.revision, &body, &model, &citations)
             }) {
-                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
             }
         } else {
-            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
         }
     } else if kind == "cluster" {
         let payload: String = conn
@@ -8452,10 +8452,10 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
             if !commit_with_result(conn, id, owner, now, |c| {
                 write_cluster_judgment(c, &au, &bu, same, &model)
             }) {
-                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
             }
         } else {
-            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
         }
     } else if kind == "article" {
         // Backlog drain: one guarded fetch attempt per story; the success or
@@ -8472,15 +8472,15 @@ fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i64> {
                 Ok(text) => write_article_success(c, story_id, &story.url, text),
                 Err(e) => write_article_failure(c, story_id, &story.url, e),
             }) {
-                fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+                fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
             }
         } else {
-            fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+            fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
         }
     } else if kind == "ping" {
         commit_job(conn, id, owner, now);
     } else {
-        fail_job(conn, id, owner, MAX_JOB_ATTEMPTS);
+        fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS);
     }
     Some(id)
 }
@@ -14369,6 +14369,10 @@ mod tests {
                 .unwrap(),
             "failed"
         );
+        let done_at: i64 = conn
+            .query_row("SELECT done_at FROM jobs WHERE id=?1", [boom], |r| r.get(0))
+            .unwrap();
+        assert_eq!(done_at, 100, "failed jobs record when they failed");
         assert_eq!(run_one_job(&conn, "w1", 100), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
