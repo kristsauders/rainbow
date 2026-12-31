@@ -14526,6 +14526,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn b5_source_forms_surface_server_errors_and_import_counts() {
+        assert!(
+            JS.contains("toast(d.error||'Could not add source')"),
+            "add-source shows the server's actual refusal reason"
+        );
+        assert!(
+            JS.contains("toast('Imported '+d.added+' source(s)')")
+                && JS.contains("toast('No new sources found in that file')"),
+            "OPML import reports how many sources were added"
+        );
+    }
+
+    #[test]
     fn u01_sheet_gestures_and_escape_are_wired() {
         assert!(
             JS.contains("function attachSheetGestures") && JS.contains("function sheetFeedIds")

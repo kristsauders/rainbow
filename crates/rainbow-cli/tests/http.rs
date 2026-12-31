@@ -489,7 +489,17 @@ fn http_sources_add_guard_rejects_private_and_empty() {
         )
         .unwrap();
         assert_eq!(r.status, 400, "private source {url} must be rejected");
+        assert!(
+            r.body.to_lowercase().contains("private"),
+            "the refusal names the actual guard: {}",
+            r.body
+        );
     }
+    let page = req(&srv.base, "GET", "/sources", &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("data-action=\"add-source\""));
+    assert!(page.body.contains("Export OPML") && page.body.contains("Import OPML"));
+    assert!(page.body.contains("class=\"health"));
 }
 
 #[test]
