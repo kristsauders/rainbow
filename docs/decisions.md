@@ -857,3 +857,38 @@ answer. The first four change what he will experience or something he decided.
   The reading page should be Rainbow's own clean brief, not an aggregator
   wall (direction recorded in Phase F tasks).
 - **Status:** accepted (owner direction 2026-12-30).
+
+## 2026-12-30 — Bound `story_revisions` growth (G1)
+- **Decision:** Once a day (scheduler gate `last_revision_bound`, plus the
+  manual `rainbow maintain revisions`), bounding runs over
+  `story_revisions`:
+  1. **Stub old revisions.** For every story that is not saved, keep the
+     newest 5 revisions in full (body + summary) and clear `body`/`summary`
+     on older ones, keeping `id`, `story_id`, `revision`, `url`, `title`,
+     `source` and `saved_at`. The audit trail ("what changed, when, under
+     which title") stays honest; the stored text of superseded versions is
+     dropped.
+  2. **Saved stories keep everything.** Any revision of a story with a row in
+     `saved` is never stubbed.
+  3. **Orphan sweep.** Revisions whose story no longer exists (pruned or
+     deleted) are dropped once their own `saved_at` is older than 30 days.
+     Per-story prune time is not recorded, so the revision's snapshot time is
+     a documented approximation: an orphan snapshotted recently survives 30
+     more days, which only delays cleanup and never loses data early.
+- **Why:** Every body change snapshots the full old body forever (the
+  Chalkbeat bug left 1,438 rows / 8 MB of duplicated text; `e413aa5`). Live
+  store 2026-12-30: 583 revisions (~593 KB of bodies), growing with every
+  correction. Citations embed their excerpts inline in
+  `story_summaries.citations` (JSON) and cascade-delete with the story, and
+  the only production reader of `story_revisions` is the story page's
+  collapsed prior-versions list (`revision,title`, LIMIT 5), so stubbing old
+  bodies breaks no verification path and no rendering.
+- **How:** `bound_story_revisions(conn, now, keep_full=5, orphan_days=30)` in
+  `rainbow-store` (idempotent: stubbing clears bodies, the `body<>''` guard
+  makes re-runs cheap); wired into the scheduler tick next to
+  `auto_prune_if_due` so it runs even when retention is disabled, into
+  `cmd_maintain revisions`, and `rainbow health` gains revision row count and
+  body bytes. Tests cover: newest-5 kept, older stubbed, saved story
+  untouched, orphan older/newer than 30 days, idempotence.
+- **Status:** accepted (agent-decidable within build profile, per the G1 task
+  text). No schema change; no ranking/prompt change.

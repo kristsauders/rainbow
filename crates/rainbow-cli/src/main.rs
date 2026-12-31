@@ -37,7 +37,8 @@ use rainbow_llm::{
 };
 #[allow(unused_imports)]
 use rainbow_store::{
-    SCHEMA, SCHEMA_VERSION, cleanup_stored_text, ensure_indexes, insert_story, migrate,
+    SCHEMA, SCHEMA_VERSION, bound_story_revisions, cleanup_stored_text, ensure_indexes,
+    insert_story, migrate,
 };
 mod visit;
 use visit::{
@@ -5338,6 +5339,7 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
             // the scheduler: a visit's pages must stay frozen underfoot.
             let upkeep = maintenance_tick(&conn, now());
             let pruned = auto_prune_if_due(&conn, now());
+            let (rev_stubbed, rev_dropped) = bound_revisions_if_due(&conn, now());
             let gists = enqueue_visible_summaries(&conn, 30);
             let comparisons = enqueue_visit_comparisons(&conn, 20);
             let saved_gists = enqueue_saved_summaries(&conn, 5);
@@ -5360,7 +5362,7 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
                 );
             }
             println!(
-                "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
+                "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, rev_stubbed={rev_stubbed}, rev_orphans_dropped={rev_dropped}, gist_jobs={gists}, comparison_jobs={comparisons}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
             );
         }
     });
@@ -5938,9 +5940,16 @@ fn cmd_health() {
     let jobs_queued = count("SELECT COUNT(*) FROM jobs WHERE status='queued'");
     let jobs_leased = count("SELECT COUNT(*) FROM jobs WHERE status='leased'");
     let free_mb = available_kb(&data_dir()).map_or(-1, |kb| kb / 1024);
+    let (rev_rows, rev_bytes): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(LENGTH(body)+LENGTH(summary)),0) FROM story_revisions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0, 0));
     println!("rainbow health @ {}", relative_time(now, now));
     println!(
-        "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} leased={jobs_leased} disk_free_mb={free_mb}"
+        "stories={stories} (24h={recent_24h}, 7d={recent_7d}) sources_healthy={healthy_sources}/{enabled_sources} jobs queued={jobs_queued} leased={jobs_leased} disk_free_mb={free_mb} revisions={rev_rows} rev_body_bytes={rev_bytes}"
     );
     if issues.is_empty() {
         println!("issues: none");
@@ -7406,6 +7415,30 @@ fn auto_prune_if_due(conn: &Connection, now_ts: i64) -> i64 {
     }
 }
 
+/// G1: bound `story_revisions` at most once a day, gated by the
+/// maintenance table so it runs even when retention is disabled. Returns
+/// the pair (`stubbed`, `orphan_dropped`).
+fn bound_revisions_if_due(conn: &Connection, now_ts: i64) -> (usize, usize) {
+    let last = maintenance_value(conn, "last_revision_bound")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    if !auto_prune_due(last, now_ts) {
+        return (0, 0);
+    }
+    match bound_story_revisions(conn, now_ts, 5, 30) {
+        Ok(res) => {
+            if !set_maintenance_value(conn, "last_revision_bound", &now_ts.to_string()) {
+                eprintln!("revision bounding: could not record last_revision_bound");
+            }
+            res
+        }
+        Err(e) => {
+            eprintln!("revision bounding failed (will retry next tick): {e}");
+            (0, 0)
+        }
+    }
+}
+
 /// L04 cited-passage retention audit: counts stories older than
 /// `days` (total and saved), preserved prior revisions, and
 /// orphaned revisions whose story was pruned. Orphans are a
@@ -7789,8 +7822,27 @@ fn cmd_maintain(args: &[String]) {
         println!("vacuum ok");
         return;
     }
+    if args.first().map(String::as_str) == Some("revisions") {
+        // G1: manual bound pass (newest 5 full, older stubbed, saved kept,
+        // orphans older than 30 days dropped). Also records the daily gate
+        // so the scheduler does not repeat the same day.
+        let conn = open_db();
+        let ts = now();
+        match bound_story_revisions(&conn, ts, 5, 30) {
+            Ok((stubbed, dropped)) => {
+                println!("revision bounding: stubbed={stubbed} orphan_dropped={dropped}");
+                if !set_maintenance_value(&conn, "last_revision_bound", &ts.to_string()) {
+                    eprintln!("revision bounding: could not record last_revision_bound");
+                }
+            }
+            Err(e) => err_exit(&format!("revision bounding failed: {e}")),
+        }
+        return;
+    }
     if args.first().map(String::as_str) != Some("prune") {
-        eprintln!("usage: rainbow maintain prune <days> | health | disk | audit <days> | vacuum");
+        eprintln!(
+            "usage: rainbow maintain prune <days> | revisions | health | disk | audit <days> | vacuum"
+        );
         std::process::exit(2);
     }
     let Ok(days) = args.get(1).map_or("", String::as_str).parse::<i64>() else {
@@ -11907,6 +11959,174 @@ mod tests {
             .unwrap(),
             "first body"
         );
+    }
+    #[test]
+    fn g1_bound_revisions_keeps_newest_five_and_stubs_older() {
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mk = |body: &str| Story {
+            id: 0,
+            url: "https://ex.com/g1".into(),
+            title: "Story".into(),
+            summary: "s".into(),
+            body: body.into(),
+            source: "Wire".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        // 7 distinct bodies -> 6 snapshot rows, current revision 7.
+        for i in 1..=7 {
+            insert_story(&conn, &mk(&format!("body {i}"))).unwrap();
+        }
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM story_revisions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 6);
+        let (stubbed, dropped) = bound_story_revisions(&conn, 2_000_000_000, 5, 30).unwrap();
+        assert_eq!((stubbed, dropped), (1, 0));
+        // The oldest snapshot (revision 1) is stubbed: title/date survive,
+        // the text is cleared.
+        let (body, title): (String, String) = conn
+            .query_row(
+                "SELECT body, title FROM story_revisions WHERE revision=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(body, "");
+        assert_eq!(title, "Story");
+        // The newest five keep their full text.
+        let full: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM story_revisions WHERE body<>''",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(full, 5);
+        // Idempotent: a second pass stubs nothing more.
+        let (stubbed2, _) = bound_story_revisions(&conn, 2_000_000_000, 5, 30).unwrap();
+        assert_eq!(stubbed2, 0);
+    }
+    #[test]
+    fn g1_bound_revisions_keeps_saved_stories_full() {
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mk = |url: &str, body: &str| Story {
+            id: 0,
+            url: url.into(),
+            title: "Story".into(),
+            summary: "s".into(),
+            body: body.into(),
+            source: "Wire".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        for url in ["https://ex.com/save", "https://ex.com/free"] {
+            for i in 1..=7 {
+                insert_story(&conn, &mk(url, &format!("{url} body {i}"))).unwrap();
+            }
+        }
+        let saved_id: i64 = conn
+            .query_row(
+                "SELECT id FROM stories WHERE url='https://ex.com/save'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO saved(story_id,saved_at) VALUES(?1,?2)",
+            params![saved_id, 1_900_000_000_i64],
+        )
+        .unwrap();
+        let (stubbed, _) = bound_story_revisions(&conn, 2_000_000_000, 5, 30).unwrap();
+        // Only the unsaved story's oldest revision is stubbed; the saved
+        // story keeps all six snapshots in full.
+        assert_eq!(stubbed, 1);
+        let saved_full: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM story_revisions WHERE story_id=?1 AND body<>''",
+                params![saved_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved_full, 6);
+    }
+    #[test]
+    fn g1_bound_revisions_drops_orphans_older_than_thirty_days() {
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let now: i64 = 2_000_000_000;
+        for (url, saved_at) in [
+            ("https://ex.com/orphan-old", now - 40 * 86_400),
+            ("https://ex.com/orphan-new", now - 86_400),
+        ] {
+            conn.execute(
+                "INSERT INTO stories(url,title,topic,significance,published) VALUES(?1,'T','world',1,1)",
+                params![url],
+            )
+            .unwrap();
+            let id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO story_revisions(story_id,revision,url,title,summary,body,source,saved_at) VALUES(?1,1,?2,'T','s','old body','Wire',?3)",
+                params![id, url, saved_at],
+            )
+            .unwrap();
+            // Simulate the story being pruned: the revision becomes an
+            // orphan keyed by a story id that no longer exists.
+            conn.execute("DELETE FROM stories WHERE id=?1", params![id])
+                .unwrap();
+        }
+        let (stubbed, dropped) = bound_story_revisions(&conn, now, 5, 30).unwrap();
+        assert_eq!((stubbed, dropped), (0, 1));
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM story_revisions WHERE story_id NOT IN (SELECT id FROM stories)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 1, "the fresh orphan survives 30 more days");
+    }
+    #[test]
+    fn g1_revision_bound_gate_runs_once_a_day() {
+        let conn = Connection::open(":memory:").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let mk = |body: &str| Story {
+            id: 0,
+            url: "https://ex.com/gate".into(),
+            title: "Story".into(),
+            summary: "s".into(),
+            body: body.into(),
+            source: "Wire".into(),
+            topic: "world".into(),
+            lang: "en".into(),
+            published: 1,
+            significance: 10,
+            independent: 1,
+            revision: 1,
+            corrected: false,
+        };
+        for i in 1..=7 {
+            insert_story(&conn, &mk(&format!("body {i}"))).unwrap();
+        }
+        let now: i64 = 2_000_000_000;
+        let (stubbed, _) = bound_revisions_if_due(&conn, now);
+        assert_eq!(stubbed, 1, "first tick bounds the table");
+        let (again, _) = bound_revisions_if_due(&conn, now + 3_600);
+        assert_eq!(again, 0, "the gate blocks a second run the same day");
+        let (next, _) = bound_revisions_if_due(&conn, now + 86_400);
+        assert_eq!(next, 0, "the next day runs, but nothing is left to stub");
     }
     #[test]
     fn i04_fts_matches_after_insert_and_revision() {

@@ -328,3 +328,45 @@ pub fn insert_story(conn: &Connection, s: &Story) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// G1 (decision 2026-12-30): bound `story_revisions` growth. For every
+/// story that is not saved, keep the newest `keep_full` revisions in full
+/// and clear `body`/`summary` on older ones, leaving the audit trail
+/// (`id`/`story_id`/`revision`/`url`/`title`/`source`/`saved_at`) intact. Revisions of
+/// saved stories are never touched. Orphan revisions (their story was
+/// pruned or deleted) are dropped once their own `saved_at` is older than
+/// `orphan_days`; per-story prune time is not recorded, so the snapshot
+/// time is the documented approximation. Idempotent: the `body<>''` guard
+/// makes repeat runs cheap. Returns the pair (`stubbed`, `orphan_dropped`).
+pub fn bound_story_revisions(
+    conn: &Connection,
+    now: i64,
+    keep_full: i64,
+    orphan_days: i64,
+) -> Result<(usize, usize), String> {
+    let stubbed = conn
+        .execute(
+            "UPDATE story_revisions
+                SET body='', summary=''
+              WHERE body <> ''
+                AND story_id NOT IN (SELECT story_id FROM saved)
+                AND id NOT IN (
+                    SELECT id FROM story_revisions r2
+                    WHERE r2.story_id = story_revisions.story_id
+                    ORDER BY r2.revision DESC, r2.id DESC
+                    LIMIT ?1
+                )",
+            params![keep_full],
+        )
+        .map_err(|e| e.to_string())?;
+    let orphan_cutoff = now - orphan_days * 86_400;
+    let dropped = conn
+        .execute(
+            "DELETE FROM story_revisions
+              WHERE story_id NOT IN (SELECT id FROM stories)
+                AND saved_at < ?1",
+            params![orphan_cutoff],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok((stubbed, dropped))
+}

@@ -455,14 +455,12 @@ evaluation result plus a `docs/decisions.md` entry.
   quotes, truncation boundaries, escaping, no-quote stories; e2e with a seeded
   story. Coordinates with F3 (quotes may replace aggregate passages).
   Acceptance: tests green, no invented text.
-- [ ] **F7. Extractive timeline quality (interim until F2).** Hide the
-  extractive timeline when fewer than 2 distinct dated sentences exist (a
-  single passing year on a book list/opinion is noise; an event has multiple
-  dated beats). Keep the full dated sentences, cap 5, dedupe, and update
-  tests/order expectations. Check live stories like the Best Books piece (no
-  timeline) vs a Russia-Ukraine/POW story (2+ entries). If F2 lands first,
-  make this the fallback rule for stories without a model timeline.
-  Acceptance: unit + live sample check, no ranking change.
+- [x] **F7. Extractive timeline quality (interim until F2).** Done
+  `cc220f2`: the timeline shows only when at least two distinct dated
+  sentences exist (`main.rs` timeline_html rule); full dated sentences kept,
+  capped, deduped; tests updated and live sample checked (Best Books piece
+  has no timeline). No ranking change. If F2 lands first, this becomes the
+  fallback rule. Acceptance met: unit + live sample check.
 - [ ] **F8. Declutter the story page footer.** Move the feedback row, "Why
   this story?", Ask and Go deeper into a compact footer or collapsible panels
   so the top of the story reads as our brief rather than a dashboard. Keep
@@ -642,15 +640,22 @@ rest from the security, performance, product, code, ops and test passes.
 Finish each with the usual gates, a regression test where code changed, and a
 dated line in the progress log.
 
-- [ ] **G1. Bound `story_revisions` growth (decision first).** Every body
-  change snapshots the full old body forever (citations point at revisions).
-  Write a short decision entry proposing: keep the newest 5 revisions per
-  story in full, keep older revisions as title/revision/date stubs without
-  bodies, and drop revisions whose story was pruned after 30 more days.
-  Then implement in `rainbow-store` + `cmd_maintain`/auto-prune with tests
-  (stub keeps citation audit honest; saved stories keep everything), and
-  add the revision row count and bytes to `rainbow health`. Acceptance:
-  decision + tests + health line.
+- [x] **G1. Bound `story_revisions` growth (decision first).** Done:
+  decision entry "Bound `story_revisions` growth (G1)" in
+  `docs/decisions.md`; `bound_story_revisions(conn, now, keep_full=5,
+  orphan_days=30)` in `rainbow-store` (newest 5 full, older stubbed to
+  title/revision/date, saved stories untouched, orphans older than 30 days
+  dropped); daily scheduler gate `last_revision_bound` (runs even when
+  retention is disabled) + `rainbow maintain revisions`; `rainbow health`
+  gains `revisions=` and `rev_body_bytes=`. Tests:
+  `g1_bound_revisions_keeps_newest_five_and_stubs_older`,
+  `g1_bound_revisions_keeps_saved_stories_full`,
+  `g1_bound_revisions_drops_orphans_older_than_thirty_days`,
+  `g1_revision_bound_gate_runs_once_a_day`. Temp-home e2e: seeded 6+6
+  revisions, a saved story and two orphans; first pass `stubbed=1
+  orphan_dropped=1` with exactly the right rows stubbed/dropped, second pass
+  idempotent, health shows the new line. Full gates green (198 unit + 41
+  e2e).
 - [x] **G2. Detect URL collapse inside one feed pass.** Done: `collapse_feed_items`
   (called in `cmd_ingest` before `insert_story`) keeps the first item per
   link, skips items without an http(s) link, and logs a per-feed warning with
@@ -835,17 +840,17 @@ From `docs/reviews/followup-review-2026-12-30.md`.
   per request (`model_same_set`) and use it in `dedupe_versions`,
   `related_versions`, `comparison_cluster`; test a 3-node chain and a
   different-verdict pair. Acceptance: eval + decision + tests.
-- [ ] **H3. Route CLI `add-source` through the guarded insert.** `cmd_add_source`
-  does a raw INSERT while the web/API path uses `add_source_row`. Make all
-  add paths call `add_source_row` (URL guard, caps from G12) and test that a
-  private URL is refused from the CLI. Acceptance: test + consistent errors.
-- [ ] **H4. Privacy response headers.** Add `Referrer-Policy: no-referrer`
-  and `Permissions-Policy: camera=(), microphone=(), geolocation=()` to
-  `SECURITY_HEADERS`; assert both in the HTTP header test and on redirects.
-  Acceptance: tests green.
-- [ ] **H5. Trim feed item URLs.** Trim whitespace around URLs in
-  `parse_feed` (RSS `<link>`, Atom `href`, JSON Feed `url`) and in `Story`
-  creation; add a whitespace-feed test. Acceptance: tests green.
+- [x] **H3. Route CLI `add-source` through the guarded insert.** Done
+  `cc220f2`: `cmd_add_source` calls the guarded insert path; private URLs are
+  refused from the CLI with the same error as the web path; e2e assertion in
+  `crates/rainbow-cli/tests/http.rs`. Gates green.
+- [x] **H4. Privacy response headers.** Done `cc220f2`: `Referrer-Policy:
+  no-referrer` and `Permissions-Policy: camera=(), microphone=(),
+  geolocation=()` in `SECURITY_HEADERS`; asserted in the HTTP header test and
+  on redirects. Gates green.
+- [x] **H5. Trim feed item URLs.** Done `cc220f2`: whitespace trimmed around
+  URLs in `parse_feed` for RSS `<link>`, Atom `href` and JSON Feed `url`, plus
+  a whitespace-feed regression test and an extract trim test. Gates green.
 - [ ] **H6. URL canonicalization proposal (identity-adjacent, evaluate
   first).** Same article sometimes appears with `utm_*`, `fbclid`, or a
   trailing slash, creating extra rows/revisions. Write a proposal evaluating
@@ -865,6 +870,35 @@ From `docs/reviews/followup-review-2026-12-30.md`.
   budget-day has passed, and show the newest 3 (kind + payload + attempt
   count). Test with mixed historical/current failed jobs. Acceptance: pure
   formatting test + live output reads clearly.
+
+## Phase J: story-content and UI audit findings (2026-12-30)
+
+Source: `docs/reviews/content-ui-audit-2026-12-30.md` (owner-requested audit
+of live read pages).
+
+- [ ] **J1. Figure quality: year units, captions and credits.** Extend the
+  weak-unit filter so bare years/decades ("2028", "2030 target"), number+noun
+  pairs like "2 diabetes" and caption-shaped sentences do not render as
+  figures; strip photo-credit fragments ("(Samuel Corum/Getty Images)",
+  "Reuters", trailing "· Photo:") and caption sentences (typically start with
+  a year + scene verbs like "celebrate", "signs", "arrive") from figure
+  extraction. Keep the verbatim-sentence guarantee. Sweep the live store
+  (2,084 stories) before/after and record counts; regression tests for each
+  shape found in stories 208/2013/680. Acceptance: tests + live sweep numbers.
+- [ ] **J2. Community-thread quality guard (eval + decision).** Lemmy/HN
+  discussion threads (question-form titles, "what was your ... breaking
+  point") ingest as ordinary stories and get significance scores. Write an
+  evaluation on a snapshot: candidate deterministic rules (question-form title
+  from community sources, link-only posts, score floors) and their effect on
+  the feed; add a `docs/decisions.md` entry; only then implement. Interacts
+  with the blocked significance-scorer decision: do not change ranking
+  weights without that owner decision. Acceptance: eval + decision + tests.
+- [ ] **J3. Kicker/byline dedupe and feedback-note wording.** Remove the
+  duplicated source between the kicker and the byline (kicker keeps Feed ·
+  topic; byline keeps source · date · revision), and rewrite or drop the
+  cryptic "Topic health: Weight up / Weight down" note under the feedback row
+  (a few plain words, or nothing). Update page-order tests and the sheet if it
+  mirrors the markup. Acceptance: tests + live page check.
 
 ## Blocked / owner decisions (document only; do not silently implement)
 
@@ -957,6 +991,19 @@ Append one line per finished task: `DATE TASK_ID commit-hash evidence`.
   (51 feeds, reload/seen copy).
 - 2026-12-30 E2/E3: release receipt + smoke clean, live health reviewed;
   H7/H8 follow-ups added.
+- 2026-12-30 Owner request: gist/comparison attribution shrunk to a small
+  heading badge (tooltip keeps the honest sentence), commit `ef5942b`,
+  deployed and verified live on three gist pages; gates green (194 unit + 41
+  e2e).
+- 2026-12-30 H3/H4/H5/F7 marked done with `cc220f2` evidence (code shipped
+  earlier; queue items were stale).
+- 2026-12-30 Content/UI audit written
+  (`docs/reviews/content-ui-audit-2026-12-30.md`); Phase J tasks J1-J3 added
+  (figure quality, community-thread guard eval, kicker/byline + note cleanup).
+- 2026-12-30 G1: decision entry + `bound_story_revisions` in rainbow-store,
+  daily scheduler gate, `maintain revisions`, health line; 4 unit tests +
+  temp-home e2e (stub/orphan/saved/idempotence all verified); full gates green
+  (198 unit + 41 e2e).
 - 2026-12-30 Owner request: added Phase R standing review tasks R1-R11
   (whole-system, security, UI/UX, code quality, story-page product,
   ops/perf, test coverage, privacy/trust, content, release/docs, idea sweep).
