@@ -137,6 +137,28 @@ fn u03_two_layouts_same_actions_prepaint() {
 }
 
 #[test]
+fn t57_feed_day_markers_research_status_popstate_abort() {
+    // T57/F25: infinite scroll must keep day dividers, so loadMore selects
+    // day markers alongside cards.
+    assert!(
+        JS.contains("main .card, main .day-marker"),
+        "loadMore must select day markers too"
+    );
+    // researchPage must check the POST status the way researchSheet does;
+    // both entry points now carry the guard.
+    assert!(
+        JS.matches("if(!pr.ok){var pd=await pr.json()").count() >= 2,
+        "research status guard must exist in both sheet and page"
+    );
+    // Back navigation must abort pending Ask/Research fetches, so the abort
+    // runs in both closeSheet and the popstate handler.
+    assert!(
+        JS.matches("rbAbortAsk();rbAbortRes();").count() >= 2,
+        "ask/research abort must run in both closeSheet and popstate"
+    );
+}
+
+#[test]
 fn ui_design_study_relative_time_compact_cards_and_fullscreen_reader() {
     assert_eq!(relative_time(0, 1_000_000), "");
     assert_eq!(relative_time(1000, 1030), "just now");

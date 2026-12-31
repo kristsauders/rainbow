@@ -33,6 +33,7 @@ This is the shared notebook for small models working through
 | T52 | host-opencode | 2026-12-31 18:15 | see note below | done |
 | T55 | host-opencode | 2026-12-31 18:40 | see note below | done |
 | T56 | host-opencode | 2026-12-31 19:05 | see note below | done |
+| T57 | host-opencode | 2026-12-31 19:25 | see note below | done |
 
 ### T63 — Feature flag foundation (done)
 - Files: `crates/rainbow-config/src/lib.rs`, `config/rainbow.example.toml`.
@@ -332,6 +333,31 @@ This is the shared notebook for small models working through
   moved to the pure helper at offset 0 so it stays host-independent. Live
   temp-home check on this America/New_York host: a story published
   2026-12-31T04:00:00Z renders `<time datetime="2026-12-30">`. smoke_clean ok.
+- Follow-ups noticed: none.
+
+### T57 — Infinite-scroll markers, research errors, popstate abort (done)
+- Files: `crates/rainbow-ui/src/js/40-feed.js` (`loadMore`), `50-actions.js`
+  (`researchPage`), `35-sheet.js` (popstate handler), `src/tests/render.rs`,
+  `scripts/reading_flow_check.py`.
+- What changed: `loadMore()` now selects `main .card, main .day-marker`, so
+  pages 2+ keep their day dividers during infinite scroll; cards still dedupe
+  by `data-id` while a day marker (carries no id) is always kept, inserted in
+  document order before the sentinel. `researchPage()` checks the POST status
+  and shows `pd.error || 'Could not start research.'` on failure, mirroring
+  `researchSheet()`. The `popstate` handler calls `rbAbortAsk(); rbAbortRes();`
+  before removing the sheet, so back navigation aborts pending Ask/Research
+  fetches.
+- Decision / deviation from card: none. The card's three implementation points
+  map one-to-one onto the three edits.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 426 pass (1 new:
+  `t57_feed_day_markers_research_status_popstate_abort`); validate_build ok
+  (46 packets); check_public ok; check_packet full suite ok.
+- End-to-end: `reading_flow_check.py` fixture now spreads its 55 stories across
+  local days (published ~1 day apart) so day dividers exist; the check asserts
+  the `.day-marker` count grows across infinite scroll (20 -> 40) and every
+  prior assertion (seen, head rotation, position restore, hide, keyboard skip)
+  still passes. Bundle assertions pin the research status guard and the
+  popstate abort in `tests/render.rs`.
 - Follow-ups noticed: none.
 
 ## Task note template

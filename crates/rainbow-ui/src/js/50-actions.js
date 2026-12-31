@@ -139,7 +139,8 @@ async function researchPage(){
   rbResAc=new AbortController();
   el.textContent='Gathering related evidence…';
   try{
-    await fetch('/api/research',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id}),signal:rbResAc.signal});
+    var pr=await fetch('/api/research',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({story_id:id}),signal:rbResAc.signal});
+    if(!pr.ok){var pd=await pr.json().catch(function(){return{};});el.textContent=pd.error||'Could not start research.';return;}
     for(var i=0;i<25;i++){
       await new Promise(function(ok){setTimeout(ok,1000);});
       var r=await fetch('/api/research/'+id,{signal:rbResAc.signal});

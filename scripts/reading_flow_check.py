@@ -111,6 +111,8 @@ async def main():
     subprocess.run([BIN, "init"], env=env, check=True, capture_output=True)
     db = os.path.join(home, "rainbow.sqlite3")
     conn = sqlite3.connect(db)
+    # T57: spread stories across local days (published ~1 day apart) so the
+    # feed carries day dividers and infinite scroll can be checked for them.
     for i in range(55):
         conn.execute(
             "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created) "
@@ -122,7 +124,7 @@ async def main():
                 f"Body text long enough for a feed card in the reading flow check, story {i}, Item{i}delta.",
                 f"Check Wire {i % 5}",
                 "world",
-                5000 + i,
+                5000 + i * 100000,
                 20,
             ),
         )
@@ -164,6 +166,7 @@ async def main():
             await cdp.ev("window.scrollTo(0,0)")
             await asyncio.sleep(0.2)
             shots = [await shot("desktop-light")]
+            markers_before = await cdp.ev("document.querySelectorAll('main .day-marker').length")
 
             # Infinite scroll: scroll to the bottom until page 2+ appends.
             for _ in range(12):
@@ -174,7 +177,9 @@ async def main():
                     break
             all_ids = await cdp.ev("JSON.stringify([].slice.call(document.querySelectorAll('main .card')).map(function(c){return parseInt(c.getAttribute('data-id')||c.id.replace('story-',''),10);}))")
             all_ids = json.loads(all_ids)
+            markers_after = await cdp.ev("document.querySelectorAll('main .day-marker').length")
             assert len(all_ids) > initial_count, f"page 2+ did not append: {len(all_ids)} vs {initial_count}"
+            assert markers_after > markers_before, f"day markers did not grow across infinite scroll: {markers_after} vs {markers_before}"
             assert len(all_ids) == len(set(all_ids)), "duplicate story ids after infinite scroll"
             loc = await cdp.ev("location.pathname")
             assert loc == "/feed", f"infinite scroll navigated away: {loc}"
@@ -293,7 +298,7 @@ async def main():
             await asyncio.sleep(0.3)
             assert await cdp.ev("location.hash") == "#main", "skip link navigates to #main"
             assert await cdp.ev("(document.activeElement||{}).id") == "main", "focus moves to main"
-        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes")
+        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, day_markers {markers_before} -> {markers_after}, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes")
         print("screenshots: " + ", ".join(shots))
     finally:
         if chrome:

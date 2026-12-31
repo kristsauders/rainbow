@@ -21,10 +21,18 @@ function initInfiniteFeed(){
     try{
       var r=await fetch(nextUrl);if(!r.ok)throw 0;
       var html=await r.text();var doc=new DOMParser().parseFromString(html,'text/html');
-      var cards=[].slice.call(doc.querySelectorAll('main .card'));
-      if(!cards.length){done=true;loading=false;return;}
+      // T57/F25: select cards AND day markers so pages 2+ keep their day
+      // dividers instead of dropping them. Cards dedupe by data-id as
+      // before; a day marker carries no id and is kept even when its
+      // adjacent card is already present. Nodes go in before the sentinel
+      // in document order.
+      var nodes=[].slice.call(doc.querySelectorAll('main .card, main .day-marker'));
+      if(!nodes.length){done=true;loading=false;return;}
       var seen={};[].slice.call(main.querySelectorAll('.card')).forEach(function(c){seen[cardKey(c)]=1;});
-      cards.forEach(function(c){var k=cardKey(c);if(seen[k])return;seen[k]=1;main.insertBefore(document.importNode(c,true),sentinel);});
+      nodes.forEach(function(c){
+        if(c.classList&&c.classList.contains('day-marker')){main.insertBefore(document.importNode(c,true),sentinel);return;}
+        var k=cardKey(c);if(seen[k])return;seen[k]=1;main.insertBefore(document.importNode(c,true),sentinel);
+      });
       failures=0;if(retryBtn){retryBtn.remove();retryBtn=null;}
       syncSaved();observeSeenCards();
       var np=doc.querySelector('main .pager a.next');

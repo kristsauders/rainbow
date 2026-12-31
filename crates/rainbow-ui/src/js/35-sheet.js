@@ -100,6 +100,7 @@ function closeSheet(viaHistory){
   restoreOpener();
 }
 window.addEventListener('popstate',function(){
+  rbAbortAsk();rbAbortRes();
   var sh=document.getElementById('sheet');if(sh){sh.remove();document.body.style.overflow='';}
   restoreOpener();
 });
