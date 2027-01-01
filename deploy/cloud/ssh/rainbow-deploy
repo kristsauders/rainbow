@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# rainbow-deploy - the forced command for the rainbow-cloud deploy user
+# (C15, cloud-plan.md §8). This is the ONLY surface the deploy SSH key gets:
+# the authorized_keys entry (see authorized_keys.template) forces this
+# script with `restrict` (no pty, no forwarding, no agent), and this script
+# accepts nothing but its own verbs below. Everything privileged goes
+# through the deploy driver (scripts/cloud_deploy.sh in the release) via
+# sudo, pinned by the sudoers template in this directory.
+#
+# Verbs (the client-specified command arrives in SSH_ORIGINAL_COMMAND; run
+# manually for the dry-run test the same way, with the args as argv):
+#
+#   rainbow-deploy install <version> <sha256>
+#       The tarball rides stdin (a forced command cannot scp/sftp). The
+#       file is staged under the incoming dir under its package name, its
+#       SHA-256 is verified against <sha256>, and the driver installs it.
+#   rainbow-deploy install <tarball-path> <sha256>
+#       Same, for a tarball already on the host (owner manual path; the
+#       path must be absolute and free of `..`).
+#   rainbow-deploy rollback [N]
+#       Flip back N releases (default 1) via the driver.
+#   rainbow-deploy stats
+#       Print `rainbow-cloud admin stats` (the post-deploy smoke hook;
+#       aggregate numbers only, run as the app user when root).
+#
+# Secrets: none. The tarball and its checksum are the whole input; nothing
+# here is ever logged beyond sizes and checksums.
+#
+# Dev-host overrides (never set these on the real host unless you are the
+# dry-run test): RAINBOW_INSTALL_PREFIX, RAINBOW_DEPLOY_INCOMING and
+# RAINBOW_DEPLOY_DIRECT=1 (run the driver directly instead of via sudo).
+set -euo pipefail
+set -f  # no globbing: every token below is validated literally
+
+PREFIX="${RAINBOW_INSTALL_PREFIX:-/opt/rainbow}"
+INCOMING="${RAINBOW_DEPLOY_INCOMING:-/var/lib/rainbow-deploy/incoming}"
+DRIVER="$PREFIX/current/scripts/cloud_deploy.sh"
+
+log() { printf 'rainbow-deploy: %s\n' "$*"; }
+die() { printf 'rainbow-deploy: %s\n' "$*" >&2; exit 1; }
+usage() {
+  sed -n '2,30p' "$0"
+  exit 2
+}
+
+# --- input: forced-command string, or argv for a manual/dev run ----------
+
+if [ -n "${SSH_ORIGINAL_COMMAND:-}" ]; then
+  # shellcheck disable=SC2086,SC2206  (word splitting is the point;
+  # set -f keeps it from globbing, and every token is validated below)
+  args=(${SSH_ORIGINAL_COMMAND})
+else
+  args=("$@")
+fi
+[ "${#args[@]}" -gt 0 ] || usage
+# The client usually prefixes the program name; drop one such token.
+[ "${args[0]}" = "rainbow-deploy" ] && args=("${args[@]:1}")
+[ "${#args[@]}" -gt 0 ] || usage
+verb="${args[0]}"
+rest=("${args[@]:1}")
+
+sha_ok() {
+  case "$1" in
+    *[!0-9a-fA-F]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 64 ]
+}
+
+version_ok() {
+  case "$1" in
+    *[!0-9A-Za-z.]* | "") return 1 ;;
+  esac
+  case "$1" in [0-9]*) return 0 ;; *) return 1 ;; esac
+}
+
+lower() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
+
+# --- privilege: the driver is root-owned work; sudo pins exactly it ------
+# No exec here: the staged-tarball cleanup trap must run when the driver
+# exits, whatever its status.
+
+run_driver() {
+  [ -f "$DRIVER" ] || die "no deploy driver at $DRIVER; the first install goes through cloud-init or the C13 manual flow (runbook §4)"
+  if [ "$(id -u)" -eq 0 ] || [ "${RAINBOW_DEPLOY_DIRECT:-0}" = "1" ]; then
+    "$DRIVER" "$@"
+  else
+    sudo -n "$DRIVER" "$@"
+  fi
+}
+
+STAGED=""
+# Status-0 when nothing was staged: a failing EXIT trap would overwrite
+# the wrapper's exit status (same lesson as the C15 fix in cloud-install).
+cleanup() { [ -z "$STAGED" ] || rm -f -- "$STAGED"; }
+trap cleanup EXIT
+
+# --- verbs ---------------------------------------------------------------
+
+case "$verb" in
+  install)
+    [ "${#rest[@]}" -eq 2 ] || usage
+    a="${rest[0]}"
+    b="$(lower "${rest[1]}")"
+    sha_ok "${rest[1]}" || die "second argument is not a 64-char SHA-256 hex digest"
+    case "$a" in
+      /*)
+        # Path form: an absolute, traversal-free path to an existing file.
+        case "$a" in
+          *..*) die "tarball path must not contain '..'" ;;
+        esac
+        [ -f "$a" ] && [ -r "$a" ] || die "no such readable tarball: $a"
+        actual=$(sha256sum -- "$a" | awk '{print $1}')
+        [ "$actual" = "$b" ] || die "tarball SHA-256 mismatch; nothing installed"
+        log "staged tarball verified: $a"
+        run_driver install "$a" "$b"
+        ;;
+      *)
+        # Stdin form: <version> <sha256>, tarball piped in.
+        version_ok "$a" || die "first argument is not a package version (got '$a')"
+        mkdir -p "$INCOMING"
+        chmod 700 "$INCOMING"
+        arch=$(uname -m)
+        STAGED="$INCOMING/rainbow-cloud-$a-linux-$arch.tar.gz"
+        rm -f -- "$STAGED"
+        cat > "$STAGED"
+        chmod 600 "$STAGED"
+        [ -s "$STAGED" ] || die "stdin was empty; no tarball received"
+        actual=$(sha256sum -- "$STAGED" | awk '{print $1}')
+        if [ "$actual" != "$b" ]; then
+          rm -f -- "$STAGED"
+          STAGED=""
+          die "tarball SHA-256 mismatch; nothing installed"
+        fi
+        log "received tarball $(du -h -- "$STAGED" | cut -f1), SHA-256 verified"
+        run_driver install "$STAGED" "$b"
+        ;;
+    esac
+    ;;
+  rollback)
+    [ "${#rest[@]}" -le 1 ] || usage
+    n="${rest[0]:-1}"
+    case "$n" in
+      *[!0-9]* | 0* | "") die "rollback count must be a positive integer" ;;
+    esac
+    run_driver --rollback "$n"
+    ;;
+  stats)
+    [ "${#rest[@]}" -eq 0 ] || usage
+    run_driver stats
+    ;;
+  *)
+    usage
+    ;;
+esac

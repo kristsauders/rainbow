@@ -44,7 +44,10 @@ STAGE=""
 
 log() { printf 'cloud-install: %s\n' "$*"; }
 die() { printf 'cloud-install: %s\n' "$*" >&2; exit 1; }
-cleanup_stage() { [ -n "$STAGE" ] && rm -rf "$STAGE"; }
+# An EXIT trap whose last command fails would overwrite the script's exit
+# status, so the empty-STAGE case must stay status-0 (C15 dry run caught
+# this: --rollback exits non-zero despite a successful flip).
+cleanup_stage() { [ -z "$STAGE" ] || rm -rf "$STAGE"; }
 trap cleanup_stage EXIT
 
 have_systemd() {
@@ -222,6 +225,8 @@ install_tarball() {
   cp -a "$payload/config" "$release_dir/config"
   cp -a "$payload/systemd" "$release_dir/systemd"
   cp -a "$payload/cloud-init" "$release_dir/cloud-init"
+  # C15: the forced-command wrapper copy (present since C15 packages).
+  [ ! -d "$payload/ssh" ] || cp -a "$payload/ssh" "$release_dir/ssh"
   [ ! -f "$payload/SHA256SUMS" ] || cp -a "$payload/SHA256SUMS" "$release_dir/SHA256SUMS"
 
   flip_current "$release_dir"

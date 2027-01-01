@@ -1,0 +1,23 @@
+# /etc/sudoers.d/rainbow-deploy - template (C15).
+#
+# Install as root, mode 440, owned root:root, and ALWAYS verify with
+# `sudo visudo -cf /etc/sudoers.d/rainbow-deploy` before leaving the
+# shell. This grants the unprivileged deploy user (the only principal
+# that can reach it, via the forced command) privilege escalation to
+# EXACTLY one script: the release's deploy driver. The driver validates
+# its own arguments (install / --rollback / stats only, checksum-pinned
+# tarballs), is root-owned, and is reachable only through the root-owned
+# /opt/rainbow/current symlink - so the wildcard argument below cannot be
+# aimed at any other command, file or shell.
+#
+# Template (single line when installed):
+rainbow-deploy ALL=(root) NOPASSWD: /opt/rainbow/current/scripts/cloud_deploy.sh *
+
+# Notes:
+# - No shell, no sudoedit, no arbitrary command: the only escalated
+#   program is the driver script itself.
+# - `sudo -n` in the wrapper means a broken sudoers line fails the deploy
+#   loudly instead of prompting.
+# - The stats verb additionally runs as the `rainbow` app user, but that
+#   hop happens INSIDE the driver (runuser as root), so no second sudoers
+#   line is needed.

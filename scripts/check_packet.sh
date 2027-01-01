@@ -113,6 +113,13 @@ case "${1:-}" in
     bash scripts/cloud_package.sh
     bash scripts/cloud_smoke_container.sh
     ;;
+  C15)
+    # CD dry run: the forced-command wrapper's strict verb surface, the
+    # stdin install CI sends, atomic flips across versions, single and
+    # multi rollback, the stats verb and the driver's direct path - all
+    # in a temp home (no systemd, no network, no root).
+    bash scripts/cloud_deploy_dryrun.sh
+    ;;
   X03)
     cargo test --workspace x03_ -- --nocapture
     ;;

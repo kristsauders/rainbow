@@ -31,7 +31,7 @@ BIN=target/release/rainbow-cloud
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/rainbow-cloud"
-mkdir -p "$PKG/bin" "$PKG/config" "$PKG/systemd" "$PKG/scripts" "$PKG/cloud-init"
+mkdir -p "$PKG/bin" "$PKG/config" "$PKG/systemd" "$PKG/scripts" "$PKG/cloud-init" "$PKG/ssh"
 
 install -m 755 "$BIN" "$PKG/bin/rainbow-cloud"
 install -m 644 data/config.cloud.toml "$PKG/config/config.cloud.toml"
@@ -39,8 +39,12 @@ install -m 644 deploy/cloud/rainbow-cloud.service \
                 deploy/cloud/rainbow-cloud-backup.service \
                 deploy/cloud/rainbow-cloud-backup.timer "$PKG/systemd/"
 install -m 755 deploy/cloud/cloud-install.sh \
-               deploy/cloud/cloud-backup.sh "$PKG/scripts/"
+               deploy/cloud/cloud-backup.sh \
+               scripts/cloud_deploy.sh "$PKG/scripts/"
 install -m 644 deploy/cloud/user-data.yaml "$PKG/cloud-init/user-data.yaml"
+# C15: the forced-command wrapper travels with the release so a host can
+# refresh /usr/local/bin/rainbow-deploy from its own releases.
+install -m 755 deploy/cloud/ssh/rainbow-deploy "$PKG/ssh/rainbow-deploy"
 
 # Checksums of everything staged, relative to the extraction root.
 (

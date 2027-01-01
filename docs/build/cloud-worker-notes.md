@@ -58,6 +58,7 @@ Progress log and claim table for the cloud plan
 | C12 | c12 worker session 2027-01-01 | done; evidence below |
 | C13 | c13 worker session 2027-01-01 | done; evidence below |
 | C14 | c14 worker session 2027-01-01 | done; evidence below |
+| C15 | c15 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -1361,3 +1362,124 @@ Append one block per completed or blocked task:
   (`path+file:///...`); on CI those are the generic runner paths, but
   if a provider-neutral, path-free SBOM is ever wanted, that is a tool
   option or a post-process, not a workflow change.
+
+### C15 — CD deploy pipeline, atomic deploy and rollback (done)
+- Files: .github/workflows/deploy-cloud.yml (new), scripts/cloud_deploy.sh
+  (new), scripts/cloud_deploy_dryrun.sh (new), deploy/cloud/ssh/
+  rainbow-deploy (new), deploy/cloud/ssh/authorized_keys.template (new),
+  deploy/cloud/ssh/sudoers.template (new), deploy/cloud/ssh/README.md
+  (new), scripts/cloud_package.sh (stages the two new host scripts),
+  deploy/cloud/cloud-install.sh (copies a release's ssh/ dir; EXIT-trap
+  exit-status fix, below), scripts/check_packet.sh (C15 case),
+  docs/build/cloud-runbook.md (§10 CD pipeline; §1/§4/§9 touch-ups),
+  docs/build/cloud-status.tsv.
+- What changed: deploying is one approved tag push. deploy-cloud.yml
+  (cloud-v* tag from main's lineage, or workflow_dispatch deploy/rollback;
+  no PR trigger, fork guard; production environment with owner-configured
+  required reviewers; concurrency lock) builds locked, size-gates, runs the
+  cloud tests + cloud_check + registry + public scan, packages the C13
+  tarball, publishes a GitHub Release with the SHA-256 file and a build-
+  provenance attestation, then deploys over SSH to a dedicated deploy user
+  whose authorized_keys entry forces a restricted wrapper
+  (`/usr/local/bin/rainbow-deploy`, sudoers pinning exactly the release
+  driver). The tarball rides stdin (a forced command cannot scp); the
+  wrapper verifies the checksum before anything is installed and the C13
+  installer does the rest: DB backup with the old binary, atomic flip,
+  restart, /healthz wait, automatic rollback on failure. The Front Door
+  cache is purged via `az afd endpoint purge` with a scoped SP (loud skip
+  + manual command without the secret; Cloudflare fallback documented),
+  then a post-deploy smoke runs (healthz version, feed cache contract,
+  C09 headers + zero cookies, /about, admin stats over the same forced
+  command) and every result lands in the step summary. The host side also
+  works standalone: `cloud_deploy.sh install|--rollback|stats` as root,
+  and the whole chain minus SSH is proven locally by
+  `scripts/cloud_deploy_dryrun.sh` (the check_packet C15 case).
+- Decision / deviation from card: (1) The card's "accepts a tarball path"
+  is both forms: `install <version> <sha256>` with the tarball on stdin
+  (the CI path - forced commands cannot scp/sftp, and stdin is the one
+  channel sshd gives the forced command) and `install <path> <sha256>`
+  for a tarball already on the host. (2) A `stats` verb was added to the
+  forced command: the card's smoke wants "admin stats over SSH" and the
+  deploy user's whole surface is the forced command, so stats goes
+  through it (the driver runs the C10 CLI as the app user via runuser);
+  aggregate numbers only, same as the loopback admin surface. (3)
+  Signing = GitHub build-provenance attestation (the plan allows cosign/
+  minisign keys OR attestation): no long-lived signing key to store, per
+  "no long-lived cloud credentials if avoidable"; the tarball + SHA-256
+  still ride the Release. (4) Purge is loud-but-non-fatal and skippable
+  without AZURE_CREDENTIALS: the deploy is already health-gated, the
+  sealed window is short and the edge honours Cache-Control, so a missing
+  or failing purge must not mark a healthy deploy failed or skip the
+  smoke; the step says exactly what happened and prints the manual
+  command. The az command shape was checked against the Azure docs
+  2027-01-01 (websearch); the tightest custom-role action string is a
+  C16/C20 setup-time verification (docs-offline discipline, like C05's
+  batch-route note). (5) A dispatch-deploy creates the version tag via
+  `gh release create --target` (GITHUB_TOKEN-created tags do not re-
+  trigger workflows, so no loop); a version that already has a Release
+  fails fast before the build (the host installer would refuse it anyway).
+  (6) CI rollback goes through the same production approval (one gate for
+  the whole workflow); the ungated emergency path stays the host-side
+  command, documented in runbook §10.6. (7) The SP secret rides
+  `az login` argv on an ephemeral single-tenant runner (the standard
+  Microsoft CI pattern, masked in logs); the host-side app never does
+  this - its key rides curl's stdin config (C04). (8) The attest action's
+  SHA pin was cross-checked against a public pin the same day, not via
+  the GitHub API like the ci.yml pins; the workflow comment says so.
+  (9) The deploy job runs build/test/size/cloud_check/public per the
+  card; audit/deny/SBOM stay in the C14 PR-time job (the tag points at a
+  main-lineage commit CI already ran).
+- Bug found and fixed (proactive, per quality-gates.md): the dry run
+  caught a latent C13 defect - cloud-install.sh's EXIT trap
+  (`cleanup_stage() { [ -n "$STAGE" ] && rm -rf ...; }`) returns 1 when
+  STAGE is empty, and a failing EXIT trap overwrites the script's exit
+  status, so `--rollback` exited 1 even after a successful flip (the
+  install path masked it because STAGE is always set there). Fixed to
+  `[ -z "$STAGE" ] || rm -rf ...` with a comment; the new wrapper got the
+  same treatment. Without the fix the CI rollback job would have failed
+  on every successful rollback.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace ok (509
+  pass, 0 fail - no Rust changed); validate_build ok (46 packets);
+  check_packet ok incl. the new C15 case (dry-run 38/38 inside);
+  validate_cloud_build ok (25 packets); cloud_check ok (exit 0, 210
+  checks); check_public ok (re-run after staging). Workflow YAML parses
+  (python yaml); every `uses:` a full 40-hex SHA; no pull_request
+  trigger; secrets referenced only as environment-secret names; permissions
+  scoped per job. Every gate exit code checked directly (no pipes
+  masking).
+- End-to-end: `bash scripts/cloud_deploy_dryrun.sh` in a temp home (no
+  systemd, no network, no root): package built + extracted; bootstrap
+  first install via the packaged cloud-install.sh (current -> releases/
+  0.1.0, config + 600 secrets placeholder, release carries ssh/); 11
+  wrapper refusals (unknown verb, wrong arg counts, short hex, relative
+  path, traversal path, missing file, bad rollback counts, extra stats
+  args, forced-command-string form) each leaving the release tree
+  untouched; stdin install of 0.2.0 (flip + previous release kept +
+  staged tarball cleaned); wrong-checksum stdin install refused staging
+  nothing; rollback 1 -> 0.1.0; `rainbow-cloud init` seeds the DB and
+  `rainbow-deploy stats` prints the version + budget lines; driver
+  direct path (install 0.3.0, wrong checksum refused, --rollback 1 ->
+  0.2.0); the exact CI shape `SSH_ORIGINAL_COMMAND="rainbow-deploy
+  install 0.4.0 <sha>"` deploys and flips; `rollback 2` -> 0.2.0. 38/38
+  assertions. No live host exists, so this temp-home proof stands in for
+  the card's "local container/VM" (the container path needs a
+  glibc-2.39-compatible image this host lacks - C13/C14 precedent).
+- New tests: none in Rust (infrastructure card); the mechanical checks
+  are scripts/cloud_deploy_dryrun.sh (38 assertions), the check_packet.sh
+  C15 case, and the workflow YAML/pin/trigger checks run above.
+- Follow-ups noticed: (1) The tightest Azure purge role's action string
+  and the `az afd` extension-vs-core question get verified at C16/C20
+  setup (command shape checked 2027-01-01; runbook §10.3/§10.4 say so).
+  (2) Offsite backup copy stays open: C13's backup script names the
+  deploy pipeline as its home, but the C15 card did not include it; the
+  runbook §9 keeps it for C17. (3) The container dry-run path is
+  unexercised on this host (no compatible local image); CI's
+  ubuntu-latest runners can take it when a matching image exists.
+  (4) cloud_check.sh does not run the deploy dry-run on every PR (keeps
+  PR checks fast); the dry-run runs via check_packet C15 and the deploy
+  job's own steps - fold it into cloud_check if a regression ever slips
+  through. (5) The smoke /feed needle (`data-topic` cards) assumes a
+  non-empty corpus: an empty feed fails the smoke loudly by design
+  (investigate, never silently pass). (6) The 106 pre-existing
+  tests/http.rs failures under --features cloud (C10 follow-up 1) are
+  untouched.

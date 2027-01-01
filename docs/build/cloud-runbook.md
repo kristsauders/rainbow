@@ -1,11 +1,13 @@
-# Cloud runbook (stub structure, C13; completed in C17)
+# Cloud runbook (C13; CD pipeline added in C15; completed in C17)
 
 Operational commands for the anonymous cloud feed (Meadow News origin).
 This page exists from C13 with the structure and the packaging/upgrade
-commands filled in; C17 completes it (live checks, edge/purge procedures,
-budget and incident sections). The topology decisions come from
+commands filled in; C15 added the CD deploy/rollback section (§10); C17
+completes it (live checks, edge/purge procedures, budget and incident
+sections). The topology decisions come from
 [`cloud-plan.md`](cloud-plan.md) §7 (owner: Azure B1s VM + Azure Front
-Door Standard, 2027-01-01) and [`cloud-work.md`](cloud-work.md) card C13.
+Door Standard, 2027-01-01) and [`cloud-work.md`](cloud-work.md) cards
+C13/C15.
 
 ## 1. The artifact
 
@@ -28,8 +30,11 @@ rainbow-cloud/
   systemd/rainbow-cloud-backup.service daily DB backup + drill
   systemd/rainbow-cloud-backup.timer   03:45 daily, Persistent
   scripts/cloud-install.sh     installer/upgrader (atomic releases, rollback)
+  scripts/cloud_deploy.sh      host-side deploy driver (C15; the CD entry point)
   scripts/cloud-backup.sh      backup script run by the timer
   cloud-init/user-data.yaml    Ubuntu 24.04 provisioning template (C13)
+  ssh/rainbow-deploy           forced-command wrapper (C15; refreshes
+                               /usr/local/bin/rainbow-deploy on the host)
   SHA256SUMS                   checksums of everything above
 ```
 
@@ -91,8 +96,10 @@ DB backup with the old binary -> atomic symlink flip -> unit refresh +
 restart -> `/healthz` wait -> automatic rollback on failure. The five
 newest releases are kept; `current` is never pruned.
 
-C15 wraps this in the CD pipeline (SSH forced command, checksum pin,
-health-gated); the script above is the host-side primitive it drives.
+This is the host-side primitive. The CD pipeline (§10) drives it over a
+restricted SSH forced command with a checksum pin, health gating and a
+post-deploy smoke; the same driver also runs standalone as root via
+`/opt/rainbow/current/scripts/cloud_deploy.sh --rollback [N]`.
 
 ## 5. Backups
 
@@ -150,6 +157,189 @@ bash scripts/cloud_smoke_container.sh    # from the repo, against the tarball
 
 ## 9. To be completed in C17
 
-Live checks (TLS/HSTS through the edge, cache HIT/MISS, purge), the
-Front Door setup walkthrough, budget/spend review steps, incident and
-restore drills, and the offsite backup copy.
+Live checks (TLS/HSTS through the edge, cache HIT/MISS), the Front Door
+setup walkthrough (C16), budget/spend review steps, incident and restore
+drills, and the offsite backup copy (the C13 backup script names the
+deploy pipeline as its home; the C15 card did not include it, so it stays
+open here). The edge purge itself is documented and automated in §10.
+
+## 10. CD deploy pipeline (C15)
+
+Deploying is one tag push, gated by owner approval, with health gating
+and automatic rollback built in. Workflow:
+`.github/workflows/deploy-cloud.yml`; host-side driver:
+`/opt/rainbow/current/scripts/cloud_deploy.sh`; forced command:
+`/usr/local/bin/rainbow-deploy` (templates and setup in
+`deploy/cloud/ssh/`).
+
+### 10.1 Triggers and approval
+
+- **Tag deploy:** push a `cloud-v<version>` tag that points at a commit
+  on main (the owner creates it after CI is green). The tag must name the
+  crate version exactly (`cloud-v0.2.0` ships crate 0.2.0); a version
+  deploys once - the pipeline fails fast if the GitHub Release already
+  exists, and the host installer refuses re-installs too.
+- **Manual deploy:** workflow_dispatch with action=deploy, on main.
+- **Rollback:** workflow_dispatch with action=rollback (and how many
+  versions back). No build; it flips `current` and health-checks.
+- Both jobs run under the **`production` environment**: required
+  reviewers are configured by the owner in the repository settings
+  (environment protection). The workflow never claims or bypasses that
+  approval, and a rollback through CI goes through the same gate - the
+  ungated emergency path is the host-side command in §10.6.
+- Concurrency: one deploy at a time; a running deploy is never cancelled.
+- No PR or fork path exists: the workflow has no pull_request trigger,
+  and a guard step refuses fork repositories and off-main refs.
+
+### 10.2 One-time host setup (deploy user + forced command)
+
+Full steps with commands: `deploy/cloud/ssh/README.md`. In short:
+
+1. Create the `rainbow-deploy` system user (real shell, home
+   `/var/lib/rainbow-deploy`, `incoming/` dir 700).
+2. Install the wrapper: `install -m 755 .../rainbow-deploy
+   /usr/local/bin/rainbow-deploy` (from the repo, or from any release's
+   `ssh/` copy once one is installed).
+3. Install `/etc/sudoers.d/rainbow-deploy` from the template (escalates
+   to exactly `/opt/rainbow/current/scripts/cloud_deploy.sh`), mode 440,
+   verified with `sudo visudo -cf`.
+4. Fill `authorized_keys.template` with the deploy key's PUBLIC half and
+   install it as the deploy user's `~/.ssh/authorized_keys` (600). The
+   entry forces the wrapper with `restrict` (no pty, no forwarding).
+5. Pin the host key for CI: read the fingerprints from the VM console
+   (`sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), build the
+   `known_hosts` line, and store it as the `CLOUD_SSH_KNOWN_HOSTS`
+   environment secret. CI uses `StrictHostKeyChecking=yes` - no
+   accept-new, ever.
+
+The first install itself still goes through cloud-init or the §3 manual
+flow (the forced command needs a release already installed to have a
+driver to call).
+
+### 10.3 Secrets and variables (names only; values never in the repo)
+
+GitHub **environment** secrets for `production` (owner enters them in
+the environment settings; the workflow fails with the NAME only if one
+is missing):
+
+| Secret | Purpose |
+|---|---|
+| `CLOUD_SSH_KEY` | private half of the deploy key (ed25519, generated for this purpose; rotate per §10.7 note) |
+| `CLOUD_SSH_KNOWN_HOSTS` | the pinned `known_hosts` line for the origin |
+| `CLOUD_HOST` | the origin hostname (kept out of the public repo) |
+| `AZURE_CREDENTIALS` | optional service-principal JSON for the cache purge; without it the purge step skips loudly (§10.4) |
+
+Repository **vars** (non-secret): `CLOUD_SSH_USER` (default
+`rainbow-deploy`), `CLOUD_SITE_URL` (default `https://meadow.news`),
+`CLOUD_RESOURCE_GROUP`, `CLOUD_AFD_PROFILE`, `CLOUD_AFD_ENDPOINT`
+(the purge targets).
+
+Not used by CI and must NOT be added: `OPENROUTER_API_KEY` - the owner
+sets it on the host in `/etc/rainbow/cloud.env` (600); the model key
+never rides CI. `CLOUDFLARE_API_TOKEN` exists only if the Cloudflare
+fallback edge is ever used (§10.4).
+
+**Azure credential scoping (if `AZURE_CREDENTIALS` is used):** a service
+principal scoped to the Front Door resource group, with the least role
+that allows the purge action (a custom role with
+`Microsoft.Cdn/profiles/afdEndpoints/read` + the purge action is
+tighter than Contributor; verify the exact action string against the
+current docs at C16/C20 setup, as with every Azure surface). The SP
+secret is created with `az ad sp create-for-rbac` and rotated like any
+other secret.
+
+**Optional Azure OIDC path (documented, not required):** GitHub can
+federate to Azure with no stored secret at all - create a federated
+identity credential on an Entra app/user-assigned identity scoped to the
+resource group (subject `repo:<owner>/<repo>:environment:production`,
+issuer `https://token.actions.githubusercontent.com`), grant it the same
+least-privilege role, then replace the `az login --service-principal`
+step with `azure/login` using `client-id` only (no password). The SSH
+forced-command deploy is provider-neutral and stays the primary path;
+OIDC only removes the SP secret for the purge step. Not required for
+anything in this runbook to work.
+
+### 10.4 Edge cache purge
+
+The chosen edge is Azure Front Door Standard (owner decision
+2027-01-01). The purge step runs, scoped to the profile/endpoint:
+
+```sh
+az afd endpoint purge \
+  --resource-group "$CLOUD_RESOURCE_GROUP" \
+  --profile-name "$CLOUD_AFD_PROFILE" \
+  --endpoint-name "$CLOUD_AFD_ENDPOINT" \
+  --content-paths "/"
+```
+
+(command shape checked against the Azure docs 2027-01-01; purge
+propagation can take up to ~10 minutes across POPs). Without
+`AZURE_CREDENTIALS` the step skips with a warning and the manual command
+above: the deploy is already health-gated, the sealed window is short
+(default 300 s) and the edge honours the origin `Cache-Control`, so
+stale content expires on its own. A purge failure is reported loudly but
+does not fail a healthy deploy.
+
+**Cloudflare fallback purge** (only if the edge is ever switched, per
+`deploy/cloud/cloudflare/SETUP.md` when C16 lands it): a scoped token
+with Zone.Cache Purge only, then:
+
+```sh
+curl -sS -X POST "https://api.cloudflare.com/client/v4/zones/$ZONE/purge/cache" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"purge_everything":true}'
+```
+
+### 10.5 What a deploy does (the whole chain)
+
+1. Guard: no forks/PRs, tag on main's lineage, tag matches the crate
+   version, no existing Release for the version.
+2. Locked cloud build, size gate (<= 4.5 MB), filtered cloud tests,
+   `cloud_check.sh`, registry validation, public scan.
+3. Package (C13 script), SHA-256 file, GitHub Release, build-provenance
+   attestation (GitHub artifact attestation; no long-lived signing key).
+4. SSH to the deploy user: `rainbow-deploy install <version> <sha256>`
+   with the tarball on stdin (a forced command cannot scp). The wrapper
+   stages it, verifies the checksum, and the driver hands the C13
+   installer: re-verify -> staged `releases/<version>` -> DB backup with
+   the OLD binary -> atomic `current` flip -> unit refresh + restart ->
+   `/healthz` wait -> automatic rollback on failure.
+5. Edge purge (§10.4), then post-deploy smoke: `/healthz` (cache-
+   bypassed at the edge, so it reports the origin's version), the feed
+   page with its cache contract, the C09 security header set with zero
+   cookies, `/about`, and `rainbow-deploy stats` (admin stats over the
+   same forced command; aggregate numbers only).
+6. Step summary: version, commit, size, tarball, release URL, deploy,
+   purge and every smoke line.
+
+### 10.6 Rollback
+
+- **Via CI:** workflow_dispatch, action=rollback, versions back N. Goes
+  through the same production approval; after the flip it smoke-checks
+  `/healthz`.
+- **Via the host (the ungated emergency path):**
+
+```sh
+sudo /opt/rainbow/current/scripts/cloud_deploy.sh --rollback    # one back
+sudo /opt/rainbow/current/scripts/cloud_deploy.sh --rollback 2  # two back
+# DB snapshot restore only when a migration requires it (the installer
+# keeps the pre-upgrade backup; §4):
+sudo bash /opt/rainbow/current/scripts/cloud-install.sh \
+  --rollback --restore-db /var/lib/rainbow/backups/<file>.sqlite3
+```
+
+- The deploy wrapper's own path: `rainbow-deploy rollback [N]` (the CI
+  rollback job uses exactly this).
+
+### 10.7 Local proof and key rotation
+
+- The whole host-side chain minus SSH runs as a dry run in a temp home
+  (no systemd, no network, no root): `bash scripts/cloud_deploy_dryrun.sh`
+  (also the `check_packet.sh C15` case). It covers wrapper strictness,
+  the stdin install CI sends, atomic flips, single/multi rollback and
+  the stats verb.
+- Rotate the deploy key like any other secret: new keypair, new
+  authorized_keys line, new `CLOUD_SSH_KEY`/`CLOUD_SSH_KNOWN_HOSTS`
+  environment secrets, then remove the old ones (C17's rotation section
+  folds this in).

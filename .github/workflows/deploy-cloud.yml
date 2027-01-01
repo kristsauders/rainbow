@@ -1,0 +1,480 @@
+name: CD deploy (cloud)
+
+# C15: the production deploy pipeline (cloud-plan.md section 8, card C15).
+#
+# Triggers:
+#   - a `cloud-v*` tag pointing at a commit on main (the owner creates the
+#     tag after CI is green), or
+#   - workflow_dispatch: action=deploy (build + release + deploy) or
+#     action=rollback (flip the host back N releases; no build).
+# There is deliberately NO pull_request trigger: nothing here runs from
+# PRs or forks (the guard step below refuses fork repositories too), and
+# no repository secret is reachable from fork code.
+#
+# Approval: both jobs run under the `production` environment. Required
+# reviewers are configured by the owner in the repository settings
+# (environment protection); this workflow never claims or bypasses that
+# approval. Concurrency: one deploy at a time, never cancelling a running
+# one.
+#
+# Secrets (GitHub ENVIRONMENT secrets for `production`; names only, the
+# owner enters the values in the environment settings - runbook section
+# 10; never printed, never in this file):
+#   CLOUD_SSH_KEY         private half of the deploy key (authorized_keys
+#                         template: deploy/cloud/ssh/)
+#   CLOUD_SSH_KNOWN_HOSTS the pinned known_hosts line for the origin
+#   CLOUD_HOST            the origin hostname (kept out of the public repo)
+#   AZURE_CREDENTIALS     OPTIONAL service-principal JSON scoped to the
+#                         Front Door resource group, for the cache purge;
+#                         without it the purge step skips loudly (the edge
+#                         TTL self-heals). The Azure OIDC alternative is
+#                         documented in the runbook and not required.
+# Not used by CI, and must NOT be added: OPENROUTER_API_KEY (the owner
+# sets it on the host in /etc/rainbow/cloud.env; the key never rides CI).
+# CLOUDFLARE_API_TOKEN exists only if the Cloudflare fallback edge is
+# ever used (runbook section 10.4 documents that purge).
+#
+# Vars (non-secret, repository level):
+#   CLOUD_SSH_USER        deploy user (default rainbow-deploy)
+#   CLOUD_SITE_URL        public site URL (default https://meadow.news)
+#   CLOUD_RESOURCE_GROUP, CLOUD_AFD_PROFILE, CLOUD_AFD_ENDPOINT
+#                         for the `az afd endpoint purge` step
+#
+# Actions are pinned to full commit SHAs (the checkout/toolchain/python/
+# upload pins are the same verified ones as ci.yml, 2027-01-01; the
+# attest-build-provenance pin was cross-checked against a public pin the
+# same day).
+
+on:
+  push:
+    tags:
+      - "cloud-v*"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "deploy builds and ships the commit; rollback flips the host back"
+        type: choice
+        options:
+          - deploy
+          - rollback
+        default: deploy
+      rollback_versions:
+        description: "versions to roll back (rollback action only)"
+        type: string
+        default: "1"
+
+# One deploy at a time; a running deploy is never cancelled mid-flight.
+concurrency:
+  group: cloud-deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, release and deploy
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: write # create the GitHub Release + upload the artifact
+      id-token: write # sign the build provenance attestation
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # the guard verifies the tag is on main's lineage
+
+      - name: Guard (no forks, no PR events, main lineage)
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event.repository.fork }}" = "true" ]; then
+            echo "::error::deploys never run from fork repositories"
+            exit 1
+          fi
+          case "${GITHUB_EVENT_NAME}" in
+            push|workflow_dispatch) ;;
+            *) echo "::error::unexpected event ${GITHUB_EVENT_NAME}"; exit 1 ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            case "${GITHUB_REF}" in
+              refs/tags/cloud-v*) ;;
+              *) echo "::error::tag pushes must match cloud-v*"; exit 1 ;;
+            esac
+            # The tag must point at a commit reachable from main.
+            git fetch --no-tags origin main >/dev/null 2>&1 || true
+            git merge-base --is-ancestor "${GITHUB_SHA}" origin/main \
+              || { echo "::error::tag ${GITHUB_REF_NAME} is not on main's lineage"; exit 1; }
+          else
+            # Manual dispatch only from the default branch (main).
+            [ "${GITHUB_REF}" = "refs/heads/main" ] \
+              || { echo "::error::workflow_dispatch must run on main"; exit 1; }
+          fi
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Version, tag match, fail-fast on an existing release
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c \
+            'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="rainbow-cli"))')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            # The tag names the version: cloud-v0.2.0 ships crate 0.2.0.
+            if [ "${GITHUB_REF_NAME}" != "cloud-v$version" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match crate version $version (expected cloud-v$version)"
+              exit 1
+            fi
+          fi
+          # A version deploys once: the host installer refuses re-installs
+          # too; fail here, before spending build minutes.
+          if gh release view "cloud-v$version" >/dev/null 2>&1; then
+            echo "::error::release cloud-v$version already exists; bump the version in Cargo.toml (or use the rollback action)"
+            exit 1
+          fi
+          {
+            echo "## Cloud deploy"
+            echo
+            echo "- event: ${GITHUB_EVENT_NAME} (${GITHUB_REF})"
+            echo "- version: $version"
+            echo "- commit: ${GITHUB_SHA}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cloud build (locked) and size gate
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p rainbow-cli --features cloud --bin rainbow-cloud
+          size=$(stat -c %s target/release/rainbow-cloud)
+          echo "rainbow-cloud: $size bytes"
+          if [ "$size" -gt 4500000 ]; then
+            echo "::error::rainbow-cloud is $size bytes; the cloud budget is 4500000 bytes"
+            exit 1
+          fi
+          echo "| build + size gate | ok ($size bytes, budget 4500000) |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cloud tests (filtered feature steps; offline, mock providers only)
+        run: |
+          cargo test -p rainbow-cli --features cloud --lib
+          cargo test -p rainbow-cli --features cloud --test cloud_http
+          cargo test -p rainbow-llm --features cloud
+
+      - name: Cloud checks, registry and public scan
+        run: |
+          bash scripts/cloud_check.sh
+          python3 scripts/validate_cloud_build.py
+          bash scripts/check_public.sh
+
+      - name: Package the release tarball (C13 script)
+        id: package
+        run: |
+          set -euo pipefail
+          bash scripts/cloud_package.sh
+          version="${{ steps.version.outputs.version }}"
+          tarball="rainbow-cloud-${version}-linux-$(uname -m).tar.gz"
+          if [ ! -f "$tarball" ]; then
+            echo "::error::cloud_package.sh did not produce $tarball"
+            exit 1
+          fi
+          sha256sum "$tarball" > "$tarball.sha256"
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+          echo "| package | ok ($tarball, $(stat -c %s "$tarball") bytes) |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: GitHub Release (tarball + SHA-256)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          tarball="${{ steps.package.outputs.tarball }}"
+          sha=$(awk '{print $1}' "$tarball.sha256")
+          cat > release-notes.md <<EOF
+          ## rainbow-cloud $version
+
+          - Built from commit ${GITHUB_SHA} by the CD deploy pipeline
+            (deploy-cloud.yml); tests, size gate, cloud checks and the
+            public scan ran in the same job.
+          - Artifact: \`$tarball\` with \`$tarball.sha256\`
+            (SHA-256 $sha); build provenance is attested via GitHub
+            artifact attestations (no long-lived signing key).
+          - Deployed to the production origin through the restricted
+            deploy forced command: checksum verified on the host, DB
+            backed up, atomic release flip, health-gated restart with
+            automatic rollback.
+          EOF
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            gh release create "cloud-v$version" \
+              --title "rainbow-cloud $version" --notes-file release-notes.md \
+              "$tarball" "$tarball.sha256"
+          else
+            # Dispatch deploy: create the version tag from this commit.
+            # Tags created with GITHUB_TOKEN do not re-trigger workflows,
+            # so this cannot loop back into a deploy.
+            gh release create "cloud-v$version" --target "$GITHUB_SHA" \
+              --title "rainbow-cloud $version" --notes-file release-notes.md \
+              "$tarball" "$tarball.sha256"
+          fi
+          url=$(gh release view "cloud-v$version" --json url -q .url)
+          echo "| release | [$version]($url) |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance (GitHub attestation; no stored key)
+        uses: actions/attest-build-provenance@db473fddc028af60658334401dc6fa3ffd8669fd # v2.3.0
+        with:
+          subject-path: rainbow-cloud-*-linux-*.tar.gz
+
+      - name: Deploy over SSH (forced command; pinned host key)
+        env:
+          CLOUD_HOST: ${{ secrets.CLOUD_HOST }}
+          CLOUD_SSH_KEY: ${{ secrets.CLOUD_SSH_KEY }}
+          CLOUD_SSH_KNOWN_HOSTS: ${{ secrets.CLOUD_SSH_KNOWN_HOSTS }}
+          CLOUD_SSH_USER: ${{ vars.CLOUD_SSH_USER }}
+        run: |
+          set -euo pipefail
+          # Fail early with the secret NAMES only if anything is missing.
+          missing=0
+          for name in CLOUD_HOST CLOUD_SSH_KEY CLOUD_SSH_KNOWN_HOSTS; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::environment secret $name is not set (runbook section 10)"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          user="${CLOUD_SSH_USER:-rainbow-deploy}"
+          install -m 700 -d "$HOME/.ssh"
+          # Pinned host key: exact match only, never accept-new.
+          printf '%s\n' "$CLOUD_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          printf '%s\n' "$CLOUD_SSH_KEY" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/known_hosts" "$HOME/.ssh/deploy_key"
+          tarball="${{ steps.package.outputs.tarball }}"
+          sha=$(sha256sum "$tarball" | awk '{print $1}')
+          # The tarball rides stdin: the forced command cannot scp/sftp.
+          # The host verifies the checksum before anything is installed.
+          ssh -i "$HOME/.ssh/deploy_key" \
+              -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+              -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+              -o ServerAliveInterval=15 -o ServerAliveCountMax=8 \
+              "$user@$CLOUD_HOST" \
+              "rainbow-deploy install ${{ steps.version.outputs.version }} $sha" \
+              < "$tarball"
+          echo "| deploy | ok (forced command; checksum verified on the host) |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Purge Front Door cache (az, scoped; loud skip without credential)
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          CLOUD_RESOURCE_GROUP: ${{ vars.CLOUD_RESOURCE_GROUP }}
+          CLOUD_AFD_PROFILE: ${{ vars.CLOUD_AFD_PROFILE }}
+          CLOUD_AFD_ENDPOINT: ${{ vars.CLOUD_AFD_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AZURE_CREDENTIALS:-}" ]; then
+            # Not a health/rollback skip: the deploy is already health-
+            # gated, the sealed window is short (default 300 s) and the
+            # edge honours the origin Cache-Control, so stale content
+            # expires on its own. Say so loudly and move on.
+            echo "::warning::AZURE_CREDENTIALS is not set; skipping the edge purge."
+            echo "Manual purge:"
+            echo "  az afd endpoint purge --resource-group <rg> --profile-name <profile> --endpoint-name <endpoint> --content-paths /"
+            echo "| edge purge | skipped (no AZURE_CREDENTIALS; self-heals within the window TTL) |" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for name in CLOUD_RESOURCE_GROUP CLOUD_AFD_PROFILE CLOUD_AFD_ENDPOINT; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::repository var $name is required for the edge purge"
+              exit 1
+            fi
+          done
+          # Scoped service principal (runbook section 10.3; the Azure OIDC
+          # alternative is documented there and not required). The SP
+          # secret rides az login's argv on an ephemeral single-tenant
+          # runner - the standard Microsoft CI pattern; the host-side app
+          # never does this (its key rides curl's stdin config, C04).
+          sp_appid=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["appId"])')
+          sp_secret=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+          sp_tenant=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tenantId"])')
+          sp_sub=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["subscriptionId"])')
+          az login --service-principal -u "$sp_appid" -p "$sp_secret" -t "$sp_tenant" >/dev/null
+          az account set --subscription "$sp_sub"
+          # A purge failure does not fail a healthy deploy (the cache
+          # self-heals within the edge TTL); it is reported loudly here
+          # and in the summary instead.
+          if az afd endpoint purge \
+              --resource-group "$CLOUD_RESOURCE_GROUP" \
+              --profile-name "$CLOUD_AFD_PROFILE" \
+              --endpoint-name "$CLOUD_AFD_ENDPOINT" \
+              --content-paths "/"; then
+            echo "| edge purge | ok (az afd endpoint purge, /) |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Front Door purge failed; stale content expires within the edge TTL."
+            echo "Manual: az afd endpoint purge --resource-group $CLOUD_RESOURCE_GROUP --profile-name $CLOUD_AFD_PROFILE --endpoint-name $CLOUD_AFD_ENDPOINT --content-paths /"
+            echo "| edge purge | FAILED (self-heals within the TTL; manual command in the log) |" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Post-deploy smoke (edge HTTPS + admin stats over SSH)
+        env:
+          CLOUD_HOST: ${{ secrets.CLOUD_HOST }}
+          CLOUD_SSH_KEY: ${{ secrets.CLOUD_SSH_KEY }}
+          CLOUD_SSH_KNOWN_HOSTS: ${{ secrets.CLOUD_SSH_KNOWN_HOSTS }}
+          CLOUD_SSH_USER: ${{ vars.CLOUD_SSH_USER }}
+          CLOUD_SITE_URL: ${{ vars.CLOUD_SITE_URL }}
+        run: |
+          set -euo pipefail
+          base="${CLOUD_SITE_URL:-https://meadow.news}"
+          version="${{ steps.version.outputs.version }}"
+          user="${CLOUD_SSH_USER:-rainbow-deploy}"
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$CLOUD_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          printf '%s\n' "$CLOUD_SSH_KEY" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/known_hosts" "$HOME/.ssh/deploy_key"
+          sshx() {
+            ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes \
+                -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+                -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+                "$user@$CLOUD_HOST" "$@"
+          }
+          fail=0
+          say() { # $1 name, $2 ok|failed
+            if [ "$2" = ok ]; then
+              echo "| smoke: $1 | ok |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| smoke: $1 | FAILED |" >> "$GITHUB_STEP_SUMMARY"
+              fail=1
+            fi
+          }
+          # 1. /healthz is cache-bypassed at the edge (plan section 7),
+          #    so the version here is the origin's, not a cached copy.
+          health=$(curl -fsS --max-time 20 "$base/healthz" 2>/dev/null || true)
+          if printf '%s' "$health" | grep -q '"ok":true' \
+             && printf '%s' "$health" | grep -q "\"version\":\"$version\""; then
+            say healthz-ok ok
+          else
+            say healthz-ok failed
+          fi
+          # 2. The feed page: 200, the sealed-window cache contract and
+          #    story cards present.
+          feed_headers=$(curl -sSI --max-time 20 "$base/feed" 2>/dev/null || true)
+          feed_body=$(curl -fsS --max-time 20 "$base/feed" 2>/dev/null || true)
+          if printf '%s' "$feed_headers" | grep -qi '^cache-control:.*public' \
+             && printf '%s' "$feed_body" | grep -q 'data-topic'; then
+            say feed-page ok
+          else
+            say feed-page failed
+          fi
+          # 3. The C09 security header set through the edge, zero cookies.
+          if printf '%s' "$feed_headers" | grep -qi '^strict-transport-security:' \
+             && printf '%s' "$feed_headers" | grep -qi '^content-security-policy:' \
+             && printf '%s' "$feed_headers" | grep -qi '^x-content-type-options: nosniff' \
+             && printf '%s' "$feed_headers" | grep -qi '^referrer-policy: no-referrer' \
+             && ! printf '%s' "$feed_headers" | grep -qi '^set-cookie:'; then
+            say security-headers ok
+          else
+            say security-headers failed
+          fi
+          # 4. /about renders its sections (C12 copy).
+          about=$(curl -fsS --max-time 20 "$base/about" 2>/dev/null || true)
+          if printf '%s' "$about" | grep -qi 'how a gist is made' \
+             && printf '%s' "$about" | grep -qi 'opt-out'; then
+            say about-page ok
+          else
+            say about-page failed
+          fi
+          # 5. Admin stats over the forced command (aggregate numbers
+          #    only; the deploy user's whole surface).
+          stats=$(sshx rainbow-deploy stats 2>/dev/null || true)
+          if printf '%s\n' "$stats" | grep -q "^version: $version$" \
+             && printf '%s\n' "$stats" | grep -q 'budget (summary)'; then
+            say admin-stats-ssh ok
+          else
+            say admin-stats-ssh failed
+          fi
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::post-deploy smoke failed (details in the step summary); roll back if the service is unhealthy"
+            exit 1
+          fi
+
+  rollback:
+    name: Roll back (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'rollback'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+
+      - name: Guard (no forks, dispatch only)
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event.repository.fork }}" = "true" ]; then
+            echo "::error::deploys never run from fork repositories"
+            exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]; then
+            echo "::error::rollback runs only via manual dispatch"
+            exit 1
+          fi
+
+      - name: Roll back over SSH (forced command)
+        env:
+          CLOUD_HOST: ${{ secrets.CLOUD_HOST }}
+          CLOUD_SSH_KEY: ${{ secrets.CLOUD_SSH_KEY }}
+          CLOUD_SSH_KNOWN_HOSTS: ${{ secrets.CLOUD_SSH_KNOWN_HOSTS }}
+          CLOUD_SSH_USER: ${{ vars.CLOUD_SSH_USER }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in CLOUD_HOST CLOUD_SSH_KEY CLOUD_SSH_KNOWN_HOSTS; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::environment secret $name is not set (runbook section 10)"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          user="${CLOUD_SSH_USER:-rainbow-deploy}"
+          n="${{ inputs.rollback_versions }}"
+          case "$n" in
+            *[!0-9]* | 0* | "") echo "::error::rollback_versions must be a positive integer"; exit 1 ;;
+          esac
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$CLOUD_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          printf '%s\n' "$CLOUD_SSH_KEY" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/known_hosts" "$HOME/.ssh/deploy_key"
+          ssh -i "$HOME/.ssh/deploy_key" \
+              -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+              -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+              "$user@$CLOUD_HOST" "rainbow-deploy rollback $n"
+          {
+            echo "## Cloud rollback"
+            echo
+            echo "- versions back: $n"
+            echo "- commit: ${GITHUB_SHA}"
+            echo "- result: ok (forced command; the host health-checks and auto-restores on failure)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke /healthz after rollback
+        env:
+          CLOUD_SITE_URL: ${{ vars.CLOUD_SITE_URL }}
+        run: |
+          set -euo pipefail
+          base="${CLOUD_SITE_URL:-https://meadow.news}"
+          # /healthz is cache-bypassed at the edge, so this reads the
+          # origin's current state right after the flip.
+          health=$(curl -fsS --max-time 20 "$base/healthz" 2>/dev/null || true)
+          if printf '%s' "$health" | grep -q '"ok":true'; then
+            echo "| smoke: healthz ok | ok |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::health check failed after rollback; inspect journalctl -u rainbow-cloud on the host"
+            echo "| smoke: healthz | FAILED |" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
