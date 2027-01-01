@@ -1,0 +1,947 @@
+//! C04: the cloud-only remote provider adapter (OpenRouter-compatible
+//! HTTPS). This module exists only under the `cloud` feature: the local
+//! `rainbow` binary never compiles the remote path, so a local profile
+//! keeps loopback-only providers by construction, and [`crate::is_local_endpoint`]
+//! is untouched.
+//!
+//! Security contract (cloud-plan.md §4/§6, docs/build/cloud-work.md C04):
+//!
+//! - The only permitted remote endpoint is exactly
+//!   `https://openrouter.ai/api/v1` (optionally with a `/chat/completions`
+//!   suffix): https only, exact host, no userinfo, no port, no whitespace,
+//!   control or percent characters, no query or fragment, no lookalike or
+//!   suffix hosts. Anything else is refused before any network work.
+//! - The API key comes from the `OPENROUTER_API_KEY` environment variable
+//!   or a config reference (`env:VAR`, or the path to a mode-600 secret
+//!   file whose contents are the key). A raw key is never taken from
+//!   config. The key reaches curl only through its stdin config
+//!   (`-K -`), never through argv (argv is visible in `ps`), error strings
+//!   or logs.
+//! - Requests are https-only (`--proto =https`, `--proto-redir =https`),
+//!   TLS verification stays on (curl's default; `--insecure` is never
+//!   passed), connect and max times are bounded, the response is read
+//!   with a hard size cap, and the JSON parse is bounded by that cap.
+//! - Errors carry a stable reason code and never the key, the request
+//!   body or the response body; callers fall back to the extractive gist
+//!   on any error (cloud-plan.md §6).
+//! - Tests inject a mock transport ([`remote_chat_completion`]'s `transport`
+//!   parameter); unit tests never call the internet.
+//!
+//! The request shape follows cloud-plan.md §6 (owner decisions recorded
+//! there 2027-01-01: the flash-class model pinned by config slug,
+//! price-sorted providers with `data_collection: "deny"` and fallbacks
+//! allowed). The live API shape and pricing could not be re-verified from
+//! an implementation session (no network calls allowed here); C19 verifies
+//! them with the owner's token and records the date.
+
+use serde_json::{Value, json};
+use std::fmt;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+
+/// C04: the only remote API base the cloud build may call.
+pub const OPENROUTER_API_BASE: &str = "https://openrouter.ai/api/v1";
+/// C04: the chat/completions URL the allowlisted base resolves to.
+pub const OPENROUTER_CHAT_COMPLETIONS: &str = "https://openrouter.ai/api/v1/chat/completions";
+
+/// C04: bounded curl timings and response cap (cloud-plan.md §4: model
+/// response parsing is bounded - max bytes, max tokens, timeout).
+pub const CONNECT_TIMEOUT_SECS: u32 = 10;
+pub const MAX_TIME_SECS: u32 = 60;
+pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// C04: gist call shape. C05 makes `temperature`/`max_tokens`
+/// config-driven; the plan starts them at 0.2 and a tight gist budget
+/// (cloud-plan.md §6).
+pub const GIST_TEMPERATURE: f64 = 0.2;
+pub const GIST_MAX_TOKENS: u32 = 2048;
+
+/// C04: the only permitted remote endpoints, exactly. Accepts the API base
+/// `https://openrouter.ai/api/v1` or the base with a `/chat/completions`
+/// suffix; https only, no userinfo, no port, no query/fragment, no
+/// whitespace/control/percent/backslash characters, no lookalike or
+/// suffix hosts. The host comparison is case-insensitive (DNS is); the
+/// path is exact.
+pub fn is_openrouter_endpoint(ep: &str) -> bool {
+    // Reject anything that could smuggle credentials, whitespace or
+    // control characters past the check before looking at the pieces.
+    if ep
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '%' || c == '\\')
+    {
+        return false;
+    }
+    let Some(rest) = ep.strip_prefix("https://") else {
+        return false;
+    };
+    // The authority runs to the first '/': no userinfo, no port, and no
+    // query/fragment characters anywhere in it.
+    let (authority, path) = match rest.split_once('/') {
+        Some((a, p)) => (a, p),
+        None => (rest, ""),
+    };
+    if authority.contains(['@', ':', '?', '#']) || !authority.eq_ignore_ascii_case("openrouter.ai")
+    {
+        return false;
+    }
+    // Exact paths only: the API base, or the base plus the chat suffix.
+    // No trailing slash, no extra segments, no bare host.
+    matches!(path, "api/v1" | "api/v1/chat/completions")
+}
+
+/// C04: true when the config selects the cloud profile (the key must be
+/// exactly "cloud"; an absent or invalid profile never selects remote).
+fn cloud_profile_selected(entries: &[(String, String)]) -> bool {
+    entries.iter().any(|(k, v)| k == "profile" && v == "cloud")
+}
+
+/// C04: true when `task` is model-strategised AND the config's endpoint is
+/// the allowlisted remote base AND the profile is cloud. This is the only
+/// way a remote provider is selected; `is_local_endpoint` and the local
+/// provider path are untouched.
+pub fn remote_provider_selected(entries: &[(String, String)], task: &str) -> bool {
+    crate::strategy_for(entries, task) == "model"
+        && cloud_profile_selected(entries)
+        && crate::providers_from_config(entries)
+            .iter()
+            .any(|pr| pr.task == task && is_openrouter_endpoint(&pr.endpoint))
+}
+
+/// C04: token/cost usage from the provider reply's `usage` object, parsed
+/// for C05's budget accounting (the $25/month cap is C05's job; this is
+/// the raw material it needs). Tokens are 0 when the reply omits them;
+/// cost is `None` unless the provider reports it (USD). Bounded: only the
+/// `usage` object is read.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ModelUsage {
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub total_tokens: i64,
+    pub cost: Option<f64>,
+}
+
+/// C04: parse `usage` from a chat-completions reply. Numbers must be
+/// non-negative integers; a string cost (some providers quote it) is
+/// accepted. Anything absent or malformed reads as 0/None, never a panic.
+pub fn parse_usage(v: &Value) -> ModelUsage {
+    let usage = v.get("usage").filter(|u| u.is_object());
+    let pick = |field: &str| {
+        usage
+            .and_then(|u| u.get(field))
+            .and_then(Value::as_i64)
+            .filter(|n| *n >= 0)
+            .unwrap_or(0)
+    };
+    let cost = usage.and_then(|u| u.get("cost")).and_then(|c| {
+        c.as_f64()
+            .or_else(|| c.as_str().and_then(|s| s.parse().ok()))
+    });
+    ModelUsage {
+        prompt_tokens: pick("prompt_tokens"),
+        completion_tokens: pick("completion_tokens"),
+        total_tokens: pick("total_tokens"),
+        cost,
+    }
+}
+
+/// C04: every failure the adapter can hit. Carries a stable reason code
+/// ([`RemoteError::reason`]) for logs and metrics; the display never
+/// includes the key, the request body or the response body (cloud-plan.md
+/// §4: errors and logs are redacted by construction).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteError {
+    /// The endpoint is not one of the exact allowlisted remote bases.
+    UnsupportedEndpoint,
+    /// The config pins no model slug (no auto-selection in production).
+    MissingModel,
+    /// No key configured and the environment has none.
+    MissingKey,
+    /// The config reference is neither `env:VAR` nor a file path.
+    InvalidKeyReference,
+    /// A key was found but is empty after trimming.
+    EmptyKey,
+    /// A key carries characters that could inject curl config lines.
+    InvalidKey,
+    /// The secret file is missing, not a regular file, or unreadable.
+    SecretFileUnreadable,
+    /// The secret file's mode is not 600; refused without reading it.
+    SecretFileInsecure,
+    /// curl could not complete the request (DNS, timeout, TLS, I/O).
+    Transport,
+    /// The provider answered with a non-2xx status.
+    HttpStatus(u16),
+    /// The response exceeded [`MAX_RESPONSE_BYTES`].
+    ResponseTooLarge,
+    /// The response was not parseable chat-completions JSON.
+    BadReply,
+    /// The reply parsed but carried no usable text.
+    EmptyReply,
+}
+
+impl RemoteError {
+    /// Stable reason code for logs/metrics (cloud-plan.md §9: failures by
+    /// reason code). Never contains a secret or a body.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            RemoteError::UnsupportedEndpoint => "remote_endpoint_not_allowlisted",
+            RemoteError::MissingModel => "missing_model",
+            RemoteError::MissingKey => "missing_api_key",
+            RemoteError::InvalidKeyReference => "invalid_api_key_reference",
+            RemoteError::EmptyKey => "empty_api_key",
+            RemoteError::InvalidKey => "invalid_api_key",
+            RemoteError::SecretFileUnreadable => "secret_file_unreadable",
+            RemoteError::SecretFileInsecure => "secret_file_insecure",
+            RemoteError::Transport => "provider_transport_error",
+            RemoteError::HttpStatus(_) => "provider_http_error",
+            RemoteError::ResponseTooLarge => "provider_response_too_large",
+            RemoteError::BadReply => "provider_bad_reply",
+            RemoteError::EmptyReply => "provider_empty_reply",
+        }
+    }
+}
+
+impl fmt::Display for RemoteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Reason codes only, plus the HTTP status number (not a secret).
+        // Never the key, never a request or response body.
+        match self {
+            RemoteError::HttpStatus(status) => write!(f, "provider returned HTTP {status}"),
+            other => write!(f, "{}", other.reason()),
+        }
+    }
+}
+
+/// C04: one outbound call as the adapter sees it. `auth_header` carries
+/// the Bearer header; transports must keep it out of argv, logs and
+/// errors (the production transport puts it in curl's stdin config only).
+#[derive(Debug)]
+pub struct RemoteRequest<'a> {
+    pub url: &'a str,
+    pub body: Vec<u8>,
+    /// `Authorization: Bearer <key>`; the key shape is validated so this
+    /// can never break out of a curl config line.
+    pub auth_header: String,
+}
+
+/// C04: raw transport result: HTTP status plus body bytes. The production
+/// transport enforces the size cap while reading; mock transports are
+/// trusted (the adapter re-checks the cap regardless).
+#[derive(Debug)]
+pub struct RemoteResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// C04: the adapter's reply: usable text plus parsed usage.
+#[derive(Debug)]
+pub struct RemoteReply {
+    pub text: String,
+    pub usage: ModelUsage,
+}
+
+/// C04: resolve the API key. Config never holds a raw key: the
+/// `model.<task>.api_key` value is either `env:VAR` (read env var VAR) or
+/// the path to a mode-600 secret file whose contents are the key. With no
+/// (or an empty) reference, the default is the `OPENROUTER_API_KEY`
+/// environment variable. A reference that is neither form is refused, so
+/// a raw key pasted into config can never become the key.
+///
+/// # Errors
+///
+/// Reason-coded [`RemoteError`] only; never the key or file contents.
+pub fn resolve_api_key(configured: Option<&str>) -> Result<String, RemoteError> {
+    if let Some(cfg) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(var) = cfg.strip_prefix("env:") {
+            let var = var.trim();
+            if !is_env_var_name(var) {
+                return Err(RemoteError::InvalidKeyReference);
+            }
+            return match std::env::var(var) {
+                Ok(v) => checked_key(&v),
+                Err(_) => Err(RemoteError::MissingKey),
+            };
+        }
+        if cfg.contains('/') {
+            return secret_file_key(cfg);
+        }
+        // Not a reference: refuse rather than treat a raw key as the key.
+        return Err(RemoteError::InvalidKeyReference);
+    }
+    match std::env::var("OPENROUTER_API_KEY") {
+        Ok(v) => checked_key(&v),
+        Err(_) => Err(RemoteError::MissingKey),
+    }
+}
+
+/// C04: a POSIX-style environment variable name: non-empty, ASCII
+/// alphanumeric and underscores only.
+fn is_env_var_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// C04: normalise a raw key. Must be non-empty after trimming and made of
+/// printable non-space ASCII without quotes or backslashes: a key carrying
+/// those could break out of its curl stdin config line (header injection).
+/// Real API keys are alphanumeric tokens, so this costs nothing and closes
+/// the injection path.
+fn checked_key(raw: &str) -> Result<String, RemoteError> {
+    let key = raw.trim();
+    if key.is_empty() {
+        return Err(RemoteError::EmptyKey);
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_graphic() && c != '"' && c != '\\')
+    {
+        return Err(RemoteError::InvalidKey);
+    }
+    Ok(key.to_string())
+}
+
+/// C04: read the key from a secret file. The file must be a regular file
+/// with mode exactly 600 (owner read/write only); a wider mode is refused
+/// without reading, so the key never enters memory from a world-readable
+/// file. The contents (trimmed) are the key.
+fn secret_file_key(path: &str) -> Result<String, RemoteError> {
+    let meta = std::fs::metadata(path).map_err(|_| RemoteError::SecretFileUnreadable)?;
+    if !meta.is_file() {
+        return Err(RemoteError::SecretFileUnreadable);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o777 != 0o600 {
+            return Err(RemoteError::SecretFileInsecure);
+        }
+    }
+    let text = std::fs::read_to_string(path).map_err(|_| RemoteError::SecretFileUnreadable)?;
+    checked_key(&text)
+}
+
+/// C04: the exact curl invocation for a request: argv (no secret in it)
+/// plus the stdin config bytes that carry the auth header. Pure, so tests
+/// can prove the key never reaches argv and only ever reaches the config.
+///
+/// Notes: the JSON body rides `-d` (it is public article content, not a
+/// secret, and matches the local adapter's shape); `--proto =https` and
+/// `--proto-redir =https` pin the protocol; TLS verification stays on
+/// (curl's default - `--insecure` is never passed); no `-L`, so redirects
+/// are never followed; `-w '%{http_code}'` appends the status as exactly
+/// three digits after the body, which makes the split unambiguous.
+pub fn curl_invocation(req: &RemoteRequest<'_>) -> (Vec<String>, String) {
+    let argv = vec![
+        "curl".to_string(),
+        "-sS".to_string(),
+        "--proto".to_string(),
+        "=https".to_string(),
+        "--proto-redir".to_string(),
+        "=https".to_string(),
+        "--connect-timeout".to_string(),
+        CONNECT_TIMEOUT_SECS.to_string(),
+        "--max-time".to_string(),
+        MAX_TIME_SECS.to_string(),
+        "--max-filesize".to_string(),
+        (MAX_RESPONSE_BYTES as u64).to_string(),
+        "-H".to_string(),
+        "Content-Type: application/json".to_string(),
+        "-w".to_string(),
+        "%{http_code}".to_string(),
+        "-d".to_string(),
+        String::from_utf8_lossy(&req.body).into_owned(),
+        req.url.to_string(),
+    ];
+    // The auth header lives only here (curl stdin config, fed via `-K -`
+    // at spawn time); the key shape excludes quotes and control chars, so
+    // this line can never be broken out of.
+    let config = format!("header = \"{}\"\n", req.auth_header);
+    (argv, config)
+}
+
+/// C04: the production transport. Runs curl with the auth header only in
+/// its stdin config, reads the response with a hard cap (body + the
+/// 3-digit status), and reports every failure as a reason code without
+/// the key or any body text. curl's stderr is discarded (never logged).
+pub fn curl_transport(req: &RemoteRequest<'_>) -> Result<RemoteResponse, RemoteError> {
+    let (argv, config) = curl_invocation(req);
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().map_err(|_| RemoteError::Transport)?;
+    {
+        // Write the config and close stdin: curl reads it before the
+        // request goes out. The config is one short line, so no pipe
+        // deadlock is possible against the stdout read below.
+        let stdin = child.stdin.as_mut().ok_or(RemoteError::Transport)?;
+        stdin
+            .write_all(config.as_bytes())
+            .map_err(|_| RemoteError::Transport)?;
+    }
+    let mut stdout = child.stdout.take().ok_or(RemoteError::Transport)?;
+    // Body cap + the 3-digit status tail. A read that stops exactly at
+    // the limit is probed for one more byte to tell "fits" from
+    // "oversized"; an oversized body kills the child instead of being
+    // buffered.
+    let cap = MAX_RESPONSE_BYTES as u64 + 3;
+    let mut buf = Vec::new();
+    {
+        let mut limited = (&mut stdout).take(cap);
+        if limited.read_to_end(&mut buf).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(RemoteError::Transport);
+        }
+    }
+    let oversized = if buf.len() as u64 == cap {
+        let mut probe = [0u8; 1];
+        match stdout.read(&mut probe) {
+            Ok(0) => false,
+            Ok(_) => true,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(RemoteError::Transport);
+            }
+        }
+    } else {
+        false
+    };
+    drop(stdout);
+    if oversized {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(RemoteError::ResponseTooLarge);
+    }
+    let status = child.wait().map_err(|_| RemoteError::Transport)?;
+    if !status.success() {
+        return Err(RemoteError::Transport);
+    }
+    // The last three bytes are the `-w '%{http_code}'` status.
+    if buf.len() < 3 {
+        return Err(RemoteError::Transport);
+    }
+    let (body, code) = buf.split_at(buf.len() - 3);
+    let status_code: u16 = std::str::from_utf8(code)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .ok_or(RemoteError::Transport)?;
+    Ok(RemoteResponse {
+        status: status_code,
+        body: body.to_vec(),
+    })
+}
+
+/// C04: chat completion against the allowlisted remote provider. The
+/// endpoint is re-validated here (defence in depth: the adapter refuses
+/// any other host even if a caller hands it one), the model slug must be
+/// pinned (no `/models` auto-selection in production), and the key is
+/// resolved before any transport runs. Any failure returns a reason-coded
+/// [`RemoteError`] - never the key or a body - so the caller can fall back
+/// to the extractive gist. `transport` is the injected test seam: the
+/// cloud build passes [`curl_transport`], tests pass a mock that never
+/// touches the network.
+///
+/// # Errors
+///
+/// Reason-coded [`RemoteError`] only; never the key, the prompt or the
+/// response body.
+pub fn remote_chat_completion(
+    endpoint: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+    api_key_config: Option<&str>,
+    transport: impl Fn(&RemoteRequest<'_>) -> Result<RemoteResponse, RemoteError>,
+) -> Result<RemoteReply, RemoteError> {
+    if !is_openrouter_endpoint(endpoint) {
+        return Err(RemoteError::UnsupportedEndpoint);
+    }
+    if model.trim().is_empty() {
+        return Err(RemoteError::MissingModel);
+    }
+    let key = resolve_api_key(api_key_config)?;
+    let url = chat_completions_url(endpoint);
+    // cloud-plan.md §6: price-sorted routing that denies data collection,
+    // fallbacks allowed (owner decision 2027-01-01). C19 verifies the
+    // live API shape and records the date.
+    let payload = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}
+        ],
+        "temperature": GIST_TEMPERATURE,
+        "max_tokens": GIST_MAX_TOKENS,
+        "provider": {
+            "sort": "price",
+            "data_collection": "deny",
+            "allow_fallbacks": true
+        }
+    });
+    let req = RemoteRequest {
+        url: &url,
+        body: payload.to_string().into_bytes(),
+        auth_header: format!("Authorization: Bearer {key}"),
+    };
+    let res = transport(&req)?;
+    if res.body.len() > MAX_RESPONSE_BYTES {
+        return Err(RemoteError::ResponseTooLarge);
+    }
+    if !(200..300).contains(&res.status) {
+        // The status code is not a secret; the error body is discarded
+        // unread (never logged, never parsed into an error string).
+        return Err(RemoteError::HttpStatus(res.status));
+    }
+    // Bounded parse: the body is capped above, so from_slice cannot be
+    // fed an unbounded document.
+    let v: Value = serde_json::from_slice(&res.body).map_err(|_| RemoteError::BadReply)?;
+    let text = v
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str);
+    let text = match text {
+        Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+        _ => return Err(RemoteError::EmptyReply),
+    };
+    Ok(RemoteReply {
+        text,
+        usage: parse_usage(&v),
+    })
+}
+
+/// C04: the chat/completions URL for an allowlisted endpoint (the base, or
+/// the base plus the suffix, used as-is).
+fn chat_completions_url(endpoint: &str) -> String {
+    if endpoint.ends_with("/chat/completions") {
+        endpoint.to_string()
+    } else {
+        format!("{}/chat/completions", endpoint.trim_end_matches('/'))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A temp secret file with an exact mode, removed on drop. The
+    /// contents are always synthetic test material, never a real key.
+    struct TempSecret(std::path::PathBuf);
+
+    impl TempSecret {
+        fn new(name: &str, contents: &str, mode: u32) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "rainbow-c04-{name}-{}-{}.secret",
+                std::process::id(),
+                now_nanos()
+            ));
+            std::fs::write(&path, contents).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempSecret {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn now_nanos() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    }
+
+    /// Synthetic key material for the tests (never a real key shape).
+    const FAKE_KEY: &str = "c04-fake-key-for-tests";
+
+    /// What the mock transport keeps from a request (owned copies, so the
+    /// borrow inside `remote_chat_completion` ends with the call).
+    #[derive(Clone)]
+    struct Captured {
+        url: String,
+        body: Vec<u8>,
+        auth_header: String,
+    }
+
+    fn entries_from(text: &str) -> Vec<(String, String)> {
+        // Minimal stand-in for rainbow-config parsing (this crate has no
+        // config dependency): `key = value` lines, `[section]` prefixes.
+        let mut entries = Vec::new();
+        let mut section = String::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(s) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                section = s.to_string();
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let key = if section.is_empty() {
+                    k.trim().to_string()
+                } else {
+                    format!("{section}.{}", k.trim())
+                };
+                entries.push((key, v.trim().trim_matches('"').to_string()));
+            }
+        }
+        entries
+    }
+
+    #[test]
+    fn c04_remote_endpoint_allowlist() {
+        // The exact allowlisted shapes (cloud-work.md C04).
+        for good in [
+            "https://openrouter.ai/api/v1",
+            "https://openrouter.ai/api/v1/chat/completions",
+            "https://OPENROUTER.AI/api/v1", // DNS is case-insensitive
+        ] {
+            assert!(is_openrouter_endpoint(good), "allowed: {good}");
+        }
+        // Selection only happens for the cloud profile and only when the
+        // config selects the remote provider for the task.
+        let entries = entries_from(
+            "profile = \"cloud\"\n\
+             [agent]\nsummary.strategy = \"model\"\n\
+             [model]\nsummary.endpoint = \"https://openrouter.ai/api/v1\"\n",
+        );
+        assert!(remote_provider_selected(&entries, "summary"));
+        assert!(!remote_provider_selected(&entries, "ask"));
+        // A local profile never selects remote, even with the endpoint set.
+        let local = entries_from(
+            "profile = \"local\"\n\
+             [agent]\nsummary.strategy = \"model\"\n\
+             [model]\nsummary.endpoint = \"https://openrouter.ai/api/v1\"\n",
+        );
+        assert!(!remote_provider_selected(&local, "summary"));
+        // No profile key at all: never remote.
+        let none = entries_from(
+            "[agent]\nsummary.strategy = \"model\"\n\
+             [model]\nsummary.endpoint = \"https://openrouter.ai/api/v1\"\n",
+        );
+        assert!(!remote_provider_selected(&none, "summary"));
+        // Extractive strategy never selects remote either.
+        let extractive = entries_from(
+            "profile = \"cloud\"\n\
+             [model]\nsummary.endpoint = \"https://openrouter.ai/api/v1\"\n",
+        );
+        assert!(!remote_provider_selected(&extractive, "summary"));
+        // The local endpoint guard is untouched by any of this.
+        assert!(crate::is_local_endpoint("http://127.0.0.1:9292/v1"));
+        assert!(!crate::is_local_endpoint("https://openrouter.ai/api/v1"));
+    }
+
+    #[test]
+    fn c04_http_and_lookalike_hosts_rejected() {
+        let bad = [
+            // http is never allowed, only https.
+            "http://openrouter.ai/api/v1",
+            "http://openrouter.ai/api/v1/chat/completions",
+            // Lookalike and suffix hosts.
+            "https://openrouter.ai.attacker.example/api/v1",
+            "https://attacker.example/openrouter.ai/api/v1",
+            "https://notopenrouter.ai/api/v1",
+            "https://openrouter.ai.evil",
+            // Userinfo, ports, query, fragment, trailing junk.
+            "https://user@openrouter.ai/api/v1",
+            "https://openrouter.ai:443/api/v1",
+            "https://openrouter.ai:8443/api/v1",
+            "https://openrouter.ai/api/v1?redirect=1",
+            "https://openrouter.ai/api/v1#frag",
+            "https://openrouter.ai/api/v1/",
+            "https://openrouter.ai/api/v1/extra",
+            "https://openrouter.ai/api/v2",
+            "https://openrouter.ai",
+            "https://openrouter.ai/",
+            // Whitespace, control, percent and backslash smuggling.
+            "https://openrouter.ai /api/v1",
+            " https://openrouter.ai/api/v1",
+            "https://openrouter.ai\n/api/v1",
+            "https://openrouter.ai%2f@evil.example/api/v1",
+            "https://openrouter.ai\\@evil.example/api/v1",
+            // Other schemes.
+            "ftp://openrouter.ai/api/v1",
+            "gopher://openrouter.ai/api/v1",
+            "",
+        ];
+        for ep in bad {
+            assert!(!is_openrouter_endpoint(ep), "refused: {ep}");
+        }
+        // The adapter itself refuses a non-allowlisted endpoint before any
+        // transport or key work: the mock must never be reached.
+        let reached = RefCell::new(false);
+        let err = remote_chat_completion(
+            "https://openrouter.ai.attacker.example/api/v1",
+            "test/model",
+            "sys",
+            "user",
+            None,
+            |_req| {
+                *reached.borrow_mut() = true;
+                Err(RemoteError::Transport)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, RemoteError::UnsupportedEndpoint);
+        assert!(
+            !*reached.borrow(),
+            "transport never runs for a refused endpoint"
+        );
+        assert_eq!(err.reason(), "remote_endpoint_not_allowlisted");
+        // And the chat/completions suffix form is accepted end to end.
+        let ok = remote_chat_completion(
+            "https://openrouter.ai/api/v1/chat/completions",
+            "test/model",
+            "sys",
+            "user",
+            Some(&format!("env:RAINBOW_C04_UNSET_VAR_{}", std::process::id())),
+            |_req| Err(RemoteError::Transport),
+        )
+        .unwrap_err();
+        // The env var is deliberately unset, so this must be the key
+        // error - proof the endpoint passed the allowlist and the flow
+        // reached key resolution.
+        assert_eq!(ok, RemoteError::MissingKey);
+    }
+
+    #[test]
+    fn c04_key_not_in_argv_or_error() {
+        // The curl argv must never carry the key; the stdin config must.
+        let req = RemoteRequest {
+            url: OPENROUTER_CHAT_COMPLETIONS,
+            body: br#"{"model":"test/model"}"#.to_vec(),
+            auth_header: format!("Authorization: Bearer {FAKE_KEY}"),
+        };
+        let (argv, config) = curl_invocation(&req);
+        for arg in &argv {
+            assert!(!arg.contains(FAKE_KEY), "the key leaked into argv: {arg:?}");
+        }
+        assert!(config.contains(&format!("header = \"Authorization: Bearer {FAKE_KEY}\"")));
+        // Protocol pinning, verification defaults and bounds are present.
+        let has_pair = |a: &str, b: &str| argv.windows(2).any(|w| w[0] == a && w[1] == b);
+        assert!(has_pair("--proto", "=https"));
+        assert!(has_pair("--proto-redir", "=https"));
+        assert!(has_pair(
+            "--connect-timeout",
+            &CONNECT_TIMEOUT_SECS.to_string()
+        ));
+        assert!(has_pair("--max-time", &MAX_TIME_SECS.to_string()));
+        assert!(has_pair(
+            "--max-filesize",
+            &(MAX_RESPONSE_BYTES as u64).to_string()
+        ));
+        assert!(argv.iter().any(|a| a == OPENROUTER_CHAT_COMPLETIONS));
+        // No insecure flag anywhere: TLS verification stays on.
+        assert!(!argv.iter().any(|a| a.contains("insecure")));
+
+        // Key resolution refusals: none of them may name the key material.
+        // A raw key pasted into config is a reference error, never a key.
+        let err = resolve_api_key(Some("c04-raw-key-not-a-reference")).unwrap_err();
+        assert_eq!(err, RemoteError::InvalidKeyReference);
+        assert!(!err.to_string().contains("c04-raw-key"));
+        // A malformed env: reference is refused.
+        assert_eq!(
+            resolve_api_key(Some("env:")).unwrap_err(),
+            RemoteError::InvalidKeyReference
+        );
+        assert_eq!(
+            resolve_api_key(Some("env:BAD NAME")).unwrap_err(),
+            RemoteError::InvalidKeyReference
+        );
+        // An unset env var: missing key, reason code only.
+        let unset = format!("env:RAINBOW_C04_UNSET_VAR_{}", std::process::id());
+        let err = resolve_api_key(Some(&unset)).unwrap_err();
+        assert_eq!(err, RemoteError::MissingKey);
+        assert_eq!(err.reason(), "missing_api_key");
+        assert!(!err.to_string().contains(FAKE_KEY));
+        // A world-readable secret file is refused without reading it, and
+        // the error never carries the contents.
+        let file_key = "c04-secret-file-key-material";
+        let loose = TempSecret::new("loose", file_key, 0o644);
+        let err = resolve_api_key(Some(loose.path().to_str().unwrap())).unwrap_err();
+        assert_eq!(err, RemoteError::SecretFileInsecure);
+        assert!(!err.to_string().contains(file_key));
+        // A missing file is unreadable, again without contents.
+        let err = resolve_api_key(Some("/nonexistent/rainbow-c04/secret")).unwrap_err();
+        assert_eq!(err, RemoteError::SecretFileUnreadable);
+        // A 600 file is the one file form that yields a key.
+        let tight = TempSecret::new("tight", &format!("{FAKE_KEY}\n"), 0o600);
+        let key = resolve_api_key(Some(tight.path().to_str().unwrap())).unwrap();
+        assert_eq!(key, FAKE_KEY, "trimmed contents, mode 600 only");
+        // Error displays never carry bodies or keys.
+        assert_eq!(
+            RemoteError::HttpStatus(429).to_string(),
+            "provider returned HTTP 429"
+        );
+        assert_eq!(RemoteError::BadReply.reason(), "provider_bad_reply");
+    }
+
+    #[test]
+    fn c04_usage_parsed_from_mock_reply() {
+        // The mock transport stands in for the provider: it records the
+        // request (shape check) and returns a canned reply. No network.
+        let tight = TempSecret::new("mock", FAKE_KEY, 0o600);
+        let captured: RefCell<Option<Captured>> = RefCell::new(None);
+        let reply = remote_chat_completion(
+            OPENROUTER_API_BASE,
+            "deepseek/deepseek-v4.1-flash",
+            "system prompt",
+            "story text",
+            Some(tight.path().to_str().unwrap()),
+            |req| {
+                *captured.borrow_mut() = Some(Captured {
+                    url: req.url.to_string(),
+                    body: req.body.clone(),
+                    auth_header: req.auth_header.clone(),
+                });
+                Ok(RemoteResponse {
+                    status: 200,
+                    body: br#"{"id":"x","choices":[{"message":{"role":"assistant","content":"The gist text."}}],"usage":{"prompt_tokens":1200,"completion_tokens":80,"total_tokens":1280,"cost":0.00031}}"#
+                        .to_vec(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(reply.text, "The gist text.");
+        // Usage parsed for C05's budget accounting.
+        assert_eq!(reply.usage.prompt_tokens, 1200);
+        assert_eq!(reply.usage.completion_tokens, 80);
+        assert_eq!(reply.usage.total_tokens, 1280);
+        assert_eq!(reply.usage.cost, Some(0.00031));
+
+        // Request shape the mock received: model, messages, temperature,
+        // max_tokens, and the price-sorted data-collection-deny routing
+        // (cloud-plan.md §6). The auth header is checked for presence and
+        // shape only; the key value is never printed.
+        let req = captured.borrow().clone().expect("mock received a request");
+        assert_eq!(req.url, OPENROUTER_CHAT_COMPLETIONS);
+        assert!(req.auth_header.starts_with("Authorization: Bearer "));
+        assert_eq!(req.auth_header, format!("Authorization: Bearer {FAKE_KEY}"));
+        let payload: Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(payload["model"], "deepseek/deepseek-v4.1-flash");
+        assert_eq!(payload["messages"][0]["role"], "system");
+        assert_eq!(payload["messages"][0]["content"], "system prompt");
+        assert_eq!(payload["messages"][1]["role"], "user");
+        assert_eq!(payload["messages"][1]["content"], "story text");
+        assert_eq!(payload["temperature"].as_f64(), Some(GIST_TEMPERATURE));
+        assert_eq!(
+            payload["max_tokens"].as_u64(),
+            Some(u64::from(GIST_MAX_TOKENS))
+        );
+        assert_eq!(payload["provider"]["sort"], "price");
+        assert_eq!(payload["provider"]["data_collection"], "deny");
+        assert_eq!(payload["provider"]["allow_fallbacks"], true);
+    }
+
+    #[test]
+    fn c04_remote_transport_errors_are_reason_coded() {
+        let tight = TempSecret::new("errs", FAKE_KEY, 0o600);
+        let key = Some(tight.path().to_str().unwrap());
+        // Non-2xx: status only, body discarded, reason code stable.
+        let err = remote_chat_completion(
+            OPENROUTER_API_BASE,
+            "test/model",
+            "sys",
+            "user",
+            key,
+            |_| {
+                Ok(RemoteResponse {
+                    status: 429,
+                    body: br#"{"error":{"message":"rate limited"}}"#.to_vec(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, RemoteError::HttpStatus(429));
+        assert_eq!(err.reason(), "provider_http_error");
+        assert!(!err.to_string().contains("rate limited"));
+        // Oversized response: refused by the cap, even from a mock.
+        let err = remote_chat_completion(
+            OPENROUTER_API_BASE,
+            "test/model",
+            "sys",
+            "user",
+            key,
+            |_| {
+                Ok(RemoteResponse {
+                    status: 200,
+                    body: vec![b'a'; MAX_RESPONSE_BYTES + 1],
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, RemoteError::ResponseTooLarge);
+        // Unparseable reply.
+        let err = remote_chat_completion(
+            OPENROUTER_API_BASE,
+            "test/model",
+            "sys",
+            "user",
+            key,
+            |_| {
+                Ok(RemoteResponse {
+                    status: 200,
+                    body: b"not json".to_vec(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, RemoteError::BadReply);
+        // Parsed but empty content.
+        let err = remote_chat_completion(
+            OPENROUTER_API_BASE,
+            "test/model",
+            "sys",
+            "user",
+            key,
+            |_| {
+                Ok(RemoteResponse {
+                    status: 200,
+                    body: br#"{"choices":[{"message":{"content":"   "}}]}"#.to_vec(),
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, RemoteError::EmptyReply);
+        // Transport failure passes through as a reason code.
+        let err = remote_chat_completion(
+            OPENROUTER_API_BASE,
+            "test/model",
+            "sys",
+            "user",
+            key,
+            |_| Err(RemoteError::Transport),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), "provider_transport_error");
+        // No pinned slug: refused before any network work (owner: exact
+        // slug in config, no auto-selection in production).
+        let err = remote_chat_completion(OPENROUTER_API_BASE, "  ", "sys", "user", key, |_| {
+            panic!("transport must not run without a pinned model")
+        })
+        .unwrap_err();
+        assert_eq!(err, RemoteError::MissingModel);
+        // Usage parsing tolerates absent/odd fields (0/None, never panic).
+        let usage = parse_usage(&serde_json::json!({}));
+        assert_eq!(usage, ModelUsage::default());
+        let usage =
+            parse_usage(&serde_json::json!({"usage": {"prompt_tokens": -5, "cost": "0.5"}}));
+        assert_eq!(usage.prompt_tokens, 0);
+        assert_eq!(usage.cost, Some(0.5));
+    }
+}

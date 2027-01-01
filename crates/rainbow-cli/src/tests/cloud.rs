@@ -4,9 +4,9 @@
 //! exercises the compiled cloud binary end to end (build with
 //! `--features cloud`, refuse a local profile, refuse images on, serve).
 use rainbow_config::{cloud_posture_errors, parse_config, profile, require_cloud_profile};
-// C03: the topics-page unit tests run only in the cloud build (the page
-// itself is cloud-only), so the import is gated with them.
-#[cfg(feature = "cloud")]
+// C03/C04: the topics-page unit tests run only in the cloud build (the
+// page itself is cloud-only); the Connection import stays ungated because
+// the C04 pipeline tests run in both builds.
 use rusqlite::Connection;
 
 #[test]
@@ -171,4 +171,79 @@ fn c03_cloud_topics_page_empty_state_has_no_picker() {
     assert!(html.contains("No topics yet"), "empty state");
     assert!(!html.contains("topic-picker"), "no picker without topics");
     assert!(!html.contains("topic-chip"), "no chip without topics");
+}
+
+/// A synthetic fixture story with a body over the 160-char summary floor
+/// and the title's keywords in it, so the extractive path has something
+/// to work with. Fixture text only, like the seeded corpus.
+fn c04_fixture_story(conn: &Connection, url: &str) -> super::Story {
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES(?1,'Moon landing anniversary prompts new look at lunar samples','','A fictional fixture story about the moon landing anniversary. Researchers describe a fresh analysis of archived lunar samples, and what the new look at the samples could still teach about the early solar system. The review of the archived lunar material continues.',
+         'Fixture Wire (synthetic)','science','en',1760000000,3,1,1,0,0)",
+        [url],
+    )
+    .unwrap();
+    super::get_story(conn, conn.last_insert_rowid()).unwrap()
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c04_missing_key_falls_back() {
+    // C04: the cloud build with the allowlisted remote provider selected
+    // for the summary task, but no key available, falls back to the
+    // extractive gist instead of failing or fabricating. The env var name
+    // is deliberately absurd so the key lookup cannot succeed on any
+    // machine, and key resolution fails before any transport runs - the
+    // unit tests never call the internet.
+    use super::generate_summary_with;
+    use rainbow_store::SCHEMA;
+    let (entries, unknown) = parse_config(
+        "profile = \"cloud\"\n\
+         [agent]\nsummary.strategy = \"model\"\n\
+         [model]\n\
+         summary.endpoint = \"https://openrouter.ai/api/v1\"\n\
+         summary.model = \"deepseek/deepseek-v4.1-flash\"\n\
+         summary.api_key = \"env:RAINBOW_C04_UNITTEST_KEY_MUST_BE_UNSET\"\n",
+    );
+    assert!(
+        unknown.is_empty(),
+        "cloud summary config is known: {unknown:?}"
+    );
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let story = c04_fixture_story(&conn, "https://fixture.invalid/c04-missing-key");
+    let (gist, model, _cites, _timeline, _sent) =
+        generate_summary_with(&entries, &conn, &story).expect("extractive fallback");
+    assert_eq!(model, "extractive", "no key: extractive, not a model gist");
+    assert!(!gist.is_empty(), "the fallback gist is still served");
+}
+
+#[test]
+fn c04_local_profile_never_selects_remote() {
+    // C04: loopback-only stays loopback-only. A remote endpoint in the
+    // config is never selected unless the cloud build AND the cloud
+    // profile AND the task's provider all agree; here the profile is
+    // local, so both builds must fall back to extractive without ever
+    // reaching a transport. (In the cloud build the same is true for a
+    // missing `profile` key; the cloud binary refuses those at startup
+    // anyway.)
+    use super::generate_summary_with;
+    use rainbow_store::SCHEMA;
+    let (entries, _) = parse_config(
+        "profile = \"local\"\n\
+         [agent]\nsummary.strategy = \"model\"\n\
+         [model]\n\
+         summary.endpoint = \"https://openrouter.ai/api/v1\"\n\
+         summary.model = \"deepseek/deepseek-v4.1-flash\"\n",
+    );
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let story = c04_fixture_story(&conn, "https://fixture.invalid/c04-local-profile");
+    let (_gist, model, _cites, _timeline, _sent) =
+        generate_summary_with(&entries, &conn, &story).expect("extractive fallback");
+    assert_eq!(
+        model, "extractive",
+        "a remote endpoint never serves a local profile"
+    );
 }

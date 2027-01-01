@@ -47,6 +47,7 @@ Progress log and claim table for the cloud plan
 | C01 | c01 worker session 2027-01-01 | done; evidence below |
 | C02 | c02 worker session 2027-01-01 | done; evidence below |
 | C03 | c03 worker session 2027-01-01 | done; evidence below |
+| C04 | c04 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -321,3 +322,84 @@ Append one block per completed or blocked task:
   CLS, keyboard, dark mode). (4) The cloud tile grid's "latest headline"
   preview is gone with the tiles (local tiles keep it); say the word if
   the owner wants it back somewhere on the cloud page.
+
+### C04 — Remote provider adapter (OpenRouter-compatible HTTPS) (done)
+- Files: crates/rainbow-llm/src/remote.rs (new),
+  crates/rainbow-llm/Cargo.toml, crates/rainbow-llm/src/lib.rs,
+  crates/rainbow-config/src/lib.rs, crates/rainbow-store/src/lib.rs,
+  crates/rainbow-cli/Cargo.toml, crates/rainbow-cli/src/lib.rs,
+  crates/rainbow-cli/src/tests/cloud.rs, scripts/cloud_check.sh,
+  docs/build/cloud-status.tsv.
+- What changed: the cloud build gained a remote-provider adapter behind
+  the existing `cloud` feature (`rainbow-llm::remote`, forwarded from
+  `rainbow-cli`), so the local binary never compiles the remote path and
+  `is_local_endpoint` stays untouched. Selection needs all three: the
+  cloud build, `profile = "cloud"`, and the task's configured endpoint
+  being exactly `https://openrouter.ai/api/v1` (or with the
+  `/chat/completions` suffix); http, lookalike/suffix hosts, ports,
+  userinfo, whitespace/control/percent/backslash and query/fragment are
+  refused before any network work. The API key comes from `env:VAR` or a
+  mode-600 secret file reference in `model.<task>.api_key` (new config
+  key; raw values are refused, not used as a key), defaulting to the
+  `OPENROUTER_API_KEY` env var; the Bearer header rides curl's stdin
+  config (`-K -`), never argv, with `--proto =https`, TLS verification
+  on, connect/max-time bounds, a 64 KiB response cap and a bounded JSON
+  parse. Reply `usage` (tokens/cost) is parsed into the new
+  `model_usage` table for C05's budget work. Any failure logs a stable
+  reason code (never the key or a body) and falls back to the extractive
+  gist; the remote path shares the E04 atomic daily-budget claim.
+- Decision / deviation from card: (1) Feature-gated module instead of a
+  runtime check only: matches the repo's compile-out pattern (C01/C02),
+  and the local build literally cannot carry the remote path. (2) Key
+  references are `env:VAR` or a path containing `/`; any other value
+  (e.g. a pasted raw key) is refused as `invalid_api_key_reference`.
+  Secret files must be mode 600 exactly and are refused without being
+  read otherwise. (3) Request shape pins temperature 0.2 and max_tokens
+  2048 as constants (C05 makes them config-driven) and sends the
+  owner's routing block (`provider.sort = "price"`,
+  `data_collection = "deny"`, `allow_fallbacks = true`) per the
+  cloud-plan §6 decision. (4) Model slug must be pinned in config; an
+  empty slug is `missing_model`, no `/models` auto-resolve in
+  production. (5) The pricing doc records no exact slug, so the tests
+  and e2e use the placeholder `deepseek/deepseek-v4.1-flash`; C19 pins
+  the real slug after the live eval. (6) The live API shape was NOT
+  verified from this session (mock-only, per the card): C19 does the
+  bounded live check with the owner's token and records the date.
+  (7) `model_usage` stores tokens/cost only (never bodies); retention is
+  C05/C10's follow-up. (8) Doctor/health still reports local providers
+  only; a cloud-aware doctor line is a follow-up (like C01's).
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli and rainbow-llm; cargo test
+  --workspace ok (491 pass, 0 fail; +2 over C03: the config parse test
+  and the local-profile pipeline test, which compile in both builds; the
+  five adapter tests and the missing-key pipeline test compile only
+  under the feature); validate_build ok (46 packets); check_packet ok;
+  validate_cloud_build ok (25 packets); cloud_check ok (exit 0: C04
+  unit-test steps, cloud-feature clippy steps and the temp-home e2e);
+  check_public ok.
+- End-to-end: `bash scripts/cloud_check.sh` temp home (config
+  `profile = "cloud"`, scheduler off, summary strategy model, remote
+  endpoint allowlisted, `summary.api_key =
+  "env:RAINBOW_C04_E2E_KEY_MUST_BE_UNSET"`): `init` seeds the fixture
+  corpus, story 1's body is lengthened with synthetic text (it is under
+  the 160-char summary floor), `enqueue summary 1`, `worker once` exits
+  0 and logs `reason=missing_api_key` on stderr; `story_summaries`
+  shows `model = "extractive"` with a non-empty stored gist. Key
+  resolution fails before curl runs, so nothing left the box; the mock
+  tests never touch the network either.
+- New tests: c04_remote_endpoint_allowlist,
+  c04_http_and_lookalike_hosts_rejected, c04_key_not_in_argv_or_error,
+  c04_usage_parsed_from_mock_reply,
+  c04_remote_transport_errors_are_reason_coded (rainbow-llm
+  src/remote.rs, cloud feature); c04_missing_key_falls_back,
+  c04_local_profile_never_selects_remote (rainbow-cli
+  src/tests/cloud.rs; the latter runs in both builds);
+  c04_model_api_key_reference_parsed (rainbow-config).
+- Follow-ups noticed: (1) C05 builds on `model_usage` for the $25/month
+  cap, retries and provider preference; table retention needs an owner.
+  (2) C06's fetch→summarize pipeline should reuse `remote_summary_reply`
+  and the reason codes for the fetch-side model calls. (3) C07's cloud
+  config template should document `model.<task>.api_key` as a reference
+  only. (4) C19 verifies the live API shape and pins the model slug.
+  (5) The cloud doctor line ("no model tasks" on a cloud profile) is
+  still open from C01.

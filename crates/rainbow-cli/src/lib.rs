@@ -38,9 +38,15 @@ use rainbow_fetch::{
 };
 use rainbow_intel::{build_report, compare_reports, detect_trends};
 use rainbow_llm::{
-    chat_completion, chat_completion_stream, effective_strategy, endpoint_host_port,
+    Provider, chat_completion, chat_completion_stream, effective_strategy, endpoint_host_port,
     is_local_endpoint, prompt_for, provider_available, provider_for, providers_from_config,
     strategy_for,
+};
+// C04: the remote-provider adapter exists only in the cloud build; the
+// local binary never compiles the remote path.
+#[cfg(feature = "cloud")]
+use rainbow_llm::remote::{
+    ModelUsage, is_openrouter_endpoint, remote_chat_completion, remote_provider_selected,
 };
 use rainbow_store::{bound_story_revisions, insert_story, migrate};
 mod auth;
@@ -1991,6 +1997,109 @@ fn generate_summary(
     conn: &Connection,
     s: &Story,
 ) -> Option<(String, String, String, Vec<String>, String)> {
+    let entries = config_entries();
+    generate_summary_with(&entries, conn, s)
+}
+
+/// C04: which provider serves the summary task. The local build and the
+/// local profile keep loopback-only (`provider_for`/`is_local_endpoint`
+/// untouched); only the cloud build with `profile = "cloud"` and an
+/// allowlisted remote endpoint configured for the task selects the
+/// remote adapter.
+enum SummarySource {
+    Local(Provider),
+    #[cfg(feature = "cloud")]
+    Remote(Provider),
+}
+
+fn summary_source(entries: &[(String, String)]) -> Option<SummarySource> {
+    #[cfg(feature = "cloud")]
+    if remote_provider_selected(entries, "summary") {
+        return providers_from_config(entries)
+            .into_iter()
+            .find(|pr| pr.task == "summary" && is_openrouter_endpoint(&pr.endpoint))
+            .map(SummarySource::Remote);
+    }
+    provider_for(entries, "summary").map(SummarySource::Local)
+}
+
+/// C04: run the allowlisted remote provider for one summary. Every
+/// failure (missing key, transport, parse) is logged as a reason code
+/// only - never the key, never a prompt or response body - and returns
+/// None so the caller falls back to the extractive gist. On success the
+/// reply's usage is recorded for C05's budget accounting.
+#[cfg(feature = "cloud")]
+fn remote_summary_reply(
+    conn: &Connection,
+    story_id: i64,
+    entries: &[(String, String)],
+    pr: &Provider,
+    sys: &str,
+    user: &str,
+) -> Option<String> {
+    let api_key = config_value(entries, "model.summary.api_key");
+    match remote_chat_completion(
+        &pr.endpoint,
+        &pr.model,
+        sys,
+        user,
+        api_key.as_deref(),
+        rainbow_llm::remote::curl_transport,
+    ) {
+        Ok(reply) => {
+            store_model_usage(conn, "summary", story_id, &pr.model, &reply.usage);
+            Some(reply.text)
+        }
+        Err(e) => {
+            // Reason code only: never the key, never a body (cloud-plan.md §4).
+            eprintln!(
+                "summary: remote model call failed (reason={}); using extractive gist",
+                e.reason()
+            );
+            None
+        }
+    }
+}
+
+/// C04: append one provider-usage row (tokens/cost only - never prompt or
+/// response bodies) so C05's budget accounting and C10's spend stats have
+/// the raw material for the $25/month cap. Best-effort: a store failure
+/// must not lose the gist it describes.
+#[cfg(feature = "cloud")]
+fn store_model_usage(
+    conn: &Connection,
+    task: &str,
+    story_id: i64,
+    model: &str,
+    usage: &ModelUsage,
+) {
+    if conn
+        .execute(
+            "INSERT INTO model_usage(task,story_id,model,prompt_tokens,completion_tokens,cost,created) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                task,
+                story_id,
+                model,
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                usage.cost,
+                now()
+            ],
+        )
+        .is_err()
+    {
+        eprintln!("summary: could not record model usage; budget accounting may lag");
+    }
+}
+
+/// C04 seam: the whole summary path over an explicit config, so tests can
+/// drive the local/remote selection and the fallbacks without touching
+/// the process environment or the real config file.
+fn generate_summary_with(
+    entries: &[(String, String)],
+    conn: &Connection,
+    s: &Story,
+) -> Option<(String, String, String, Vec<String>, String)> {
     let body = display_body(conn, s);
     if body.chars().count() < 160 {
         return None; // thin sources are not summarized
@@ -2001,28 +2110,37 @@ fn generate_summary(
         c.story_id = s.id;
         c.revision = s.revision;
     }
-    let entries = config_entries();
-    let (strategy, _) = resolve_strategy(&entries, conn, "summary", now());
+    let (strategy, _) = resolve_summary_strategy(entries, conn, "summary", now());
     if strategy == "model"
-        && let Some(pr) = provider_for(&entries, "summary")
+        && let Some(source) = summary_source(entries)
         && let Some((_, sys)) = prompt_for("summary")
     {
         let user = format!(
             "Story {} (revision {}): {}\n\nText:\n{}",
             s.id, s.revision, s.title, body
         );
-        if let Some(reply) = chat_completion(&pr.endpoint, &pr.model, sys, &user)
+        let reply = match &source {
+            SummarySource::Local(pr) => chat_completion(&pr.endpoint, &pr.model, sys, &user),
+            #[cfg(feature = "cloud")]
+            SummarySource::Remote(pr) => remote_summary_reply(conn, s.id, entries, pr, sys, &user),
+        };
+        if let Some(reply) = reply
             && reply.trim() != "INSUFFICIENT"
             // F2: summary@3 replies are JSON {summary, timeline}; the
             // timeline arrives already grounded entry by entry. An
             // unparseable reply falls through to the extractive gist.
             && let Some((summary, timeline)) = parse_summary_reply(&reply, &body)
         {
+            let model = match &source {
+                SummarySource::Local(pr) => pr.model.clone(),
+                #[cfg(feature = "cloud")]
+                SummarySource::Remote(pr) => pr.model.clone(),
+            };
             let kept = guard_summary_sentences(&summary, &body);
             if !kept.is_empty() {
                 return Some((
                     kept.join(" "),
-                    pr.model.clone(),
+                    model,
                     citations_json(&cites),
                     timeline,
                     model_sentence_citations(&kept, &cites),
@@ -5184,11 +5302,42 @@ fn resolve_strategy(
     if effective_strategy(entries, task) != "model" {
         return ("extractive", None);
     }
+    claim_or_extractive(entries, conn, task, now)
+}
+
+/// E04/C04: the atomic budget claim shared by `resolve_strategy` and the
+/// cloud remote-summary path - same claim, same limits, same fallback
+/// reason. One unit per model call; exhausted budget falls back to
+/// extractive with an honest reason instead of failing or fabricating.
+fn claim_or_extractive(
+    entries: &[(String, String)],
+    conn: &Connection,
+    task: &str,
+    now: i64,
+) -> (&'static str, Option<&'static str>) {
     let limit = task_daily_limit(entries, task);
     match claim_budget(conn, task, limit, now) {
         Some(_) => ("model", None),
         None => ("extractive", Some("daily budget exhausted")),
     }
+}
+
+/// C04: strategy resolution for the summary task. Identical to
+/// [`resolve_strategy`] except the cloud build also counts an allowlisted
+/// remote provider (cloud profile only, config-selected) as available, so
+/// the remote gist path goes through the same atomic E04 budget claim.
+/// Local builds and the local profile keep loopback-only semantics.
+fn resolve_summary_strategy(
+    entries: &[(String, String)],
+    conn: &Connection,
+    task: &str,
+    now: i64,
+) -> (&'static str, Option<&'static str>) {
+    #[cfg(feature = "cloud")]
+    if remote_provider_selected(entries, task) {
+        return claim_or_extractive(entries, conn, task, now);
+    }
+    resolve_strategy(entries, conn, task, now)
 }
 /// G8: `config.toml` is re-read at ~19 call sites, some per card or per
 /// job. Parsing the same file over and over is pure waste, so the parsed

@@ -21,6 +21,9 @@ step() {
   fi
 }
 
+# Cleanup grows with each task's temp homes (C04 adds C04_HOME below).
+C04_HOME=""
+
 # Build the cloud binary locked (no manifest drift), with the cloud
 # feature: that is the only build the rainbow-cloud target means (C01).
 step "cloud build" cargo build --release --locked -p rainbow-cli --features cloud --bin rainbow-cloud
@@ -31,7 +34,7 @@ CLOUD_BIN=target/release/rainbow-cloud
 C01_HOME=$(mktemp -d)
 cleanup() {
   if [ -n "${srv:-}" ]; then kill "$srv" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME"
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"}
 }
 trap cleanup EXIT
 
@@ -241,6 +244,75 @@ step "c03 cloud HTTP tests" cargo test -p rainbow-cli --features cloud c03_
 # The filter's DOM/logic contract runs headless against a fake DOM; the
 # real-browser half lands with C18 (cloud_flow_check.py).
 step "c03 topic filter JS logic tests" node scripts/topics_filter_check.mjs
+
+# ---- C04: the remote provider adapter (mock-only; never the internet) ----
+
+# The adapter's security contract is unit-tested with an injected mock
+# transport (rainbow-llm) and the pipeline fallback with an explicit
+# config (rainbow-cli); both run only under the cloud feature, and the
+# test key names are deliberately absurd so no environment can satisfy
+# them. The live OpenRouter API is never called from here (C19 does the
+# bounded live eval with the owner's token).
+step "c04 adapter unit tests" cargo test -p rainbow-llm --features cloud c04_
+step "c04 pipeline unit tests" cargo test -p rainbow-cli --features cloud c04_
+
+# The cloud feature must lint as clean as the default build.
+step "clippy rainbow-llm cloud feature" \
+  cargo clippy -p rainbow-llm --features cloud --all-targets -- -D warnings
+step "clippy rainbow-cli cloud feature" \
+  cargo clippy -p rainbow-cli --features cloud --all-targets -- -D warnings
+
+# Temp-home end-to-end: the cloud build with the allowlisted remote
+# provider selected for the summary task and no key available falls back
+# to the extractive gist with a reason code. Key resolution fails before
+# curl runs, so nothing leaves the box. The model slug is a placeholder;
+# C19 pins the exact OpenRouter slug after the live eval.
+C04_HOME=$(mktemp -d)
+cat >"$C04_HOME/config.toml" <<'EOF'
+profile = "cloud"
+[scheduler]
+enabled = "false"
+[agent]
+summary.strategy = "model"
+[model]
+summary.endpoint = "https://openrouter.ai/api/v1"
+summary.model = "deepseek/deepseek-v4.1-flash"
+summary.api_key = "env:RAINBOW_C04_E2E_KEY_MUST_BE_UNSET"
+EOF
+step "c04 init (fixture corpus)" env RAINBOW_HOME="$C04_HOME" "$CLOUD_BIN" init
+# Story 1's fixture body is under the 160-char summary floor; give it a
+# synthetic long body so the summary job has something to work on.
+step "c04 lengthen fixture body" sqlite3 "$C04_HOME/rainbow.sqlite3" \
+  "UPDATE stories SET body='A fictional fixture story about the moon landing anniversary. Researchers describe a fresh analysis of archived lunar samples, and what the new look at the samples could still teach about the early solar system. The review of the archived lunar material continues.' WHERE id=1;"
+step "c04 enqueue summary" env RAINBOW_HOME="$C04_HOME" "$CLOUD_BIN" enqueue summary 1
+c04_rc=0
+c04_out=$(env RAINBOW_HOME="$C04_HOME" "$CLOUD_BIN" worker once 2>&1) || c04_rc=$?
+if [ "$c04_rc" -ne 0 ]; then
+  echo "FAIL: c04 worker run exited $c04_rc: $c04_out"
+  fail=1
+fi
+if printf '%s' "$c04_out" | grep -q "reason=missing_api_key"; then
+  echo "cloud_check: c04 worker logged the missing-key reason code"
+else
+  echo "FAIL: c04 worker output lacks the reason code: $c04_out"
+  fail=1
+fi
+c04_model=$(sqlite3 "$C04_HOME/rainbow.sqlite3" \
+  "SELECT model FROM story_summaries WHERE story_id=1;")
+if [ "$c04_model" = "extractive" ]; then
+  echo "cloud_check: c04 summary fell back to extractive"
+else
+  echo "FAIL: c04 summary model is \"$c04_model\", want extractive"
+  fail=1
+fi
+c04_body=$(sqlite3 "$C04_HOME/rainbow.sqlite3" \
+  "SELECT length(body) FROM story_summaries WHERE story_id=1;")
+if [ "${c04_body:-0}" -gt 0 ] 2>/dev/null; then
+  echo "cloud_check: c04 fallback gist is stored and non-empty"
+else
+  echo "FAIL: c04 fallback gist missing or empty (length \"$c04_body\")"
+  fail=1
+fi
 
 # Placeholder checks land with C06 (gist pipeline), C08 (sealed cache),
 # C09 (headers), C10 (admin), C11 (logs). Keep this list in sync with

@@ -177,8 +177,18 @@ pub fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             if KNOWN_KEYS.contains(&key.as_str())
                 || is_feature_key(&key)
                 || (key.starts_with("model.")
-                    && ["endpoint", "policy", "daily_limit", "model"]
-                        .contains(&key.rsplit('.').next().unwrap_or("")))
+                    && [
+                        // C04: `api_key` is a *reference* (`env:VAR` or a
+                        // mode-600 secret file path), never a raw key; the
+                        // resolver refuses raw values, and `redact_secret`
+                        // masks the key on display regardless.
+                        "endpoint",
+                        "policy",
+                        "daily_limit",
+                        "model",
+                        "api_key",
+                    ]
+                    .contains(&key.rsplit('.').next().unwrap_or("")))
                 || (key.starts_with("agent.") && key.ends_with(".strategy"))
             {
                 entries.push((key, value));
@@ -304,6 +314,37 @@ mod tests {
             cloud_posture_errors(&entries).is_empty(),
             "images off is clean"
         );
+    }
+
+    #[test]
+    fn c04_model_api_key_reference_parsed() {
+        // C04: `model.<task>.api_key` is a known key. The value is a
+        // reference (`env:VAR` or a secret file path), never a raw key,
+        // and `redact_secret` still masks it on display.
+        let (entries, unknown) =
+            parse_config("[model]\nsummary.api_key = \"env:OPENROUTER_API_KEY\"\n");
+        assert!(unknown.is_empty(), "api_key is a known key: {unknown:?}");
+        assert!(entries.contains(&(
+            "model.summary.api_key".to_string(),
+            "env:OPENROUTER_API_KEY".to_string()
+        )));
+        // The value is masked like any other secret-bearing key.
+        assert_eq!(
+            crate::redact_secret("model.summary.api_key", "env:OPENROUTER_API_KEY"),
+            "<redacted>"
+        );
+        // A raw key pasted into config parses but can never become the
+        // key: the resolver refuses non-reference values (C04).
+        let (entries, unknown) =
+            parse_config("[model]\nsummary.api_key = \"c04-not-a-reference\"\n");
+        assert!(
+            unknown.is_empty(),
+            "raw value is still a known key: {unknown:?}"
+        );
+        assert!(entries.contains(&(
+            "model.summary.api_key".to_string(),
+            "c04-not-a-reference".to_string()
+        )));
     }
 
     #[test]

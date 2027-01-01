@@ -20,7 +20,9 @@ path = "src/cloud_main.rs"
 # C01: cloud build profile. Not a runtime toggle: the local `rainbow`
 # binary is built without it and keeps identical behaviour, and cloud
 # behaviour is never available to local users through config flags.
-cloud = []
+# C04: the cloud feature also enables the remote-provider adapter in
+# rainbow-llm, so the local binary never compiles the remote path.
+cloud = ["rainbow-llm/cloud"]
 
 [dependencies]
 rainbow-core = { path = "../rainbow-core" }

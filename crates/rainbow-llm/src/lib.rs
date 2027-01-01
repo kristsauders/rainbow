@@ -1,6 +1,12 @@
 #![allow(clippy::missing_errors_doc)]
 #![allow(clippy::must_use_candidate)]
 //! Config-driven local provider adapters and strategy resolution (E04/E06).
+//! C04 adds the cloud-only remote provider adapter (`rainbow_llm::remote`),
+//! compiled only under the `cloud` feature; the local path below is
+//! untouched and stays loopback-only.
+
+#[cfg(feature = "cloud")]
+pub mod remote;
 
 use serde_json::{Value, json};
 use std::net::IpAddr;

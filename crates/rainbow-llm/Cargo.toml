@@ -8,5 +8,12 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# C04: the cloud remote-provider adapter (OpenRouter-compatible HTTPS).
+# Compiled only into the cloud build (`rainbow-cli` forwards its `cloud`
+# feature here); the local `rainbow` binary never contains the remote
+# path, so a local profile keeps loopback-only providers by construction.
+cloud = []
+
 [dependencies]
 serde_json = "1"
