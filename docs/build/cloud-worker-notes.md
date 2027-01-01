@@ -1,0 +1,71 @@
+# Cloud worker notes
+
+Progress log and claim table for the cloud plan
+([`cloud-plan.md`](cloud-plan.md), cards in
+[`cloud-work.md`](cloud-work.md), status in
+[`cloud-status.tsv`](cloud-status.tsv), nudge prompt in
+[`cloud-nudge-prompt.md`](cloud-nudge-prompt.md)).
+
+## Rules for workers
+
+- Claim the lowest-ID eligible `queued` task whose prerequisites are `done`.
+  Write the claim in the table below **before** editing. At most two tasks
+  claimed at once. Elsewhere follow repo `AGENTS.md` and
+  [`quality-gates.md`](quality-gates.md).
+- Implement only the card's scope. Add the tests it names. Record any
+  reversible decision in the note block; ask the owner only for the open
+  questions in `cloud-plan.md` §12.
+- Never weaken the fetch guard, access rules, grounding checks or privacy
+  limits. Never put secrets, personal details, live article text or
+  screenshots with personal data in the repo. Never push from an
+  implementation session; never deploy to production without owner approval;
+  never restart local shared services (llama-swap, factory-agents) or touch
+  private data.
+- Gate after the last edit:
+  `export PATH="$HOME/.cargo/bin:$PATH"`
+  `cargo fmt --all --check`
+  `cargo clippy --workspace --all-targets -- -D warnings`
+  `cargo test --workspace`
+  `python3 scripts/validate_build.py`
+  `bash scripts/check_packet.sh`
+  `python3 scripts/validate_cloud_build.py`
+  `bash scripts/cloud_check.sh`
+  `bash scripts/check_public.sh`
+  plus a temp-home end-to-end check and the Chrome flow (`scripts/cloud_flow_check.py`)
+  for UI tasks, and the bounded eval for model tasks.
+- Mark `done` in `cloud-status.tsv` only when the gate is green and the
+  evidence names tests, commands and observed results. If blocked, mark
+  `blocked` with the exact question and move to the next eligible task.
+- Commit locally with a clear message after checking `git diff --staged` for
+  personal details. Never push.
+
+## Claim table
+
+| Task | Claimed by / when | Note |
+|---|---|---|
+| (empty) | | |
+
+## Progress log
+
+Append one block per completed or blocked task:
+
+```markdown
+### C<ID> — <title> (<state>)
+- Files: ...
+- What changed: 1-3 sentences.
+- Decision / deviation from card: ... (or "none")
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace (N pass); validate_build ok; check_packet ok; validate_cloud_build ok; cloud_check ok; public ok.
+- End-to-end: <exact command + observed result in a temp home>.
+- New tests: <test names>.
+- Follow-ups noticed: ... (or "none")
+```
+
+## Running pointers
+
+- Cloud plan: `docs/build/cloud-plan.md`
+- Cards: `docs/build/cloud-work.md`
+- Tracker: `docs/build/cloud-status.tsv`
+- Nudge prompt: `docs/build/cloud-nudge-prompt.md`
+- Cost model: `docs/cloud.md`
+- Legal posture: `docs/legal-notes.md`
+- Quality gates: `docs/build/quality-gates.md`
