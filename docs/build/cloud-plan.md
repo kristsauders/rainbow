@@ -572,7 +572,7 @@ backup exists, provider budget state, uptime probe; record output in
 | Cloud content | LLM gists + links; no images/comparisons/figures/ask/research/accounts/cookies/saved/preferences. Story page gist + link out. |
 | Full text | Fetch → summarize → discard. `stories.body`/`article_texts` cleared or never stored; assert in tests. |
 | Opt-outs | Honour robots/site TDM/AI opt-outs and a config denylist; never fetch gist text from opted-out sources. |
-| Model provider | OpenRouter-compatible HTTPS adapter, exact host allowlist, env secret via stdin config, provider price sorting + data_collection deny, batch/cheap route if reliable; extractive fallback. |
+| Model provider | OpenRouter-compatible HTTPS adapter, exact host allowlist, env secret via stdin config, provider price sorting + data_collection deny, batch/cheap route if reliable; extractive fallback. **Owner chose DeepSeek V4.1 Flash, price-sorted providers (2027-01-01)**; C19 live eval verifies real cost/quality and records the slug; Qwen3.7 Flash / Qwen3.5-9B stay documented cheap fallbacks. Working budget cap ~$25/month pending owner confirmation. |
 | Budgets | Atomic daily claims; hard daily job cap; provider-side spend cap; owner sets cap. |
 | Hosting | **Azure** (owner decision 2027-01-01: existing `az` login + credits), B1s + Cloudflare free in front. Cloudflare Tunnel/Authenticated Origin Pulls; origin hidden. Hetzner documented as fallback only. |
 | Name | **Decided (owner 2027-01-01): Meadow News, `meadow.news`** (bought from GoDaddy). "Rainbow" stays the working name in code/docs; UI brand strings, titles and About copy get renamed in a task before C20 deploy. Details in `docs/build/name-options.md`. |
@@ -597,7 +597,8 @@ runbook and evidence in `cloud-worker-notes.md`; license/README docs updated.
 1. ~~Name~~ decided: **Meadow News, `meadow.news`** (2027-01-01).
    UI brand rename task still needed before C20 deploy.
 2. ~~Host choice~~ decided: Azure (2027-01-01).
-3. Monthly OpenRouter cap and approval of the evaluated model slug.
+3. ~~Model slug~~ decided: DeepSeek V4.1 Flash (2027-01-01), C19 verifies.
+   Still open: monthly OpenRouter cap confirmation (suggested $25/month).
 4. Public opt-out/takedown contact method shown on `/about` (URL or form
    mailto; no personal email in repo).
 5. Retention days for cloud gists/stories.
