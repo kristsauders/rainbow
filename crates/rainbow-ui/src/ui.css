@@ -78,9 +78,11 @@ h1.page-title{font:600 clamp(1.5rem,2.6vw,1.9rem)/1.15 var(--serif);letter-spaci
 .card h2 a{color:inherit;text-decoration:none}
 /* Owner 2027-01-01: feed lead images (feature.images). Lazy-loaded local
    copies, capped in height so a tall photo never dominates a card; the
-   width/height attributes reserve the box before load. The index layout
-   stays a text list. */
-.card img.thumb{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px;margin:0 0 .55rem}
+   width/height attributes reserve the box before load. height:auto is
+   required: without it the attribute's presentational hint wins over
+   aspect-ratio (an explicit height disables it) and a portrait photo
+   fills the card. The index layout stays a text list. */
+.card img.thumb{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:8px;margin:0 0 .55rem}
 [data-layout=index] .card img.thumb{display:none}
 .card h2 a:hover{text-decoration:underline;text-decoration-color:var(--accent)}
 .card.lead{padding-top:1.35rem}
