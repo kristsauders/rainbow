@@ -368,7 +368,9 @@ decision entry. Tests never call the real API; unit tests use a mock
 provider. Pricing snapshot for candidate models checked 2027-01-01:
 [`openrouter-pricing-2027-01-01.md`](openrouter-pricing-2027-01-01.md)
 (DeepSeek V4.1 Flash price-sorted route ~$5-19/month at 500-2,000
-stories/day; batch route cheaper still).
+stories/day; batch route cheaper still; small-class candidates Qwen3.7
+Flash and Qwen3.5-9B are cheaper again at comparable summarisation
+grounding quality, so the C19 eval tests all three side by side).
 
 ## 7. Hosting: comparison, recommendation, and exact setup
 
