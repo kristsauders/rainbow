@@ -166,48 +166,6 @@ pub(crate) fn render_feed_cards(
     out
 }
 
-/// G16: the digest strip shown above the feed on page 1 for a returning
-/// reader. Quiet by design (a labelled compact list, not full cards) with
-/// one catch-up action that marks the listed stories seen via `/api/seen`.
-pub(crate) fn render_catchup(stories: &[Story], now_ts: i64) -> String {
-    if stories.is_empty() {
-        return String::new();
-    }
-    let ids: Vec<String> = stories.iter().map(|s| s.id.to_string()).collect();
-    let items: Vec<String> = stories
-        .iter()
-        .map(|s| {
-            let when = relative_time(s.published, now_ts);
-            let meta = if when.is_empty() {
-                esc(&s.source)
-            } else {
-                let iso = iso_day(s.published);
-                let when_html = if iso.is_empty() {
-                    esc(&when)
-                } else {
-                    format!("<time datetime=\"{iso}\">{}</time>", esc(&when))
-                };
-                format!("{} · {}", esc(&s.source), when_html)
-            };
-            format!(
-                "<li><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a><span class=\"catchup-meta\">{meta}</span></li>",
-                id = s.id,
-                title = esc(&s.title),
-                meta = meta,
-            )
-        })
-        .collect();
-    format!(
-        "<section class=\"catchup\" aria-label=\"Since you were last here\"><div class=\"catchup-head\"><h2>Since you were last here</h2><button class=\"ghost\" data-action=\"catchup-seen\" data-ids=\"{ids}\">Mark all as seen</button></div><ul class=\"catchup-list\">{items}</ul></section>",
-        ids = ids.join(","),
-        items = items.join(""),
-    )
-}
-
-/// Short, stable content hash used to version cached assets: a deploy changes
-/// the content, so the URL changes and clients fetch the new asset right away,
-/// while repeat loads with the same content hit the browser cache. Not
-/// cryptographic - just a cache-buster (FNV-1a).
 pub(crate) fn asset_version(content: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in content.as_bytes() {

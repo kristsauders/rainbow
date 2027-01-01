@@ -63,7 +63,6 @@ document.addEventListener('click',function(ev){
   else if(a==='remove-preference'){removePreference(el.getAttribute('data-topic'));}
   else if(a==='reset-learning'){resetLearning();}
   else if(a==='reset-reading'){resetReading();}
-  else if(a==='catchup-seen'){catchupSeen(el);}
   else if(a==='undo-diary'){undoDiary(id);}
   else if(a==='research'){researchPage();}
   else if(a==='research-sheet'){researchSheet(id);}

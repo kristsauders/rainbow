@@ -136,25 +136,6 @@ pub(crate) fn start_visit(conn: &Connection, ids: &[i64], now_ts: i64) {
     );
 }
 
-/// G16: the "since you were last here" anchor (the previous visit's
-/// composition time), or 0 on a first visit.
-pub(crate) fn visit_since(conn: &Connection) -> i64 {
-    conn.query_row("SELECT since FROM feed_visit WHERE singleton=1", [], |r| {
-        r.get(0)
-    })
-    .unwrap_or(0)
-}
-
-/// A clean visit after the refresh window recomposes only when the unseen
-/// order changed (new stories, read state, preferences). Explicit refresh
-/// (force) always starts a new visit. Returns true when a new visit started.
-///
-/// F18: the unseen order is only recomputed when a cheap fingerprint of
-/// everything it reads has changed since the visit was composed. With the
-/// default `head_refresh_secs = 0` every clean page-1 visit used to pay
-/// the full ranking scan; the fingerprint gate makes the steady state O(1)
-/// while keeping the exact S06 semantics: any candidate change falls
-/// through to the scan, which still decides whether the order moved.
 pub(crate) fn ensure_visit(conn: &Connection, now_ts: i64, min_secs: i64, force: bool) -> bool {
     let Some((ids, created)) = active_visit(conn) else {
         let fp = input_fingerprint(conn);

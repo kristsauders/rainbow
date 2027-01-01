@@ -21,13 +21,6 @@ async function resetReading(){
   if(!confirm('Clear reading history? Stories you opened will appear in fresh heads again.'))return;
   if(await postJson('/api/reading/reset',{})){toast('Reading history cleared');location.href='/feed';}else toast('Could not reset');
 }
-async function catchupSeen(btn){
-  var ids=(btn.getAttribute('data-ids')||'').split(',').map(function(s){return parseInt(s,10);}).filter(function(n){return n>0;});
-  if(!ids.length)return;
-  if(await postJson('/api/seen',{ids:ids})){
-    var sec=btn.closest('.catchup');if(sec)sec.remove();toast('Marked as seen');
-  }else toast('Could not mark as seen');
-}
 async function pairDevice(e){
   e.preventDefault();
   var r=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:document.getElementById('pair-code').value.trim()})});

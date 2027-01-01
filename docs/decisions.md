@@ -1278,3 +1278,13 @@ answer. The first four change what he will experience or something he decided.
   (grounded rows kept; ungrounded sentence/label/value/type and malformed
   JSON rejected) and the existing figures retention test still passing with
   the new column.
+
+## 2027-01-01 — Remove the "Since you were last here" digest
+- **Decision:** Remove the G16 catch-up digest from feed page 1 (code,
+  CSS, JS action and its tests). The `feed_visit.since` column stays for
+  history but nothing renders from it.
+- **Why:** owner feedback: a clean visit recomposes immediately, so new
+  stories show up at the top of the feed anyway and the digest adds no
+  value.
+- **Alternatives:** keep as-is; gate behind a feature flag.
+- **Status:** accepted (owner said to get rid of it).

@@ -34,7 +34,7 @@ mod router;
 mod visit;
 use visit::{
     active_visit, anchor_page, changed_since_read, ensure_visit, mark_read, mark_seen, read_map,
-    unseen_ordering_with_moves, unseen_stories, visit_head_ids, visit_page_ids, visit_since,
+    unseen_ordering_with_moves, unseen_stories, visit_head_ids, visit_page_ids,
 };
 #[cfg(test)]
 use visit::{input_fingerprint, start_visit, unseen_ids};
@@ -88,7 +88,7 @@ thread_local! {
 pub(crate) use render::{
     background_html, card_inner, comparison_html, diary_html, figures_html_for_story, gist_html,
     iso_day, layout_script, open_original_button, page, page_with_head, pager_html, paragraphs,
-    preferences_html, quotes_html_for, read_next_html, related_html, relative_time, render_catchup,
+    preferences_html, quotes_html_for, read_next_html, related_html, relative_time,
     render_feed_cards, safe_snippet, settings_html, sources_html, timeline_list_html,
     topic_feed_html, topic_tiles, unix_day_local, welcome_panel_html, what_changed_html,
 };
@@ -2934,46 +2934,6 @@ fn cluster_retry_pairs(
         out.push((a.id, b.id));
     }
     out
-}
-
-/// G16: the "since you were last here" digest. The top stories published
-/// in `(since, until]` that the reader has neither read nor seen, ranked by
-/// significance. `until` is the frozen visit time, so the digest is sealed
-/// for the visit: stories arriving mid-visit join the next digest, not this
-/// one. Body-less (the strip shows title and source only). Deterministic,
-/// no model, no preferences — a catch-up summary, not the learned head.
-fn catchup_stories(conn: &Connection, since: i64, until: i64) -> Vec<Story> {
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT id,url,title,summary,source,topic,lang,published,significance,independent,revision,corrected
-         FROM stories
-         WHERE published > ?1 AND published <= ?2
-           AND NOT EXISTS (SELECT 1 FROM reads r WHERE r.story_id = stories.id AND r.revision >= stories.revision)
-           AND NOT EXISTS (SELECT 1 FROM seen v WHERE v.story_id = stories.id AND v.revision >= stories.revision)
-         ORDER BY significance DESC, published DESC, id DESC
-         LIMIT 10",
-    ) else {
-        return vec![];
-    };
-    let rows = stmt
-        .query_map(params![since, until], |r| {
-            Ok(Story {
-                id: r.get(0)?,
-                url: r.get(1)?,
-                title: r.get(2)?,
-                summary: r.get(3)?,
-                body: String::new(),
-                source: r.get(4)?,
-                topic: r.get(5)?,
-                lang: r.get(6)?,
-                published: r.get(7)?,
-                significance: r.get(8)?,
-                independent: r.get(9)?,
-                revision: r.get(10)?,
-                corrected: r.get::<_, i64>(11).unwrap_or(0) != 0,
-            })
-        })
-        .ok();
-    rows.map_or_default(|it| it.filter_map(Result::ok).collect())
 }
 
 fn why_clustered(s: &Story, rel: &[Story], moved: Option<&str>) -> String {

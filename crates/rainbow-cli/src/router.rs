@@ -5,12 +5,12 @@ use crate::{
     DISCOVER_RATE_LIMIT, EMBEDDING_MODEL, HEAD_ONLY, JS, MAX_PREFERENCE_TOPIC, MAX_QUESTION_CHARS,
     PAGE_SIZE, PAIR_RATE, RESEARCH_RATE, RESEARCH_RATE_LIMIT, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP,
     SECURITY_HEADERS, Story, TcpStream, Value, Write, active_visit, add_source_packs,
-    add_source_row, anchor_page, ask, assets_html, background_html, card_inner, catchup_stories,
-    changed_since_read, chat_completion, chat_completion_stream, comparison_for, comparison_html,
-    config_entries, consume_pairing, correction_notice, data_dir, deck_summary, delete_source,
-    detect_trends, diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit,
-    esc, exhaustion_state, feature_enabled, figures_html_for_story, get_story, gist_html,
-    gists_for, gravity_move_reason, has_full_article, head_only, host_without_port, install_opml,
+    add_source_row, anchor_page, ask, assets_html, background_html, card_inner, changed_since_read,
+    chat_completion, chat_completion_stream, comparison_for, comparison_html, config_entries,
+    consume_pairing, correction_notice, data_dir, deck_summary, delete_source, detect_trends,
+    diary_html, discover_source_feeds, display_body, enqueue_research, ensure_visit, esc,
+    exhaustion_state, feature_enabled, figures_html_for_story, get_story, gist_html, gists_for,
+    gravity_move_reason, has_full_article, head_only, host_without_port, install_opml,
     is_local_host, iso_day, issue_session, json, keywords, layout_script, listen_cache_key,
     listen_segments, load_stories_by_ids, load_stories_lite, load_stories_sorted, mark_read,
     mark_seen, media_content_type, model_same_set, now, open_db, open_original_button, opml_export,
@@ -18,13 +18,13 @@ use crate::{
     parse_byte_range, parse_request, plain_text, preferences_html, prompt_for, provider_for,
     query_params, quotes_for, quotes_html_for, read_map, read_next_html, readable_body,
     reading_time, record_feedback, related_html, related_versions_same, relative_time,
-    remove_preference, render_catchup, render_feed_cards, research_result, reset_learned_state,
+    remove_preference, render_feed_cards, research_result, reset_learned_state,
     reset_source_backoff, resolve_strategy, respond, respond_not_found, respond_redirect,
     respond_with_extra, route_label, safe_asset_rel, safe_snippet, save_story, saved_ids,
     scheduler_config, search_article_fts, search_fts, search_ranked, set_api_route, set_preference,
     settings_html, sources_html, sse_event, sse_open, stories_for_ranked_ids, story_timeline,
     stream_bounded, suggested_questions_for, summary_for, toggle_source, topic_feed_html,
-    topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode, visit_page_ids, visit_since,
+    topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode, visit_page_ids,
     warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered, why_structured,
 };
 
@@ -253,20 +253,6 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 prev_day,
                 feature_enabled(&config_entries(), "quiet_marker"),
             );
-            // G16: "Since you were last here" digest. Page 1 only, and only
-            // for a returning reader (a prior visit anchored `since`). It is
-            // bounded by the frozen visit time so the page stays sealed;
-            // stories arriving mid-visit join the next digest, not this one.
-            let catchup = if pg == 1 {
-                let since = visit_since(&conn);
-                if since > 0 {
-                    render_catchup(&catchup_stories(&conn, since, visit_created), now())
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
             let db_stories: i64 = conn
                 .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
                 .unwrap_or(0);
@@ -314,7 +300,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             };
             let html = page_with_head(
                 "Feed",
-                &format!("{welcome}{catchup}{empty}{exhausted}{cards}{next}"),
+                &format!("{welcome}{empty}{exhausted}{cards}{next}"),
                 &prefetch,
             );
             respond(stream, 200, "text/html; charset=utf-8", &html);

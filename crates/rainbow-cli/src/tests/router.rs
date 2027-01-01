@@ -221,26 +221,6 @@ fn t14_default_config_offers_local_model_and_tasks_report_strategy() {
 }
 
 #[test]
-fn g16_visit_since_anchored_to_previous_visit() {
-    let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
-    // First visit: no previous visit, so the digest anchor is 0 (hidden).
-    start_visit(&conn, &[1, 2], 1000);
-    assert_eq!(visit_since(&conn), 0);
-    // Recomposing later anchors the digest to the previous visit's
-    // created time — "since you were last here".
-    start_visit(&conn, &[2, 3], 5000);
-    assert_eq!(visit_since(&conn), 1000);
-    // The anchor tracks the immediately previous visit only.
-    start_visit(&conn, &[3], 9000);
-    assert_eq!(visit_since(&conn), 5000);
-    // A plain created bump (no recomposition) leaves the anchor alone.
-    conn.execute("UPDATE feed_visit SET created=9500 WHERE singleton=1", [])
-        .unwrap();
-    assert_eq!(visit_since(&conn), 5000);
-}
-
-#[test]
 fn t09_sources_preferences_pages_and_helpers() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
