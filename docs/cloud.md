@@ -143,27 +143,34 @@ audience); ~17 MB of HTML per user per month, almost all of it cache-hit egress.
 
 | Users | Serving + pipeline | World model* | Egress (cached) | Total/month | Per user/month |
 |---|---|---|---|---|---|
-| 100 | $6-12 | $0-50 | <$1 | $7-62 | $0.07-0.62 |
-| 1,000 | $6-12 | $0-100 | $1-5 | $8-115 | $0.008-0.115 |
-| 10,000 | $12-24 | $0-150 | $2-20 | $20-190 | $0.002-0.019 |
-| 100,000 | $24-60 | $0-150 | $20-100 | $50-310 | $0.0005-0.0031 |
-| 1,000,000 | $50-150 | $100-200 | $100-400 | $250-750 | $0.00025-0.00075 |
-| 10,000,000 | $150-600 | $100-500 | $500-3,000 | $750-4,000 | $0.000075-0.0004 |
+| 100 | $6-12 | $50-200 | <$1 | $57-213 | $0.57-2.13 |
+| 1,000 | $6-12 | $50-200 | $1-5 | $57-217 | $0.06-0.22 |
+| 10,000 | $12-24 | $50-200 | $2-20 | $64-224 | $0.006-0.022 |
+| 100,000 | $24-60 | $50-200 | $20-100 | $94-360 | $0.0009-0.0036 |
+| 1,000,000 | $50-150 | $50-200 | $100-400 | $200-750 | $0.0002-0.00075 |
+| 10,000,000 | $150-600 | $50-200 | $500-3,000 | $700-3,800 | $0.00007-0.00038 |
 
 \* Cluster/summary/figures/comparison and gist generation over the story
-corpus. Flat at every user count: even at 10M users the corpus is a few
-thousand stories a day. This is the dominant fixed cost once gists are served,
-and the main line item at low-to-mid traffic. Extractive-only drops it to $0
-but loses the gists that are the point of the feed; batch or competitive
-open-weight routing can roughly halve it (see the model note above), and
-significance-gating gists to notable stories cuts it further.
+corpus. This is O(stories), not O(users): the same content is processed once
+and served to everyone, so the line is **flat across user counts** and moves
+only with corpus size (how many sources and stories you process), which is a
+product choice, not a function of audience. The range assumes a gist-serving
+corpus of roughly 500-2,000 stories a day on a first-party flash API; batch or
+competitive open-weight routing (see the model note) lands well under it, and
+extractive-only is $0 but loses the gists that are the point of the feed.
+Significance-gating gists to notable stories cuts it further. This is the
+dominant fixed cost once gists are served, and the main line item at low-to-mid
+traffic.
 
-Two regimes. **Below ~100k users**, cost per user drops fast as the fixed
-costs (VPS, world-model work) amortize. **Above that**, per-user cost plateaus
-around **$0.0001-$0.0004/month**, set by cached egress plus a shrinking share
-of the flat model cost. Total cost is sublinear, and the curve flattens into a
-near-linear tail where each additional million users adds a predictable few
-hundred dollars, almost all of it CDN egress.
+Two regimes. **Below ~100k users**, cost per user drops fast as the flat
+world-model cost and the small infra bill amortize over more users: from
+roughly $0.6-2 per user at 100 users to well under a cent at 10,000. The flat
+model cost is exactly why low-traffic operation is expensive per user and
+high-traffic operation is cheap. **Above ~100k**, the model cost is fully
+amortized and cached egress becomes the growing line; per-user cost approaches
+a floor of roughly **$0.0001-$0.0004/month** set by egress plus a shrinking
+share of infra. Total cost is sublinear, and each additional million users adds
+a predictable few hundred dollars, almost all of it CDN egress.
 
 This is cheaper and simpler than the tiered model would be, because 100% of
 users are on the cached tier, there are no images, no accounts, no ask, and no
