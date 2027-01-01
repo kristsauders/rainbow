@@ -4327,7 +4327,25 @@ fn f2_parse_summary_reply() {
     )
     .unwrap();
     assert_eq!(sum, "Council actions.");
-    assert_eq!(tl, vec!["Dec 2, 2026: The council voted".to_string()]);
+    // Owner 2027-01-01: one grounded entry is not a timeline; the lone
+    // survivor is dropped with it.
+    assert!(
+        tl.is_empty(),
+        "a single grounded entry is not a timeline: {tl:?}"
+    );
+    // Two grounded entries survive.
+    let (_, tl) = parse_summary_reply(
+        r#"{"summary": "Council actions.", "timeline": ["Dec 2, 2026: The council voted", "Dec 9, 2026: The budget passed"]}"#,
+        body,
+    )
+    .unwrap();
+    assert_eq!(
+        tl,
+        vec![
+            "Dec 2, 2026: The council voted".to_string(),
+            "Dec 9, 2026: The budget passed".to_string()
+        ]
+    );
     // NONE is an empty timeline, not a parse failure.
     let (_, tl) = parse_summary_reply(r#"{"summary": "S.", "timeline": "NONE"}"#, body).unwrap();
     assert!(tl.is_empty(), "NONE yields an empty timeline");
@@ -4342,6 +4360,50 @@ fn f2_parse_summary_reply() {
     let six = r#"{"summary": "S.", "timeline": ["Dec 2, 2026: one", "Dec 2, 2026: two", "Dec 2, 2026: three", "Dec 2, 2026: four", "Dec 2, 2026: five", "Dec 2, 2026: six"]}"#;
     let (_, tl) = parse_summary_reply(six, body).unwrap();
     assert_eq!(tl.len(), 5);
+}
+
+/// Owner 2027-01-01: an entry that restates an earlier one (same content
+/// once the leading date is stripped) is dropped; a genuinely new entry
+/// with overlapping words is kept.
+#[test]
+fn f2_timeline_dedup_drops_restated_entries() {
+    let body = "On Dec 2, 2026 the council voted. On Dec 9, 2026 the budget passed. On Dec 16, 2026 the mayor spoke.";
+    let (_, tl) = parse_summary_reply(
+        r#"{"summary": "S.", "timeline": [
+            "Dec 2, 2026: The council voted",
+            "Dec 9, 2026: The budget passed",
+            "Dec 16, 2026: The council voted"
+        ]}"#,
+        body,
+    )
+    .unwrap();
+    assert_eq!(
+        tl,
+        vec![
+            "Dec 2, 2026: The council voted".to_string(),
+            "Dec 9, 2026: The budget passed".to_string()
+        ],
+        "the restated entry is dropped, the first occurrence kept: {tl:?}"
+    );
+    // Different facts sharing words survive (the stop/resume pattern).
+    let (_, tl) = parse_summary_reply(
+        r#"{"summary": "S.", "timeline": [
+            "Dec 2, 2026: Voyager stopped transmitting science data",
+            "Dec 17, 2026: Voyager began transmitting science data again"
+        ]}"#,
+        "On Dec 2, 2026 Voyager stopped transmitting science data. On Dec 17, 2026 Voyager began transmitting science data again.",
+    )
+    .unwrap();
+    assert_eq!(tl.len(), 2, "distinct facts sharing words are kept: {tl:?}");
+    // The key strips the date separator and normalizes case/punctuation.
+    assert_eq!(
+        timeline_content_key("1971: Trials in Queensland did not change DST."),
+        timeline_content_key("1989 - Trials in Queensland did not change DST!")
+    );
+    assert_ne!(
+        timeline_content_key("November 14: Voyager stopped transmitting."),
+        timeline_content_key("December 17: Voyager began transmitting again.")
+    );
 }
 
 #[test]
@@ -4440,6 +4502,65 @@ fn f2_model_timeline_renders_and_suppresses_extractive() {
     assert!(
         story_timeline(&conn, &s2).contains("class=\"timeline\""),
         "extractive timeline takes over after a correction"
+    );
+}
+
+/// Owner 2027-01-01: stored rows written before the two-or-more and
+/// dedup guards are cleaned on display: a lone entry renders nothing,
+/// and a restated entry is dropped without reprocessing the story.
+#[test]
+fn f2_gist_panel_hides_lone_and_restated_timelines() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected)
+         VALUES('https://ex.com/tl2','Council votes','s','On Dec 2, 2026 the council voted. On Dec 9, 2026 the budget passed after debate.','Src','world','en',1,40,1,1,0)",
+        [],
+    )
+    .unwrap();
+    let s = story_by_url(&conn, "https://ex.com/tl2").unwrap();
+    // Lone stored entry: no timeline in the gist panel.
+    write_summary(
+        &conn,
+        s.id,
+        1,
+        "The council acted.",
+        "strata-qwen4",
+        "[]",
+        &["Dec 2, 2026: The council voted".to_string()],
+        "[]",
+    )
+    .unwrap();
+    assert!(
+        !gist_html(&conn, &s, false).contains("class=\"timeline\""),
+        "a lone stored entry is not rendered"
+    );
+    // Stored restated pair: the duplicate is dropped on display, the
+    // genuine second entry keeps the timeline alive.
+    write_summary(
+        &conn,
+        s.id,
+        1,
+        "The council acted.",
+        "strata-qwen4",
+        "[]",
+        &[
+            "Dec 2, 2026: The council voted".to_string(),
+            "Dec 9, 2026: The budget passed".to_string(),
+            "Dec 16, 2026: The council voted".to_string(),
+        ],
+        "[]",
+    )
+    .unwrap();
+    let g = gist_html(&conn, &s, false);
+    assert!(
+        g.contains("class=\"timeline\""),
+        "the real pair still renders"
+    );
+    assert_eq!(
+        g.matches("<li>").count(),
+        2,
+        "the restated entry is dropped on display: {g}"
     );
 }
 

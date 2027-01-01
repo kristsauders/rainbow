@@ -314,12 +314,18 @@ pub fn prompt_for(task: &str) -> Option<(&'static str, &'static str)> {
             "figures@1",
             "List sentences from the supplied text that contain a number and a unit, one per line, copied verbatim. Add nothing that is not in the text.",
         )),
-        // F2: wording identical to the prompt evaluated in
-        // docs/eval-timeline-2026-12-30.md. summary@1 asked for plain
-        // text only; @2 adds the grounded timeline contract.
+        // F2: timeline contract. summary@1 asked for plain text only;
+        // @2 added the grounded timeline contract (evaluated in
+        // docs/eval-timeline-2026-12-30.md). @3 (owner 2027-01-01):
+        // timelines only when they genuinely earn their place - a real
+        // sequence of dated developments, including an unfolding event's
+        // schedule - never for a single event or one-off announcement,
+        // and no entry may restate another. Two eval rounds same day:
+        // round 1 over-suppressed ceasefire/tariff timelines; round 2
+        // (this wording) adds the unfolding-event inclusion clause.
         "summary" => Some((
-            "summary@2",
-            "Write a short factual summary (2-4 sentences) of the supplied story text. State only facts present in the text: no opinions, no speculation, no added context. Then, only if the piece reports an event or development with dated facts, add a timeline of 2-5 short entries: each entry is a date (as written in the text) followed by one factual line. Every date, number and name in a timeline entry must appear verbatim in the text. An event includes announcements, statements, elections, launches, strikes, accidents and decisions; an opinion, essay, review, list or roundup without a dated sequence of developments is not. If the piece is not an event, set \"timeline\" to \"NONE\". Reply with JSON only: {\"summary\": \"...\", \"timeline\": [\"...\"]} or {\"summary\": \"...\", \"timeline\": \"NONE\"}. If the text is too thin to summarize faithfully, reply with exactly INSUFFICIENT.",
+            "summary@3",
+            "Write a short factual summary (2-4 sentences) of the supplied story text. State only facts present in the text: no opinions, no speculation, no added context. Then decide whether a timeline genuinely helps: add one ONLY if the piece reports a real sequence of two or more distinct dated developments - an unfolding event (including its schedule of upcoming dates), a multi-stage process, or a dated chronology - where the ordered list adds real clarity. A piece that reports today's news inside an ongoing event and also gives that event's dated schedule or history qualifies. Do NOT add a timeline for a single announcement, a one-off event, an opinion, essay, review or list, or any piece with fewer than two distinct dated developments; in those cases set \"timeline\" to \"NONE\". When you do add one: 2-5 short entries, each a date (as written in the text) followed by one factual line; every entry must add new information, and no two entries may state the same fact with different wording or dates. Every date, number and name in a timeline entry must appear verbatim in the text. Reply with JSON only: {\"summary\": \"...\", \"timeline\": [\"...\"]} or {\"summary\": \"...\", \"timeline\": \"NONE\"}. If the text is too thin to summarize faithfully, reply with exactly INSUFFICIENT.",
         )),
         "comparison" => Some((
             "comparison@1",

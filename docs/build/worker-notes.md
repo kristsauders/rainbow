@@ -1737,6 +1737,36 @@ owner live testing).
   revision-only restriction would lose them. Options put to the owner:
   keep as-is, drop one-entry timelines, add an entry near-dup guard. No
   prompt/threshold change made (needs eval + decision entry).
+- 2027-01-01 timeline tightening implemented (owner direction, decision
+  entry added): (1) two-or-more rule - a timeline needs at least two
+  distinct entries; applied in parse_summary_reply, in the gist panel
+  render (so stored lone-entry rows disappear without reprocessing) and
+  matched on the extractive path (timeline_list_html already had it);
+  (2) restatement guard - timeline_content_key strips the leading date
+  separator and normalizes case/punctuation; a later entry with the same
+  key as an earlier one is dropped, at parse time and at render time
+  (targets the story-2677 template-copy pattern); (3) prompt bumped
+  summary@2 -> summary@3, two eval rounds via scripts/eval_timeline_v3.py
+  (12 stories, temperature 0): junk suppressed (single-entry 3256 ->
+  NONE, restated 2677 -> NONE), two genuine sequences @2 missed surfaced
+  (743 1->5, 1643 1->3), genuine kept (2419, 906), roundups stayed NONE
+  (1673, 1485); known cost: ceasefire 1598 and tariffs 3140 stay NONE in
+  both rounds (recorded in the decision entry). Tests: f2_parse_summary_reply
+  updated, f2_timeline_dedup_drops_restated_entries and
+  f2_gist_panel_hides_lone_and_restated_timelines added.
+- 2027-01-01 feed day dividers removed (owner direction, decision entry
+  added): owner found the Today/Yesterday dividers unhelpful because the
+  significance-first order is not day-monotonic and every card already
+  shows its own relative age. Deleted: the divider block in
+  render_feed_cards (ref_day/prev_day/quiet_marker params gone),
+  day_label, weekday_name, WEEKDAYS, the quiet_marker feature flag
+  (KNOWN_FEATURES 13 -> 12, live config line removed), the day-marker
+  handling in 40-feed.js infinite scroll, the .day-marker CSS, the
+  marker assertions in reading_flow_check.py, the quiet_marker experiment
+  entry, and the g15/t81 marker tests. Replaced with
+  g15_feed_has_no_day_dividers and g15_feed_has_no_day_markers_and_seals_
+  identically (http). Gate green: fmt, clippy -D warnings, cargo test
+  --workspace (28 suites), validate_build, check_packet, check_public.
 
 ## Task note template
 

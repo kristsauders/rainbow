@@ -7,8 +7,8 @@ use crate::{
     config_entries, dedupe_versions, feature_enabled, feed_order_with, figures_for_story,
     get_story, gists_for, gravity_adjacent, linkify_urls, load_stories_lite, meta_line, now,
     parse_opml, quiet_source_names, read_map, read_next, reading_time, scheduler_config,
-    source_health_detail, story_timeline_entries, summary_for, thumbs_for, topic_deltas,
-    url_encode, weekly_worth_it, what_changed,
+    source_health_detail, story_timeline_entries, summary_for, thumbs_for, timeline_content_key,
+    topic_deltas, url_encode, weekly_worth_it, what_changed,
 };
 use rainbow_config::ui_defaults_from;
 use rainbow_core::{Figure, MONTHS, esc, esc_md, plain_text, truncate_lead};
@@ -108,22 +108,11 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
     )
 }
 
-/// G15: feed cards with day dividers. `ref_day` is the frozen visit day
-/// (the "Today" anchor, so sealed pages keep their dividers); `prev_day`
-/// is the day of the last card rendered on the previous page, so infinite
-/// scroll does not repeat a divider when a page starts mid-day. Stories
-/// without a published date carry no day and break no chain. `quiet_marker`
-/// (T81) swaps the first earlier-day divider after today for the gentler
-/// "Earlier than this morning"; the crossing is decided from `prev`, so it
-/// fires at most once across an infinite-scroll sequence of pages.
-pub(crate) fn render_feed_cards(
-    conn: &Connection,
-    stories: &[Story],
-    now_ts: i64,
-    ref_day: i64,
-    prev_day: Option<i64>,
-    quiet_marker: bool,
-) -> String {
+/// G15: feed cards. The day dividers that used to open each day group
+/// were removed on owner direction 2027-01-01: the learned order is
+/// significance-first, not day-monotonic, so the dividers stepped back
+/// and forth, and every card already carries its own relative age.
+pub(crate) fn render_feed_cards(conn: &Connection, stories: &[Story], now_ts: i64) -> String {
     let stories = dedupe_versions(conn, stories.to_vec());
     let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
     let gists = gists_for(conn, &ids);
@@ -135,35 +124,7 @@ pub(crate) fn render_feed_cards(
         HashMap::new()
     };
     let mut out = String::new();
-    let mut prev = prev_day;
-    // T81: the quiet marker fires at most once per rendered sequence. The
-    // learned order is significance-first, not day-monotonic, so days step
-    // back and forth; only the first crossing out of today gets the gentle
-    // label, later crossings keep their bare labels.
-    let mut quiet_emitted = false;
     for (i, s) in stories.iter().enumerate() {
-        if s.published > 0 {
-            let day = unix_day_local(s.published);
-            if prev.is_none_or(|p| p != day) {
-                let crossing = quiet_marker
-                    && !quiet_emitted
-                    && day < ref_day
-                    && prev.is_some_and(|p| p >= ref_day);
-                if crossing {
-                    quiet_emitted = true;
-                }
-                let label = if crossing {
-                    "Earlier than this morning".to_string()
-                } else {
-                    day_label(day, ref_day)
-                };
-                let _ = std::fmt::Write::write_fmt(
-                    &mut out,
-                    format_args!("<div class=\"day-marker\">{label}</div>"),
-                );
-            }
-            prev = Some(day);
-        }
         out.push_str(&card_inner(
             s,
             now_ts,
@@ -269,16 +230,6 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-pub(crate) const WEEKDAYS: [&str; 7] = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-];
-
 /// G15: UTC day number (days since the epoch) for a timestamp.
 pub(crate) fn unix_day(ts: i64) -> i64 {
     ts.div_euclid(86_400)
@@ -330,31 +281,6 @@ pub(crate) fn parse_z_offset(s: &str) -> i64 {
 /// G15: local day number — the day boundary the reader lives by.
 pub(crate) fn unix_day_local(ts: i64) -> i64 {
     (ts + local_offset_secs()).div_euclid(86_400)
-}
-
-/// G15: weekday name for a UTC day number. 1970-01-01 (day 0) was a
-/// Thursday, which is index 4 in a Sunday-first array, hence +4.
-pub(crate) fn weekday_name(day: i64) -> &'static str {
-    WEEKDAYS[usize::try_from((day + 4).rem_euclid(7)).unwrap_or(0)]
-}
-
-/// G15: day divider label relative to the frozen visit day: "Today",
-/// "Yesterday", else "Monday, Dec 28" (year added when it differs).
-pub(crate) fn day_label(day: i64, ref_day: i64) -> String {
-    if day == ref_day {
-        return "Today".to_string();
-    }
-    if day == ref_day - 1 {
-        return "Yesterday".to_string();
-    }
-    let (y, m, d) = civil_from_days(day);
-    let mon = MONTHS[usize::try_from((m - 1).clamp(0, 11)).unwrap_or(0)];
-    let wd = weekday_name(day);
-    if y == civil_from_days(ref_day).0 {
-        format!("{wd}, {mon} {d}")
-    } else {
-        format!("{wd}, {mon} {d}, {y}")
-    }
 }
 
 /// Quiet human time for cards: relative when recent, a plain date when
@@ -866,15 +792,24 @@ pub(crate) fn gist_html(conn: &Connection, s: &Story, voices: bool) -> String {
     // F2: the grounded model timeline renders in the gist panel above the
     // summary prose. Empty (or a NONE verdict) renders nothing; the
     // extractive timeline on the story page is suppressed whenever a
-    // model summary exists (see story_timeline).
+    // model summary exists (see story_timeline). Owner 2027-01-01: a
+    // timeline needs at least two entries, and an entry repeating an
+    // earlier one (same content once its leading date is stripped) is
+    // dropped here too, so stored rows written before the guard are
+    // cleaned on display without reprocessing.
     let mut timeline_html = String::new();
     if let Some(arr) = sum["timeline"].as_array() {
-        let items: Vec<String> = arr
-            .iter()
-            .filter_map(|e| e.as_str())
-            .map(|e| format!("<li>{}</li>", esc(e)))
-            .collect();
-        if !items.is_empty() {
+        let mut items: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for e in arr.iter().filter_map(|e| e.as_str()) {
+            let key = timeline_content_key(e);
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            items.push(format!("<li>{}</li>", esc(e)));
+        }
+        if items.len() >= 2 {
             timeline_html = format!(
                 "<h3>Timeline</h3><ul class=\"timeline\">{}</ul>",
                 items.join("")

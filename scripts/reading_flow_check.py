@@ -294,7 +294,6 @@ async def main():
                 "autohide CSS or reduced-motion rule missing from the bundle"
             )
             shots = [await shot("desktop-light")]
-            markers_before = await cdp.ev("document.querySelectorAll('main .day-marker').length")
 
             # Infinite scroll: scroll to the bottom until page 2+ appends.
             for _ in range(12):
@@ -305,9 +304,7 @@ async def main():
                     break
             all_ids = await cdp.ev("JSON.stringify([].slice.call(document.querySelectorAll('main .card')).map(function(c){return parseInt(c.getAttribute('data-id')||c.id.replace('story-',''),10);}))")
             all_ids = json.loads(all_ids)
-            markers_after = await cdp.ev("document.querySelectorAll('main .day-marker').length")
             assert len(all_ids) > initial_count, f"page 2+ did not append: {len(all_ids)} vs {initial_count}"
-            assert markers_after > markers_before, f"day markers did not grow across infinite scroll: {markers_after} vs {markers_before}"
             assert len(all_ids) == len(set(all_ids)), "duplicate story ids after infinite scroll"
             # T91: after loading page 2 the prefetch link must not still
             # point at page 2 (stale); it points one page ahead or is gone
@@ -721,7 +718,7 @@ async def main():
                     f,
                     indent=2,
                 )
-        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, day_markers {markers_before} -> {markers_after}, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes, sheet_open_escape+focus_return=yes, ask_abort_on_close=yes, help_question+escape=yes, jk_selection+focus=yes, s_save_row+button=yes, l_listen_panel+stop+resume=yes, x_hide_read_row=yes, slash_search_nav=yes, theme_switch_scroll_preserved=yes, layout_switch_scroll_preserved=yes, console_errors=0, voices_font_split={voices_font_split}, speed_desktop[{fmt_speed(metrics_desktop)}], speed_mobile[{fmt_speed(metrics_mobile)}]")
+        print(f"reading-flow check ok: cards {initial_count} -> {len(all_ids)} after scroll, seen={len(seen_ids)}, dups=0, reload old_head_seen={first_id in seen and 'yes' or 'no'}, new_head_unseen=yes, position_restore=target_visible=yes, hide=read_row+fresh_head_gone=yes, keyboard_skip_to_main=yes, sheet_open_escape+focus_return=yes, ask_abort_on_close=yes, help_question+escape=yes, jk_selection+focus=yes, s_save_row+button=yes, l_listen_panel+stop+resume=yes, x_hide_read_row=yes, slash_search_nav=yes, theme_switch_scroll_preserved=yes, layout_switch_scroll_preserved=yes, console_errors=0, voices_font_split={voices_font_split}, speed_desktop[{fmt_speed(metrics_desktop)}], speed_mobile[{fmt_speed(metrics_mobile)}]")
         print("screenshots: " + ", ".join(shots))
     finally:
         if chrome:

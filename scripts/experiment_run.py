@@ -57,12 +57,6 @@ EXPERIMENTS = {
         'feature.forms = "on"',
         ["/feed", "/feed?page=2"],
     ),
-    "quiet_marker": (
-        "'Earlier than this morning' divider and honest end state",
-        'feature.quiet_marker = "off"',
-        'feature.quiet_marker = "on"',
-        ["/feed", "/feed?page=2"],
-    ),
     "voices": (
         "Two voices: voice: source|system metadata and computed font split",
         'feature.voices = "off"',

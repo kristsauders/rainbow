@@ -94,7 +94,7 @@ pub(crate) use render::{
     iso_day, layout_script, open_original_button, page, page_with_head, pager_html, paragraphs,
     preferences_html, quotes_html_for, read_next_html, related_html, relative_time,
     render_feed_cards, safe_snippet, settings_html, sources_html, timeline_list_html,
-    topic_feed_html, topic_tiles, unix_day_local, welcome_panel_html, what_changed_html,
+    topic_feed_html, topic_tiles, welcome_panel_html, what_changed_html,
 };
 
 /// G19: jobs seam re-exported so the rest of the crate keeps
@@ -1286,7 +1286,13 @@ fn story_timeline_entries(s: &Story) -> Vec<String> {
     }
     let cleaned =
         strip_trailing_publisher_credit(&strip_trailing_read_more_at(&strip_attr_residue(&s.body)));
-    extract_timeline(&cleaned)
+    let out = extract_timeline(&cleaned);
+    // Owner 2027-01-01: a lone dated sentence is not a timeline; the
+    // model path applies the same rule in parse_summary_reply.
+    if out.len() < 2 {
+        return Vec::new();
+    }
+    out
 }
 
 /// Which source produced the figures shown. Model enrichment is
@@ -1884,12 +1890,16 @@ fn timeline_entry_grounded(entry: &str, body: &str) -> bool {
     checked > 0
 }
 
-/// F2: parse a summary@2 reply. `INSUFFICIENT` or anything unparseable
+/// F2: parse a summary@3 reply. `INSUFFICIENT` or anything unparseable
 /// is None, so the caller falls back to the extractive gist. A JSON
 /// `{summary, timeline}` yields the summary text (for the existing
 /// sentence guard) and the grounded timeline: entries are checked one by
-/// one and ungrounded ones dropped, capped at 5; `NONE` or a missing
-/// timeline is an empty vec (the story gets no timeline).
+/// one, ungrounded ones dropped, an entry repeating an earlier one
+/// (same content once its leading date is stripped) dropped, capped at
+/// 5. A timeline needs at least two distinct entries (owner
+/// 2027-01-01: a lone entry is a sentence, not a timeline), so one or
+/// zero survivors become an empty vec. `NONE` or a missing timeline is
+/// an empty vec (the story gets no timeline).
 fn parse_summary_reply(reply: &str, body: &str) -> Option<(String, Vec<String>)> {
     let trimmed = reply.trim();
     if trimmed == "INSUFFICIENT" {
@@ -1902,7 +1912,7 @@ fn parse_summary_reply(reply: &str, body: &str) -> Option<(String, Vec<String>)>
     if summary.is_empty() {
         return None;
     }
-    let mut timeline = Vec::new();
+    let mut timeline: Vec<String> = Vec::new();
     if let Some(arr) = v.get("timeline").and_then(|t| t.as_array()) {
         for entry in arr {
             if timeline.len() >= 5 {
@@ -1910,13 +1920,47 @@ fn parse_summary_reply(reply: &str, body: &str) -> Option<(String, Vec<String>)>
             }
             if let Some(e) = entry.as_str() {
                 let e = e.trim();
-                if !e.is_empty() && timeline_entry_grounded(e, body) {
-                    timeline.push(e.to_string());
+                if e.is_empty() || !timeline_entry_grounded(e, body) {
+                    continue;
                 }
+                if timeline
+                    .iter()
+                    .any(|t| timeline_content_key(t) == timeline_content_key(e))
+                {
+                    continue;
+                }
+                timeline.push(e.to_string());
             }
         }
     }
+    if timeline.len() < 2 {
+        timeline.clear();
+    }
     Some((summary, timeline))
+}
+
+/// Owner 2027-01-01: the dedup key for a timeline entry. Model timelines
+/// are "date + factual line"; two entries whose content matches once the
+/// leading date is stripped are the same development restated (the live
+/// store had "1971: Trials in Queensland ..." next to "1989: Trials in
+/// Queensland ..."). Keep the first occurrence, drop the rest. Entries
+/// without a date separator are keyed whole.
+fn timeline_content_key(entry: &str) -> String {
+    let content = [" — ", " - ", ": "]
+        .iter()
+        .filter_map(|sep| entry.split_once(*sep))
+        .filter(|(prefix, _)| !prefix.is_empty() && prefix.len() <= 40)
+        .map(|(_, rest)| rest)
+        .next()
+        .unwrap_or(entry);
+    content
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn generate_summary(
@@ -1945,7 +1989,7 @@ fn generate_summary(
         );
         if let Some(reply) = chat_completion(&pr.endpoint, &pr.model, sys, &user)
             && reply.trim() != "INSUFFICIENT"
-            // F2: summary@2 replies are JSON {summary, timeline}; the
+            // F2: summary@3 replies are JSON {summary, timeline}; the
             // timeline arrives already grounded entry by entry. An
             // unparseable reply falls through to the extractive gist.
             && let Some((summary, timeline)) = parse_summary_reply(&reply, &body)

@@ -25,9 +25,9 @@ use crate::{
     saved_ids, scheduler_config, search_article_fts, search_fts, search_ranked, set_api_route,
     set_preference, settings_html, sources_html, sse_event, sse_open, stats,
     stories_for_ranked_ids, story_timeline, stream_bounded, suggested_questions_for, summary_for,
-    task_daily_limit, toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local,
-    unsave_story, url_encode, visit_page_ids, warm_head_jobs, welcome_panel_html,
-    what_changed_html, why_clustered, why_structured,
+    task_daily_limit, toggle_source, topic_feed_html, topic_tiles, undo_diary, unsave_story,
+    url_encode, visit_page_ids, warm_head_jobs, welcome_panel_html, what_changed_html,
+    why_clustered, why_structured,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -44,10 +44,9 @@ fn preference_topic_error() -> String {
 /// The feature flags `/stats` reports (owner 2027-01-01). Kept explicit so
 /// the snapshot is a stable contract; a flag added to code but not here is
 /// simply not reported.
-const KNOWN_FEATURES: [&str; 13] = [
+const KNOWN_FEATURES: [&str; 12] = [
     "gravity",
     "forms",
-    "quiet_marker",
     "voices",
     "ask_questions",
     "ask_stream",
@@ -295,36 +294,10 @@ fn handle_inner(stream: &mut TcpStream) {
                 let _ = ensure_visit(&conn, now(), 0, true);
                 warm_head_jobs(&conn);
             }
-            let (visit_ids, visit_created) = active_visit(&conn).unwrap_or_default();
+            let (visit_ids, _visit_created) = active_visit(&conn).unwrap_or_default();
             let ids = visit_page_ids(&visit_ids, pg);
             let stories = load_stories_by_ids(&conn, &ids);
-            // G15: day dividers follow the host's local day (the reader's
-            // lived day) anchored to the frozen visit, so a sealed page
-            // keeps its dividers; the previous page's last day keeps
-            // infinite scroll consistent when a page starts mid-day.
-            let ref_day = unix_day_local(visit_created);
-            let prev_day = if pg > 1 {
-                visit_ids
-                    .get((pg - 1).saturating_mul(PAGE_SIZE).saturating_sub(1))
-                    .and_then(|id| {
-                        conn.query_row("SELECT published FROM stories WHERE id=?1", [*id], |r| {
-                            r.get::<_, i64>(0)
-                        })
-                        .ok()
-                        .filter(|p| *p > 0)
-                        .map(unix_day_local)
-                    })
-            } else {
-                None
-            };
-            let cards = render_feed_cards(
-                &conn,
-                &stories,
-                now(),
-                ref_day,
-                prev_day,
-                feature_enabled(&config_entries(), "quiet_marker"),
-            );
+            let cards = render_feed_cards(&conn, &stories, now());
             let db_stories: i64 = conn
                 .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
                 .unwrap_or(0);

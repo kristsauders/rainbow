@@ -1440,3 +1440,89 @@ answer. The first four change what he will experience or something he decided.
   stories carry timelines, 13 have near-duplicate entries; owner is
   considering restricting timelines to unfolding events — decision
   pending, no change made yet.
+
+## 2027-01-01 — Timelines: two-or-more rule, restatement guard, summary@3
+- **Decision:** owner direction after the chart removal pass: one-line
+  timelines are not useful and should go; timelines should appear only
+  where they add real value. Three changes:
+  1. **Two-or-more rule.** A timeline needs at least two distinct
+     entries; a lone entry is a sentence, not a timeline. Applied on the
+     model path (parse drops it), on display (the gist panel hides a
+     lone stored entry) and the extractive path already had the rule
+     (`timeline_list_html`, owner feedback 2026-12-30; the store-side
+     `story_timeline_entries` now matches).
+  2. **Restatement guard.** An entry whose content matches an earlier
+     entry once its leading date is stripped (case/punctuation
+     normalized) is dropped, first occurrence kept. This targets the
+     template-copy pattern in the live store ("1971: Trials in
+     Queensland ..." next to "1989: Trials in Queensland ...", story
+     2677). Applied at parse time and at gist-panel display, so rows
+     stored before the guard are cleaned without reprocessing.
+     Deliberately conservative: entries sharing many words but stating
+     different facts (Voyager 1 stop/resume, yearly patch counts) are
+     kept; a fuzzy overlap guard was evaluated and rejected because it
+     would drop those.
+  3. **Prompt bump summary@2 -> summary@3.** The timeline contract now
+     says: add one ONLY for a real sequence of two or more distinct
+     dated developments (unfolding event including its schedule of
+     upcoming dates, multi-stage process, dated chronology); a piece
+     reporting today's news inside an ongoing event plus that event's
+     dated schedule or history qualifies; never for a single
+     announcement, one-off event, opinion, essay, review, list, or
+     anything with fewer than two distinct dated developments; every
+     entry must add new information; no two entries may state the same
+     fact with different wording or dates.
+     Grounding rules unchanged (verbatim dates/numbers/names, JSON
+     only, INSUFFICIENT for thin text).
+- **Why:** owner audit of the live store: 75 of 1051 summarized stories
+  carry timelines; 16 have a single entry; the digit-run duplicate scan
+  flagged 13 stories but most were shared dates on different events -
+  the true restatements are few (story 2677's daylight-saving pair is
+  the verified one). The @2 prompt allowed timelines on "announcements,
+  statements, ... and decisions", which admitted single-event timelines
+  the owner does not want.
+- **Evaluation:** scripts/eval_timeline_v3.py run 2027-01-01 against
+  strata-qwen4 (temperature 0) on 12 live stories spanning single-entry,
+  restated, genuine multi-entry and roundup timelines; two prompt rounds
+  same day. Round 1 ("clearer than the prose" gate, roundups excluded):
+  single-entry junk suppressed (3256 -> NONE), the restated pair gone
+  (2677 -> NONE), two genuine sequences @2 had missed surfaced (743 CME
+  1 -> 5 entries, 1643 STASH 1 -> 3), genuine ones kept (2419 5 -> 5,
+  906 0 -> 5), but the ceasefire (1598) and tariff (3140) timelines went
+  NONE - over-suppression of exactly the unfolding-event case. Round 2
+  (adds the unfolding-event inclusion clause): same results except
+  roundups still correctly NONE (1673, 1485); 1598/3140 stayed NONE, so
+  the model conservatively refuses those two regardless of wording.
+  Shipped: round 2. Known cost: those two stories lose their timelines
+  and keep the prose; if the owner wants them back, the inclusion clause
+  is the dial to turn.
+- **Alternatives:** restrict timelines to revision >= 2 stories
+  (rejected: 25 of 75 timeline stories are revisions, but genuine event
+  timelines like the ceasefire truce sequence arrive as single stories,
+  so a revision-only rule would lose them); fuzzy word-overlap dedup
+  (rejected: drops legitimate stop/resume pairs); leave the prompt at @2
+  and rely on code guards only (rejected: the model keeps proposing
+  single-event timelines that the parse then discards, wasting a chunk
+  of the generated answer).
+- **Status:** accepted (owner direction 2027-01-01). summary@3 recorded
+  per the G29 registry rule.
+
+## 2027-01-01 — Remove the feed day dividers (quiet_marker retired)
+- **Decision:** owner direction: remove the "Today"/"Yesterday"/weekday
+  day dividers from the feed entirely, including the "Earlier than this
+  morning" quiet marker. The code (divider rendering, `day_label`,
+  `weekday_name`, the `quiet_marker` feature flag, the infinite-scroll
+  marker handling in JS, the marker CSS) is deleted, not flagged off.
+- **Why:** the learned feed order is significance-first, not
+  day-monotonic, so the dividers stepped back and forth ("Today",
+  "Yesterday", "Today" ...); every card already carries its own relative
+  age, so the dividers added noise without information. The owner liked
+  the quiet marker on 2027-01-01 morning and reversed the same day after
+  seeing the feed on the phone.
+- **Alternatives:** flip `feature.quiet_marker` off (rejected: the flag
+  only reworded the first divider, the dividers themselves stayed);
+  keep day-ordered dividers with a chronological feed (rejected: the
+  owner keeps the significance-first order).
+- **Status:** accepted (owner direction 2027-01-01). The flag is gone
+  from KNOWN_FEATURES and the live config; experiments.md records the
+  experiment as removed.

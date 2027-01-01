@@ -48,7 +48,7 @@ to change the default or flip the live config; agents do not do that on their ow
 |---|---|---|---|---|
 | `gravity` | off vs on (adjacency ordering) | off | keep on (owner 2027-01-01: feed seems good) | 2027-01-01 |
 | `forms` | off vs on (Brief/Long read/Lead) | off | off (owner 2027-01-01: prefers consistency) | 2027-01-01 |
-| `quiet_marker` | off vs on ("Earlier than this morning") | off | keep on (owner 2027-01-01; subtle by design, likes the day markers) | 2027-01-01 |
+| `quiet_marker` | off vs on ("Earlier than this morning") | off | **removed 2027-01-01** (owner, same day: dividers step back and forth because the order is significance-first; each card already shows its own age) | 2027-01-01 |
 | `voices` | off vs on (`voice: source \| system` + font split) | off | keep on (owner 2027-01-01) | 2027-01-01 |
 | `charts` | off vs on (code-drawn SVG bars/timeline) | off | **removed 2027-01-01** (owner: overlapping labels/bars, mixed units on one scale make bars uncomparable; grounded typed-sentence number list stays) | 2027-01-01 |
 | `ask_questions` | off vs on (suggested questions) | off | keep on (owner 2027-01-01) | 2027-01-01 |
@@ -80,7 +80,9 @@ of the command line, so nine visible flags are flipped on in the live
 `mobile_headlines`, `ask_questions`, `ask_stream`. Skipped: `charts` (only
 visible on stories with stored numbers), `prefetch` and `content_visibility`
 (perf-only, invisible). Owner records keep/drop per experiment after
-testing; each flag flips independently.
+testing; each flag flips independently. Same-day outcomes: `charts` and
+`quiet_marker` were removed outright (see docs/decisions.md), the rest are
+kept pending further testing.
 
 ## T96 findings — mobile headlines (2026-12-31)
 
