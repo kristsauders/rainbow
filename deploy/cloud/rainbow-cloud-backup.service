@@ -1,0 +1,23 @@
+# Daily Rainbow cloud DB backup + restore drill (C13). Paired with
+# rainbow-cloud-backup.timer. Runs the backup script from the CURRENT
+# release as the unprivileged rainbow user; the DB backup lands in
+# /var/lib/rainbow/backups (inside the data dir), and the script proves
+# each snapshot restores with `rainbow-cloud drill` before keeping it.
+# Offsite copy of the public-data backups is a deploy-pipeline concern
+# (C15); this unit owns the on-box snapshot + drill.
+
+[Unit]
+Description=Rainbow cloud DB backup and restore drill
+
+[Service]
+Type=oneshot
+User=rainbow
+Group=rainbow
+Environment=RAINBOW_HOME=/var/lib/rainbow
+ExecStart=/opt/rainbow/current/scripts/cloud-backup.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/rainbow
+CapabilityBoundingSet=

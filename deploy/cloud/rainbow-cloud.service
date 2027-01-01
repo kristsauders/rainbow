@@ -1,0 +1,79 @@
+# Rainbow cloud origin - hardened systemd unit (C13).
+#
+# Installed to /etc/systemd/system/rainbow-cloud.service by
+# scripts/cloud-install.sh (or the cloud-init template on a fresh VM).
+# The app itself never runs as root: dedicated unprivileged `rainbow`
+# user, no capabilities, strict filesystem sandbox. The OpenRouter key
+# lives in /etc/rainbow/cloud.env (mode 600, supplied at deploy time,
+# never in the tarball or git).
+#
+# Listen address: the chosen topology (owner decision 2027-01-01) puts
+# Azure Front Door Standard in front; the origin NSG admits inbound 443
+# only from the AzureFrontDoor.Backend service tag (plus SSH from the
+# admin IP), so 443 is the one edge-facing port. Binding 443 without
+# root needs the cloud-init sysctl tweak
+# (net.ipv4.ip_unprivileged_port_start=443 - ports below 443 still
+# require CAP_NET_BIND_SERVICE); no other port is opened. The admin
+# port (cloud.admin_port, default 8183) is bound to loopback only by
+# the application itself and is never exposed; reach it over an
+# `ssh -L` tunnel.
+
+[Unit]
+Description=Rainbow cloud feed (anonymous public service origin)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=rainbow
+Group=rainbow
+WorkingDirectory=/var/lib/rainbow
+Environment=RAINBOW_HOME=/var/lib/rainbow
+Environment=RAINBOW_BIND=0.0.0.0:443
+# Secrets file (OPENROUTER_API_KEY and anything else that must not live
+# in config or git). No leading dash on purpose: a missing file fails the
+# start loudly instead of running half-configured; the installer creates
+# a comment-only placeholder so a fresh VM still starts before the key
+# is supplied (the feed serves extractive gists until then).
+EnvironmentFile=/etc/rainbow/cloud.env
+ExecStart=/opt/rainbow/current/rainbow-cloud serve
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+KillMode=mixed
+
+# Data: /var/lib/rainbow holds the SQLite DB, config.toml and backups.
+StateDirectory=rainbow
+ReadWritePaths=/var/lib/rainbow
+
+# Hardening (C13 card; cloud-plan.md section 4, "Service sandbox").
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectHostname=true
+# The origin only speaks TCP over IPv4/IPv6 (HTTP to the edge, loopback
+# admin listener, outbound fetches and the model call).
+RestrictAddressFamilies=AF_INET AF_INET6
+# No capabilities at all. Binding 443 comes from the sysctl above, not
+# from CAP_NET_BIND_SERVICE, so the bounding set can stay empty.
+CapabilityBoundingSet=
+# MemoryMax is measured, not guessed (2027-01-01, release build, fixture
+# corpus): idle serve RSS ~6.3 MB, ~6.8 MB after a request sweep, and a
+# one-shot gist worker job peaked at ~6.5 MB. The cloud budget is
+# <=40 MB idle / <=96 MB peak during jobs (cloud-plan.md section 5);
+# 256M is ~2.6x the budget peak, so ordinary growth stays inside the cap
+# while a runaway is contained by systemd (Restart=always) instead of
+# taking down the rest of the 1 GB B1s host.
+MemoryMax=256M
+# Threads: serve loop + admin listener + scheduler + job worker + one
+# thread per in-flight request (bounded by the rate limiter and 1 vCPU).
+# 128 is generous headroom over that fixed set, and still bounded.
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+# Daily trigger for rainbow-cloud-backup.service (C13). Persistent=true
+# so a missed run (VM off at 03:45) fires at the next boot instead of
+# silently skipping the day.
+
+[Unit]
+Description=Daily Rainbow cloud backup timer
+
+[Timer]
+OnCalendar=*-*-* 03:45:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

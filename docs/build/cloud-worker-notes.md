@@ -56,6 +56,7 @@ Progress log and claim table for the cloud plan
 | C10 | c10 worker session 2027-01-01 | done; evidence below |
 | C11 | c11 worker session 2027-01-01 | done; evidence below |
 | C12 | c12 worker session 2027-01-01 | done; evidence below |
+| C13 | c13 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -1152,3 +1153,100 @@ Append one block per completed or blocked task:
   future card wants a seeded /about snapshot, the fixture pattern from
   c08 applies. (5) The 106 pre-existing tests/http.rs failures under
   --features cloud (C10 follow-up 1) are untouched.
+
+### C13 — Cloud packaging, hardened systemd, install/upgrade scripts (done)
+- Files: scripts/cloud_package.sh (new), scripts/cloud_smoke_container.sh
+  (new), deploy/cloud/rainbow-cloud.service (new),
+  deploy/cloud/rainbow-cloud-backup.service (new),
+  deploy/cloud/rainbow-cloud-backup.timer (new),
+  deploy/cloud/cloud-install.sh (new), deploy/cloud/cloud-backup.sh
+  (new), deploy/cloud/user-data.yaml (new),
+  docs/build/cloud-runbook.md (new), scripts/check_packet.sh (C13 case),
+  .gitignore (tarball pattern), docs/build/cloud-status.tsv.
+- What changed: one repeatable artifact for a clean Ubuntu 24.04 VM.
+  cloud_package.sh builds the locked cloud-feature release and tars
+  binary + config template + hardened unit + backup timer + installer +
+  cloud-init template + SHA256SUMS, verified from a clean extraction
+  (checksums, the packaged binary validating the packaged template, and
+  systemd-analyze verify on all three units). The unit runs the app as
+  the unprivileged rainbow user with the full card hardening list;
+  MemoryMax=256M is measured (idle 6.3 MB, loaded 6.8 MB, gist-worker
+  peak 6.5 MB) against the plan's <=40/<=96 MB budgets. cloud-install.sh
+  does atomic releases/<version> dirs with a symlink flip, a pre-upgrade
+  DB backup taken with the OLD binary, health-gated restart and automatic
+  rollback; --rollback [N] with optional --restore-db. The backup timer
+  snapshots + drills daily and keeps 14. The cloud-init template
+  provisions users/dirs/perms, unattended-upgrades, journald caps
+  (100M/14day), key-only no-root SSH, a default-deny firewall (SSH from
+  the admin CIDR + 443 for the edge; the AzureFrontDoor.Backend service
+  tag narrowing lives in the C16 NSG because a host cannot see service
+  tags) and the sysctl that lets the unprivileged unit bind 443. The
+  smoke script runs the tarball in a clean container when a runtime and a
+  local image allow (non-root uid), else in a temp home, and hits
+  /healthz, /feed, /about and the loopback admin port plus hardening and
+  secret-scan checks on the package.
+- Decision / deviation from card: (1) 443 binding without root comes from
+  net.ipv4.ip_unprivileged_port_start=443 (set by cloud-init), not from
+  CAP_NET_BIND_SERVICE or socket activation: the card fixes an empty
+  capability set and User=rainbow, the app has no socket-activation
+  support, and this is the standard mechanism (ports below 443 stay
+  root-only; the app already binds the admin port loopback-only itself).
+  (2) The host firewall opens 443 at the host level and the NSG does the
+  service-tag narrowing: ufw/nftables on the VM cannot match Azure
+  service tags, so the two layers split the job exactly as the owner's
+  decision describes (443 from AFD, SSH from the admin IP); a comment in
+  the template says so. (3) The cloud-init template is placeholder-guarded
+  rather than assumed-filled: if __ADMIN_SSH_PUBLIC_KEY__ was never
+  replaced, the sshd hardening restart and ufw are skipped with a log
+  line instead of locking the VM out (the serial console stays). (4) The
+  installer keeps the DB backup for manual restore and only restores it
+  with --restore-db (plan §8: "DB backup restored only if migration
+  requires it"); the default rollback flips the symlink and restarts.
+  (5) Unit lint on build hosts remaps the release paths into a staging
+  sandbox (systemd-analyze verify checks ExecStart targets, and
+  /opt/rainbow does not exist on a build host); the runbook carries the
+  plain verify for the installed unit on the VM. (6) The smoke container
+  path speaks raw HTTP over /dev/tcp (a bare base image has no curl) and
+  was NOT exercised on this host: docker is available but no local image
+  matches the glibc-2.39 build (alpine is musl; the local debian images
+  are 2.36), so the temp-home fallback ran, exactly as the task allows;
+  RAINBOW_SMOKE_IMAGE is the override for a compatible image. (7) The
+  package secret scan greps for raw key shapes only (the template's
+  `env:OPENROUTER_API_KEY` reference is not a secret). (8) cloud-init
+  installs the app from a tarball staged at /var/tmp before first boot;
+  without it, host hardening still applies and the install is skipped
+  with a log line (delivery mechanism is C16's choice).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace ok (509
+  pass, 0 fail - no Rust code changed, packaging only); validate_build
+  ok (46 packets); check_packet ok (+ new C13 case: package + smoke);
+  validate_cloud_build ok (25 packets); cloud_check ok; check_public ok
+  (re-run after staging so the new files are scanned).
+- End-to-end: bash scripts/cloud_package.sh -> tarball 2186923 B, binary
+  4409976 B stripped (<= 4.5 MB), clean-extraction checksum + validate
+  ok, systemd-analyze verify ok on all three units.
+  bash scripts/cloud_smoke_container.sh -> temp-home fallback (no
+  compatible local image): /healthz {"ok":true}, /feed cards, /about,
+  loopback /admin/stats 200, /saved 404, unit hardening lines and the
+  secret scan pass, serve RSS 6.8 MB under load. Dev-host installer
+  exercise (RAINBOW_SKIP_SYSTEMD=1, temp prefix): install 0.1.0 (config
+  template + comment-only 600 cloud.env placeholder created), manual
+  backup + drill ok, install 0.2.0 with a pre-upgrade DB backup taken by
+  the old binary, --rollback flips back to 0.1.0, re-install of an
+  installed version refused, EXPECTED_SHA256 mismatch refused;
+  cloud-backup.sh snapshot + drill ok and refuses without RAINBOW_HOME.
+- New tests: none in Rust (packaging-only packet); the repeatable checks
+  are scripts/cloud_package.sh + scripts/cloud_smoke_container.sh, wired
+  into scripts/check_packet.sh as the C13 case.
+- Follow-ups noticed: (1) The origin serves plain HTTP on 443 (the app
+  has no TLS); how Azure Front Door reaches the origin (HTTP origin vs a
+  TLS terminator on the VM) is C16's to settle - the unit's RAINBOW_BIND
+  and the firewall template are the two dials. (2) The container smoke
+  path is unexercised until a glibc-2.39-compatible image is available
+  locally; C14's CI runners (ubuntu-latest) can exercise it there.
+  (3) The 106 pre-existing tests/http.rs failures under --features cloud
+  (C10 follow-up 1) are untouched: the fixtures write no
+  profile = "cloud", and making them cloud-profile-capable means
+  rewriting the suite's local-route expectations, not a cheap fixture
+  tweak; kept as a test-harness task. (4) Offsite backup copy, Front
+  Door purge and the CD forced-command wrapper are C15. (5) The runbook
+  is a stub structure with the C13 commands; C17 completes it.

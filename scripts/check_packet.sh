@@ -105,6 +105,14 @@ case "${1:-}" in
   X04)
     sh scripts/smoke_clean.sh 8303
     ;;
+  C13)
+    # Cloud packaging: build the tarball (with systemd-analyze unit lint
+    # and a clean-extraction validate), then run the package smoke - in a
+    # clean container when a runtime and local image allow it, otherwise
+    # in a temp home. Both scripts fail loudly on any missing check.
+    bash scripts/cloud_package.sh
+    bash scripts/cloud_smoke_container.sh
+    ;;
   X03)
     cargo test --workspace x03_ -- --nocapture
     ;;

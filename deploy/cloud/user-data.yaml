@@ -1,0 +1,116 @@
+#cloud-config
+# Rainbow cloud origin - Ubuntu 24.04 LTS cloud-init template (C13).
+#
+# Provisioning shape (owner decisions, 2027-01-01): Azure B1s VM behind
+# Azure Front Door Standard. The NSG (C16, not this file) admits inbound
+# 443 only from the AzureFrontDoor.Backend service tag plus SSH from the
+# admin IP; this template hardens the host itself to match.
+#
+# PLACEHOLDERS - the deploy step (C16) replaces both before first boot;
+# the runcmd blocks refuse to guess:
+#   __ADMIN_SSH_PUBLIC_KEY__   the admin user's public key
+#   __ADMIN_SSH_CIDR__         the admin's source CIDR for SSH (e.g. a
+#                              /32; RFC 5737 doc ranges are safe examples)
+#
+# Secrets: nothing secret lives here or in the tarball. The OpenRouter
+# key is written to /etc/rainbow/cloud.env (mode 600) AFTER first boot by
+# the operator/deploy step; the installer creates a comment-only
+# placeholder so the service can start (extractive gists) before it
+# arrives.
+#
+# Package delivery: place the C13 tarball at /var/tmp/rainbow-cloud.tar.gz
+# before first boot (or have the deploy step push it, then run the
+# install runcmd block by hand). Without it, host hardening still applies
+# and the app install is skipped with a log line.
+
+hostname: rainbow-origin
+manage_etc_hosts: true
+
+users:
+  - name: admin # PLACEHOLDER: pick the admin username before deploy
+    groups: [sudo]
+    shell: /bin/bash
+    ssh_authorized_keys:
+      - __ADMIN_SSH_PUBLIC_KEY__
+
+packages:
+  - ca-certificates
+  - curl
+  - unattended-upgrades
+
+write_files:
+  # journald caps (cloud-plan.md section 9): bounded journal, 14-day
+  # retention - the JSON log stream is aggregate-only by design, and the
+  # caps keep it from growing into the disk.
+  - path: /etc/systemd/journald.conf.d/50-rainbow.conf
+    permissions: "0644"
+    content: |
+      [Journal]
+      SystemMaxUse=100M
+      MaxRetentionSec=14day
+
+  # Unattended security updates (no reboot automation; the service is
+  # stateless and Restart=always covers restarts anyway).
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+  # SSH hardening: key-only, no root login (owner decision). The admin
+  # user and key are created by the users module above, which runs before
+  # this file is restarted in runcmd, so the change cannot lock out the
+  # configured key.
+  - path: /etc/ssh/sshd_config.d/50-rainbow-hardening.conf
+    permissions: "0644"
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      AuthenticationMethods publickey
+      X11Forwarding no
+      MaxAuthTries 3
+
+  # Let the unprivileged rainbow user bind 443 (the Front Door origin
+  # port) without CAP_NET_BIND_SERVICE. Default is 1024: ports below the
+  # value require root, so 443 becomes bindable by the service user while
+  # everything below 443 stays root-only. Without this the hardened unit
+  # (User=rainbow, empty CapabilityBoundingSet) cannot bind 443.
+  - path: /etc/sysctl.d/99-rainbow.conf
+    permissions: "0644"
+    content: |
+      net.ipv4.ip_unprivileged_port_start = 443
+
+runcmd:
+  # 1. The service user: system account, no shell, no home data (its data
+  #    dir is /var/lib/rainbow, owned by it).
+  - sh -c 'id -u rainbow >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/rainbow --shell /usr/sbin/nologin rainbow'
+  - sh -c 'install -d -o rainbow -g rainbow -m 750 /var/lib/rainbow /var/lib/rainbow/backups'
+  - sh -c 'install -d -o root -g root -m 755 /opt/rainbow/releases'
+  - sh -c 'install -d -o root -g root -m 750 /etc/rainbow'
+
+  # 2. Apply the kernel/network settings the unit depends on.
+  - sysctl --system
+
+  # 3. journald caps (always safe) and the admin-readiness marker: the
+  #    SSH hardening and the firewall only apply once the deploy step has
+  #    replaced the placeholders, so a half-filled template can never cut
+  #    itself off from SSH (the Azure serial console stays available).
+  - systemctl restart systemd-journald
+  - sh -c 'admin_home=$(getent passwd admin | cut -d: -f6); keys="$admin_home/.ssh/authorized_keys"; if [ -s "$keys" ] && ! grep -q __ADMIN_SSH_PUBLIC_KEY__ "$keys"; then touch /run/rainbow-admin-ready; else echo "cloud-init: admin SSH placeholder unreplaced; skipping sshd hardening restart and ufw"; fi'
+  - sh -c 'if [ -f /run/rainbow-admin-ready ]; then systemctl restart ssh; else echo "cloud-init: leaving sshd as-is until placeholders are replaced"; fi'
+
+  # 4. Firewall: default-deny inbound, SSH only from the admin CIDR, and
+  #    443 for the edge. The host cannot see Azure service tags, so the
+  #    "443 only from AzureFrontDoor.Backend" narrowing lives in the NSG
+  #    (C16); at the host level 443 is simply open, and every other port
+  #    is refused. The admin port (8183) is bound loopback-only by the
+  #    app itself and never needs a rule.
+  - sh -c 'if [ -f /run/rainbow-admin-ready ]; then ufw default deny incoming; ufw default allow outgoing; ufw allow from __ADMIN_SSH_CIDR__ to any port 22 proto tcp; ufw allow 443/tcp; ufw --force enable; else echo "cloud-init: skipping ufw (placeholders unreplaced)"; fi'
+
+  # 5. App install when the package is present (uploaded before first
+  #    boot, or pushed by the deploy step). The package carries the
+  #    hardened unit, the config template and the installer; the
+  #    installer runs the atomic-release/backup/flip/health sequence, and
+  #    only the service itself runs as the unprivileged rainbow user.
+  - sh -c 'if [ -f /var/tmp/rainbow-cloud.tar.gz ]; then d=$(mktemp -d); tar -xzf /var/tmp/rainbow-cloud.tar.gz -C "$d"; bash "$d/rainbow-cloud/scripts/cloud-install.sh" /var/tmp/rainbow-cloud.tar.gz; rc=$?; rm -rf "$d"; exit $rc; else echo "cloud-init: /var/tmp/rainbow-cloud.tar.gz not found; skipping app install (extract the package and run scripts/cloud-install.sh by hand)"; fi'
