@@ -84,7 +84,7 @@ Appearance has independent **Layout** (Reading or Index) and **Theme** (System,
 Light or Dark) controls. System is the default and follows OS changes while open.
 Persist an explicit choice across reloads and apply it before first paint so dark
 users never see a flash of light content. Both dark layouts cover the whole app,
-including story sheets, settings, charts, focus rings and media controls. Check
+including story sheets, settings, focus rings and media controls. Check
 contrast in each combination.
 
 Index is not a density variant of Reading: it carries its own cool paper
@@ -126,9 +126,12 @@ meeting late, and earlier stories that still matter, always with their real date
 is. If nothing left clears it, the feed says so in one line and offers search and saved
 items. With healthy sources that should be rare.
 
-**A quiet marker.** Where new material gives way to older, a small line gives the
-time: `Earlier than this morning`. It is a fact, like a date in a diary, and it does
-not tell him to stop.
+**No day dividers.** The feed used to open older groups with a small line
+(`Today`, `Yesterday`, or a quiet `Earlier than this morning`). The owner
+removed them on 2027-01-01: the learned order is significance-first, not
+day-monotonic, so the dividers stepped back and forth, and every card
+already carries its own relative age. The feed stays a clean column of
+cards; the date lives on each card, not between them.
 
 **Steady underfoot.** Loaded cards stay put; a correction can add a notice without
 changing order. Pages ahead are

@@ -161,6 +161,10 @@ synthetic; no real article content is shipped.
 - [`docs/learning.md`](docs/learning.md): how it finds sources and improves
   itself
 - [`docs/architecture.md`](docs/architecture.md): how it is built
+- [`docs/performance.md`](docs/performance.md): the speed and footprint
+  goals, and what the live instance measures
+- [`docs/cloud.md`](docs/cloud.md): what it would take to run Rainbow in
+  the cloud, what it costs and how it scales
 - [`docs/decisions.md`](docs/decisions.md): what is decided and what is
   proposed
 - [`ORIGINAL-BRIEF.md`](ORIGINAL-BRIEF.md): the north star, stored verbatim
