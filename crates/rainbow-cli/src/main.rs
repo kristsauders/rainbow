@@ -1913,7 +1913,12 @@ fn timeline_entry_grounded(entry: &str, body: &str) -> bool {
         }
         let mut is_month = false;
         if core.len() >= 3 && core.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-            let prefix = core[..3.min(core.len())].to_ascii_lowercase();
+            // Char-based, not byte-based: a token like "ABú" has a
+            // multi-byte char spanning byte 3, and slicing core[..3] by
+            // bytes panicked here (killing the worker thread). A
+            // multi-byte prefix simply matches no ASCII month.
+            let prefix = core.chars().take(3).collect::<String>();
+            let prefix = prefix.to_ascii_lowercase();
             if MONTH_PREFIXES.contains(&prefix.as_str())
                 && core.len() <= 9
                 && b_words.iter().any(|w| w.starts_with(&prefix))
@@ -5014,10 +5019,17 @@ fn spawn_scheduler(stop: Arc<AtomicBool>) {
                 return;
             }
             // Conditional ingest on its own connection so network work
-            // never holds the serving connection's lock.
-            let _ = cmd_ingest(&[]);
-            let conn = open_db();
-            println!("{}", scheduler_pass(&conn, now()));
+            // never holds the serving connection's lock. A panicking tick
+            // must not end the scheduler: the next tick still runs (ingest
+            // and the drains are idempotent).
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = cmd_ingest(&[]);
+                let conn = open_db();
+                println!("{}", scheduler_pass(&conn, now()));
+            }));
+            if outcome.is_err() {
+                eprintln!("rainbow: a scheduler tick panicked; the next tick will run");
+            }
         }
     });
 }

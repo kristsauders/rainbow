@@ -4307,6 +4307,14 @@ fn f2_timeline_entry_grounding() {
         "December 31, 2026: Smith-Njigba named",
         body3
     ));
+    // Two ASCII uppercase chars then a multi-byte char: the month prefix
+    // used to slice core[..3] by bytes and byte 3 landed inside 'ú',
+    // which panicked and killed the worker thread. Char-based prefixing
+    // must not panic and still grounds the entry as a proper noun.
+    assert!(timeline_entry_grounded(
+        "ABú salió temprano",
+        "El ABú salió temprano de la ciudad."
+    ));
 }
 
 #[test]

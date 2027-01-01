@@ -1665,8 +1665,23 @@ owner live testing).
   every site tested (universetoday, france24, pbs, nasa). Text fetches never
   noticed because HTML is valid UTF-8. Fixed by splitting the ASCII status
   code off the raw byte stream and keeping the body as raw bytes; the lossy
-  conversion now only touches the status-code suffix. Live re-test after
-  deploy is the evidence (see commit notes).
+  conversion now only touches the status-code suffix. Extracted as
+  `split_body_and_status` with tests (binary body, newline-ending body, empty
+  body, no-newline edge). Live re-test: 4 thumb jobs done, assets stored at
+  800px, `/media/<id>` serves 200 image/jpeg, topic feed renders the lazy
+  thumbnail, story page shows the lead image.
+- Third follow-up, found when the 23:19 tick's jobs all sat queued: the job
+  worker thread had panicked in `timeline_entry_grounded` — the month-prefix
+  check sliced `core[..3]` by bytes, and a token like "ABú" (two ASCII
+  uppercase chars then a multi-byte char spanning byte 3) made byte 3 a
+  non-char-boundary. Pre-existing since b479dc5 (summary@2 timeline), first
+  triggered by live model output. Fixed char-based (`chars().take(3)`),
+  pinned with the "ABú salió" case in `f2_timeline_entry_grounding`. Also:
+  `spawn_job_worker` and `spawn_scheduler` had no panic recovery, so one bad
+  story ended job processing (or ticking) permanently. Both loops now
+  `catch_unwind`: the worker survives and the panicking job retries after its
+  lease expires (attempts are counted at claim time, so a poison job fails
+  after MAX_JOB_ATTEMPTS); the scheduler's next tick still runs.
 
 ## Task note template
 

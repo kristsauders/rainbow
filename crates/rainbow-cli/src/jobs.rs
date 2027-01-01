@@ -904,8 +904,25 @@ pub(crate) fn spawn_job_worker(stop: Arc<AtomicBool>) {
             // G13: pid-suffixed owner so shutdown requeues this process's
             // leases and no other's.
             let owner = format!("job-worker:{}", std::process::id());
-            while ran < 5 && run_one_job(&conn, &owner, now()).is_some() {
-                ran += 1;
+            // One panicking story must not end job processing: the loop
+            // outlives a panicked handler. The panicking job's lease
+            // expires (attempts were counted at claim time), so it retries
+            // and requeue_leases fails it after MAX_JOB_ATTEMPTS.
+            while ran < 5 {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_one_job(&conn, &owner, now())
+                }));
+                match outcome {
+                    Ok(Some(_)) => ran += 1,
+                    Ok(None) => break,
+                    Err(_) => {
+                        eprintln!(
+                            "rainbow: a job handler panicked; worker survives, the job \
+                             retries after its lease expires"
+                        );
+                        break;
+                    }
+                }
             }
         }
     });
