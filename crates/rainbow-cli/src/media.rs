@@ -47,10 +47,17 @@ pub(crate) fn valid_dimensions(w: i64, h: i64) -> bool {
 /// 800px wide; video at 960px wide, H.264/AAC, faststart. Returns None for
 /// unknown kinds, which callers must not serve.
 pub(crate) fn encode_args(kind: &str, input: &str, output: &str) -> Option<Vec<String>> {
+    // -hide_banner -loglevel error: ffmpeg's startup banner and its
+    // "library configuration mismatch" warning (Ubuntu's shared-lib build)
+    // printed ~10 journal lines per re-encode; real failures still log at
+    // error level.
     match kind {
         "still" => Some(vec![
             "ffmpeg".into(),
             "-y".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
             "-i".into(),
             input.into(),
             "-vf".into(),
@@ -62,6 +69,9 @@ pub(crate) fn encode_args(kind: &str, input: &str, output: &str) -> Option<Vec<S
         "video" => Some(vec![
             "ffmpeg".into(),
             "-y".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
             "-i".into(),
             input.into(),
             "-vf".into(),
