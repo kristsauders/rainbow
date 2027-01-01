@@ -44,6 +44,8 @@ of both builds.
   `cloud.rate_limit_per_min` that are not positive integers of requests
   per minute; `cloud.trust_forwarded_for` that is neither `"true"` nor
   `"false"`.
+- Malformed C11 log knobs: `cloud.log_level` that is not one of `error`,
+  `warn`, `info` or `debug` (any casing).
 
 ## Keys
 
@@ -97,6 +99,7 @@ The cloud configures one provider for the one model task:
 | `search_rate_limit` | `/search` token-bucket allowance: requests per minute per client (bucket capacity = one full minute). Default 30. | C09 |
 | `rate_limit_per_min` | Catch-all token-bucket allowance on every other route (requests per minute per client). Default 600. | C09 |
 | `trust_forwarded_for` | `"true"`/`"false"`: whether the edge's `X-Forwarded-For` is read as the rate-limit client key. Default `"false"` (peer address keys the bucket). Forwarded addresses are used in memory only, never logged (cloud-plan.md §4). | C09 |
+| `log_level` | The cloud build's JSON-line log filter on stderr: `error`, `warn`, `info` or `debug` (any casing; default `info`). Log lines carry only the closed field set (ts, level, event, collapsed route label, status, duration, bytes, cache state, stable reason codes) - never an IP, user agent, query, header, prompt, article text or secret - and nothing is sent off-box; `rainbow-cloud admin logs` tails the journald stream. | C11 |
 
 The C09 rate limits are in-memory token buckets, one per client: past
 the cap the oldest entry is evicted, nothing is persisted and no IP is

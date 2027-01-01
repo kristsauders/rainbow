@@ -68,6 +68,13 @@ mod cloud_pipeline;
 // (the local pairing/ask windows) is unchanged.
 #[cfg(feature = "cloud")]
 mod cloud_rate;
+// C11: the privacy-safe JSON-line log posture and the bounded request
+// metrics/rollups. Cloud-only: the local build keeps its existing logging
+// and telemetry unchanged.
+#[cfg(feature = "cloud")]
+mod cloud_logs;
+#[cfg(feature = "cloud")]
+mod cloud_metrics;
 // C08: the sealed render cache and CDN cache-header contract. Cloud-only:
 // the local build never compiles it, so local sealed semantics are
 // unchanged.
@@ -2090,10 +2097,10 @@ fn remote_summary_reply(
         }
         Err(e) => {
             // Reason code only: never the key, never a body (cloud-plan.md §4).
-            eprintln!(
-                "summary: remote model call failed (reason={}); using extractive gist",
-                e.reason()
-            );
+            // C11: the JSON line sanitizes the reason through the ring-code
+            // shape, so a provider error carrying a URL or free text becomes
+            // `other`.
+            cloud_logs::note_event(cloud_logs::LEVEL_WARN, "remote_model_failed", e.reason());
             // C10: the reason code joins the admin stats' recent-errors
             // ring (aggregate, bounded; never the key or a body).
             admin::note_error(e.reason());
@@ -2197,6 +2204,15 @@ fn store_model_usage(
         )
         .is_err()
     {
+        // C11: the cloud line is a reason-coded JSON event (no story, no
+        // body, no secret); the local line is unchanged.
+        #[cfg(feature = "cloud")]
+        cloud_logs::note_event(
+            cloud_logs::LEVEL_WARN,
+            "model_usage_write_failed",
+            "model_usage_write_failed",
+        );
+        #[cfg(not(feature = "cloud"))]
         eprintln!("summary: could not record model usage; budget accounting may lag");
     }
 }
@@ -2236,7 +2252,21 @@ fn generate_summary_from_body(
     let (strategy, budget_reason) = resolve_summary_strategy(entries, conn, "summary", now());
     if let Some(reason) = budget_reason {
         // E04/C05: an honest, reason-coded fallback line (the daily
-        // budget is spent); never a secret, never a body.
+        // budget is spent); never a secret, never a body. C11: the cloud
+        // line is a JSON event whose reason is a stable code (the fixed
+        // fallback phrase maps to `daily_budget_exhausted`; anything else
+        // goes through the ring sanitizer), never free text.
+        #[cfg(feature = "cloud")]
+        {
+            let code = if reason == "daily budget exhausted" {
+                "daily_budget_exhausted"
+            } else {
+                // Sanitized inside note_event; the raw string never lands.
+                reason
+            };
+            cloud_logs::note_event(cloud_logs::LEVEL_WARN, "summary_fallback", code);
+        }
+        #[cfg(not(feature = "cloud"))]
         eprintln!("summary: {reason}; using extractive gist");
     }
     if strategy == "model"
@@ -4538,6 +4568,9 @@ const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; scr
 const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\nStrict-Transport-Security: max-age=31536000; includeSubDomains\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
 fn respond_redirect(stream: &mut TcpStream, location: &str) {
+    // C11: the request log/metrics snapshot (cloud build only).
+    #[cfg(feature = "cloud")]
+    crate::cloud_logs::note_response(302, 0);
     let header = format!(
         "HTTP/1.1 302 Found\r\nLocation: {location}\r\n{SECURITY_HEADERS}Cache-Control: no-cache\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
@@ -4639,6 +4672,11 @@ fn respond_with_extra(
     body: &str,
     extra_headers: &str,
 ) {
+    // C11: the request log/metrics snapshot (cloud build only; the local
+    // build compiles nothing here). Status and body size only - never the
+    // body, headers or anything reader-side.
+    #[cfg(feature = "cloud")]
+    crate::cloud_logs::note_response(status, u64::try_from(body.len()).unwrap_or(u64::MAX));
     // G11: HTML/JSON/text must never be cached, so a phone's back/reload
     // never shows a stale visit. Asset routes pass their own Cache-Control
     // (immutable / short max-age) and keep it; everything else defaults to
@@ -4677,6 +4715,9 @@ fn respond_bytes_extra(
     body: &[u8],
     extra_headers: &str,
 ) {
+    // C11: the request log/metrics snapshot (cloud build only).
+    #[cfg(feature = "cloud")]
+    crate::cloud_logs::note_response(status, u64::try_from(body.len()).unwrap_or(u64::MAX));
     let cache = if extra_headers.contains("Cache-Control") {
         ""
     } else {
@@ -4713,6 +4754,9 @@ pub(crate) fn serve_sealed_html(
         respond_sealed_not_modified(stream, etag, window_secs, cache_state);
         return;
     }
+    // C11: the request log's cache field is the sealed state (hit/miss);
+    // the value is stored as a &str literal, nothing else.
+    crate::cloud_logs::note_cache_state(cache_state);
     let extra = format!(
         "ETag: {etag}\r\nCache-Control: public, max-age={window_secs}, stale-while-revalidate={}\r\nX-Rainbow-Cache: {cache_state}\r\n",
         window_secs.saturating_mul(2)
@@ -4729,6 +4773,10 @@ fn respond_sealed_not_modified(
     window_secs: i64,
     cache_state: &str,
 ) {
+    // C11: a 304 carries no body; the cache state is recorded here because
+    // the If-None-Match path returns before the 200 path's note.
+    crate::cloud_logs::note_cache_state(cache_state);
+    crate::cloud_logs::note_response(304, 0);
     let header = format!(
         "HTTP/1.1 304 Not Modified\r\n{SECURITY_HEADERS}ETag: {etag}\r\nCache-Control: public, max-age={window_secs}, stale-while-revalidate={}\r\nX-Rainbow-Cache: {cache_state}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         window_secs.saturating_mul(2)
@@ -5460,14 +5508,13 @@ impl Drop for ActiveGuard {
     }
 }
 
-fn serve(bind: &str) {
-    let conn = open_db();
-    seed(&conn);
-    drop(conn);
-    // Honest startup: an unknown config key is a typo that silently
-    // disables the owner's intent; name it in the journal (the same keys
-    // `rainbow validate` and `rainbow doctor` report). Non-fatal: a typo
-    // must not take a running feed down.
+/// Honest startup: an unknown config key is a typo that silently disables
+/// the owner's intent; name it in the journal (the same keys `rainbow
+/// validate` and `rainbow doctor` report). Non-fatal: a typo must not take
+/// a running feed down. C11 keeps this line plain in both builds: a config
+/// key is operator-authored syntax, not reader data, and the reason-code
+/// sanitizer would collapse it to `other`, making the warning useless.
+fn warn_unknown_config_keys() {
     let cfg = std::fs::read_to_string(data_dir().join("config.toml")).unwrap_or_default();
     let (_, unknown) = parse_config(&cfg);
     for k in &unknown {
@@ -5475,17 +5522,76 @@ fn serve(bind: &str) {
             "rainbow: unknown config key: {k} - run `rainbow validate` (the feed keeps serving)"
         );
     }
-    let listener =
-        TcpListener::bind(bind).unwrap_or_else(|e| err_exit(&format!("bind {bind}: {e}")));
+}
+
+/// C11: the "listening" announcement, split out of `serve` so both builds
+/// keep their own shape: the cloud build emits the JSON `serve_start` event
+/// with the listen port only (never the bind address - the log posture has
+/// no IP field), the local build keeps its plain stdout line unchanged.
+fn serve_listening_line(bind: &str) {
+    #[cfg(feature = "cloud")]
+    {
+        let port = bind
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok());
+        cloud_logs::emit(&cloud_logs::LogEvent {
+            level: cloud_logs::LEVEL_INFO,
+            event: "serve_start",
+            port,
+            ..Default::default()
+        });
+    }
+    #[cfg(not(feature = "cloud"))]
     println!(
         "Rainbow listening on http://{bind}/  (use this machine's LAN address from another device)"
     );
+}
+
+fn serve(bind: &str) {
+    let conn = open_db();
+    seed(&conn);
+    drop(conn);
+    warn_unknown_config_keys();
+    let listener = match TcpListener::bind(bind) {
+        Ok(l) => l,
+        Err(e) => {
+            // C11: the cloud line is a reason-coded JSON event; the io
+            // error text can name the address, so it never reaches the
+            // journal. The local line keeps the bind and the error.
+            #[cfg(feature = "cloud")]
+            {
+                let _ = &e;
+                cloud_logs::note_event(
+                    cloud_logs::LEVEL_ERROR,
+                    "serve_bind_failed",
+                    "serve_bind_failed",
+                );
+                std::process::exit(1)
+            }
+            #[cfg(not(feature = "cloud"))]
+            err_exit(&format!("bind {bind}: {e}"))
+        }
+    };
+    // C11: the cloud build announces the listen event as JSON carrying the
+    // port only - never the bind address (the log posture has no IP field,
+    // and the no-IP-in-logs test scans the whole stream). The local build
+    // keeps its plain stdout line.
+    serve_listening_line(bind);
     let stop = Arc::new(AtomicBool::new(false));
     // G13: catch SIGTERM/SIGINT so a deploy drains instead of dying
     // mid-job. The flag is checked by the accept loop below and by the
     // scheduler/worker threads, which stop within a second.
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         if signal_hook::flag::register(sig, Arc::clone(&stop)).is_err() {
+            // C11: the cloud line is a reason-coded JSON event (the signal
+            // number only, a stable code); the local line is unchanged.
+            #[cfg(feature = "cloud")]
+            cloud_logs::note_event(
+                cloud_logs::LEVEL_WARN,
+                "signal_handler_missing",
+                &format!("signal_{sig}"),
+            );
+            #[cfg(not(feature = "cloud"))]
             eprintln!("rainbow: cannot install a {sig} handler; shutdown will be abrupt");
         }
     }
@@ -5534,6 +5640,14 @@ fn serve(bind: &str) {
                 )
                 .as_bytes(),
             );
+            // C11: overload rejections are counted and logged too, so the
+            // rollups never hide a flood the origin shed. The request was
+            // never parsed, so "-" is the honest route label.
+            #[cfg(feature = "cloud")]
+            {
+                cloud_metrics::record(now(), "-", 503, 0, 0, "");
+                cloud_logs::request_event("-", 503, 0, 0, "");
+            }
             continue;
         }
         let guard = ActiveGuard(Arc::clone(&active));
@@ -5562,6 +5676,11 @@ fn serve(bind: &str) {
     while active.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+    // C11: roll today's request metrics into SQLite before the process
+    // exits (graceful shutdown), so `admin stats` sees them without
+    // waiting for the UTC day to turn.
+    #[cfg(feature = "cloud")]
+    cloud_metrics::flush_shutdown(now());
     // G13: hand back any lease this process still holds so the next
     // process resumes the work immediately instead of waiting out the
     // lease expiry (and the health check never sees a stuck lease).
@@ -7680,6 +7799,15 @@ fn commit_job(conn: &Connection, id: i64, owner: &str, now: i64) -> bool {
     conn.execute("UPDATE jobs SET status='done', done_at=?1 WHERE id=?2 AND status='leased' AND lease_owner=?3", (now, id, owner)).is_ok_and(|n| n == 1)
 }
 
+/// C11: the cloud binary's panic-hook log line. Public only for the
+/// `rainbow-cloud` bin target (a separate crate from the lib); in the
+/// cloud build it writes the payload-free JSON event, in the local build it
+/// is a no-op (the local binary never installs the hook).
+pub fn log_handler_panicked() {
+    #[cfg(feature = "cloud")]
+    crate::cloud_logs::panic_event();
+}
+
 /// C01: the cloud binary's runtime lock. Refuses every command (except
 /// showing usage) unless the config explicitly selects the cloud profile
 /// and carries no posture violation (C01: images on). Plain errors on
@@ -7763,7 +7891,7 @@ pub fn run(args: &[String]) {
         _ => {
             #[cfg(feature = "cloud")]
             println!(
-                "Rainbow 0.1.0 (cloud build)\n\nUsage:\n  rainbow-cloud serve [bind]          # default 127.0.0.1:8181; requires profile = \"cloud\"\n  rainbow-cloud admin stats           # human summary from the local DB (works over SSH)\n  rainbow-cloud ingest [url ...]      # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow-cloud validate | doctor     # config and health checks\n  rainbow-cloud backup [path] | restore <path>\n  rainbow-cloud sources list | install\n  rainbow-cloud --help                # this help\n\nThe cloud build serves the anonymous public feed (gists plus links to the\noriginals; no images, no accounts, no cookies). It refuses to start unless\nconfig.toml sets profile = \"cloud\". The local reader is the default\n`rainbow` binary. Ops stats also live on a loopback-only admin port\n(cloud.admin_port, default 8183; /admin/stats, /admin/readyz, /admin/metrics,\noptionally behind RAINBOW_ADMIN_TOKEN), never on the public port."
+                "Rainbow 0.1.0 (cloud build)\n\nUsage:\n  rainbow-cloud serve [bind]          # default 127.0.0.1:8181; requires profile = \"cloud\"\n  rainbow-cloud admin stats           # human summary from the local DB (works over SSH)\n  rainbow-cloud admin logs [count]    # tail the journald log stream (JSON lines)\n  rainbow-cloud ingest [url ...]      # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow-cloud validate | doctor     # config and health checks\n  rainbow-cloud backup [path] | restore <path>\n  rainbow-cloud sources list | install\n  rainbow-cloud --help                # this help\n\nThe cloud build serves the anonymous public feed (gists plus links to the\noriginals; no images, no accounts, no cookies). It refuses to start unless\nconfig.toml sets profile = \"cloud\". The local reader is the default\n`rainbow` binary. Ops stats also live on a loopback-only admin port\n(cloud.admin_port, default 8183; /admin/stats, /admin/readyz, /admin/metrics,\noptionally behind RAINBOW_ADMIN_TOKEN), never on the public port."
             );
             #[cfg(not(feature = "cloud"))]
             println!(

@@ -90,7 +90,33 @@ pub(crate) fn handle(stream: &mut TcpStream) {
     let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
     if let Some(route) = LAST_ROUTE.with(|r| r.borrow().clone()) {
         stats::record(&route, ms);
+        // C11: the privacy-safe request log line and the bounded metrics
+        // rollup (cloud build only; the local build compiles nothing here).
+        #[cfg(feature = "cloud")]
+        cloud_request_done(&route, ms);
     }
+}
+
+/// C11: one finished request: the metrics always see it (every request
+/// counts, assets included), the log line sees it too - except static asset
+/// requests, which are sampled 1 in 100 because they are the flood surface
+/// (the card leaves the rate open; 1% keeps the journal useful under a bot
+/// flood). The fields are the closed allowlist of [`crate::cloud_logs`]:
+/// collapsed route label, status, duration, bytes, cache state - never an
+/// IP, a user agent, a query, a header, a body or a secret.
+#[cfg(feature = "cloud")]
+fn cloud_request_done(route: &str, ms: u64) {
+    let meta = crate::cloud_logs::take_resp_meta();
+    if meta.status == 0 {
+        // No response was written (an EOF before a full request, say):
+        // nothing to log or count.
+        return;
+    }
+    crate::cloud_metrics::record(crate::now(), route, meta.status, ms, meta.bytes, meta.cache);
+    if crate::cloud_logs::is_static_asset(route) && !crate::cloud_logs::asset_line_sampled() {
+        return;
+    }
+    crate::cloud_logs::request_event(route, meta.status, ms, meta.bytes, meta.cache);
 }
 
 thread_local! {

@@ -206,9 +206,13 @@ pub(crate) fn cloud_summary_with_fetch(
     };
     if let Some(reason) = &skip_reason {
         // Reason code only - never the key, never a body (cloud-plan.md §4).
-        eprintln!(
-            "cloud gist: story {}: {reason}; grounding on the feed body only",
-            story.id
+        // C11: the JSON line carries the sanitized reason and no story id
+        // (ids collapse, like every log label); free-text fetch errors
+        // become `other` through the ring sanitizer.
+        crate::cloud_logs::note_event(
+            crate::cloud_logs::LEVEL_WARN,
+            "gist_grounding_fallback",
+            reason,
         );
         // C10: the same reason code joins the admin stats' recent-errors
         // ring; the ring's sanitizer drops anything that is not a stable

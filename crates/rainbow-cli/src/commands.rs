@@ -656,15 +656,61 @@ pub(crate) fn cmd_drift() {
 /// without the admin listener (cloud-plan.md §9). Aggregate numbers
 /// only: no IP, no reader data, no secrets; the in-memory route/uptime
 /// numbers live on the loopback admin port, and the hint at the end says
-/// where. Cloud-only (the dispatch arm is feature-gated).
+/// where. C11 adds the persisted route rollups (SQLite `ops_metrics`) and
+/// the `admin logs` helper. Cloud-only (the dispatch arm is feature-gated).
 #[cfg(feature = "cloud")]
 pub(crate) fn cmd_admin(args: &[String]) {
-    if args.first().map(String::as_str) == Some("stats") {
-        cmd_admin_stats();
-    } else {
-        eprintln!("usage: rainbow-cloud admin stats");
-        err_exit("unknown admin subcommand");
+    match args.first().map(String::as_str) {
+        Some("stats") => cmd_admin_stats(),
+        Some("logs") => cmd_admin_logs(&args[1..]),
+        _ => {
+            eprintln!("usage: rainbow-cloud admin stats | logs [count]");
+            err_exit("unknown admin subcommand");
+        }
     }
+}
+
+/// C11: `rainbow-cloud admin logs [count]` - the optional wrapper over the
+/// journald-visible log stream (cloud-plan.md §9). The service's stderr IS
+/// the JSON log stream (redacted, capped by the deploy unit's journald
+/// limits), so the helper tails it through `journalctl`. Without systemd
+/// (a dev host, a container) it says so plainly: the same lines stream to
+/// the terminal when `rainbow-cloud serve` runs in it. Nothing is sent
+/// off-box; nothing is read beyond the local journal.
+#[cfg(feature = "cloud")]
+fn cmd_admin_logs(args: &[String]) {
+    let count = match args.first() {
+        None => 50,
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(n) if (1..=1000).contains(&n) => n,
+            _ => {
+                eprintln!("usage: rainbow-cloud admin logs [count 1..=1000]");
+                err_exit("invalid log count");
+            }
+        },
+    };
+    if let Ok(status) = std::process::Command::new("journalctl")
+        .args([
+            "-u",
+            "rainbow-cloud",
+            "-n",
+            &count.to_string(),
+            "--no-pager",
+        ])
+        .status()
+    {
+        if let Some(code) = status.code() {
+            std::process::exit(code);
+        }
+        std::process::exit(1);
+    }
+    println!("rainbow-cloud: journalctl is not available here.");
+    println!(
+        "the service logs JSON lines to stderr (the deploy unit caps journald: \
+         SystemMaxUse=100M, MaxRetentionSec=14day); run `rainbow-cloud serve` in a \
+         terminal to watch the same lines directly."
+    );
+    std::process::exit(1);
 }
 
 #[cfg(feature = "cloud")]
@@ -753,9 +799,57 @@ fn cmd_admin_stats() {
             println!("  {}: {code}", relative_time(ts, now_ts));
         }
     }
+    // C11: the persisted route rollups (SQLite `ops_metrics`, retained
+    // ~14 days). The DB-backed view for SSH; the live in-memory counters
+    // stay on the admin port. Aggregate labels only - no reader data.
+    print_route_rollups(&conn);
     println!(
         "route latency and uptime live on the admin port (loopback only): ssh -L {port}:127.0.0.1:{port} <host>, then curl http://127.0.0.1:{port}/admin/stats"
     );
+}
+
+/// C11: the daily route rollups, one line per route (busiest first, top
+/// 8) plus the window's day count. Rows older than the retention window
+/// are pruned by the rollup itself, so this reads whatever is on the box.
+#[cfg(feature = "cloud")]
+fn print_route_rollups(conn: &Connection) {
+    let days: i64 = conn
+        .query_row("SELECT COUNT(DISTINCT day) FROM ops_metrics", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    if days == 0 {
+        println!(
+            "route rollups: none yet (the first daily rollup lands at the UTC day turn or a graceful stop)"
+        );
+        return;
+    }
+    let Ok(mut st) = conn.prepare(
+        "SELECT route, SUM(requests), COALESCE(SUM(bytes),0), MAX(max_ms), COALESCE(SUM(cache_hits),0), COALESCE(SUM(cache_misses),0) \
+         FROM ops_metrics GROUP BY route ORDER BY SUM(requests) DESC, route LIMIT 8",
+    ) else {
+        return;
+    };
+    println!("route rollups (SQLite ops_metrics, {days} day(s), retained ~14):");
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })
+        .map_or_default(|it| it.filter_map(Result::ok).collect::<Vec<_>>());
+    for (route, requests, bytes, max_ms, hits, misses) in rows {
+        let total = hits.saturating_add(misses);
+        let hit_pct = if total > 0 { hits * 100 / total } else { 0 };
+        println!(
+            "  {route}: {requests} request(s), {bytes} bytes, max {max_ms} ms, cache hit {hit_pct}%"
+        );
+    }
 }
 
 /// Read-only timing of the feed's hot in-memory functions on the current

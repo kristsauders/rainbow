@@ -970,6 +970,16 @@ pub(crate) fn spawn_job_worker(stop: Arc<AtomicBool>) {
                     Ok(Some(_)) => ran += 1,
                     Ok(None) => break,
                     Err(_) => {
+                        // C11: the cloud line is a reason-coded JSON event
+                        // (payload-free, like every cloud log line); the
+                        // local line is unchanged.
+                        #[cfg(feature = "cloud")]
+                        crate::cloud_logs::note_event(
+                            crate::cloud_logs::LEVEL_ERROR,
+                            "job_handler_panicked",
+                            "job_handler_panicked",
+                        );
+                        #[cfg(not(feature = "cloud"))]
                         eprintln!(
                             "rainbow: a job handler panicked; worker survives, the job \
                              retries after its lease expires"

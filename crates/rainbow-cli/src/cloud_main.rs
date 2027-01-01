@@ -20,14 +20,12 @@ fn main() {
         );
         std::process::exit(1);
     }
-    // C09: keep panic logs payload-free. The serve loop answers a
-    // panicking request with the clean 500 page; the log line names the
-    // event but never a path, a secret or request data (the full log
-    // posture is C11's).
+    // C09/C11: keep panic logs payload-free. The serve loop answers a
+    // panicking request with the clean 500 page; the log line is the
+    // JSON `handler_panicked` event - no path, no panic message, no
+    // request data (C11's full log posture).
     std::panic::set_hook(Box::new(|_| {
-        eprintln!(
-            "rainbow-cloud: a handler panicked; details suppressed (cloud logs carry no paths or request data)"
-        );
+        rainbow_cli::log_handler_panicked();
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     rainbow_cli::run(&args);

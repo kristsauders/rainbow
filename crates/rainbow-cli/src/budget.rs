@@ -154,13 +154,25 @@ pub(crate) fn note_monthly_budget_with(
         crate::admin::note_error(code);
     }
     let pct = if cap > 0.0 { spend / cap * 100.0 } else { 0.0 };
+    // C11: the reason-coded event as a JSON line (cloud-plan.md §9): the
+    // spend/cap/percent numbers and the stable reason code, nothing else -
+    // no secrets, no bodies, no reader data.
+    let event = |level: u8, code: &'static str| crate::cloud_logs::LogEvent {
+        level,
+        event: "budget",
+        reason: Some(code.to_string()),
+        month_spend_usd: Some(spend),
+        monthly_cap_usd: Some(cap),
+        percent_used: Some(pct),
+        ..Default::default()
+    };
     match next {
-        STATE_NEAR => eprintln!(
-            "summary: reason=budget_near_limit month_spend_usd={spend:.2} monthly_cap_usd={cap:.2} percent_used={pct:.0} - the monthly model budget is approaching its cap; gists may fall back to extractive soon"
-        ),
-        STATE_EXHAUSTED => eprintln!(
-            "summary: reason=budget_exhausted month_spend_usd={spend:.2} monthly_cap_usd={cap:.2} percent_used={pct:.0} - the monthly cap is reached; new stories get extractive gists until the cap resets"
-        ),
+        STATE_NEAR => {
+            crate::cloud_logs::emit(&event(crate::cloud_logs::LEVEL_WARN, "budget_near_limit"));
+        }
+        STATE_EXHAUSTED => {
+            crate::cloud_logs::emit(&event(crate::cloud_logs::LEVEL_ERROR, "budget_exhausted"));
+        }
         _ => {}
     }
 }

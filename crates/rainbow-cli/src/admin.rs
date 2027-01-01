@@ -607,20 +607,30 @@ fn handle_admin_connection(stream: &mut TcpStream, started: Instant, token: Opti
 /// the journal shows the admin plane down, which C13's unit restarts on.
 pub(crate) fn serve_admin(port: u16, started: Instant, stop: &Arc<AtomicBool>) {
     let bind = admin_bind_addr(port);
-    let listener = match TcpListener::bind(&bind) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!(
-                "rainbow-cloud: admin listener could not bind {bind}: {e} - the public feed keeps serving, but the admin plane is down"
-            );
-            return;
-        }
+    // C11: the failure is a reason-coded JSON event; the io error text
+    // (which could name an address) never reaches the log. The public feed
+    // keeps serving either way.
+    let Ok(listener) = TcpListener::bind(&bind) else {
+        crate::cloud_logs::note_event(
+            crate::cloud_logs::LEVEL_ERROR,
+            "admin_bind_failed",
+            "admin_bind_failed",
+        );
+        return;
     };
-    eprintln!(
-        "rainbow-cloud: admin listener on {bind} (loopback only; reach it over an ssh -L tunnel)"
-    );
+    // C11: the listen event carries the port only - never the bind address.
+    crate::cloud_logs::emit(&crate::cloud_logs::LogEvent {
+        level: crate::cloud_logs::LEVEL_INFO,
+        event: "admin_listen",
+        port: Some(port),
+        ..Default::default()
+    });
     if listener.set_nonblocking(true).is_err() {
-        eprintln!("rainbow-cloud: admin listener cannot set non-blocking mode; stopping it");
+        crate::cloud_logs::note_event(
+            crate::cloud_logs::LEVEL_ERROR,
+            "admin_nonblocking_failed",
+            "admin_nonblocking_failed",
+        );
         return;
     }
     let token = admin_token();

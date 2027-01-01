@@ -495,7 +495,10 @@ pub fn add_model_usage_estimated_column(conn: &Connection) -> Result<(), String>
 /// prompt or response bodies) that C05's budget accounting and C10's spend
 /// stats read; C05 adds its `estimated` column (a spend figure derived
 /// from unit prices when the provider reports no cost, vs an actual);
-/// retention/pruning of the table is still a follow-up.
+/// retention/pruning of the table is still a follow-up. C11 adds
+/// `ops_metrics`: the cloud build's daily route rollups (aggregate request
+/// counts, latency percentiles and cache/error counts per collapsed route
+/// label, retained ~14 days and bounded). The local build never writes it.
 pub const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0, note TEXT DEFAULT '');
@@ -514,6 +517,7 @@ CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT 
 CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', alt TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(task, day));
 CREATE TABLE IF NOT EXISTS model_usage(id INTEGER PRIMARY KEY, task TEXT NOT NULL, story_id INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, cost REAL, estimated INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS ops_metrics(day INTEGER NOT NULL, route TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0, sum_ms INTEGER NOT NULL DEFAULT 0, max_ms INTEGER NOT NULL DEFAULT 0, p50_ms INTEGER NOT NULL DEFAULT 0, p95_ms INTEGER NOT NULL DEFAULT 0, cache_hits INTEGER NOT NULL DEFAULT 0, cache_misses INTEGER NOT NULL DEFAULT 0, err_4xx INTEGER NOT NULL DEFAULT 0, err_5xx INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day, route));
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);

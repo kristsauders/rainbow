@@ -56,6 +56,11 @@ pub const KNOWN_KEYS: &[&str] = &[
     "cloud.search_rate_limit",
     "cloud.rate_limit_per_min",
     "cloud.trust_forwarded_for",
+    // C11: the privacy-safe log posture. `log_level` filters the JSON-line
+    // stderr stream (error/warn/info/debug); logs never carry an IP, user
+    // agent, query, header, prompt, article text or secret, and nothing is
+    // sent off-box.
+    "cloud.log_level",
 ];
 
 /// T03: scheduler config with safe defaults (10-minute conditional ingest
@@ -364,6 +369,28 @@ fn cloud_knob_posture_errors(entries: &[(String, String)]) -> Vec<String> {
     }
     // C09: the read-only guard's knobs must be well-formed too.
     errors.extend(c09_rate_knob_errors(entries));
+    // C11: the log level must be one of the four known levels.
+    errors.extend(c11_log_level_errors(entries));
+    errors
+}
+
+/// C11: `cloud.log_level` must name a known level, or the JSON-line log
+/// stream silently misbehaves (nothing logs, or everything does). The
+/// levels are error < warn < info < debug; the filter is inclusive.
+fn c11_log_level_errors(entries: &[(String, String)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    if let Some(v) = config_value(entries, "cloud.log_level")
+        && !matches!(
+            v.to_ascii_lowercase().as_str(),
+            "error" | "warn" | "info" | "debug"
+        )
+    {
+        errors.push(
+            "cloud.log_level must be one of error, warn, info or debug (the privacy-safe \
+             JSON-line log filter, C11)"
+                .to_string(),
+        );
+    }
     errors
 }
 
@@ -971,6 +998,40 @@ mod tests {
                 "trust_forwarded_for = {v} is clean"
             );
         }
+    }
+
+    #[test]
+    fn c11_log_level_key_parsed_and_validated() {
+        let (entries, unknown) =
+            parse_config("profile = \"cloud\"\n[cloud]\nlog_level = \"info\"\n");
+        assert!(unknown.is_empty(), "the C11 key is known: {unknown:?}");
+        assert_eq!(
+            config_value(&entries, "cloud.log_level").as_deref(),
+            Some("info")
+        );
+        // Absent is fine: the consumer falls back to the default level.
+        let (entries, _) = parse_config("profile = \"cloud\"\n");
+        assert!(
+            cloud_posture_errors(&entries).is_empty(),
+            "an absent log_level is clean"
+        );
+        // All four levels are accepted, any casing.
+        for v in ["error", "warn", "info", "debug", "INFO", "Debug"] {
+            let ok = format!("profile = \"cloud\"\n[cloud]\nlog_level = \"{v}\"\n");
+            assert!(
+                cloud_posture_errors(&parse_config(&ok).0).is_empty(),
+                "log_level = {v} is clean"
+            );
+        }
+        // Anything else is refused with a plain error naming the key.
+        assert_cloud_rejects(
+            "profile = \"cloud\"\n[cloud]\nlog_level = \"verbose\"\n",
+            "cloud.log_level",
+        );
+        assert_cloud_rejects(
+            "profile = \"cloud\"\n[cloud]\nlog_level = \"\"\n",
+            "cloud.log_level",
+        );
     }
 
     #[test]

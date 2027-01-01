@@ -115,6 +115,13 @@ rate_limit_per_min = "600"
 # (the default when the key is absent) keys on the peer address instead.
 # Forwarded addresses are used in memory only and never logged.
 trust_forwarded_for = "true"
+# Privacy-safe log posture (C11): the JSON-line filter for the stderr log
+# stream - one of error, warn, info or debug (default info). Log lines
+# carry only the closed field set (collapsed route label, status, duration,
+# bytes, cache state, stable reason codes): never an IP, user agent, query,
+# header, prompt, article text or secret, and nothing is sent off-box.
+# `rainbow-cloud admin logs` tails the journald stream.
+log_level = "info"
 # The exact remote host allowlist. This is a constant, not a knob: the
 # compiled allowlist (C04) is the security property; validate refuses a
 # drift here so config and code can never disagree.

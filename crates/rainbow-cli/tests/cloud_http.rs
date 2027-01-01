@@ -1709,3 +1709,306 @@ fn c10_admin_stats_cli_prints_summary() {
         String::from_utf8_lossy(&bad.stderr)
     );
 }
+
+// ---- C11: the privacy-safe log posture over a real socket ----
+
+/// C11: serve with stderr captured to a file (the JSON log stream), on a
+/// config that also exercises the `cloud.log_level` knob end to end.
+#[cfg(feature = "cloud")]
+fn start_c11(home: &Path, config: &str) -> (Server, PathBuf) {
+    std::fs::write(home.join("config.toml"), config).unwrap();
+    let init = Command::new(env!("CARGO_BIN_EXE_rainbow-cloud"))
+        .args(["init"])
+        .env("RAINBOW_HOME", home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .output()
+        .expect("run init");
+    assert!(
+        init.status.success(),
+        "init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let port = free_port();
+    let log = home.join("serve.log");
+    let child = Command::new(env!("CARGO_BIN_EXE_rainbow-cloud"))
+        .args(["serve", &format!("127.0.0.1:{port}")])
+        .env("RAINBOW_HOME", home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            std::fs::File::create(&log).expect("create serve log"),
+        ))
+        .spawn()
+        .expect("spawn serve");
+    let base = format!("http://127.0.0.1:{port}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !probe(port) {
+        assert!(Instant::now() < deadline, "server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (
+        Server {
+            child,
+            base,
+            home: home.to_path_buf(),
+        },
+        log,
+    )
+}
+
+/// C11: SIGTERM the server and wait for it to exit, so the graceful
+/// shutdown path (metrics flush, drain) runs. The test reads the log and
+/// the database before the Server's Drop removes the home.
+#[cfg(feature = "cloud")]
+fn stop_gracefully(server: &mut Server) {
+    let pid = server.child.id().to_string();
+    let status = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("send SIGTERM");
+    assert!(status.success(), "kill -TERM {pid}");
+    let _ = server.child.wait();
+}
+
+/// C11: any dotted-quad-looking substring of a log line, so the no-IP
+/// assertion scans instead of trusting one address.
+#[cfg(feature = "cloud")]
+fn dotted_quads(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let mut j = i;
+            let mut dots = 0;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
+                if bytes[j] == b'.' {
+                    dots += 1;
+                }
+                j += 1;
+            }
+            if dots == 3 && j > i + 3 {
+                found.push(text[i..j].to_string());
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// C11: the closed field allowlist of a log line (`cloud_logs::LogEvent`).
+#[cfg(feature = "cloud")]
+const C11_LOG_KEYS: &[&str] = &[
+    "ts",
+    "level",
+    "event",
+    "route",
+    "status",
+    "duration_ms",
+    "bytes",
+    "cache",
+    "reason",
+    "month_spend_usd",
+    "monthly_cap_usd",
+    "percent_used",
+    "port",
+];
+
+/// C11: every line the cloud service writes is one JSON object from the
+/// closed field set, carrying a collapsed route label, a status and the
+/// cache state - and never a query string, a user agent, a header, a body,
+/// an address or a secret. The requests below deliberately carry a query,
+/// a custom user agent and a 404/405 pair, the surfaces where a careless
+/// access log would leak.
+#[cfg(feature = "cloud")]
+#[test]
+fn c11_log_lines_redacted() {
+    let home = temp_home("c11-logs");
+    let config =
+        "profile = \"cloud\"\n[scheduler]\nenabled = \"false\"\n[cloud]\nlog_level = \"debug\"\n";
+    let (mut srv, log) = start_c11(&home, config);
+    // A spread of the surfaces: a page, a sealed story, the first static
+    // asset (sampled 1-in-100, so position 1 logs), a query, a 404, a 405.
+    assert_eq!(req(&srv.base, "GET", "/feed").status, 200);
+    assert_eq!(req(&srv.base, "GET", "/story/1").status, 200);
+    assert_eq!(req(&srv.base, "GET", "/assets/ui.css").status, 200);
+    assert_eq!(
+        req_with(
+            &srv.base,
+            "GET",
+            "/search?q=moon&x=1",
+            &[("User-Agent", "c11-secret-agent/1.0")]
+        )
+        .status,
+        200
+    );
+    assert_eq!(req(&srv.base, "GET", "/definitely-not-here").status, 404);
+    assert_eq!(req(&srv.base, "POST", "/feed").status, 405);
+    stop_gracefully(&mut srv);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(!text.trim().is_empty(), "the log stream is not silent");
+    let mut request_lines = 0;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let v: serde_json::Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("log line is not JSON ({e}): {line}"));
+        let obj = v.as_object().expect("every log line is an object");
+        for key in obj.keys() {
+            assert!(
+                C11_LOG_KEYS.contains(&key.as_str()),
+                "log key \"{key}\" is outside the closed allowlist: {line}"
+            );
+        }
+        assert!(
+            obj.contains_key("ts") && obj.contains_key("level") && obj.contains_key("event"),
+            "every line carries ts, level and event: {line}"
+        );
+        if obj["event"] == "request" {
+            request_lines += 1;
+            assert!(
+                obj["route"].is_string(),
+                "request lines carry the route: {line}"
+            );
+            assert!(
+                obj["status"].is_number(),
+                "request lines carry the status: {line}"
+            );
+        }
+    }
+    assert!(
+        request_lines >= 5,
+        "the served requests logged, got {request_lines}"
+    );
+    // The reader-side surfaces never reach the journal.
+    for banned in [
+        "q=moon",
+        "c11-secret-agent",
+        "User-Agent",
+        "user-agent",
+        "moon",
+        "x=1",
+    ] {
+        assert!(
+            !text.contains(banned),
+            "the log leaks \"{banned}\" (query, user agent or header echo)"
+        );
+    }
+}
+
+/// C11: no IP address of any kind appears in the cloud log stream - not
+/// the client's, not the bind address, not one smuggled through a query -
+/// and the startup line carries the port only (the log posture has no IP
+/// field at all).
+#[cfg(feature = "cloud")]
+#[test]
+fn c11_no_ip_in_logs() {
+    let home = temp_home("c11-noip");
+    let (mut srv, log) = start_c11(&home, CLOUD_CONFIG);
+    // Requests from loopback with a query that looks like an address.
+    assert_eq!(req(&srv.base, "GET", "/feed").status, 200);
+    assert_eq!(
+        req_with(&srv.base, "GET", "/search?q=203.0.113.9", &[]).status,
+        200
+    );
+    assert_eq!(req(&srv.base, "GET", "/healthz").status, 200);
+    stop_gracefully(&mut srv);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        dotted_quads(&text).is_empty(),
+        "the log carries an IP-like address: {:?}",
+        dotted_quads(&text)
+    );
+    for banned in ["127.0.0.1", "203.0.113.9", "q=203"] {
+        assert!(!text.contains(banned), "the log leaks \"{banned}\"");
+    }
+    // The startup event is there, with the port and no address.
+    let start: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("\"serve_start\""))
+        .collect();
+    assert_eq!(start.len(), 1, "exactly one serve_start line: {start:?}");
+    let v: serde_json::Value = serde_json::from_str(start[0]).unwrap();
+    assert!(
+        v["port"].is_number(),
+        "serve_start carries the port: {}",
+        start[0]
+    );
+    assert!(v.get("route").is_none(), "serve_start carries no route");
+}
+
+/// C11: a graceful stop rolls the day's request metrics into SQLite
+/// `ops_metrics`, so `admin stats` sees them without waiting for the UTC
+/// day to turn. Aggregate numbers only: route labels, counts, bytes.
+#[cfg(feature = "cloud")]
+#[test]
+fn c11_ops_metrics_rollup_flushed() {
+    let home = temp_home("c11-rollup");
+    let (mut srv, _log) = start_c11(&home, CLOUD_CONFIG);
+    assert_eq!(req(&srv.base, "GET", "/feed").status, 200);
+    assert_eq!(req(&srv.base, "GET", "/feed").status, 200);
+    assert_eq!(req(&srv.base, "GET", "/story/1").status, 200);
+    assert_eq!(req(&srv.base, "GET", "/nope").status, 404);
+    stop_gracefully(&mut srv);
+    let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+    let feed: (i64, i64) = conn
+        .query_row(
+            "SELECT SUM(requests), MAX(max_ms) FROM ops_metrics WHERE route='/feed'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(feed.0 >= 2, "the feed's requests rolled up: {feed:?}");
+    let story: i64 = conn
+        .query_row(
+            "SELECT requests FROM ops_metrics WHERE route='/story/{id}'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        story >= 1,
+        "the sealed story rolled up under its collapsed label"
+    );
+    let nope: i64 = conn
+        .query_row(
+            "SELECT requests FROM ops_metrics WHERE route='/nope'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(nope >= 1, "the 404 rolled up too");
+    // The story id never survives into a label (route_label collapses it),
+    // and no row carries a query or an address.
+    let mut stmt = conn.prepare("SELECT route FROM ops_metrics").unwrap();
+    let routes: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    for route in routes {
+        assert!(
+            !route.contains('?') && !route.contains("203.0.113") && !route.contains("127.0.0.1"),
+            "a rollup row carries reader data: {route}"
+        );
+    }
+    // `admin stats` shows the rollups without a running server.
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow-cloud"))
+        .args(["admin", "stats"])
+        .env("RAINBOW_HOME", &home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .output()
+        .expect("run admin stats");
+    assert!(
+        out.status.success(),
+        "admin stats: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        text.contains("route rollups"),
+        "admin stats shows the rollups: {text}"
+    );
+    assert!(text.contains("/feed"), "{text}");
+}

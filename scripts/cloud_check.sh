@@ -31,6 +31,8 @@ C08_HOME=""
 C09_HOME=""
 C10_HOME=""
 C10_HOME2=""
+C11_HOME=""
+C11_HOME2=""
 
 # Build the cloud binary locked (no manifest drift), with the cloud
 # feature: that is the only build the rainbow-cloud target means (C01).
@@ -47,7 +49,8 @@ cleanup() {
   if [ -n "${c09_srv:-}" ]; then kill "$c09_srv" 2>/dev/null || true; fi
   if [ -n "${c10_srv:-}" ]; then kill "$c10_srv" 2>/dev/null || true; fi
   if [ -n "${c10_srv2:-}" ]; then kill "$c10_srv2" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"} ${C10_HOME:+"$C10_HOME"} ${C10_HOME2:+"$C10_HOME2"}
+  if [ -n "${c11_srv:-}" ]; then kill "$c11_srv" 2>/dev/null || true; fi
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"} ${C10_HOME:+"$C10_HOME"} ${C10_HOME2:+"$C10_HOME2"} ${C11_HOME:+"$C11_HOME"} ${C11_HOME2:+"$C11_HOME2"}
 }
 trap cleanup EXIT
 
@@ -304,7 +307,7 @@ if [ "$c04_rc" -ne 0 ]; then
   echo "FAIL: c04 worker run exited $c04_rc: $c04_out"
   fail=1
 fi
-if printf '%s' "$c04_out" | grep -q "reason=missing_api_key"; then
+if printf '%s' "$c04_out" | grep -q "missing_api_key"; then
   echo "cloud_check: c04 worker logged the missing-key reason code"
 else
   echo "FAIL: c04 worker output lacks the reason code: $c04_out"
@@ -370,7 +373,9 @@ if [ "$c05_a_rc" -ne 0 ]; then
   echo "FAIL: c05 budget-stop worker run exited $c05_a_rc: $c05_a_out"
   fail=1
 fi
-if printf '%s' "$c05_a_out" | grep -q "daily budget exhausted"; then
+# C11: the fallback line is a JSON event whose reason is the stable code
+# (the fixed phrase maps to daily_budget_exhausted).
+if printf '%s' "$c05_a_out" | grep -q "daily_budget_exhausted"; then
   echo "cloud_check: c05 full daily budget stops the model call"
 else
   echo "FAIL: c05 budget-stop output lacks the reason: $c05_a_out"
@@ -412,7 +417,7 @@ else
   echo "FAIL: c05 near-limit output lacks the event: $c05_b_out"
   fail=1
 fi
-if printf '%s' "$c05_b_out" | grep -q "reason=missing_api_key"; then
+if printf '%s' "$c05_b_out" | grep -q "missing_api_key"; then
   echo "cloud_check: c05 the key-less remote attempt falls back by reason code"
 else
   echo "FAIL: c05 near-limit output lacks the key reason: $c05_b_out"
@@ -523,7 +528,9 @@ if [ "$c06_a_rc" -ne 0 ]; then
   echo "FAIL: c06 discard worker run exited $c06_a_rc: $c06_a_out"
   fail=1
 fi
-if printf '%s' "$c06_a_out" | grep -q "cloud gist: story 1"; then
+# C11: the reason line is a JSON event (no story id; free-text fetch
+# errors sanitize to `other`, stable codes survive).
+if printf '%s' "$c06_a_out" | grep -q '"event":"gist_grounding_fallback"'; then
   echo "cloud_check: c06 worker logged the gist pipeline fallback reason"
 else
   echo "FAIL: c06 worker output lacks the pipeline reason: $c06_a_out"
@@ -635,7 +642,11 @@ if [ "$c06_c_rc" -ne 0 ]; then
   echo "FAIL: c06 loopback worker run exited $c06_c_rc: $c06_c_out"
   fail=1
 fi
-if printf '%s' "$c06_c_out" | grep -q "private IP blocked"; then
+# C11: the guard's refusal reaches the journal as the JSON fallback event
+# (the raw fetch error is free text, so the reason sanitizes to `other`;
+# the guard itself is proven by the fixture server staying untouched
+# below).
+if printf '%s' "$c06_c_out" | grep -q '"event":"gist_grounding_fallback"'; then
   echo "cloud_check: c06 the guard refuses the loopback fixture server"
 else
   echo "FAIL: c06 loopback worker output lacks the refusal: $c06_c_out"
@@ -1302,7 +1313,136 @@ fi
 step "c10 admin unit tests" cargo test -p rainbow-cli --features cloud --lib c10_
 step "c10 HTTP tests" cargo test -p rainbow-cli --features cloud --test cloud_http c10_
 
-# Placeholder checks land with C11 (logs). Keep this list
-# in sync with docs/build/cloud-work.md.
+# ---- C11: the privacy-safe log posture and the bounded metrics rollups
+# (cloud-plan.md §9) ----
+
+C11_HOME=$(mktemp -d)
+C11_HOME2=$(mktemp -d)
+c11_port=$(free_port)
+printf 'profile = "cloud"\n[scheduler]\nenabled = "false"\n[cloud]\nlog_level = "debug"\n' > "$C11_HOME/config.toml"
+step "c11 init (fixture corpus)" env RAINBOW_HOME="$C11_HOME" "$CLOUD_BIN" init
+# The log stream is stderr; stdout keeps the local-style plain lines (the
+# scheduler and the shutdown drain), so capture them apart.
+env RAINBOW_HOME="$C11_HOME" "$CLOUD_BIN" serve "127.0.0.1:$c11_port" >"$C11_HOME/serve.out" 2>"$C11_HOME/serve.log" &
+c11_srv=$!
+c11_up=0
+for _ in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:$c11_port/healthz"; then c11_up=1; break; fi
+  sleep 0.1
+done
+if [ "$c11_up" -ne 1 ]; then
+  echo "FAIL: c11 serve did not start (see $C11_HOME/serve.log)"
+  fail=1
+fi
+
+# A spread of the surfaces where a careless access log would leak: a page,
+# a sealed story, the first static asset (sampled 1-in-100, position 1
+# logs), a query with a custom user agent, a 404 and a 405.
+curl -fsS -o /dev/null "http://127.0.0.1:$c11_port/feed" || fail=1
+curl -fsS -o /dev/null "http://127.0.0.1:$c11_port/story/1" || fail=1
+curl -fsS -o /dev/null "http://127.0.0.1:$c11_port/assets/ui.css" || fail=1
+curl -fsS -o /dev/null -H 'User-Agent: c11-secret-agent/1.0' "http://127.0.0.1:$c11_port/search?q=moon&x=1" || fail=1
+curl -fsS -o /dev/null "http://127.0.0.1:$c11_port/definitely-not-here" || true
+curl -fsS -o /dev/null -X POST "http://127.0.0.1:$c11_port/feed" || true
+
+# 1. Every stderr line is one JSON object from the closed field allowlist,
+# carrying ts/level/event; request lines carry route+status; and nothing
+# reader-side (query, user agent, header, IP) reaches the journal.
+c11_log_ok=1
+if ! python3 - "$C11_HOME/serve.log" <<'PYEOF'
+import json, re, sys
+text = open(sys.argv[1]).read()
+lines = [l for l in text.splitlines() if l.strip()]
+assert lines, "the log stream is silent"
+keys = {"ts","level","event","route","status","duration_ms","bytes","cache",
+        "reason","month_spend_usd","monthly_cap_usd","percent_used","port"}
+requests = 0
+for line in lines:
+    v = json.loads(line)
+    assert isinstance(v, dict), f"not an object: {line}"
+    extra = set(v) - keys
+    assert not extra, f"keys outside the allowlist: {extra}: {line}"
+    assert {"ts","level","event"} <= set(v), f"missing ts/level/event: {line}"
+    if v["event"] == "request":
+        requests += 1
+        assert isinstance(v.get("route"), str), f"request without route: {line}"
+        assert isinstance(v.get("status"), int), f"request without status: {line}"
+assert requests >= 5, f"the served requests did not log ({requests} lines)"
+# No reader-side echo: query text, user agent, dotted-quad address.
+for banned in ("q=moon", "x=1", "c11-secret-agent", "User-Agent", "127.0.0.1"):
+    assert banned not in text, f"the log leaks {banned}"
+assert not re.search(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", text), "an IP-like address in the log"
+PYEOF
+then
+  echo "FAIL: c11 the log stream is not JSON-allowlisted and redacted"
+  fail=1; c11_log_ok=0
+fi
+if [ "$c11_log_ok" -eq 1 ]; then
+  echo "cloud_check: c11 every log line is JSON from the closed allowlist, with no query, user agent or IP"
+fi
+
+# 2. The startup event carries the port only - never the bind address.
+c11_start=$(grep -c '"event":"serve_start"' "$C11_HOME/serve.log" || true)
+if [ "$c11_start" -eq 1 ] && grep '"event":"serve_start"' "$C11_HOME/serve.log" | grep -q '"port"'; then
+  echo "cloud_check: c11 serve_start carries the port and no address"
+else
+  echo "FAIL: c11 serve_start missing or wrong ($c11_start)"; fail=1
+fi
+
+# 3. Graceful shutdown rolls the day's metrics into ops_metrics, bounded
+# and aggregate-only; admin stats then shows them from the local DB.
+kill -TERM "$c11_srv" 2>/dev/null || true
+wait "$c11_srv" 2>/dev/null || true
+c11_db_ok=1
+if ! python3 - "$C11_HOME/rainbow.sqlite3" <<'PYEOF'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+feed = conn.execute("SELECT SUM(requests) FROM ops_metrics WHERE route='/feed'").fetchone()[0]
+assert feed and feed >= 2, f"the feed did not roll up ({feed})"
+story = conn.execute("SELECT requests FROM ops_metrics WHERE route='/story/{id}'").fetchone()
+assert story and story[0] >= 1, f"the sealed story did not roll up under its collapsed label ({story})"
+nope = conn.execute("SELECT requests FROM ops_metrics WHERE route='/definitely-not-here'").fetchone()
+assert nope and nope[0] >= 1, f"the 404 did not roll up ({nope})"
+for (route,) in conn.execute("SELECT route FROM ops_metrics"):
+    assert "?" not in route and "moon" not in route, f"a rollup row carries reader data: {route}"
+    assert not __import__("re").search(r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}", route), f"an IP-like label: {route}"
+PYEOF
+then
+  echo "FAIL: c11 the ops_metrics rollup is missing, unbounded or leaky"
+  fail=1; c11_db_ok=0
+fi
+if [ "$c11_db_ok" -eq 1 ]; then
+  c11_stats=$(env RAINBOW_HOME="$C11_HOME" "$CLOUD_BIN" admin stats)
+  if printf '%s' "$c11_stats" | grep -qF 'route rollups' && printf '%s' "$c11_stats" | grep -qF '/feed'; then
+    echo "cloud_check: c11 the graceful stop rolled metrics up and admin stats shows them"
+  else
+    echo "FAIL: c11 admin stats does not show the rollups: $c11_stats"; fail=1
+  fi
+fi
+
+# 4. `admin logs` is the journald wrapper: it runs and says something
+# useful either way (the journal, or the plain fallback hint), and a bad
+# count is a usage error.
+c11_logs_out=$(env RAINBOW_HOME="$C11_HOME" "$CLOUD_BIN" admin logs 5 2>&1) || true
+if printf '%s' "$c11_logs_out" | grep -qiE 'journal|stderr|serve|no entries'; then
+  echo "cloud_check: c11 admin logs runs and points at the log stream"
+else
+  echo "FAIL: c11 admin logs said nothing useful: $c11_logs_out"; fail=1
+fi
+c11_rc=0
+env RAINBOW_HOME="$C11_HOME" "$CLOUD_BIN" admin logs abc >/dev/null 2>&1 || c11_rc=$?
+if [ "$c11_rc" -eq 0 ]; then
+  echo "FAIL: c11 admin logs accepts a non-numeric count"; fail=1
+fi
+
+# 5. The log level knob: malformed values are refused by name at validate.
+printf 'profile = "cloud"\n[cloud]\nlog_level = "verbose"\n' > "$C11_HOME2/config.toml"
+expect_refusal "c11 a malformed log_level is refused" 'cloud.log_level' \
+  env RAINBOW_HOME="$C11_HOME2" "$CLOUD_BIN" validate
+
+# 6. The unit and HTTP test halves of the C11 contract.
+step "c11 unit tests" cargo test -p rainbow-cli --features cloud --lib c11_
+step "c11 config knob tests" cargo test -p rainbow-config c11_
+step "c11 HTTP tests" cargo test -p rainbow-cli --features cloud --test cloud_http c11_
 
 exit "$fail"

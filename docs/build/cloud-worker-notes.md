@@ -54,6 +54,7 @@ Progress log and claim table for the cloud plan
 | C08 | c08 worker session 2027-01-01 | done; evidence below |
 | C09 | c09 worker session 2027-01-01 | done; evidence below |
 | C10 | c10 worker session 2027-01-01 | done; evidence below |
+| C11 | c11 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -971,3 +972,108 @@ Append one block per completed or blocked task:
   automatically. (4) Default-port collision is fail-safe by design: a
   second instance on the default 8183 logs the bind failure and keeps
   serving publicly.
+
+### C11 — Privacy-safe structured logging and metrics rollups (done)
+- Files: crates/rainbow-cli/src/cloud_logs.rs (new, cloud-only),
+  cloud_metrics.rs (new, cloud-only), lib.rs (mod decls, response
+  chokepoints note_response/note_cache_state, router handle wrapper
+  hook, serve_start/serve_bind_failed/signal events, shutdown metrics
+  flush, remote-failure + summary-fallback + model-usage events,
+  `admin logs` help line, log_handler_panicked), router.rs (request
+  event + metrics hook in the handle wrapper), admin.rs (JSON listen
+  and bind-failure events), budget.rs (JSON budget events),
+  cloud_pipeline.rs (JSON fallback event), jobs.rs (JSON worker-panic
+  event), cloud_main.rs (panic hook -> JSON event), commands.rs
+  (admin logs arm, rollup lines in admin stats), rainbow-store
+  (ops_metrics table in SCHEMA), rainbow-config (cloud.log_level key +
+  validation + test), tests/cloud_http.rs (3 new tests),
+  scripts/cloud_check.sh (C11 section + C04/C05/C06 needle updates),
+  data/config.cloud.toml + docs/cloud-config.md (log_level docs).
+- What changed: the cloud build's stderr is now a JSON-line log stream
+  from a closed field allowlist (ts, level, event, plus route label,
+  status, duration_ms, bytes, cache, reason, budget numbers and port as
+  applicable); LogEvent is the allowlist, so an IP, user agent, query,
+  header, prompt, article body or secret cannot be logged by
+  construction. Reasons go through the C10 ring sanitizer (free text
+  with URLs or addresses becomes `other`). Static asset lines are
+  sampled 1-in-100; the metrics count every request. Request counters,
+  a 12-bin latency histogram, cache and error counts live in memory
+  (labels capped at 512, overflow folded into `/other`) and roll up
+  daily into SQLite `ops_metrics` (day+route PK, upsert, ~14-day
+  prune), flushed at the UTC day turn and on graceful shutdown.
+  `rainbow-cloud admin logs [count]` tails the journald stream;
+  `admin stats` gained the persisted rollup lines. New config key
+  `cloud.log_level` (error/warn/info/debug, default info), validated
+  by name.
+- Sample logs (real capture, temp home, synthetic fixture corpus; only
+  allowed fields, no reader data anywhere):
+
+  ```json
+  {"event":"serve_start","level":"info","port":41067,"ts":"2027-01-01T22:33:19Z"}
+  {"bytes":5659,"cache":"miss","duration_ms":7,"event":"request","level":"info","route":"/feed","status":200,"ts":"2027-01-01T22:33:19Z"}
+  {"bytes":2318,"duration_ms":0,"event":"request","level":"info","route":"/story/{id}","status":200,"ts":"2027-01-01T22:33:19Z"}
+  {"bytes":24522,"duration_ms":0,"event":"request","level":"info","route":"/assets/ui.css","status":200,"ts":"2027-01-01T22:33:19Z"}
+  {"bytes":2699,"duration_ms":0,"event":"request","level":"info","route":"/search","status":200,"ts":"2027-01-01T22:33:19Z"}
+  {"bytes":1928,"duration_ms":0,"event":"request","level":"info","route":"/nope","status":404,"ts":"2027-01-01T22:33:19Z"}
+  {"bytes":1956,"duration_ms":0,"event":"request","level":"info","route":"/feed","status":405,"ts":"2027-01-01T22:33:19Z"}
+  ```
+
+  The /search request carried `?q=moon` and a custom user agent; neither
+  appears in the line. The asset line here is the first of the 1-in-100
+  sample.
+- Decisions / deviations from card: (1) sampling rate is not pinned by
+  the card; 1% keeps the journal useful under a bot flood, and the
+  metrics stay exact. (2) The unknown-config-key startup warning stays
+  plain in both builds: a config key is operator-authored syntax, not
+  reader data, and the reason sanitizer would collapse it to `other`,
+  making the warning useless. (3) The main bind-failure line became a
+  JSON event in the cloud build (the io error text can name the
+  address); local keeps its plain line. (4) Scheduler and CLI stdout
+  lines are untouched - the log posture governs the stderr event
+  stream. (5) `ops_metrics` joins the shared SCHEMA as an empty unused
+  table for the local build (the C04 model_usage precedent); no
+  SCHEMA_VERSION bump (SCHEMA re-applies every migrate). (6) The
+  journald caps (SystemMaxUse=100M, MaxRetentionSec=14day) belong to
+  the C13 deploy unit, not created here. (7) The loopback /admin/stats
+  HTTP surface is unchanged - the card did not ask for it, and the DB
+  rollups give the SSH view without widening C10. (8) C10's follow-up
+  (2) is resolved: the admin bind line now carries the port only, no
+  address at all.
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli; cargo test --workspace ok (506
+  pass, 0 fail); validate_build ok (46 packets); check_packet ok;
+  validate_cloud_build ok (25 packets); cloud_check ok (exit 0, 196
+  checks); check_public ok.
+- End-to-end: `bash scripts/cloud_check.sh` C11 section in a temp home
+  (log_level=debug): every serve stderr line parses as JSON within the
+  closed allowlist after a spread of requests (page, sealed story,
+  first asset, query with a custom user agent, 404, 405) and carries no
+  query text, user agent or IP-like address; serve_start carries the
+  port only; a graceful SIGTERM stop rolls the day into ops_metrics
+  (feed >= 2 requests, collapsed /story/{id} label, the 404 too, no
+  reader data in any label) and `admin stats` prints the rollup lines;
+  `admin logs` runs and a bad count is refused; a malformed log_level
+  is refused by name at validate. The HTTP tests do the same over a
+  real socket with captured stderr.
+- New tests: c11_iso_utc_formats_known_instants,
+  c11_log_level_reads_the_key_and_defaults_to_info,
+  c11_event_keys_are_the_closed_allowlist,
+  c11_reason_redaction_drops_unstable_shapes,
+  c11_asset_sampling_is_one_in_every, c11_resp_meta_records_then_resets
+  (cloud_logs unit); c11_bins_and_percentiles_are_honest,
+  c11_metrics_rollup_bounded, c11_day_rollover_moves_the_finished_day
+  (cloud_metrics unit); c11_log_level_key_parsed_and_validated
+  (rainbow-config); c11_log_lines_redacted, c11_no_ip_in_logs,
+  c11_ops_metrics_rollup_flushed (cloud_http). Cloud lib now 384 pass,
+  cloud_http 20 pass.
+- Follow-ups noticed: (1) C04/C05/C06 cloud_check needles were moved to
+  the JSON reason codes (`daily_budget_exhausted`,
+  `gist_grounding_fallback`, `missing_api_key`) - same evidence, new
+  shape; a free-text fetch error (e.g. the loopback refusal) logs as
+  `other`, by design. (2) The 106 pre-existing tests/http.rs failures
+  under `--features cloud` (C10 follow-up 1) are untouched. (3) The
+  percentile columns are histogram-bin bounds, honest about their
+  resolution; if an exact p95 is ever needed, a t-digest or sorted
+  reservoir would be the task. (4) `admin logs` exits with journalctl's
+  own code; on a host without the unit it prints "-- No entries --"
+  via journalctl, which the check accepts.
