@@ -365,7 +365,10 @@ pricing assumptions without re-checking.
 bounded set of fixture stories (cap spend, e.g. a few cents), reports
 quality against summary@3/extractive, tokens/cost/latency, and writes the
 decision entry. Tests never call the real API; unit tests use a mock
-provider.
+provider. Pricing snapshot for candidate models checked 2027-01-01:
+[`openrouter-pricing-2027-01-01.md`](openrouter-pricing-2027-01-01.md)
+(DeepSeek V4.1 Flash price-sorted route ~$5-19/month at 500-2,000
+stories/day; batch route cheaper still).
 
 ## 7. Hosting: comparison, recommendation, and exact setup
 
