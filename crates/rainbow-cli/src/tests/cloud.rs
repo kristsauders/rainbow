@@ -1171,3 +1171,69 @@ fn c08_etag_is_the_strong_hash_of_the_bytes() {
         &etag
     ));
 }
+
+// ---- C09: the read-only HTTP boundary ----
+
+#[test]
+fn c09_security_headers_split_by_build() {
+    // C09: the cloud build carries the full public-boundary header set on
+    // every response (the constants are static, so the sealed pages keep
+    // their byte-identity); the local build stays byte-identical to
+    // before C09.
+    #[cfg(feature = "cloud")]
+    {
+        let h = super::SECURITY_HEADERS;
+        assert!(
+            h.contains("Strict-Transport-Security: max-age=31536000; includeSubDomains"),
+            "{h}"
+        );
+        assert!(h.contains("Cross-Origin-Opener-Policy: same-origin"), "{h}");
+        assert!(
+            h.contains("Cross-Origin-Resource-Policy: same-origin"),
+            "{h}"
+        );
+        assert!(h.contains("frame-ancestors 'none'"), "{h}");
+        assert!(h.contains("form-action 'self'"), "{h}");
+        assert!(
+            h.contains("camera=(), microphone=(), geolocation=()"),
+            "{h}"
+        );
+        assert!(!h.contains("unsafe-inline"), "{h}");
+    }
+    #[cfg(not(feature = "cloud"))]
+    {
+        // The local header block is pinned byte for byte: C09 is a
+        // cloud-only change.
+        assert_eq!(
+            super::SECURITY_HEADERS,
+            "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\n"
+        );
+    }
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c09_cloud_error_pages_carry_no_traces() {
+    // C09: the custom 405/500 page shell is a fixed heading, one plain
+    // sentence and the way back - no stack trace, no path, no internals.
+    for body in [
+        super::cloud_error_page("Method not allowed", "read-only fixture message"),
+        super::cloud_error_page("Server error", "not processed fixture message"),
+        super::cloud_error_page("Too many requests", "wait fixture message"),
+    ] {
+        for banned in [
+            "panic",
+            ".rs",
+            "/home",
+            "stack",
+            "thread '",
+            "RUST_BACKTRACE",
+        ] {
+            assert!(
+                !body.contains(banned),
+                "the error page must not carry {banned}"
+            );
+        }
+        assert!(body.contains("Back to the feed"), "the way back is there");
+    }
+}

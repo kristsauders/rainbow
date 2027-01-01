@@ -40,6 +40,10 @@ of both builds.
   disagrees with `model.summary.input_max_chars`; `ai_optout_domains`
   entries that are not bare domains; `base_url` that is not https;
   `contact_url` that is neither https nor `mailto:`.
+- Malformed C09 rate-limit knobs: `cloud.search_rate_limit` or
+  `cloud.rate_limit_per_min` that are not positive integers of requests
+  per minute; `cloud.trust_forwarded_for` that is neither `"true"` nor
+  `"false"`.
 
 ## Keys
 
@@ -90,6 +94,17 @@ The cloud configures one provider for the one model task:
 | `ai_optout_domains` | Publisher domains with a TDM/AI opt-out: no gist text is fetched from them. Comma-separated bare domains; empty for now. | C06 |
 | `admin_port` | Loopback-only admin listener port (default 8183); never exposed through the edge. | C10 |
 | `allowed_remote_host` | Constant mirror of the compiled allowlist (`openrouter.ai`); validate refuses drift. | C07 |
+| `search_rate_limit` | `/search` token-bucket allowance: requests per minute per client (bucket capacity = one full minute). Default 30. | C09 |
+| `rate_limit_per_min` | Catch-all token-bucket allowance on every other route (requests per minute per client). Default 600. | C09 |
+| `trust_forwarded_for` | `"true"`/`"false"`: whether the edge's `X-Forwarded-For` is read as the rate-limit client key. Default `"false"` (peer address keys the bucket). Forwarded addresses are used in memory only, never logged (cloud-plan.md §4). | C09 |
+
+The C09 rate limits are in-memory token buckets, one per client: past
+the cap the oldest entry is evicted, nothing is persisted and no IP is
+ever logged. `trust_forwarded_for` exists because the chosen edge is
+Azure Front Door Standard (owner decision 2027-01-01) and the origin's
+NSG admits nothing but the edge, so the only sender of forwarded
+headers is the edge itself; with the key absent, buckets key on the
+peer address and forwarded headers are ignored.
 
 ## Secrets
 

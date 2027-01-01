@@ -98,6 +98,20 @@ max_input_chars = "6000"
 ai_optout_domains = ""
 # Loopback-only admin port (C10); never exposed through the edge.
 admin_port = "8183"
+# Read-only origin guard (C09): in-memory token-bucket rate limits, keyed
+# per client, never logged (no IP retention). `search_rate_limit` is the
+# tighter bucket on /search; `rate_limit_per_min` is the generous
+# catch-all bucket on every other route (the abusable-path backstop).
+# Each bucket's capacity is one full minute of its allowance.
+search_rate_limit = "30"
+rate_limit_per_min = "600"
+# Trust the edge's X-Forwarded-For as the rate-limit client key. True for
+# the chosen topology (owner decision 2027-01-01: Azure Front Door
+# Standard, origin inbound 443 only from AzureFrontDoor.Backend, C16),
+# where the only sender of forwarded headers is the edge itself. False
+# (the default when the key is absent) keys on the peer address instead.
+# Forwarded addresses are used in memory only and never logged.
+trust_forwarded_for = "true"
 # The exact remote host allowlist. This is a constant, not a knob: the
 # compiled allowlist (C04) is the security property; validate refuses a
 # drift here so config and code can never disagree.

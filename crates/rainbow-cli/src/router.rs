@@ -153,9 +153,9 @@ fn handle_inner(stream: &mut TcpStream) {
     }
     // X01: assets from a non-loopback peer need a live pairing code.
     // C01: peer identity only feeds local pairing and rate-limited
-    // routes; the cloud build has none of those, so it never looks at the
-    // peer (and the request body goes unparsed: no mutation routes).
-    #[cfg(not(feature = "cloud"))]
+    // routes. C09: the cloud build reads the peer too, but only as the
+    // in-memory rate-limit key (never logged); the request body is
+    // rejected there rather than parsed, since no mutation routes exist.
     let peer_addr = stream.peer_addr().ok();
     #[cfg(not(feature = "cloud"))]
     let peer_local = peer_addr.is_some_and(|a| a.ip().is_loopback());
@@ -165,8 +165,16 @@ fn handle_inner(stream: &mut TcpStream) {
     let peer_ip = peer_addr.map_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), |a| {
         a.ip()
     });
+    // C09: the read-only origin guard's client key. The peer address, or
+    // the edge's forwarded address when `cloud.trust_forwarded_for` is on
+    // (Azure Front Door Standard, owner decision 2027-01-01). Used as a
+    // map key only - never logged (cloud-plan.md §4).
     #[cfg(feature = "cloud")]
-    let _ = &body;
+    let client_ip = crate::cloud_rate::client_key(
+        &headers,
+        peer_addr.map(|a| a.ip()),
+        crate::cloud_rate::trust_forwarded_for(),
+    );
     // I07: Host must be loopback or a private LAN address; POST Origin,
     // when present, must match the full Host authority including port
     // (blocks cross-site and cross-port mutation).
@@ -176,6 +184,30 @@ fn handle_inner(stream: &mut TcpStream) {
     let host = host_without_port(&host_header);
     if !is_local_host(&host) {
         respond(stream, 403, "text/plain", "forbidden host");
+        return;
+    }
+    // C09: the read-only public boundary (cloud-plan.md §4). Only GET and
+    // HEAD are accepted on any route - everything else (POST, OPTIONS,
+    // PUT, ...) is a 405 with the Allow list, never silently allowed -
+    // and no request bodies exist on this surface. The method gate runs
+    // before routing, so removed mutation routes answer 405 too.
+    #[cfg(feature = "cloud")]
+    if method != "GET" && method != "HEAD" {
+        crate::respond_method_not_allowed(stream);
+        return;
+    }
+    #[cfg(feature = "cloud")]
+    if !body.is_empty() {
+        respond(stream, 400, "text/plain; charset=utf-8", "bad request");
+        return;
+    }
+    // C09: the catch-all token bucket (in memory, keyed by client address,
+    // never logged): the abusable-path backstop on top of the sealed
+    // cache, so floods of anything - unsealed pages, 404s, ?refresh= -
+    // cannot outrun the origin. /search adds its own tighter bucket.
+    #[cfg(feature = "cloud")]
+    if !crate::cloud_rate::allow_global(client_ip) {
+        crate::respond_rate_limited(stream);
         return;
     }
     if method == "POST"
@@ -981,6 +1013,12 @@ fn handle_inner(stream: &mut TcpStream) {
             // The local full-text search below is compiled out with it.
             #[cfg(feature = "cloud")]
             {
+                // C09: the tighter token bucket on the one uncached
+                // dynamic route (in memory, no IP logging).
+                if !crate::cloud_rate::allow_search(client_ip) {
+                    crate::respond_rate_limited(stream);
+                    return;
+                }
                 let params = query_params(&target);
                 let q = params.get("q").cloned().unwrap_or_default();
                 let page_num = params

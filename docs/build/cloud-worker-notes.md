@@ -52,6 +52,7 @@ Progress log and claim table for the cloud plan
 | C06 | c06 worker session 2027-01-01 | done; evidence below |
 | C07 | c07 worker session 2027-01-01 | done; evidence below |
 | C08 | c08 worker session 2027-01-01 | done; evidence below |
+| C09 | c09 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -799,3 +800,108 @@ Append one block per completed or blocked task:
   starting point, debug build). (4) The 107 `tests/http.rs` local tests
   still fail under `--features cloud` for the pre-existing C07 posture
   reason (C06 note (1)); unchanged here and outside the gate.
+
+### C09 — Read-only HTTP and security headers (done)
+- Files: crates/rainbow-cli/src/cloud_rate.rs (new),
+  crates/rainbow-cli/src/lib.rs, crates/rainbow-cli/src/router.rs,
+  crates/rainbow-cli/src/cloud_main.rs, crates/rainbow-cli/src/tests/cloud.rs,
+  crates/rainbow-cli/tests/cloud_http.rs, crates/rainbow-config/src/lib.rs,
+  data/config.cloud.toml, docs/cloud-config.md, scripts/cloud_check.sh,
+  scripts/csp_browser_check.py (new), docs/build/cloud-status.tsv.
+- What changed: the cloud build is now a read-only public boundary.
+  (1) Method gate in `handle_inner`, before routing: only GET and HEAD
+  are accepted anywhere; every other verb is a 405 carrying
+  `Allow: GET, HEAD` and the custom HTML page, so removed mutation
+  routes answer 405 too and nothing is ever silently accepted. Request
+  bodies are refused, never parsed (a GET with a body is a 400); the
+  request-line/header limits are the existing ones (8192-byte line, 100
+  headers, 1 MB body cap). (2) Security headers on every cloud
+  response: the CSP stays self-only (plus `form-action 'self'`,
+  `frame-ancestors 'none'`, no unsafe-inline/eval), and the cloud build
+  adds HSTS, a wider Permissions-Policy deny, COOP/CORP same-origin and
+  nosniff/referrer-policy; no Server or version header is emitted
+  anywhere. The headers are static constants, so the C08 sealed pages
+  keep their byte-identity (verified: miss-render and cached hit carry
+  identical header sets). The local header block is unchanged and
+  pinned byte-for-byte by a unit test. (3) Custom error pages for 404
+  (existing), 405, 429 (with `Retry-After: 60` and `Cache-Control:
+  no-store`) and 500: the serve loop catches a panicking request handler
+  in the cloud build and answers the clean page; the cloud binary's
+  panic hook keeps the log line payload-free. No page carries a stack
+  trace, a path or internals. (4) In-memory token-bucket rate limiting
+  (`cloud_rate.rs`, cloud-only): one bucket per client with capacity =
+  one full minute of allowance; `/search` gets the tighter bucket
+  (`cloud.search_rate_limit`, default 30/min), every route the generous
+  catch-all (`cloud.rate_limit_per_min`, default 600/min); the client
+  table is bounded (4096, oldest evicted). The client key is the peer
+  address, or the first `X-Forwarded-For` entry only when
+  `cloud.trust_forwarded_for` is on (default off; the template ships it
+  on for the chosen edge). Addresses are map keys only: never logged,
+  never persisted. (5) Config: three new known keys, validated by name
+  in `cloud_posture_errors`; template and `docs/cloud-config.md`
+  updated.
+- Decision / deviation from card: (1) The method gate runs before
+  routing (not per-route), which is what makes removed mutation routes
+  answer 405 with the Allow list instead of 404 - the card's "never
+  allow OPTIONS/POST silently" read that way, and the C02 matrix was
+  updated accordingly (the local build keeps 404 there). (2) The
+  catch-all bucket covers every route, not just `/search`: the card
+  names "abusable paths" and the backstop is the point; `/search` adds
+  its own tighter bucket on top. (3) `Retry-After: 60` is fixed (one
+  bucket-minute) rather than computed; honest enough and static. (4)
+  The 500 page needed the serve-loop panic catch, which only the cloud
+  build has; the local build still drops a panicking connection (its
+  behaviour is unchanged by design). (5) The rate-limit knobs are
+  plain ints/bool in `[cloud]` with shape-only validation, matching the
+  C07 knob style; consumers clamp. (6) `trust_forwarded_for` defaults
+  off and the template ships it on: with the chosen topology (Azure
+  Front Door Standard, origin NSG admitting nothing but the edge, C16)
+  the only sender of forwarded headers is the edge itself; without an
+  edge, peers key their own buckets. The owner decision date and the
+  topology are recorded in the template comment and cloud-config.md.
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli and rainbow-llm (the cloud-only
+  lint surface grew: `cloud_knob_posture_errors` was split to stay
+  under the 100-line limit, and the bucket tests avoid float-cmp and
+  truncation lints); cargo test --workspace ok (505 pass, 0 fail - the
+  two new cross-build tests are the delta over C08's 503);
+  validate_build ok (46 packets); check_packet ok; validate_cloud_build
+  ok (25 packets); cloud_check ok (exit 0, 173 checks incl. the new
+  C09 section and the CSP browser check); check_public ok;
+  contrast_check ok.
+- End-to-end: `bash scripts/cloud_check.sh` C09 section on a fresh temp
+  home: six verbs on `/feed` are 405 with `Allow: GET, HEAD`; a GET
+  with a body is a 400; eight paths (pages, two assets, the 404) carry
+  the full header set and none leaks a Server header; the 405 page
+  carries it too; a 40-request `/search` burst on the fresh server is
+  exactly 30x200 then 429s (the custom page with Retry-After and no
+  trace), and `/feed` still answers from the untouched catch-all
+  bucket; the 404/405 pages are custom and trace-free; the security
+  header set is identical on a sealed miss and its hit. Real Chrome
+  (`scripts/csp_browser_check.py`, headless Chrome over CDP): every
+  public page loads with zero CSP violations and zero console errors
+  while boot.js demonstrably ran, and an inline script injected from
+  the page context is blocked and logged - the CSP is enforced, not
+  decorative. The check caught `browsing-topics` as an unrecognized
+  Permissions-Policy feature in current Chrome; it is removed from the
+  header.
+- New tests: c09_only_get_head_cloud, c09_security_headers_present,
+  c09_csp_no_inline_script, c09_rate_limiter_returns_429,
+  c09_error_no_stacktrace (cloud_http);
+  c09_cloud_http_knobs_parsed_and_validated (rainbow-config);
+  c09_security_headers_split_by_build (pins both header blocks, runs in
+  both builds), c09_cloud_error_pages_carry_no_traces,
+  c09_token_bucket_bursts_refills_and_stays_bounded,
+  c09_client_key_trusts_forwarded_only_when_configured (rainbow-cli
+  cloud lib).
+- Follow-ups noticed: (1) C11 owns the log posture; the panic hook and
+  the 500 catch here are the minimal payload-free stopgap, and no IP is
+  logged anywhere by design. (2) C16 (edge) should keep the origin NSG
+  to AzureFrontDoor.Backend only, or `trust_forwarded_for` would let a
+  direct client spoof its bucket key; the template comment says so. (3)
+  The rate limits are per-process in-memory: a second origin instance
+  would halve the effective allowance per client; fine for the single
+  instance the plan describes, revisit only if the topology changes.
+  (4) `scripts/csp_browser_check.py` skips cleanly where Chrome or the
+  websockets package is absent, like `reading_flow_check.py`; on this
+  machine it runs and is part of cloud_check.

@@ -48,6 +48,14 @@ pub const KNOWN_KEYS: &[&str] = &[
     "cloud.ai_optout_domains",
     "cloud.admin_port",
     "cloud.allowed_remote_host",
+    // C09: the read-only origin guard. In-memory token-bucket rate
+    // limits (never logged, no IP retention) and the edge-forwarded
+    // address trust switch; the edge is Azure Front Door Standard
+    // (owner decision 2027-01-01), so the template trusts its
+    // X-Forwarded-For only where the NSG admits nothing else.
+    "cloud.search_rate_limit",
+    "cloud.rate_limit_per_min",
+    "cloud.trust_forwarded_for",
 ];
 
 /// T03: scheduler config with safe defaults (10-minute conditional ingest
@@ -351,6 +359,46 @@ fn cloud_knob_posture_errors(entries: &[(String, String)]) -> Vec<String> {
         errors.push(
             "cloud.contact_url must be an https URL or a mailto: address (the opt-out/ \
              takedown contact shown on /about, C12)"
+                .to_string(),
+        );
+    }
+    // C09: the read-only guard's knobs must be well-formed too.
+    errors.extend(c09_rate_knob_errors(entries));
+    errors
+}
+
+/// C09: the rate-limit knobs' shape check, split out of
+/// [`cloud_knob_posture_errors`]. The rate limits are per-minute
+/// allowances (the bucket capacity is one full minute of them); the
+/// trust switch is a plain boolean because it decides whether an
+/// edge-supplied address is ever read.
+fn c09_rate_knob_errors(entries: &[(String, String)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (key, v) in [
+        (
+            "cloud.search_rate_limit",
+            config_value(entries, "cloud.search_rate_limit"),
+        ),
+        (
+            "cloud.rate_limit_per_min",
+            config_value(entries, "cloud.rate_limit_per_min"),
+        ),
+    ] {
+        if let Some(v) = v
+            && !matches!(v.parse::<u32>(), Ok(n) if n > 0)
+        {
+            errors.push(format!(
+                "{key} must be a positive integer of requests per minute (the in-memory \
+                 token-bucket allowance, C09)"
+            ));
+        }
+    }
+    if let Some(v) = config_value(entries, "cloud.trust_forwarded_for")
+        && !matches!(v.to_ascii_lowercase().as_str(), "true" | "false")
+    {
+        errors.push(
+            "cloud.trust_forwarded_for must be \"true\" or \"false\": it decides whether \
+             the edge's forwarded address is ever read as the rate-limit key (C09)"
                 .to_string(),
         );
     }
@@ -870,6 +918,59 @@ mod tests {
             unknown.contains(&"model.summary.tokens_max".to_string()),
             "typos are surfaced: {unknown:?}"
         );
+    }
+
+    /// C09: the read-only guard's knobs are known keys; well-formed values
+    /// pass the posture check and malformed ones are refused by key name.
+    #[test]
+    fn c09_cloud_http_knobs_parsed_and_validated() {
+        let (entries, unknown) = parse_config(
+            "profile = \"cloud\"\n[cloud]\nsearch_rate_limit = \"30\"\n\
+             rate_limit_per_min = \"600\"\ntrust_forwarded_for = \"true\"\n",
+        );
+        assert!(unknown.is_empty(), "C09 keys are known: {unknown:?}");
+        for (key, want) in [
+            ("cloud.search_rate_limit", "30"),
+            ("cloud.rate_limit_per_min", "600"),
+            ("cloud.trust_forwarded_for", "true"),
+        ] {
+            assert_eq!(
+                config_value(&entries, key).as_deref(),
+                Some(want),
+                "{key} = {want} parsed"
+            );
+        }
+        // Absent keys are fine (the consumers fall back to defaults).
+        let (entries, _) = parse_config("profile = \"cloud\"\n");
+        assert!(
+            cloud_posture_errors(&entries).is_empty(),
+            "absent C09 knobs are clean"
+        );
+        // Malformed values are refused with plain errors that name the key.
+        assert_cloud_rejects(
+            "profile = \"cloud\"\n[cloud]\nsearch_rate_limit = \"0\"\n",
+            "cloud.search_rate_limit",
+        );
+        assert_cloud_rejects(
+            "profile = \"cloud\"\n[cloud]\nsearch_rate_limit = \"soon\"\n",
+            "cloud.search_rate_limit",
+        );
+        assert_cloud_rejects(
+            "profile = \"cloud\"\n[cloud]\nrate_limit_per_min = \"-1\"\n",
+            "cloud.rate_limit_per_min",
+        );
+        assert_cloud_rejects(
+            "profile = \"cloud\"\n[cloud]\ntrust_forwarded_for = \"maybe\"\n",
+            "cloud.trust_forwarded_for",
+        );
+        // Well-formed values pass, both boolean spellings included.
+        for v in ["true", "false"] {
+            let ok = format!("profile = \"cloud\"\n[cloud]\ntrust_forwarded_for = \"{v}\"\n");
+            assert!(
+                cloud_posture_errors(&parse_config(&ok).0).is_empty(),
+                "trust_forwarded_for = {v} is clean"
+            );
+        }
     }
 
     #[test]

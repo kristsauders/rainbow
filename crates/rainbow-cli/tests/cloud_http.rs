@@ -130,6 +130,12 @@ fn req_with(base: &str, method: &str, path: &str, extra: &[(&str, &str)]) -> Res
     s.write_all(head.as_bytes()).unwrap();
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).unwrap();
+    parse_resp(&raw)
+}
+
+/// Split a raw response into status, the lowercased header block and the
+/// body, exactly as the helpers below hand it out.
+fn parse_resp(raw: &[u8]) -> Resp {
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -145,6 +151,36 @@ fn req_with(base: &str, method: &str, path: &str, extra: &[(&str, &str)]) -> Res
         headers,
         body: String::from_utf8_lossy(&raw[split + 4..]).into_owned(),
     }
+}
+
+/// C09: a raw request written line for line, for the bodies and verbs the
+/// header helpers do not carry (a GET with a body, a POST with a payload).
+#[cfg(feature = "cloud")]
+fn raw_req(base: &str, raw_request: &str) -> Resp {
+    let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(raw_request.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    parse_resp(&raw)
+}
+
+/// C09: the header block exactly as it went over the wire (case kept),
+/// for the checks that care about the wire spelling.
+#[cfg(feature = "cloud")]
+fn raw_headers(base: &str, raw_request: &str) -> String {
+    let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(raw_request.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    String::from_utf8_lossy(&raw[..split]).into_owned()
 }
 
 fn req(base: &str, method: &str, path: &str) -> Resp {
@@ -236,10 +272,6 @@ fn matrix_removed(srv: &Server) {
         ("GET", "/api/preferences"),
         ("GET", "/api/sources"),
         ("GET", "/api/listen/1"),
-        ("POST", "/api/save"),
-        ("POST", "/api/ask"),
-        ("POST", "/api/feedback"),
-        ("POST", "/api/seen"),
         ("GET", "/admin"),
         ("GET", "/diary"),
         ("GET", "/story/999999"),
@@ -249,6 +281,20 @@ fn matrix_removed(srv: &Server) {
         assert_eq!(
             r.status, 404,
             "{method} {path} must be 404 in the cloud build"
+        );
+    }
+    // C09: the read-only method gate runs before routing, so the removed
+    // mutation verbs are 405 (Allow: GET, HEAD), not 404 - the cloud
+    // never silently accepts POST/OPTIONS anywhere (cloud-plan.md §4).
+    for path in ["/api/save", "/api/ask", "/api/feedback", "/api/seen"] {
+        let r = req(&srv.base, "POST", path);
+        assert_eq!(r.status, 405, "POST {path} must be 405 in the cloud build");
+        // The harness lowercases the header block; the value is the
+        // Allow list (the wire case is pinned by c09_only_get_head_cloud).
+        assert_eq!(
+            header_of(&r, "allow").as_deref(),
+            Some("get, head"),
+            "POST {path} carries the Allow list"
         );
     }
 }
@@ -926,4 +972,376 @@ fn c03_local_topics_page_unchanged() {
         );
     }
     assert!(!topics.headers.contains("set-cookie"));
+}
+
+// ---- C09: the read-only HTTP boundary and the security headers ----
+
+/// C09: the public surface accepts GET and HEAD only. Every other method
+/// is a 405 with the Allow list on every route - registered or removed -
+/// and request bodies are refused instead of parsed. OPTIONS is never
+/// silently allowed (cloud-plan.md §4).
+#[cfg(feature = "cloud")]
+#[test]
+fn c09_only_get_head_cloud() {
+    let home = temp_home("c09-methods");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    // GET answers on the registered surface...
+    for path in [
+        "/",
+        "/feed",
+        "/story/1",
+        "/topics",
+        "/search",
+        "/about",
+        "/healthz",
+        "/assets/ui.css",
+    ] {
+        assert_eq!(req(&srv.base, "GET", path).status, 200, "GET {path}");
+    }
+    // ...and so does HEAD.
+    for path in ["/", "/feed", "/story/1", "/healthz"] {
+        assert_eq!(req(&srv.base, "HEAD", path).status, 200, "HEAD {path}");
+    }
+    // Everything else is 405 with the Allow list, on live routes, removed
+    // mutation routes and the 404 surface alike.
+    for (method, path) in [
+        ("POST", "/feed"),
+        ("POST", "/api/save"),
+        ("POST", "/api/ask"),
+        ("POST", "/api/seen"),
+        ("OPTIONS", "/"),
+        ("OPTIONS", "/feed"),
+        ("PUT", "/feed"),
+        ("DELETE", "/story/1"),
+        ("PATCH", "/topics"),
+        ("TRACE", "/"),
+    ] {
+        let r = req(&srv.base, method, path);
+        assert_eq!(
+            r.status, 405,
+            "{method} {path} must be 405, not silently allowed"
+        );
+        // The harness lowercases the header block; the value is the
+        // Allow list (the exact wire case is pinned by the raw check
+        // below).
+        assert_eq!(
+            header_of(&r, "allow").as_deref(),
+            Some("get, head"),
+            "{method} {path} carries the Allow list"
+        );
+        // The 405 is the custom HTML page under the full header set, not
+        // a plain-text refusal.
+        assert!(
+            r.headers.contains("content-type: text/html"),
+            "{method} {path} answers an HTML page"
+        );
+        assert!(
+            r.headers.contains("content-security-policy"),
+            "{method} {path} carries the security headers"
+        );
+        assert!(
+            r.body.contains("Method not allowed") && r.body.contains("read-only"),
+            "{method} {path} explains the read-only surface"
+        );
+    }
+    // A request body is refused, never parsed: a GET that carries one is
+    // a 400, and a POST with a payload is the 405 above (the method gate
+    // runs before any body is read).
+    let port = srv.base.rsplit(':').next().unwrap();
+    let r = raw_req(
+        &srv.base,
+        &format!(
+            "GET /feed HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+        ),
+    );
+    assert_eq!(r.status, 400, "a GET with a body is refused");
+    let r = raw_req(
+        &srv.base,
+        &format!(
+            "POST /api/save HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{{\"q\":\"x\"}}"
+        ),
+    );
+    assert_eq!(
+        r.status, 405,
+        "a POST with a body is the 405, body never parsed"
+    );
+    c09_wire_spelling_and_limits(&srv);
+}
+
+/// C09: the wire spelling of the Allow header, and the request-line and
+/// header limits on this surface (the shared parser: 8192-byte lines,
+/// 100 headers): an oversize request line and a header flood are both a
+/// plain 400.
+#[cfg(feature = "cloud")]
+fn c09_wire_spelling_and_limits(srv: &Server) {
+    let port = srv.base.rsplit(':').next().unwrap();
+    let h = raw_headers(
+        &srv.base,
+        &format!("OPTIONS /feed HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(
+        h.contains("Allow: GET, HEAD"),
+        "the wire carries the exact Allow spelling: {h}"
+    );
+    let long_line = format!(
+        "GET /{} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+        "a".repeat(8193)
+    );
+    let r = raw_req(&srv.base, &long_line);
+    assert_eq!(r.status, 400, "an oversize request line is refused");
+    let mut many_headers = String::from("GET /feed HTTP/1.1\r\n");
+    {
+        use std::fmt::Write as _;
+        for i in 0..101 {
+            let _ = writeln!(many_headers, "X-H{i}: v\r");
+        }
+        let _ = write!(
+            many_headers,
+            "Host: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+    }
+    let r = raw_req(&srv.base, &many_headers);
+    assert_eq!(r.status, 400, "a header flood is refused");
+}
+
+/// C09: every cloud response - pages, assets, 404s, 405s - carries the
+/// full public-boundary header set, and no response ever carries a
+/// Server or version header. The headers are static constants, so the
+/// sealed pages keep their byte-identity (C08).
+#[cfg(feature = "cloud")]
+fn assert_security_headers(r: &Resp, what: &str) {
+    let h = &r.headers;
+    assert!(
+        h.contains(
+            "content-security-policy: default-src 'self'; script-src 'self'; style-src 'self'"
+        ),
+        "{what} carries the strict CSP"
+    );
+    assert!(
+        h.contains("frame-ancestors 'none'"),
+        "{what} CSP blocks framing"
+    );
+    assert!(
+        h.contains("strict-transport-security: max-age=31536000; includesubdomains"),
+        "{what} carries HSTS"
+    );
+    assert!(
+        h.contains("x-content-type-options: nosniff"),
+        "{what} carries nosniff"
+    );
+    assert!(
+        h.contains("referrer-policy: no-referrer"),
+        "{what} carries the referrer policy"
+    );
+    assert!(
+        h.contains("permissions-policy: camera=(), microphone=(), geolocation=()"),
+        "{what} denies the sensitive features"
+    );
+    assert!(
+        h.contains("cross-origin-opener-policy: same-origin"),
+        "{what} carries COOP"
+    );
+    assert!(
+        h.contains("cross-origin-resource-policy: same-origin"),
+        "{what} carries CORP"
+    );
+    assert!(
+        !h.lines().any(|l| l.starts_with("server:")),
+        "{what} leaks a Server header"
+    );
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c09_security_headers_present() {
+    let home = temp_home("c09-headers");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    seed_gist(&home);
+    // Pages, assets, the health probe, a 404 and a 405 all carry them.
+    for path in [
+        "/",
+        "/feed",
+        "/story/1",
+        "/topics",
+        "/search",
+        "/about",
+        "/assets/ui.css",
+        "/assets/ui.js",
+        "/assets/boot.js",
+        "/healthz",
+        "/nope",
+    ] {
+        let r = req(&srv.base, "GET", path);
+        assert_security_headers(&r, &format!("GET {path}"));
+    }
+    let r = req(&srv.base, "POST", "/api/save");
+    assert_eq!(r.status, 405);
+    assert_security_headers(&r, "POST /api/save");
+}
+
+/// C09: the CSP is static and script-src is 'self' only - no
+/// 'unsafe-inline', no 'unsafe-eval', no data: script source - and the
+/// rendered pages give it nothing to block: every <script> tag is an
+/// external src= include, and no inline event handlers or style
+/// attributes exist anywhere.
+#[cfg(feature = "cloud")]
+#[test]
+fn c09_csp_no_inline_script() {
+    let home = temp_home("c09-csp");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    seed_gist(&home);
+    let feed = req(&srv.base, "GET", "/feed");
+    let csp = header_of(&feed, "content-security-policy").expect("CSP on /feed");
+    assert!(
+        csp.contains("script-src 'self'"),
+        "scripts from 'self' only: {csp}"
+    );
+    assert!(!csp.contains("unsafe-inline"), "no unsafe-inline: {csp}");
+    assert!(!csp.contains("unsafe-eval"), "no unsafe-eval: {csp}");
+    assert!(
+        !csp.contains("default-src 'self' data: 'unsafe"),
+        "no data: scripts: {csp}"
+    );
+    for path in ["/", "/feed", "/story/1", "/topics", "/search", "/about"] {
+        let body = req(&srv.base, "GET", path).body;
+        // Every <script ...> tag is an external include: nothing after
+        // "<script" may carry inline content.
+        for frag in body.split("<script").skip(1) {
+            let tag = frag.split('>').next().unwrap_or("");
+            assert!(
+                tag.contains(" src=") && !tag.contains('<'),
+                "{path} carries an inline <script>: {tag}"
+            );
+        }
+        for banned in [
+            "onclick=",
+            "onchange=",
+            "onload=",
+            "onerror=",
+            " onsubmit=",
+            "javascript:",
+        ] {
+            assert!(!body.contains(banned), "{path} carries {banned}");
+        }
+        assert!(!body.contains("<style"), "{path} carries a <style> block");
+        assert!(!body.contains(" style="), "{path} carries an inline style");
+    }
+}
+
+/// C09: the /search token bucket. The default allowance is 30 requests
+/// per minute per client: the first 30 answer 200, the bucket then
+/// refuses with the custom 429 page (Retry-After, no trace), while the
+/// catch-all bucket on other routes is untouched.
+#[cfg(feature = "cloud")]
+#[test]
+fn c09_rate_limiter_returns_429() {
+    let home = temp_home("c09-rate");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    for i in 0..30 {
+        let r = req(&srv.base, "GET", "/search?q=moon");
+        assert_eq!(r.status, 200, "search request {i} is within the allowance");
+    }
+    // Past the allowance the bucket refuses. The last of a 40-request
+    // burst is 429 no matter how slow the burst ran (refill is 0.5/s).
+    let mut refused = 0;
+    let mut last = 0u16;
+    for _ in 30..40 {
+        let r = req(&srv.base, "GET", "/search?q=moon");
+        last = r.status;
+        if r.status == 429 {
+            refused += 1;
+            assert!(
+                header_of(&r, "retry-after").is_some(),
+                "the 429 carries Retry-After"
+            );
+            assert!(
+                r.body.contains("Too many requests") && r.body.contains("Back to the feed"),
+                "the 429 is the custom page"
+            );
+            for banned in [".rs", "/home", "stack", "panic"] {
+                assert!(!r.body.contains(banned), "the 429 page leaks {banned}");
+            }
+        } else {
+            assert_eq!(r.status, 200, "search answers 200 or 429, got {}", r.status);
+        }
+    }
+    assert_eq!(last, 429, "the burst ends refused");
+    assert!(
+        refused >= 5,
+        "the burst is actually refused ({refused} 429s)"
+    );
+    // The catch-all bucket is separate: other routes keep answering.
+    assert_eq!(
+        req(&srv.base, "GET", "/feed").status,
+        200,
+        "the feed is unaffected"
+    );
+    assert_eq!(
+        req(&srv.base, "GET", "/healthz").status,
+        200,
+        "health is unaffected"
+    );
+}
+
+/// C09: the custom error pages (404, 405) carry no stack trace, no path
+/// and no internals - just the heading, one plain sentence and the way
+/// back - under the full security header set.
+#[cfg(feature = "cloud")]
+#[test]
+fn c09_error_no_stacktrace() {
+    let home = temp_home("c09-errors");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    for (method, path, want) in [
+        ("GET", "/nope", 404),
+        ("GET", "/story/999999", 404),
+        ("GET", "/api/story/1", 404),
+        ("POST", "/feed", 405),
+        ("OPTIONS", "/api/save", 405),
+    ] {
+        let r = req(&srv.base, method, path);
+        assert_eq!(r.status, want, "{method} {path}");
+        assert!(
+            r.headers.contains("content-type: text/html"),
+            "{method} {path} answers an HTML page"
+        );
+        assert_security_headers(&r, &format!("{method} {path}"));
+        for banned in [
+            ".rs",
+            "/home",
+            "stack",
+            "panic",
+            "thread '",
+            "RUST_BACKTRACE",
+            "src/",
+        ] {
+            assert!(
+                !r.body.contains(banned),
+                "{method} {path} leaks \"{banned}\" in the error page"
+            );
+        }
+        assert!(
+            r.body.contains("Back to the feed"),
+            "{method} {path} offers the way back"
+        );
+    }
 }

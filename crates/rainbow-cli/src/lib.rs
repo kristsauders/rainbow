@@ -58,6 +58,11 @@ mod budget;
 // stays unchanged.
 #[cfg(feature = "cloud")]
 mod cloud_pipeline;
+// C09: the read-only origin guard's in-memory token-bucket rate limits.
+// Cloud-only: the local build never compiles it, so local rate limiting
+// (the local pairing/ask windows) is unchanged.
+#[cfg(feature = "cloud")]
+mod cloud_rate;
 // C08: the sealed render cache and CDN cache-header contract. Cloud-only:
 // the local build never compiles it, so local sealed semantics are
 // unchanged.
@@ -4512,7 +4517,17 @@ fn status_reason(status: u16) -> &'static str {
 /// CSS/JS are external assets under /assets/, all actions use
 /// data-action delegation in ui.js, and the pre-paint boot script is
 /// served from /assets/boot.js.
+/// C09: the cloud build adds the public-boundary headers on every
+/// response - HSTS (the edge terminates TLS and the origin asserts it
+/// too), a wider Permissions-Policy deny, COOP/CORP same-origin and
+/// form-action 'self' - on top of the same no-inline CSP. The headers
+/// are static constants, so they never vary per request and cannot
+/// break the sealed cache's byte-identity (C08). The local headers are
+/// byte-identical to before C09.
+#[cfg(not(feature = "cloud"))]
 const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\n";
+#[cfg(feature = "cloud")]
+const SECURITY_HEADERS: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\nStrict-Transport-Security: max-age=31536000; includeSubDomains\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
 fn respond_redirect(stream: &mut TcpStream, location: &str) {
     let header = format!(
@@ -4915,6 +4930,69 @@ fn respond_not_found(stream: &mut TcpStream, _path: &str) {
         "<div class=\"page-head\"><h1 class=\"page-title\">Not found</h1></div><p class=\"empty\">Nothing lives at this address. <a href=\"/feed\">Back to the feed</a> or <a href=\"/search\">search</a>.</p>",
     );
     respond(stream, 404, "text/html; charset=utf-8", &body);
+}
+
+/// C09: the custom error page shell (cloud build). A fixed heading, one
+/// plain sentence and the way back to the feed: no stack trace, no path,
+/// no internals, and nothing request-specific (the sealed pages stay
+/// byte-identical because error pages are never sealed and the security
+/// headers are static constants).
+#[cfg(feature = "cloud")]
+fn cloud_error_page(title: &str, message: &str) -> String {
+    page(
+        title,
+        &format!(
+            "<div class=\"page-head\"><h1 class=\"page-title\">{title}</h1></div><p class=\"empty\">{message} <a href=\"/feed\">Back to the feed</a>.</p>"
+        ),
+    )
+}
+
+/// C09: 405 for the read-only public surface. Every method that is not
+/// GET/HEAD lands here on every route, with the `Allow` list (cloud-plan.md
+/// §4: no silent OPTIONS/POST). The local build keeps its plain-text 405.
+#[cfg(feature = "cloud")]
+pub(crate) fn respond_method_not_allowed(stream: &mut TcpStream) {
+    let body = cloud_error_page(
+        "Method not allowed",
+        "This public service is read-only: it accepts GET and HEAD requests only.",
+    );
+    respond_with_extra(
+        stream,
+        405,
+        "text/html; charset=utf-8",
+        &body,
+        "Allow: GET, HEAD\r\n",
+    );
+}
+
+/// C09: 429 for the token-bucket rate limits (origin `/search` and the
+/// per-client catch-all). `Retry-After` gives the client an honest wait;
+/// the page carries no trace and no content about the caller.
+#[cfg(feature = "cloud")]
+pub(crate) fn respond_rate_limited(stream: &mut TcpStream) {
+    let body = cloud_error_page(
+        "Too many requests",
+        "This service is rate-limited to stay fast for everyone. Please wait a moment and try again.",
+    );
+    respond_with_extra(
+        stream,
+        429,
+        "text/html; charset=utf-8",
+        &body,
+        "Retry-After: 60\r\nCache-Control: no-store\r\n",
+    );
+}
+
+/// C09: 500 for a panicking request handler (the serve loop catches the
+/// unwind). Like every error page here: no stack trace, no path, no
+/// internals.
+#[cfg(feature = "cloud")]
+pub(crate) fn respond_internal_error(stream: &mut TcpStream) {
+    let body = cloud_error_page(
+        "Server error",
+        "Something went wrong on our side and the request was not processed.",
+    );
+    respond_with_extra(stream, 500, "text/html; charset=utf-8", &body, "");
 }
 
 /// T07: article fetching is opt-in and bounded per ingest run.
@@ -5444,7 +5522,19 @@ fn serve(bind: &str) {
         // so its Drop reclaims the slot when the thread finishes, including
         // if handle() panics during unwinding.
         std::thread::spawn(move || {
+            // C09: the cloud build catches a panicking request handler and
+            // serves the clean 500 page instead of dropping the connection;
+            // the panic log line stays payload-free (cloud_main's hook), so
+            // no path or request data reaches the journal.
+            #[cfg(feature = "cloud")]
+            let panicked =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router::handle(&mut s)));
+            #[cfg(not(feature = "cloud"))]
             router::handle(&mut s);
+            #[cfg(feature = "cloud")]
+            if panicked.is_err() {
+                crate::respond_internal_error(&mut s);
+            }
             drop(guard);
         });
     }

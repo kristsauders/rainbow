@@ -28,6 +28,7 @@ C05_HOME=""
 C06_HOME=""
 C07_HOME=""
 C08_HOME=""
+C09_HOME=""
 
 # Build the cloud binary locked (no manifest drift), with the cloud
 # feature: that is the only build the rainbow-cloud target means (C01).
@@ -41,7 +42,8 @@ cleanup() {
   if [ -n "${srv:-}" ]; then kill "$srv" 2>/dev/null || true; fi
   if [ -n "${c06_srv:-}" ]; then kill "$c06_srv" 2>/dev/null || true; fi
   if [ -n "${c08_srv:-}" ]; then kill "$c08_srv" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"}
+  if [ -n "${c09_srv:-}" ]; then kill "$c09_srv" 2>/dev/null || true; fi
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"}
 }
 trap cleanup EXIT
 
@@ -118,7 +120,7 @@ expect_status "cloud /pair 404" 404 GET /pair
 expect_status "cloud /what-changed 404" 404 GET /what-changed
 expect_status "cloud /stats 404" 404 GET /stats
 expect_status "cloud /media/1 404" 404 GET /media/1
-expect_status "cloud POST /api/save 404" 404 POST /api/save
+expect_status "cloud POST /api/save 405" 405 POST /api/save
 
 # ---- C02: the full route matrix, the nav and the cloud page variants ----
 
@@ -165,9 +167,9 @@ expect_status "cloud /api/saved 404" 404 GET /api/saved
 expect_status "cloud /api/preferences 404" 404 GET /api/preferences
 expect_status "cloud /api/sources 404" 404 GET /api/sources
 expect_status "cloud /api/listen/1 404" 404 GET /api/listen/1
-expect_status "cloud POST /api/ask 404" 404 POST /api/ask
-expect_status "cloud POST /api/feedback 404" 404 POST /api/feedback
-expect_status "cloud POST /api/seen 404" 404 POST /api/seen
+expect_status "cloud POST /api/ask 405" 405 POST /api/ask
+expect_status "cloud POST /api/feedback 405" 405 POST /api/feedback
+expect_status "cloud POST /api/seen 405" 405 POST /api/seen
 expect_status "cloud /story/999999 404" 404 GET /story/999999
 
 # The cloud nav is exactly Feed, Topics, Search, About.
@@ -883,8 +885,193 @@ echo "cloud_check: c08 benchmark $c08_bench"
 kill "$c08_srv" 2>/dev/null || true
 wait "$c08_srv" 2>/dev/null || true
 
-# Placeholder checks land with C09 (headers),
-# C10 (admin), C11 (logs). Keep this list in sync with
-# docs/build/cloud-work.md.
+# ---- C09: the read-only HTTP boundary, the security headers, the rate
+# limits and the custom error pages (cloud-plan.md §4) ----
+
+# A fresh server for the whole section (fresh rate buckets, and the C02
+# server long gone by here).
+C09_HOME=$(mktemp -d)
+printf 'profile = "cloud"\n[scheduler]\nenabled = "false"\n' > "$C09_HOME/config.toml"
+step "c09 init (fixture corpus)" env RAINBOW_HOME="$C09_HOME" "$CLOUD_BIN" init
+c09_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+env RAINBOW_HOME="$C09_HOME" "$CLOUD_BIN" serve "127.0.0.1:$c09_port" >"$C09_HOME/serve.log" 2>&1 &
+c09_srv=$!
+up=0
+for _ in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:$c09_port/healthz"; then up=1; break; fi
+  sleep 0.1
+done
+if [ "$up" -ne 1 ]; then
+  echo "FAIL: c09 serve did not start (see $C09_HOME/serve.log)"
+  fail=1
+fi
+
+# 1. The method gate: every method that is not GET/HEAD is a 405 with the
+# Allow list, on live routes and removed mutation routes alike - never
+# silently allowed, no plain-text refusal.
+for c09_meth in POST OPTIONS PUT DELETE PATCH TRACE; do
+  c09_hdr=$(curl -sS -o /dev/null -D - -X "$c09_meth" "http://127.0.0.1:$c09_port/feed" | tr -d '\r')
+  c09_code=$(printf '%s' "$c09_hdr" | head -1 | awk '{print $2}')
+  c09_allow=$(printf '%s' "$c09_hdr" | grep -i '^allow: ' | cut -d' ' -f2-)
+  if [ "$c09_code" = "405" ] && [ "$c09_allow" = "GET, HEAD" ]; then
+    echo "cloud_check: c09 $c09_meth /feed is a 405 with Allow: GET, HEAD"
+  else
+    echo "FAIL: c09 $c09_meth /feed -> $c09_code (allow \"$c09_allow\"), want 405 with Allow: GET, HEAD"
+    fail=1
+  fi
+done
+# A request body is refused, never parsed (curl sends the body with
+# Content-Length via --data; -X GET keeps the verb).
+c09_code=$(curl -sS -o /dev/null -w '%{http_code}' -X GET --data 'hello' "http://127.0.0.1:$c09_port/feed")
+if [ "$c09_code" = "400" ]; then
+  echo "cloud_check: c09 a GET with a body is refused"
+else
+  echo "FAIL: c09 GET with a body -> $c09_code, want 400"
+  fail=1
+fi
+
+# 2. The security headers on every response class: pages, assets, 404s
+# and 405s. Static constants (the sealed pages keep their byte-identity,
+# C08) and no Server or version header anywhere. /search stays out of
+# this list: its bucket is the burst subject of check 3 (the HTTP tests
+# cover its headers).
+c09_headers_ok() {
+  local path="$1" hdr
+  hdr=$(curl -sS -o /dev/null -D - "http://127.0.0.1:$c09_port$path" | tr -d '\r')
+  printf '%s' "$hdr" | grep -qi "^content-security-policy: default-src 'self'; script-src 'self'" || return 1
+  printf '%s' "$hdr" | grep -qi "^content-security-policy:.*frame-ancestors 'none'" || return 1
+  printf '%s' "$hdr" | grep -qi "^content-security-policy:.*unsafe-inline" && return 1
+  printf '%s' "$hdr" | grep -qi "^strict-transport-security: max-age=31536000; includeSubDomains" || return 1
+  printf '%s' "$hdr" | grep -qi "^x-content-type-options: nosniff" || return 1
+  printf '%s' "$hdr" | grep -qi "^referrer-policy: no-referrer" || return 1
+  printf '%s' "$hdr" | grep -qi "^permissions-policy: camera=(), microphone=(), geolocation=()" || return 1
+  printf '%s' "$hdr" | grep -qi "^cross-origin-opener-policy: same-origin" || return 1
+  printf '%s' "$hdr" | grep -qi "^cross-origin-resource-policy: same-origin" || return 1
+  printf '%s' "$hdr" | grep -qi '^server: ' && return 1
+  return 0
+}
+for c09_path in / /feed /story/1 /topics /about /assets/ui.css /assets/boot.js /nope; do
+  if c09_headers_ok "$c09_path"; then
+    echo "cloud_check: c09 $c09_path carries the full security header set"
+  else
+    echo "FAIL: c09 $c09_path missing a security header (or leaks Server)"
+    fail=1
+  fi
+done
+c09_hdr=$(curl -sS -o /dev/null -D - -X POST "http://127.0.0.1:$c09_port/feed" | tr -d '\r')
+if printf '%s' "$c09_hdr" | grep -qi "^content-security-policy:" \
+  && printf '%s' "$c09_hdr" | grep -qi "^strict-transport-security:" \
+  && ! printf '%s' "$c09_hdr" | grep -qi '^server: '; then
+  echo "cloud_check: c09 the 405 page carries the security headers"
+else
+  echo "FAIL: c09 the 405 page is missing security headers"
+  fail=1
+fi
+
+# 3. The token-bucket rate limits: the default /search allowance is 30
+# requests per minute per client, the catch-all is 600. Nothing has
+# touched the search bucket yet, so 40 /search requests in one burst:
+# the first 30 are 200, the burst ends refused, and other routes keep
+# answering.
+c09_args=""
+for _ in $(seq 1 40); do
+  c09_args="$c09_args -o /dev/null http://127.0.0.1:$c09_port/search?q=moon"
+done
+# One curl process, 40 sequential requests (each with its own /dev/null
+# sink so only the codes reach stdout): the burst stays well inside one
+# refill tick (0.5 tokens/s), so the boundary is exact.
+c09_codes=$(curl -sS -w '%{http_code}\n' $c09_args)
+c09_first30=$(printf '%s\n' "$c09_codes" | head -30 | sort -u)
+c09_last=$(printf '%s\n' "$c09_codes" | tail -1)
+c09_429s=$(printf '%s\n' "$c09_codes" | grep -c '^429$' || true)
+if [ "$c09_first30" = "200" ] && [ "$c09_last" = "429" ] && [ "$c09_429s" -ge 5 ]; then
+  echo "cloud_check: c09 the /search bucket allows 30, then refuses ($c09_429s x 429)"
+else
+  echo "FAIL: c09 /search burst: first30=\"$c09_first30\" last=$c09_last 429s=$c09_429s, want 30x200 then 429s"
+  fail=1
+fi
+# The refused request is the custom page: Retry-After, no trace, and the
+# security headers; other routes answer from untouched buckets.
+c09_429_hdr=$(curl -sS -o "$C09_HOME/429.html" -D - "http://127.0.0.1:$c09_port/search?q=moon" | tr -d '\r')
+if printf '%s' "$c09_429_hdr" | grep -qi '^retry-after: ' \
+  && grep -q 'Too many requests' "$C09_HOME/429.html" \
+  && ! grep -q -e '\.rs' -e '/home' -e 'stack' -e 'panic' "$C09_HOME/429.html"; then
+  echo "cloud_check: c09 the 429 is the custom page with Retry-After and no trace"
+else
+  echo "FAIL: c09 the 429 page is wrong or carries a trace"
+  fail=1
+fi
+c09_code=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$c09_port/feed")
+if [ "$c09_code" = "200" ]; then
+  echo "cloud_check: c09 the catch-all bucket leaves other routes answering"
+else
+  echo "FAIL: c09 /feed after the search burst -> $c09_code, want 200"
+  fail=1
+fi
+
+# 4. The custom error pages: 404 and 405 carry no stack trace, no path
+# and no internals - just the heading, one plain sentence, the way back.
+c09_err_ok=1
+c09_code=$(curl -sS -o "$C09_HOME/404.html" -w '%{http_code}' "http://127.0.0.1:$c09_port/nope")
+if [ "$c09_code" != "404" ]; then
+  echo "FAIL: c09 /nope -> $c09_code, want 404"
+  fail=1
+  c09_err_ok=0
+fi
+for c09_needle in 'Back to the feed' 'Not found'; do
+  grep -qF "$c09_needle" "$C09_HOME/404.html" || { echo "FAIL: c09 404 page missing \"$c09_needle\""; fail=1; c09_err_ok=0; }
+done
+if grep -q -e '\.rs' -e '/home' -e 'stack' -e 'panic' -e 'RUST_BACKTRACE' "$C09_HOME/404.html"; then
+  echo "FAIL: c09 the 404 page carries a trace or a path"
+  fail=1
+  c09_err_ok=0
+fi
+c09_code=$(curl -sS -o "$C09_HOME/405.html" -w '%{http_code}' -X POST "http://127.0.0.1:$c09_port/feed")
+if [ "$c09_code" != "405" ]; then
+  echo "FAIL: c09 POST /feed -> $c09_code, want 405"
+  fail=1
+  c09_err_ok=0
+fi
+for c09_needle in 'Back to the feed' 'Method not allowed'; do
+  grep -qF "$c09_needle" "$C09_HOME/405.html" || { echo "FAIL: c09 405 page missing \"$c09_needle\""; fail=1; c09_err_ok=0; }
+done
+if grep -q -e '\.rs' -e '/home' -e 'stack' -e 'panic' -e 'RUST_BACKTRACE' "$C09_HOME/405.html"; then
+  echo "FAIL: c09 the 405 page carries a trace or a path"
+  fail=1
+  c09_err_ok=0
+fi
+if [ "$c09_err_ok" -eq 1 ]; then
+  echo "cloud_check: c09 the 404/405 pages are custom, trace-free"
+fi
+
+# 5. The sealed cache keeps its byte-identity under the new headers: the
+# security header set is identical on the miss-render and the cached hit
+# (the headers are static constants, nothing per-request). /about is
+# cached under other keys by check 2, but the query is part of the cache
+# key, so ?x=c09 is a fresh miss first, then the hit.
+c09_sec_lines() {
+  curl -sS -o /dev/null -D - "http://127.0.0.1:$c09_port$1" | tr -d '\r' \
+    | grep -iE '^(content-security-policy|strict-transport-security|x-content-type-options|referrer-policy|permissions-policy|cross-origin-opener-policy|cross-origin-resource-policy):' | sort
+}
+if [ "$(c09_sec_lines '/about?x=c09')" = "$(c09_sec_lines '/about?x=c09')" ]; then
+  echo "cloud_check: c09 the security headers are identical on the miss and the cached hit"
+else
+  echo "FAIL: c09 the security headers vary between the miss and the cached hit"
+  fail=1
+fi
+
+# 6. The unit and HTTP test halves of the C09 contract, and the real
+# Chrome CSP check (skips cleanly only where Chrome/websockets are
+# absent; here the cloud binary is built, so it runs).
+step "c09 config tests" cargo test -p rainbow-config c09_
+step "c09 cli unit tests" cargo test -p rainbow-cli --features cloud --lib c09_
+step "c09 HTTP tests" cargo test -p rainbow-cli --features cloud --test cloud_http c09_
+step "c09 CSP browser check (real Chrome)" python3 scripts/csp_browser_check.py
+
+kill "$c09_srv" 2>/dev/null || true
+wait "$c09_srv" 2>/dev/null || true
+
+# Placeholder checks land with C10 (admin), C11 (logs). Keep this list
+# in sync with docs/build/cloud-work.md.
 
 exit "$fail"
