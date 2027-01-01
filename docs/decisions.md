@@ -1397,3 +1397,20 @@ answer. The first four change what he will experience or something he decided.
   storing original bytes (unbounded size, embedded content risk).
 - **Status:** accepted (owner direction 2027-01-01); pending live testing.
   Phone needs one-time `/pair` pairing for LAN `/media/` images.
+
+## 2027-01-01 — Model budget raise: cluster 2000/day, figures 1500/day
+- **Decision:** owner direction after the first full day of `/stats`
+  telemetry: `model.cluster.daily_limit` 1000 -> 2000 and
+  `model.figures.daily_limit` 500 -> 1500. summary (1500), comparison, ask
+  and research stay at their current limits.
+- **Why:** cluster ran ~57 model calls/h (449 used by 07:50), on pace to
+  exhaust 1000 by late afternoon; figures had an 830-story charting backlog
+  at ~31 calls/h, exhausting 500 by mid-afternoon. Exhaustion is silent:
+  clustering stops merging duplicates and charts fall back to extractive
+  numbers without any visible cue. GPU was never the bottleneck (measured
+  190-220 tok/s decode on 2026-12-31 while budgets were binding).
+- **Alternatives:** leave limits and accept partial coverage; raise the
+  per-tick job caps instead (rejected: the tick caps smooth GPU load, the
+  daily limits were the binding constraint).
+- **Status:** accepted (owner instruction 2027-01-01); live config updated,
+  backups kept.

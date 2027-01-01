@@ -3309,6 +3309,53 @@ fn enqueue_thumb_jobs_bounds_and_dedupes() {
 }
 
 #[test]
+fn enqueue_thumb_jobs_excludes_blocked_candidates_before_limit() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_000_000;
+    // Three stories; the top two by significance have failed thumb jobs
+    // created today. Owner 2027-01-01: the exclusion must happen before
+    // the LIMIT, or a blocked top window starves every eligible story
+    // behind it (the live feed stopped getting images exactly this way).
+    for i in 0..3 {
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance) VALUES(?1,?2,'TestWire','body text here','world',?3,?4)",
+            rusqlite::params![
+                format!("https://ex.com/{i}"),
+                format!("Story {i}"),
+                now - i * 60,
+                90 - i * 10
+            ],
+        )
+        .unwrap();
+    }
+    let real_now: i64 = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    for payload in ["1", "2"] {
+        conn.execute(
+            "INSERT INTO jobs(kind,payload,status,created) VALUES('thumb',?1,'failed',?2)",
+            rusqlite::params![payload, real_now],
+        )
+        .unwrap();
+    }
+    let n = enqueue_thumb_jobs(&conn, 5, 2000);
+    assert_eq!(n, 1, "the blocked top window does not starve story 3");
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM jobs WHERE kind='thumb' AND status='queued'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(payload, "3");
+}
+
+#[test]
 fn images_config_defaults_and_clamps() {
     // Keys must be known, or parse_config would drop them and the drain
     // would never see the owner's settings.

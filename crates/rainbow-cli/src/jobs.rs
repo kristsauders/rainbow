@@ -339,24 +339,32 @@ pub(crate) fn enqueue_thumb_jobs(conn: &Connection, cap: usize, max_stored: i64)
     if stored >= max_stored {
         return 0;
     }
+    // The active/failed-today exclusion lives in SQL (owner 2027-01-01):
+    // applied after LIMIT, a window full of blocked or active stories
+    // starved the whole drain (the top-20 significance window filled with
+    // failed jobs while 1000+ eligible stories sat behind it).
+    let day_start = now().div_euclid(86_400) * 86_400;
     let mut enqueued = 0;
     if let Ok(mut st) = conn.prepare(
         "SELECT id FROM stories
          WHERE significance > 0
            AND source <> 'Fixture Wire (synthetic)'
            AND id NOT IN (SELECT story_id FROM assets)
+           AND id NOT IN (
+                 SELECT CAST(payload AS INTEGER) FROM jobs
+                  WHERE kind='thumb'
+                    AND (status IN ('queued','leased')
+                         OR (status='failed' AND created>=?1)))
          ORDER BY significance DESC, published DESC, id DESC
-         LIMIT ?1",
+         LIMIT ?2",
     ) && let Ok(rows) = st
-        .query_map(params![i64::try_from(cap).unwrap_or(i64::MAX)], |r| {
-            r.get::<_, i64>(0)
-        })
+        .query_map(
+            params![day_start, i64::try_from(cap).unwrap_or(i64::MAX)],
+            |r| r.get::<_, i64>(0),
+        )
         .map(|it| it.filter_map(Result::ok).collect::<Vec<i64>>())
     {
         for id in rows {
-            if job_active_or_failed_today(conn, "thumb", &id.to_string(), now()) {
-                continue;
-            }
             enqueue_job(conn, "thumb", &id.to_string());
             enqueued += 1;
         }

@@ -1531,18 +1531,25 @@ fn handle_inner(stream: &mut TcpStream) {
             }
             "/api/seen" => {
                 let mut marked = 0;
-                if let Some(ids) = v.get("ids").and_then(Value::as_array) {
-                    for id in ids.iter().filter_map(Value::as_i64).take(200) {
-                        if let Some(s) = get_story(&conn, id) {
-                            mark_seen(&conn, id, s.revision, now());
-                            marked += 1;
+                // One transaction per batch (owner 2027-01-01): marking up
+                // to 200 stories as individual autocommit writes cost one
+                // fsync each (~800 ms avg, 5 s worst observed). A single
+                // transaction commits the whole batch once.
+                if let Ok(tx) = conn.unchecked_transaction() {
+                    if let Some(ids) = v.get("ids").and_then(Value::as_array) {
+                        for id in ids.iter().filter_map(Value::as_i64).take(200) {
+                            if let Some(s) = get_story(&tx, id) {
+                                mark_seen(&tx, id, s.revision, now());
+                                marked += 1;
+                            }
                         }
+                    } else if let Some(id) = v.get("story_id").and_then(Value::as_i64)
+                        && let Some(s) = get_story(&tx, id)
+                    {
+                        mark_seen(&tx, id, s.revision, now());
+                        marked = 1;
                     }
-                } else if let Some(id) = v.get("story_id").and_then(Value::as_i64)
-                    && let Some(s) = get_story(&conn, id)
-                {
-                    mark_seen(&conn, id, s.revision, now());
-                    marked = 1;
+                    let _ = tx.commit();
                 }
                 respond(
                     stream,

@@ -1682,6 +1682,31 @@ owner live testing).
   `catch_unwind`: the worker survives and the panicking job retries after its
   lease expires (attempts are counted at claim time, so a poison job fails
   after MAX_JOB_ATTEMPTS); the scheduler's next tick still runs.
+- 2027-01-01 morning telemetry review (owner asked how the system was
+  performing, then directed fixes). Four changes, owner-directed:
+  1. `/api/seen` batched marks ran as individual autocommit writes (one fsync
+     per story: 805 ms avg, 5 s max on a 200-id batch from the phone). Now one
+     transaction per batch.
+  2. `enqueue_thumb_jobs` applied its active/failed-today exclusion after the
+     SQL LIMIT, so a top-20 significance window full of failed jobs (blocked
+     sites) starved the drain: ticks enqueued 0 thumbs while 1013 eligible
+     stories sat behind the window. That is why story images stopped appearing.
+     Exclusion moved into SQL; pinned by
+     `enqueue_thumb_jobs_excludes_blocked_candidates_before_limit`.
+  3. Reader/story images had `max-width:100%` only, so a portrait lead image
+     (800x1200 exists in the store) filled most of a phone screen. Added
+     `max-height:70vh` (intrinsic ratio preserved under the ceilings). Feed
+     card thumbs were already capped at 16:9 cover; the tall image the owner
+     saw was the story/reader view.
+  4. Model budgets raised per owner instruction: cluster 1000 -> 2000/day
+     (~57 calls/h observed, would exhaust by late afternoon), figures 500 ->
+     1500/day (830-story backlog at ~31 calls/h, would exhaust mid-afternoon
+     and silently stop charting). Recorded in docs/decisions.md.
+  Gist coverage investigated: not a budget issue (summary 211/1500, 102 jobs
+  done today, 0 failures). The 88 gist-less stories are 87 thin (body < 160
+  chars, T69 design: thin stories get no gist) plus one straggler that a tick
+  later picked up. Today's stories: 61/76 covered; feed page 1: 16/20, the 4
+  missing all thin by design.
 
 ## Task note template
 
