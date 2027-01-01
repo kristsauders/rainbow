@@ -65,6 +65,22 @@ fn is_feature_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Strips a trailing inline comment (" # ..." / "\t# ...") from a value.
+/// The simple parser has no other comment handling, so a value line like
+/// `strategy = "model"  # note` would otherwise keep the comment glued to
+/// the value (and `strategy_for` would miss "model"). A '#' with no
+/// whitespace before it is part of the value (e.g. inside a URL) and is
+/// kept; a value that is only a comment becomes empty.
+fn strip_inline_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return s[..i].trim_end();
+        }
+    }
+    s
+}
+
 pub fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
     let mut section = String::new();
     let mut entries = Vec::new();
@@ -84,7 +100,7 @@ pub fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
             } else {
                 format!("{}.{}", section, k.trim())
             };
-            let value = v.trim().trim_matches('"').to_string();
+            let value = strip_inline_comment(v.trim()).trim_matches('"').to_string();
             if KNOWN_KEYS.contains(&key.as_str())
                 || is_feature_key(&key)
                 || (key.starts_with("model.")
@@ -198,5 +214,47 @@ mod tests {
         assert!(!is_feature_key(&format!("feature.{}", "x".repeat(41))));
         assert!(is_feature_key(&format!("feature.{}", "x".repeat(40))));
         assert!(!is_feature_key("ui.gravity"));
+    }
+
+    #[test]
+    fn parse_config_strips_inline_comments_but_keeps_value_hashes() {
+        // A trailing " # ..." comment must not glue itself to the value, or
+        // strategy_for("figures") would miss "model" and charts never run.
+        let (entries, _) = parse_config(
+            "[agent]\nfigures.strategy = \"model\"  # owner note\n\
+             summary.strategy = \"model\"\t# tab comment\n",
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .find(|(k, _)| k == "agent.figures.strategy")
+                .map(|(_, v)| v.as_str()),
+            Some("model")
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .find(|(k, _)| k == "agent.summary.strategy")
+                .map(|(_, v)| v.as_str()),
+            Some("model")
+        );
+        // A '#' with no whitespace before it is part of the value (URLs).
+        let (entries2, _) = parse_config("[model.x]\nendpoint = \"http://127.0.0.1:9292/v1\"\n");
+        assert_eq!(
+            entries2
+                .iter()
+                .find(|(k, _)| k == "model.x.endpoint")
+                .map(|(_, v)| v.as_str()),
+            Some("http://127.0.0.1:9292/v1")
+        );
+        // No comment: unchanged.
+        let (entries3, _) = parse_config("[ui]\ntheme = \"auto\"\n");
+        assert_eq!(
+            entries3
+                .iter()
+                .find(|(k, _)| k == "ui.theme")
+                .map(|(_, v)| v.as_str()),
+            Some("auto")
+        );
     }
 }

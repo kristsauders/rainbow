@@ -1650,6 +1650,13 @@ owner live testing).
 - Deploy: binary changed — release rebuilt, service restarted, healthz/feed
   200 (see commit notes). Live config: `lemmy_threads` + `images` flags on,
   figures provider restart pending owner live test.
+- Follow-up found while verifying figures live: the line-based `parse_config`
+  kept inline comments glued to values, so `figures.strategy = "model"  #
+  note` parsed as `model"  # note` and charts silently never ran (the figures
+  provider was configured but `strategy_for` missed "model"). Fixed
+  `strip_inline_comment` in rainbow-config (a whitespace-`#` starts a comment;
+  a value-internal `#` like in a URL is kept) with a pinning test. The Lemmy
+  adapter also needed a second endpoint (comment list) — see its own commit.
 
 ## Task note template
 
