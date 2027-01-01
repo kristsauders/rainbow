@@ -84,11 +84,22 @@ content updates.
   CDN. Caches the sealed HTML fully (byte-identical per window), absorbs DDoS,
   terminates TLS, and rate-limits at the edge, which fixes the IP-keyed
   weakness in the app's own limiter. No image caching needed (images are gone).
-- **Model.** Two choices. (a) A flash-class API at roughly $100-200/month for
-  the flat world-model workload, with daily budgets capping spend; requires the
-  endpoint-guard change and TDM/opt-out respect. (b) A local GPU box
-  (~$120-200/month, 3090-class) to keep everything local. For a free anonymous
-  service the API is simplest; the budgets are the spend cap.
+- **Model.** The flat world-model workload (cluster, summary, gist generation
+  over the corpus) is the dominant fixed cost, and the cheapest capable route
+  is an open-weight flash-class model (Qwen/DeepSeek class) served by a
+  competitive host, not a frontier first-party API. OpenRouter passes provider
+  list prices through and charges ~5.5% on credit purchases, but routes to many
+  hosts whose competition can price popular open models below first-party list
+  (a Dec 2026 test measured DeepSeek V4.1 Flash ~39% cheaper through it);
+  direct hosts like DeepInfra or Novita are sometimes even cheaper. Most models
+  also offer `:batch` variants at roughly half price, and these jobs are
+  background work where latency does not matter, so batch routing is the single
+  biggest lever. With those routes the workload lands well under $100/month;
+  the $100-200 figure in the table below is the conservative first-party-API
+  number. A rented 3090-class GPU box (~$120-200/month) is the keep-it-local
+  alternative; an owned GPU costs only electricity but is for the personal
+  instance, not public serving. Any remote API requires the endpoint-guard
+  change and TDM/opt-out respect; daily budgets cap the spend.
 - **TLS.** Let's Encrypt via the CDN or Caddy on the origin.
 - **DNS.** A domain, about $10/year.
 - **Monitoring.** `/stats`, `healthz`, and a free uptime checker.
@@ -141,9 +152,11 @@ audience); ~17 MB of HTML per user per month, almost all of it cache-hit egress.
 
 \* Cluster/summary/figures/comparison and gist generation over the story
 corpus. Flat at every user count: even at 10M users the corpus is a few
-thousand stories a day. This is the dominant fixed cost once gists are served.
-Extractive-only drops it to $0 but loses the gists that are the point of the
-feed.
+thousand stories a day. This is the dominant fixed cost once gists are served,
+and the main line item at low-to-mid traffic. Extractive-only drops it to $0
+but loses the gists that are the point of the feed; batch or competitive
+open-weight routing can roughly halve it (see the model note above), and
+significance-gating gists to notable stories cuts it further.
 
 Two regimes. **Below ~100k users**, cost per user drops fast as the fixed
 costs (VPS, world-model work) amortize. **Above that**, per-user cost plateaus
