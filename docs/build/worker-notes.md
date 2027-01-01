@@ -1625,9 +1625,11 @@ owner live testing).
   `http_stats_endpoint_and_pwa_assets_serve` (manifest/icons serve, head
   hooks present).
 - **Lemmy content adapter**: `feature.lemmy_threads` gates a `lemmy.world`
-  `/post/<id>` API fetch (`/api/v3/post?id=`) storing post + top comments as
-  story text; explicit host allowlist (other sites use `/post/` paths too).
-  Unit tests in `tests/media.rs` (URL shape + thread formatting).
+  `/post/<id>` fetch from two APIs (`/api/v3/post?id=` + `/api/v3/comment/list`
+  — the post response carries no comments) storing post + top comments as
+  story text; comment text is `content` and the score on the wrapper `counts`;
+  explicit host allowlist (other sites use `/post/` paths too). Unit tests in
+  `tests/media.rs` (URL shape + thread formatting).
 - **Aggregate request telemetry**: `/stats` JSON (uptime, feature flags,
   per-route count/avg/max ms, today's budgets vs limits, queued jobs by kind,
   asset count). In-memory counters, route labels collapse ids to `{id}`, no

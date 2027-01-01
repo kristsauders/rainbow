@@ -1350,10 +1350,12 @@ answer. The first four change what he will experience or something he decided.
 
 ## 2027-01-01 — Lemmy content adapter
 - **Decision:** Article fetch for a `lemmy.world` `/post/<id>` URL calls the
-  instance's public API (`/api/v3/post?id=`) and stores the post body plus
-  the top comments as the story text, behind `feature.lemmy_threads`
-  (default off). The host allowlist is explicit (`["lemmy.world"]`) because
-  other sites (abc7ny.com and others) also use `/post/` paths.
+  instance's public APIs (`/api/v3/post?id=` for the post and
+  `/api/v3/comment/list?post_id=` for the thread; the post response carries no
+  comments) and stores the post body plus the top comments as the story text,
+  behind `feature.lemmy_threads` (default off). The host allowlist is explicit
+  (`["lemmy.world"]`) because other sites (abc7ny.com and others) also use
+  `/post/` paths.
 - **Why:** owner asked for a Lemmy content adapter. Lemmy is open (robots
   only blocks account paths; the post API is public), unlike Reddit which is
   fully blocked. 660 Lemmy stories exist in the store, 396 thin.

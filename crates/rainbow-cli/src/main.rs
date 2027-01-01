@@ -4686,21 +4686,31 @@ fn fetch_article_text(url: &str) -> Result<String, String> {
         return Err("robots.txt disallows this URL".to_string());
     }
     // Owner 2027-01-01: Lemmy threads carry the discussion, not an article.
-    // Behind feature.lemmy_threads: fetch the instance's public API and
-    // store post body + top comments as the grounding text. The API is the
-    // instance's sanctioned interface (its robots.txt only blocks account
+    // Behind feature.lemmy_threads: fetch the instance's public post API and
+    // the comment list (two endpoints; the post response carries no comments)
+    // and store post body + top comments as the grounding text. The API is
+    // the instance's sanctioned interface (its robots.txt only blocks account
     // paths); the same SSRF-pinned fetcher, timeout and size cap apply.
     if feature_enabled(&config_entries(), "lemmy_threads")
-        && let Some(api) = lemmy_thread_url(url)
+        && let Some((host, post_id)) = lemmy_post_ref(url)
     {
-        check_url(&api)?;
-        return match fetch_url(&api, ingest_limits().0) {
-            Ok(text) => serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|v| format_lemmy_thread(&v))
-                .ok_or_else(|| "Lemmy thread had no stored discussion".to_string()),
-            Err(e) => Err(e.to_string()),
-        };
+        let post_api = format!("https://{host}/api/v3/post?id={post_id}");
+        let comments_api = format!("https://{host}/api/v3/comment/list?post_id={post_id}&limit=25");
+        check_url(&post_api)?;
+        check_url(&comments_api)?;
+        let post_text = fetch_url(&post_api, ingest_limits().0).map_err(|e| e.to_string())?;
+        // Comments are best-effort: a thread whose comment endpoint hiccups
+        // still grounds on the post body.
+        let comments = fetch_url(&comments_api, ingest_limits().0)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("comments").cloned())
+            .unwrap_or_else(|| Value::Array(Vec::new()));
+        let mut v: Value =
+            serde_json::from_str(&post_text).map_err(|_| "Lemmy post JSON unreadable")?;
+        v["comments"] = comments;
+        return format_lemmy_thread(&v)
+            .ok_or_else(|| "Lemmy thread had no stored discussion".to_string());
     }
     match fetch_url(url, ingest_limits().0) {
         Ok(html) => extract_article(&html).ok_or_else(|| "no clean article text found".to_string()),
@@ -4708,13 +4718,13 @@ fn fetch_article_text(url: &str) -> Result<String, String> {
     }
 }
 
-/// Maps a Lemmy web post URL to the instance's public post API. Only the
-/// instances this feed actually pulls from are mapped (the corpus is
-/// lemmy.world; other sites use /post/ paths too, e.g. abc7ny news
-/// articles), so the list is explicit and new instances get added here.
-/// Returns None for anything else, and the mapped URL is re-validated with
-/// `check_url` before any request.
-fn lemmy_thread_url(url: &str) -> Option<String> {
+/// Maps a Lemmy web post URL to its `(instance, post id)` so the caller can
+/// build both the post API and the comment-list API. Only the instances this
+/// feed actually pulls from are mapped (the corpus is lemmy.world; other sites
+/// use /post/ paths too, e.g. abc7ny news articles), so the list is explicit
+/// and new instances get added here. Returns None for anything else; both
+/// built URLs are re-validated with `check_url` before any request.
+fn lemmy_post_ref(url: &str) -> Option<(&str, &str)> {
     const LEMMY_INSTANCES: [&str; 1] = ["lemmy.world"];
     let rest = url.strip_prefix("https://")?;
     let mut parts = rest.split('/');
@@ -4730,16 +4740,17 @@ fn lemmy_thread_url(url: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!("https://{host}/api/v3/post?id={}", seg[1]))
+    Some((host, seg[1]))
 }
 
-/// Pure formatter: Lemmy `/api/v3/post` JSON to grounding text. Title
-/// first, then the post body (link posts name their external source), then
-/// up to twelve top comments by score, each capped at 600 chars and the
-/// comment section at 9000 chars total, so a thread reads like a
-/// transcript. Removed/deleted comments are dropped. None when there is
-/// nothing beyond the headline (a title-only link post gives a gist no
-/// new grounding).
+/// Pure formatter: a merged Lemmy thread (the `/api/v3/post` response with
+/// the `/api/v3/comment/list` `comments` array spliced in) to grounding
+/// text. Title first, then the post body (link posts name their external
+/// source), then up to twelve top comments by score (the score lives on each
+/// comment wrapper's `counts`), each capped at 600 chars and the comment
+/// section at 9000 chars total, so a thread reads like a transcript.
+/// Removed/deleted comments are dropped. None when there is nothing beyond
+/// the headline (a title-only link post gives a gist no new grounding).
 fn format_lemmy_thread(v: &Value) -> Option<String> {
     let post = v.get("post_view")?.get("post")?;
     let title = post.get("name")?.as_str()?.trim();
@@ -4771,11 +4782,18 @@ fn format_lemmy_thread(v: &Value) -> Option<String> {
             {
                 return None;
             }
-            let text = cm.get("body")?.as_str()?.trim();
+            let text = cm.get("content")?.as_str()?.trim();
             if text.is_empty() {
                 return None;
             }
-            Some((cm.get("score").and_then(Value::as_i64).unwrap_or(0), text))
+            // The score lives on the comment wrapper's counts, not on the
+            // comment object itself.
+            let score = c
+                .get("counts")
+                .and_then(|ct| ct.get("score"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            Some((score, text))
         })
         .collect();
     ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
