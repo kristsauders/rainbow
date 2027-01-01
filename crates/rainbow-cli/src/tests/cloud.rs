@@ -1237,3 +1237,199 @@ fn c09_cloud_error_pages_carry_no_traces() {
         assert!(body.contains("Back to the feed"), "the way back is there");
     }
 }
+
+// ---- C12: the About/Privacy pages, the brand and the footer ----
+
+#[test]
+fn c12_page_shell_brand_split_by_build() {
+    // C12 (owner decision 2027-01-01): the cloud build renders the public
+    // brand Meadow News in its titles, header and footer; the local build
+    // keeps the Rainbow brand and the local shell (no footer) byte-for-byte
+    // as before. Code identifiers stay `rainbow` everywhere.
+    let html = crate::page("T", "x");
+    #[cfg(feature = "cloud")]
+    {
+        assert!(html.contains("<title>T · Meadow News</title>"), "{html}");
+        assert!(
+            html.contains("<a class=\"brand\" href=\"/feed\">Meadow News</a>"),
+            "the cloud header carries the public brand"
+        );
+        let start = html
+            .find("<footer class=\"site-foot\">")
+            .expect("cloud footer");
+        let end = html[start..]
+            .find("</footer>")
+            .map(|e| start + e + "</footer>".len())
+            .expect("footer closed");
+        assert_eq!(
+            &html[start..end],
+            "<footer class=\"site-foot\"><p class=\"foot-brand\">Meadow News: a free, anonymous news feed of short gists with links to the publishers.</p><p class=\"foot-links\"><a href=\"/about\">About</a><a href=\"/privacy\">Privacy</a></p></footer>"
+        );
+    }
+    #[cfg(not(feature = "cloud"))]
+    {
+        assert!(html.contains("<title>T · Rainbow</title>"), "{html}");
+        assert!(
+            html.contains("<a class=\"brand\" href=\"/feed\">Rainbow</a>"),
+            "the local header keeps the Rainbow brand"
+        );
+        assert!(
+            !html.contains("<footer"),
+            "the local shell carries no footer"
+        );
+        assert!(
+            !html.contains("Meadow"),
+            "the local build never renders the cloud brand"
+        );
+    }
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c12_about_page_renders_the_required_sections() {
+    // C12: the /about page carries every section the card names, with the
+    // configured links as plain hrefs and the canonical from base_url.
+    let links = super::CloudSiteLinks {
+        base: Some("https://base.invalid/".to_string()),
+        contact: Some("https://contact.invalid/opt-out".to_string()),
+        download: Some("https://download.invalid/releases".to_string()),
+    };
+    let html = super::about_html(&links);
+    // Philosophy, in plain words (adapted from docs/philosophy.md).
+    assert!(html.contains("About Meadow News"), "the branded heading");
+    assert!(html.contains("What this is"), "the what-is section");
+    assert!(
+        html.contains("understand the world somewhat better"),
+        "the promise, adapted"
+    );
+    // The gist method, honest to the C06 pipeline.
+    assert!(
+        html.contains("How a gist is made"),
+        "the gist-method section"
+    );
+    assert!(html.contains("grounded in that text"), "grounding stated");
+    assert!(
+        html.contains("full article text is discarded"),
+        "discard stated"
+    );
+    assert!(html.contains("extractive summary"), "fallback stated");
+    assert!(
+        html.contains("opts out of text and data mining"),
+        "TDM opt-outs"
+    );
+    // The privacy promises the posture actually implements.
+    assert!(html.contains("What we never do"), "the never-do section");
+    for promise in [
+        "No accounts, no cookies, no tracking and no analytics scripts.",
+        "No article images and no full article text, ever.",
+        "No ads, no paid tier and no sponsored placement.",
+    ] {
+        assert!(html.contains(promise), "the promise: {promise}");
+    }
+    assert!(html.contains("Privacy, plainly"), "the privacy summary");
+    assert!(
+        html.contains("href=\"/privacy\""),
+        "the privacy page linked"
+    );
+    // Sources and attribution.
+    assert!(
+        html.contains("Sources and attribution"),
+        "the attribution section"
+    );
+    assert!(html.contains("links to the original article"), "links out");
+    // The configured links.
+    assert!(
+        html.contains("href=\"https://download.invalid/releases\""),
+        "the download link"
+    );
+    assert!(
+        html.contains("href=\"https://contact.invalid/opt-out\""),
+        "the contact link"
+    );
+    assert!(html.contains("Opt-out and takedown"), "the contact section");
+    // The canonical link, from base_url with its trailing slash trimmed.
+    assert!(
+        html.contains("<link rel=\"canonical\" href=\"https://base.invalid/about\">"),
+        "the canonical link"
+    );
+    // No third-party resources or scripts anywhere on the page.
+    assert!(!html.contains("<script src=\"http"), "no external scripts");
+    assert!(!html.contains("<img"), "no images on the page");
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c12_about_placeholders_when_links_unset() {
+    // C12: unset config links render plainly-marked placeholders, never a
+    // dead link and never an address baked into the code.
+    let html = super::about_html(&super::CloudSiteLinks::default());
+    assert!(
+        html.contains("the first release is not out yet"),
+        "the download placeholder"
+    );
+    assert!(
+        html.contains("the opt-out and takedown contact address is being set up"),
+        "the contact placeholder"
+    );
+    assert!(
+        !html.contains("https://"),
+        "no external URL at all while unset"
+    );
+    assert!(
+        !html.contains("rel=\"canonical\""),
+        "no canonical without base_url"
+    );
+    // The privacy page carries the same contact placeholder discipline.
+    let privacy = super::privacy_html(&super::CloudSiteLinks::default());
+    assert!(privacy.contains("the opt-out and takedown contact address is being set up"));
+    assert!(!privacy.contains("https://"), "no external URL while unset");
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c12_privacy_page_states_the_collection_posture() {
+    // C12: the /privacy page states exactly what the code does - no
+    // personal data, aggregate operational counts kept ~14 days (C11),
+    // full text discarded (C06), GET/HEAD only and rate-limited (C09) -
+    // and never claims to speak for browsers or networks.
+    let links = super::CloudSiteLinks {
+        base: Some("https://base.invalid".to_string()),
+        contact: Some("mailto:contact@example.invalid".to_string()),
+        download: None,
+    };
+    let html = super::privacy_html(&links);
+    assert!(
+        html.contains("<title>Privacy · Meadow News</title>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("collects no personal data"),
+        "the headline claim"
+    );
+    assert!(
+        html.contains("about 14 days"),
+        "the honest retention window (C11)"
+    );
+    assert!(
+        html.contains("No IP addresses are logged"),
+        "the log posture"
+    );
+    assert!(
+        html.contains("fetched only to write a gist"),
+        "the discard rule"
+    );
+    assert!(html.contains("GET and HEAD requests"), "the read-only rule");
+    assert!(
+        html.contains("This page describes the service"),
+        "the scope honesty"
+    );
+    assert!(
+        html.contains("href=\"mailto:contact@example.invalid\""),
+        "the contact link"
+    );
+    assert!(
+        html.contains("<link rel=\"canonical\" href=\"https://base.invalid/privacy\">"),
+        "the canonical link"
+    );
+    assert!(!html.contains("<img"), "no images on the page");
+}

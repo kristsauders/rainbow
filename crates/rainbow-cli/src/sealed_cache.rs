@@ -185,12 +185,14 @@ pub(crate) fn plan_story(conn: &Connection, s: &Story) -> Option<SealedPlan> {
     })
 }
 
-/// Plan for `/about`: a static page with no time content, cached per
-/// window like the plan's CDN rules say (cache `/about`).
-pub(crate) fn plan_about() -> SealedPlan {
+/// Plan for the static text pages (`/about`, `/privacy`, C12): no time
+/// content, cached per window like the plan's CDN rules say (cache
+/// `/about`). The key carries the route so the two pages never share an
+/// entry.
+pub(crate) fn plan_static(route: &str) -> SealedPlan {
     let window = SealedWindow::current();
     SealedPlan {
-        key: format!("/about|{}|static", window.index),
+        key: format!("{route}|{}|static", window.index),
         window,
     }
 }

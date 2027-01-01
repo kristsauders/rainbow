@@ -259,6 +259,24 @@ pub(crate) fn page(title: &str, body: &str) -> String {
     page_with_head(title, body, "")
 }
 
+/// C12 (owner decision 2027-01-01): the cloud build renders the public
+/// brand **Meadow News** in its page titles and header; the local build
+/// keeps the Rainbow brand and the local surface is untouched. Code
+/// identifiers stay `rainbow` everywhere - this is presentation only.
+#[cfg(feature = "cloud")]
+pub(crate) const BRAND: &str = "Meadow News";
+#[cfg(not(feature = "cloud"))]
+pub(crate) const BRAND: &str = "Rainbow";
+
+/// C12: the cloud footer (the card's "footer links"): the brand line and
+/// the two static pages. Local pages carry no footer (the shell stays
+/// byte-identical there).
+#[cfg(feature = "cloud")]
+pub(crate) fn cloud_footer_html() -> String {
+    "<footer class=\"site-foot\"><p class=\"foot-brand\">Meadow News: a free, anonymous news feed of short gists with links to the publishers.</p><p class=\"foot-links\"><a href=\"/about\">About</a><a href=\"/privacy\">Privacy</a></p></footer>"
+        .to_string()
+}
+
 /// T91: the page shell with an extra head fragment. The feed passes the
 /// next-page prefetch link here; an empty fragment keeps `page()` output
 /// byte-identical to before.
@@ -282,9 +300,16 @@ pub(crate) fn page_with_head(title: &str, body: &str, head_extra: &str) -> Strin
     } else {
         format!(r#" class="{}""#, body_cls.join(" "))
     };
+    // C12: the cloud footer between </main> and the bundle script; the
+    // local build renders nothing there.
+    #[cfg(feature = "cloud")]
+    let footer = cloud_footer_html();
+    #[cfg(not(feature = "cloud"))]
+    let footer = String::new();
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%2327272a'/%3E%3Crect%20x='8'%20y='10'%20width='16'%20height='4'%20rx='2'%20fill='%23fafafa'/%3E%3Crect%20x='8'%20y='18'%20width='10'%20height='4'%20rx='2'%20fill='%23a1a1aa'/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/ui.css?v={cssv}"><script src="/assets/boot.js?v={bootv}"></script>{pwa}{head_extra}</head><body{cv}><a class='skip' href='#main'>Skip to feed</a><header><a class="brand" href="/feed">Rainbow</a>{nav}<div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main id="main" tabindex="-1">{body}</main><script src="/assets/ui.js?v={jsv}" defer></script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · {brand}</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%2327272a'/%3E%3Crect%20x='8'%20y='10'%20width='16'%20height='4'%20rx='2'%20fill='%23fafafa'/%3E%3Crect%20x='8'%20y='18'%20width='10'%20height='4'%20rx='2'%20fill='%23a1a1aa'/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/ui.css?v={cssv}"><script src="/assets/boot.js?v={bootv}"></script>{pwa}{head_extra}</head><body{cv}><a class='skip' href='#main'>Skip to feed</a><header><a class="brand" href="/feed">{brand}</a>{nav}<div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main id="main" tabindex="-1">{body}</main>{footer}<script src="/assets/ui.js?v={jsv}" defer></script></body></html>"#,
         title = esc(title),
+        brand = BRAND,
         nav = nav_html(),
         pwa = PWA_HEAD,
         head_extra = head_extra,
@@ -292,6 +317,7 @@ pub(crate) fn page_with_head(title: &str, body: &str, head_extra: &str) -> Strin
         cssv = css_version(),
         jsv = js_version(),
         bootv = boot_version(),
+        footer = footer,
         body = body
     )
 }
@@ -820,18 +846,153 @@ pub(crate) fn cloud_search_html(conn: &Connection, q: &str, page_num: usize) -> 
     )
 }
 
-/// C02: the /about stub. The cloud nav links here from C02 on; C12
-/// replaces this with the full page (what the site is, how gists are
-/// made, the privacy promise, source attribution, opt-out/takedown
-/// contact and the local download link). Kept to plain placeholder copy
-/// so nothing is promised before it is written.
+/// C12: the site links the About/Privacy pages render, read from the
+/// `[cloud]` config knobs (`cloud.base_url`, `cloud.contact_url`,
+/// `cloud.download_url`). Every link is optional: an unset value renders
+/// plainly-marked placeholder text, never a dead link and never a
+/// personal email baked into the code (cloud-plan.md §12: the contact
+/// method is an owner decision, never a repo value).
 #[cfg(feature = "cloud")]
-pub(crate) fn about_html() -> String {
-    page(
-        "About",
-        "<div class=\"page-head\"><h1 class=\"page-title\">About</h1></div><p>This page is being written. Rainbow is an anonymous news feed: every story carries a short gist and a link to the original. There are no accounts, no cookies and no tracking.</p>",
-    )
+#[derive(Default)]
+pub(crate) struct CloudSiteLinks {
+    /// `cloud.base_url`
+    pub base: Option<String>,
+    /// `cloud.contact_url`
+    pub contact: Option<String>,
+    /// `cloud.download_url`
+    pub download: Option<String>,
 }
+
+/// C12: the opt-out/takedown contact line shared by /about and /privacy.
+/// Configured: a plain link. Unset: a clearly-marked placeholder.
+#[cfg(feature = "cloud")]
+fn contact_line(contact_url: Option<&str>) -> String {
+    match contact_url {
+        Some(url) => format!(
+            "<p><a href=\"{}\">Contact for opt-out, takedown and corrections</a></p>",
+            esc(url)
+        ),
+        None => "<p class=\"note\">Placeholder: the opt-out and takedown contact address is being set up; it will appear here.</p>".to_string(),
+    }
+}
+
+/// C12: the local reader's download line. Configured (`cloud.download_url`,
+/// filled by the C19/C20-era releases): a plain link to the releases page.
+/// Unset: a clearly-marked placeholder, because no release exists yet.
+#[cfg(feature = "cloud")]
+fn download_line(download_url: Option<&str>) -> String {
+    match download_url {
+        Some(url) => format!(
+            "<p><a class=\"btn\" href=\"{}\">Download the local reader</a></p><p class=\"note\">Free software for your own machine; the link points at the project's releases page.</p>",
+            esc(url)
+        ),
+        None => "<p class=\"note\">Placeholder: the first release is not out yet. The download link for the local reader will appear here when it is.</p>".to_string(),
+    }
+}
+
+/// C12: the canonical `<link>` for the static pages, from `cloud.base_url`
+/// when configured (the template ships a placeholder until deploy). The
+/// trailing slash is normalised so `base + path` is one clean URL; the
+/// value is config-author supplied and validated https, escaped here.
+#[cfg(feature = "cloud")]
+fn canonical_head(links: &CloudSiteLinks, path: &str) -> String {
+    match links.base.as_deref() {
+        Some(base) => format!(
+            "<link rel=\"canonical\" href=\"{}{path}\">",
+            esc(base.trim_end_matches('/'))
+        ),
+        None => String::new(),
+    }
+}
+
+/// C12: the /about page (cloud-plan.md §2): what the site is, the
+/// philosophy in plain words (adapted from docs/philosophy.md), how a gist
+/// is made, what is never done, the privacy promise, sources and
+/// attribution, the local reader download and the opt-out/takedown
+/// contact. Every claim here is checked against the implemented posture
+/// (C06 discard + TDM opt-outs, C09 read-only + no cookies, C11 aggregate
+/// logs); the copy promises nothing the code does not do.
+#[cfg(feature = "cloud")]
+pub(crate) fn about_html(links: &CloudSiteLinks) -> String {
+    let body = format!(
+        "<div class=\"page-head\"><h1 class=\"page-title\">About {brand}</h1></div>\
+         <div class=\"doc-page\">\
+         <section><h2>What this is</h2>\
+         <p>{brand} is a free, anonymous news feed. Each story is a short summary, a gist, written by a machine and checked against the article it came from, with a link to the original at the publisher. There is no full article text, no images, no accounts and no ads here.</p>\
+         <p>The aim is simple: spend a little time here and you will understand the world somewhat better. Then you can go and live in it. A short visit is a success, and so is a day without opening the feed. There are no streaks, badges, breaking banners or notifications to pull you back; the feed is a tool, not a habit to be hooked.</p></section>\
+         <section><h2>How a gist is made</h2><ul>\
+         <li>The service fetches the publisher's public article text through a guarded fetcher: once per page, politely, behind robots.txt, and only where the publisher is welcome.</li>\
+         <li>A language model writes a short, plain summary grounded in that text. Every reply is checked against the article, and a gist that fails its grounding checks is not published. Contested claims are attributed the way the source states them, never as established fact.</li>\
+         <li>When the model is unavailable or a reply fails its checks, the story keeps an extractive summary chosen from the publisher's own feed description. The reader never waits on a model.</li>\
+         <li>When a gist is done, the full article text is discarded. The service keeps the gist and the link, not the article.</li>\
+         <li>If a publisher opts out of text and data mining, in robots.txt or in its terms, the service does not fetch its full text; such sources appear with extractive summaries from their feed description only.</li></ul></section>\
+         <section><h2>What we never do</h2><ul>\
+         <li>No accounts, no cookies, no tracking and no analytics scripts.</li>\
+         <li>No article images and no full article text, ever. The feed is gists and links.</li>\
+         <li>No ads, no paid tier and no sponsored placement. The service is free and stays free.</li>\
+         <li>No engagement tricks: no streaks, rewards, urgency or autoplay designed to keep you pulling.</li>\
+         <li>No inferences about who you are. The machine is a clerk, not a columnist: it gathers, sorts, compares and quotes. It has no opinions and does not pretend to be a person.</li></ul></section>\
+         <section><h2>Privacy, plainly</h2>\
+         <p>The site asks for nothing about you. There are no sign-ins, no cookies and no third-party requests: every page loads its own assets from this site alone. The server keeps aggregate operational numbers only (request counts, status codes, how long things took), which identify no one; the logs carry no IP addresses, no query text and no article text. The topic choices you make on the Topics page live only in your browser and are never sent to the server.</p>\
+         <p><a href=\"/privacy\">Read the privacy page</a> for the full, plain-language list.</p></section>\
+         <section><h2>Sources and attribution</h2>\
+         <p>Stories come from a curated list of publisher feeds. Every card names its publisher and links to the original article; reading at the source is always one tap away and never discouraged. The full text is never republished here, and fetching stays conservative: once per page, slowly, and never where a publisher says no.</p></section>\
+         <section><h2>Run the full reader yourself</h2>\
+         <p>The complete version of this product runs on your own machine: the local reader fetches your own sources, keeps everything local and private, and has every feature (full text, images, search, saved items, ask and research). It is free software.</p>{download}</section>\
+         <section><h2>Opt-out and takedown</h2>\
+         <p>Publishers and authors are in charge of their own work. To exclude a source, ask for a story or gist to be removed, or report an error, use the contact below. Opt-outs are honoured automatically (no full text is fetched from opted-out sources) and takedown requests are actioned, not buried.</p>{contact}</section>\
+         </div>",
+        brand = BRAND,
+        download = download_line(links.download.as_deref()),
+        contact = contact_line(links.contact.as_deref()),
+    );
+    page_with_head("About", &body, &canonical_head(links, "/about"))
+}
+
+/// C12: the /privacy page (cloud-plan.md §4: "a privacy page stating the
+/// 'no data' model in plain language"). The honest scope: the service
+/// collects no personal data and keeps aggregate operational counts only
+/// (C11); it never claims to speak for browsers, networks or intermediaries.
+#[cfg(feature = "cloud")]
+pub(crate) fn privacy_html(links: &CloudSiteLinks) -> String {
+    let body = format!(
+        "<div class=\"page-head\"><h1 class=\"page-title\">Privacy</h1><p>What this service collects, in plain words.</p></div>\
+         <div class=\"doc-page\">\
+         <section><h2>The short version</h2>\
+         <p>{brand} collects no personal data. There are no accounts, no cookies, no analytics and no tracking. The site cannot build a profile of you, because it never learns anything about you.</p></section>\
+         <section><h2>What the server keeps</h2><ul>\
+         <li>Aggregate operational numbers: request counts, status codes, timing, cache state, and pipeline and budget counters. They identify no one and are kept on the server for about 14 days.</li>\
+         <li>Nothing reader-side. No IP addresses are logged, and no user agents, query text, article text or secrets appear in the logs.</li>\
+         <li>Abuse limits hold request addresses in memory for the length of a rate-limit window, and never store or log them.</li></ul></section>\
+         <section><h2>What your browser keeps</h2>\
+         <p>Your topic selection and your layout and theme choices live in this browser's local storage. They are never sent to the server.</p></section>\
+         <section><h2>Articles and gists</h2><ul>\
+         <li>Full article text is fetched only to write a gist, then discarded in the same step. It is never stored and never served.</li>\
+         <li>Publishers' text-and-data-mining and AI opt-outs are respected before any fetch.</li>\
+         <li>The site is read-only (it accepts GET and HEAD requests) and rate-limited to stay fast for everyone.</li></ul></section>\
+         <section><h2>What we cannot speak for</h2>\
+         <p>This page describes the service. Your browser, your network and any intermediary in between see ordinary request information; that is outside what this service controls or collects.</p></section>\
+         <section><h2>Contact</h2>{contact}</section>\
+         </div>",
+        brand = BRAND,
+        contact = contact_line(links.contact.as_deref()),
+    );
+    page_with_head("Privacy", &body, &canonical_head(links, "/privacy"))
+}
+
+/// C12: the `/robots.txt` served by the cloud build. The public surface is
+/// crawlers' food: every article lives at its publisher, this service
+/// serves gists and links, and it honours robots.txt and TDM/AI opt-outs
+/// per source. The sitemap is deliberately absent (the feed is the index);
+/// revisit if the surface grows.
+#[cfg(feature = "cloud")]
+pub(crate) const ROBOTS_TXT: &str = concat!(
+    "# Meadow News: a public feed of short gists with links to the publishers.\n",
+    "# Every article lives at its publisher; this service serves summaries and\n",
+    "# links only, and it honours robots.txt and TDM/AI opt-outs per source.\n",
+    "User-agent: *\n",
+    "Allow: /\n",
+);
 
 /// C03: one-line descriptions for the topics the starter pack and common
 /// feeds use, so the cloud picker can say what a topic covers without a

@@ -39,10 +39,14 @@ pub const KNOWN_KEYS: &[&str] = &[
     // exist so the template (data/config.cloud.toml) and operators have
     // one documented home for the cloud knobs; the consumers land with
     // C06 (opt-outs), C08 (cache window), C10 (admin port) and C12
-    // (base/contact URLs). `allowed_remote_host` is a constant mirror of
-    // the compiled allowlist, checked for drift below.
+    // (base/contact/download URLs). `allowed_remote_host` is a constant
+    // mirror of the compiled allowlist, checked for drift below.
     "cloud.base_url",
     "cloud.contact_url",
+    // C12: the local reader's download/release page link shown on /about
+    // (https only). Absent = the About page carries a plainly-marked
+    // placeholder until the first release exists; no dead link.
+    "cloud.download_url",
     "cloud.cache_window_secs",
     "cloud.max_input_chars",
     "cloud.ai_optout_domains",
@@ -364,6 +368,16 @@ fn cloud_knob_posture_errors(entries: &[(String, String)]) -> Vec<String> {
         errors.push(
             "cloud.contact_url must be an https URL or a mailto: address (the opt-out/ \
              takedown contact shown on /about, C12)"
+                .to_string(),
+        );
+    }
+    if let Some(v) = config_value(entries, "cloud.download_url")
+        && !v.starts_with("https://")
+    {
+        errors.push(
+            "cloud.download_url must be an https URL (the local reader's download/ \
+             release page link shown on /about, C12); leave it unset until the \
+             first release exists"
                 .to_string(),
         );
     }
@@ -804,6 +818,10 @@ mod tests {
             "profile = \"cloud\"\n[cloud]\ncontact_url = \"example.invalid\"\n",
             "cloud.contact_url",
         );
+        assert_cloud_rejects(
+            "profile = \"cloud\"\n[cloud]\ndownload_url = \"ftp://example.invalid/\"\n",
+            "cloud.download_url",
+        );
         // The operator-facing cap and the call-shape cap must agree.
         assert_cloud_rejects(
             "profile = \"cloud\"\n[cloud]\nmax_input_chars = \"6000\"\n\
@@ -1031,6 +1049,35 @@ mod tests {
         assert_cloud_rejects(
             "profile = \"cloud\"\n[cloud]\nlog_level = \"\"\n",
             "cloud.log_level",
+        );
+    }
+
+    #[test]
+    fn c12_download_url_key_parsed_and_validated() {
+        // C12: the local reader's download/release link on /about. The
+        // key is known, https-only, and absent is the clean placeholder
+        // state (the page says so plainly until the first release).
+        let (entries, unknown) = parse_config(
+            "profile = \"cloud\"\n[cloud]\ndownload_url = \"https://example.invalid/download\"\n",
+        );
+        assert!(unknown.is_empty(), "the C12 key is known: {unknown:?}");
+        assert_eq!(
+            config_value(&entries, "cloud.download_url").as_deref(),
+            Some("https://example.invalid/download")
+        );
+        assert!(
+            cloud_posture_errors(&entries).is_empty(),
+            "an https download_url is clean"
+        );
+        let (entries, _) = parse_config("profile = \"cloud\"\n");
+        assert!(
+            cloud_posture_errors(&entries).is_empty(),
+            "an absent download_url is clean (placeholder state)"
+        );
+        // A non-https value is refused with a plain error naming the key.
+        assert_cloud_rejects(
+            "profile = \"cloud\"\n[cloud]\ndownload_url = \"http://example.invalid/\"\n",
+            "cloud.download_url",
         );
     }
 

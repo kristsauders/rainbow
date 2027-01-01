@@ -33,6 +33,8 @@ C10_HOME=""
 C10_HOME2=""
 C11_HOME=""
 C11_HOME2=""
+C12_HOME=""
+C12_HOME2=""
 
 # Build the cloud binary locked (no manifest drift), with the cloud
 # feature: that is the only build the rainbow-cloud target means (C01).
@@ -50,7 +52,9 @@ cleanup() {
   if [ -n "${c10_srv:-}" ]; then kill "$c10_srv" 2>/dev/null || true; fi
   if [ -n "${c10_srv2:-}" ]; then kill "$c10_srv2" 2>/dev/null || true; fi
   if [ -n "${c11_srv:-}" ]; then kill "$c11_srv" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"} ${C10_HOME:+"$C10_HOME"} ${C10_HOME2:+"$C10_HOME2"} ${C11_HOME:+"$C11_HOME"} ${C11_HOME2:+"$C11_HOME2"}
+  if [ -n "${c12_srv:-}" ]; then kill "$c12_srv" 2>/dev/null || true; fi
+  if [ -n "${c12_srv2:-}" ]; then kill "$c12_srv2" 2>/dev/null || true; fi
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"} ${C10_HOME:+"$C10_HOME"} ${C10_HOME2:+"$C10_HOME2"} ${C11_HOME:+"$C11_HOME"} ${C11_HOME2:+"$C11_HOME2"} ${C12_HOME:+"$C12_HOME"} ${C12_HOME2:+"$C12_HOME2"}
 }
 trap cleanup EXIT
 
@@ -757,7 +761,7 @@ fi
 # 4. Same window, same bytes: two requests to each cacheable page are
 # byte-identical (the miss-rendered page and the cached page included).
 c08_ok=1
-for c08_path in / /feed "/feed?topic=science" /story/1 /topics /about; do
+for c08_path in / /feed "/feed?topic=science" /story/1 /topics /about /privacy; do
   a=$(c08_hash "$c08_path")
   b=$(c08_hash "$c08_path")
   if [ "$a" != "$b" ]; then
@@ -767,12 +771,12 @@ for c08_path in / /feed "/feed?topic=science" /story/1 /topics /about; do
   fi
 done
 if [ "$c08_ok" -eq 1 ]; then
-  echo "cloud_check: c08 same window, byte-identical pages (/ /feed ?topic= /story/1 /topics /about)"
+  echo "cloud_check: c08 same window, byte-identical pages (/ /feed ?topic= /story/1 /topics /about /privacy)"
 fi
 
 # 5. The window contract on the wire: public, max-age=window,
 # stale-while-revalidate=2*window (default window 300 s).
-for c08_path in /feed /story/1 /topics /about; do
+for c08_path in /feed /story/1 /topics /about /privacy; do
   if c08_headers "$c08_path" | tr -d '\r' | grep -qi '^cache-control: public, max-age=300, stale-while-revalidate=600$'; then
     echo "cloud_check: c08 $c08_path carries the window contract"
   else
@@ -1444,5 +1448,216 @@ expect_refusal "c11 a malformed log_level is refused" 'cloud.log_level' \
 step "c11 unit tests" cargo test -p rainbow-cli --features cloud --lib c11_
 step "c11 config knob tests" cargo test -p rainbow-config c11_
 step "c11 HTTP tests" cargo test -p rainbow-cli --features cloud --test cloud_http c11_
+
+# ---- C12: the About/Privacy pages, robots.txt, footer and brand ----
+# (cloud-plan.md §2 /about row and §4 privacy page; the card in
+# cloud-work.md). The pages carry no third-party URLs, the links come
+# from the [cloud] config knobs, and unset knobs render placeholders.
+
+C12_HOME=$(mktemp -d)
+C12_HOME2=$(mktemp -d)
+c12_port=$(free_port)
+c12_port2=$(free_port)
+cat >"$C12_HOME/config.toml" <<'EOF'
+profile = "cloud"
+[scheduler]
+enabled = "false"
+[cloud]
+base_url = "https://base.invalid"
+contact_url = "https://contact.invalid/opt-out"
+download_url = "https://download.invalid/releases"
+EOF
+# The placeholder home: a cloud config with no [cloud] URL knobs at all.
+printf 'profile = "cloud"\n[scheduler]\nenabled = "false"\n' > "$C12_HOME2/config.toml"
+step "c12 init (fixture corpus)" env RAINBOW_HOME="$C12_HOME" "$CLOUD_BIN" init
+env RAINBOW_HOME="$C12_HOME" "$CLOUD_BIN" serve "127.0.0.1:$c12_port" >"$C12_HOME/serve.log" 2>&1 &
+c12_srv=$!
+c12_up=0
+for _ in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:$c12_port/healthz"; then c12_up=1; break; fi
+  sleep 0.1
+done
+if [ "$c12_up" -ne 1 ]; then
+  echo "FAIL: c12 serve did not start (see $C12_HOME/serve.log)"
+  fail=1
+fi
+
+c12_headers() { curl -sS -o /dev/null -D - "http://127.0.0.1:$c12_port$1"; }
+
+# 1. /about carries every section the card names (philosophy, gist
+# method, privacy promises, download link, contact link) and the
+# canonical from base_url - over a real socket, as a browser sees it.
+c12_about=$(curl -fsS "http://127.0.0.1:$c12_port/about")
+c12_about_ok=1
+for c12_needle in \
+  "About Meadow News" \
+  "What this is" \
+  "understand the world somewhat better" \
+  "How a gist is made" \
+  "grounded in that text" \
+  "full article text is discarded" \
+  "opts out of text and data mining" \
+  "What we never do" \
+  "No accounts, no cookies, no tracking and no analytics scripts." \
+  "No article images and no full article text, ever." \
+  "No ads, no paid tier and no sponsored placement." \
+  "Sources and attribution" \
+  "href=\"/privacy\"" \
+  "href=\"https://download.invalid/releases\"" \
+  "href=\"https://contact.invalid/opt-out\"" \
+  "Opt-out and takedown" \
+  "<link rel=\"canonical\" href=\"https://base.invalid/about\">" \
+  "<title>About · Meadow News</title>" \
+; do
+  if ! printf '%s' "$c12_about" | grep -qF "$c12_needle"; then
+    echo "FAIL: c12 /about is missing \"$c12_needle\""
+    fail=1; c12_about_ok=0
+  fi
+done
+if [ "$c12_about_ok" -eq 1 ]; then
+  echo "cloud_check: c12 /about carries the philosophy, gist method, privacy promises, download and contact"
+fi
+# No cookie on the static pages, and the method gate covers them too.
+if c12_headers /about | grep -qi '^set-cookie:'; then
+  echo "FAIL: c12 /about sets a cookie"; fail=1
+else
+  echo "cloud_check: c12 /about sets no cookie"
+fi
+c12_code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$c12_port/about")
+if [ "$c12_code" = "405" ]; then
+  echo "cloud_check: c12 POST /about is 405 (the read-only gate covers the new routes)"
+else
+  echo "FAIL: c12 POST /about returned $c12_code, want 405"; fail=1
+fi
+
+# 2. No third-party URLs: every absolute URL on /about is one the
+# operator configured (base/contact/download), and no images or external
+# scripts ride along.
+curl -fsS -o "$C12_HOME/about.html" "http://127.0.0.1:$c12_port/about" || fail=1
+if ! python3 - "$C12_HOME/about.html" <<'PYEOF'
+import sys
+html = open(sys.argv[1]).read()
+allowed = {
+    "https://base.invalid/about",
+    "https://contact.invalid/opt-out",
+    "https://download.invalid/releases",
+}
+urls = []
+for attr in ('href="', 'src="'):
+    rest = html
+    while True:
+        i = rest.find(attr)
+        if i < 0:
+            break
+        rest = rest[i + len(attr):]
+        j = rest.find('"')
+        if j < 0:
+            break
+        v = rest[:j]
+        rest = rest[j:]
+        if v.startswith("http://") or v.startswith("https://"):
+            urls.append(v)
+bad = [u for u in urls if u not in allowed]
+assert not bad, f"unconfigured external URLs: {bad}"
+assert "<img" not in html, "the page carries an image"
+assert '<script src="http' not in html, "the page carries an external script"
+PYEOF
+then
+  echo "FAIL: c12 /about carries a URL outside the configured set"
+  fail=1
+else
+  echo "cloud_check: c12 /about carries no third-party URL, image or external script"
+fi
+
+# 3. /privacy states the collection posture; /robots.txt is plain text
+# with the allow-all directive; both seal like the rest of the surface.
+c12_privacy=$(curl -fsS "http://127.0.0.1:$c12_port/privacy")
+c12_privacy_ok=1
+for c12_needle in \
+  "collects no personal data" \
+  "about 14 days" \
+  "No IP addresses are logged" \
+  "fetched only to write a gist" \
+  "GET and HEAD requests" \
+  "href=\"https://contact.invalid/opt-out\"" \
+  "<link rel=\"canonical\" href=\"https://base.invalid/privacy\">" \
+; do
+  if ! printf '%s' "$c12_privacy" | grep -qF "$c12_needle"; then
+    echo "FAIL: c12 /privacy is missing \"$c12_needle\""
+    fail=1; c12_privacy_ok=0
+  fi
+done
+if [ "$c12_privacy_ok" -eq 1 ]; then
+  echo "cloud_check: c12 /privacy states the collection posture and seals"
+fi
+c12_robots=$(curl -fsS "http://127.0.0.1:$c12_port/robots.txt")
+if printf '%s' "$c12_robots" | grep -qF "User-agent: *" \
+  && printf '%s' "$c12_robots" | grep -qF "Allow: /" \
+  && c12_headers /robots.txt | tr -d '\r' | grep -qi '^content-type: text/plain' \
+  && c12_headers /robots.txt | tr -d '\r' | grep -qi '^cache-control: public, max-age=3600'; then
+  echo "cloud_check: c12 /robots.txt is plain text, allow-all and cacheable"
+else
+  echo "FAIL: c12 /robots.txt wrong shape or headers"; fail=1
+fi
+# The static pages seal: same window, same bytes, window contract.
+c12_seal_ok=1
+for c12_path in /about /privacy; do
+  a=$(curl -fsS "http://127.0.0.1:$c12_port$c12_path" | sha256sum | cut -d' ' -f1)
+  b=$(curl -fsS "http://127.0.0.1:$c12_port$c12_path" | sha256sum | cut -d' ' -f1)
+  if [ "$a" != "$b" ]; then
+    echo "FAIL: c12 $c12_path differs between requests in the same window"
+    fail=1; c12_seal_ok=0
+  fi
+  if ! c12_headers "$c12_path" | tr -d '\r' | grep -qi '^cache-control: public, max-age=300, stale-while-revalidate=600$'; then
+    echo "FAIL: c12 $c12_path missing the window contract"
+    fail=1; c12_seal_ok=0
+  fi
+done
+if [ "$c12_seal_ok" -eq 1 ]; then
+  echo "cloud_check: c12 /about and /privacy seal (same window, same bytes, window contract)"
+fi
+
+# 4. The footer links the static pages on the feed, and the cloud brand
+# renders in the page title and header.
+c12_foot_ok=1
+for c12_path in /feed /about /privacy; do
+  c12_page=$(curl -fsS "http://127.0.0.1:$c12_port$c12_path")
+  for c12_needle in '<footer class="site-foot">' 'href="/about"' 'href="/privacy"' "· Meadow News</title>" '>Meadow News</a>'; do
+    if ! printf '%s' "$c12_page" | grep -qF "$c12_needle"; then
+      echo "FAIL: c12 $c12_path is missing \"$c12_needle\""
+      fail=1; c12_foot_ok=0
+    fi
+  done
+done
+if [ "$c12_foot_ok" -eq 1 ]; then
+  echo "cloud_check: c12 the footer and the Meadow News brand render on the cloud pages"
+fi
+
+# 5. The placeholder branch: a cloud config with no [cloud] URL knobs
+# renders plainly-marked placeholders, never a dead link.
+env RAINBOW_HOME="$C12_HOME2" "$CLOUD_BIN" serve "127.0.0.1:$c12_port2" >"$C12_HOME2/serve.log" 2>&1 &
+c12_srv2=$!
+c12_up2=0
+for _ in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:$c12_port2/healthz"; then c12_up2=1; break; fi
+  sleep 0.1
+done
+if [ "$c12_up2" -ne 1 ]; then
+  echo "FAIL: c12 placeholder serve did not start (see $C12_HOME2/serve.log)"
+  fail=1
+fi
+c12_ph_about=$(curl -fsS "http://127.0.0.1:$c12_port2/about")
+if printf '%s' "$c12_ph_about" | grep -qF "the first release is not out yet" \
+  && printf '%s' "$c12_ph_about" | grep -qF "the opt-out and takedown contact address is being set up" \
+  && ! printf '%s' "$c12_ph_about" | grep -qF "https://"; then
+  echo "cloud_check: c12 unset config links render placeholders, no dead links"
+else
+  echo "FAIL: c12 placeholder branch wrong"; fail=1
+fi
+
+# 6. The unit, HTTP and config-knob halves of the C12 contract.
+step "c12 unit tests" cargo test -p rainbow-cli --features cloud --lib c12_
+step "c12 config knob tests" cargo test -p rainbow-config c12_
+step "c12 HTTP tests" cargo test -p rainbow-cli --features cloud --test cloud_http c12_
 
 exit "$fail"

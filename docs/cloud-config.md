@@ -39,7 +39,8 @@ of both builds.
   `max_input_chars` or `admin_port`; a `cloud.max_input_chars` that
   disagrees with `model.summary.input_max_chars`; `ai_optout_domains`
   entries that are not bare domains; `base_url` that is not https;
-  `contact_url` that is neither https nor `mailto:`.
+  `contact_url` that is neither https nor `mailto:`; `download_url`
+  (C12) that is not https.
 - Malformed C09 rate-limit knobs: `cloud.search_rate_limit` or
   `cloud.rate_limit_per_min` that are not positive integers of requests
   per minute; `cloud.trust_forwarded_for` that is neither `"true"` nor
@@ -89,8 +90,9 @@ The cloud configures one provider for the one model task:
 
 | Key | Meaning | Consumer |
 |---|---|---|
-| `base_url` | The public site's https URL (canonical links, About). Placeholder until deploy. | C12 |
-| `contact_url` | Opt-out/takedown contact shown on `/about` (https or `mailto:`; never a personal email in the repo). | C12 |
+| `base_url` | The public site's https URL (canonical links on `/about` and `/privacy`). Placeholder until deploy. | C12 |
+| `contact_url` | Opt-out/takedown contact shown on `/about` and `/privacy` (https or `mailto:`; never a personal email in the repo). Unset renders placeholder text, not a link. | C12 |
+| `download_url` | The local reader's download/release page link on `/about` (https only). No release exists yet, so the template ships a placeholder for the C19/C20-era releases to fill; delete the line and `/about` carries a clearly-marked "not released yet" placeholder instead of a dead link. | C12 |
 | `cache_window_secs` | Sealed-render window: each feed page renders once per window and is served byte-identical. Plan default 300. | C08 |
 | `max_input_chars` | Operator-facing cap on article characters sent to the model; must agree with `model.summary.input_max_chars` (validate refuses drift). | template/C05 |
 | `ai_optout_domains` | Publisher domains with a TDM/AI opt-out: no gist text is fetched from them. Comma-separated bare domains; empty for now. | C06 |

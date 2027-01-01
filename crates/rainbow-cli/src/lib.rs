@@ -153,9 +153,13 @@ pub(crate) use render::{
 
 /// C02: the cloud-only presentation seam (minimal story page, gist-card
 /// search, /about stub). Compiled out of the local build with the same
-/// feature that trims the route surface. C03 adds the topics picker page.
+/// feature that trims the route surface. C03 adds the topics picker page;
+/// C12 replaces the /about stub with the real About/Privacy pages.
 #[cfg(feature = "cloud")]
-pub(crate) use render::{about_html, cloud_search_html, cloud_story_html, cloud_topics_html};
+pub(crate) use render::{
+    CloudSiteLinks, ROBOTS_TXT, about_html, cloud_search_html, cloud_story_html, cloud_topics_html,
+    privacy_html,
+};
 
 /// G19: jobs seam re-exported so the rest of the crate keeps
 /// resolving these names from the crate root.

@@ -39,10 +39,13 @@ use crate::{
     stream_bounded, task_daily_limit, toggle_source, undo_diary, unsave_story,
 };
 // C02: the cloud route surface uses its own presentation seam (minimal
-// story page, gist-card search, /about stub); those live in render.rs
-// behind the same feature.
+// story page, gist-card search); those live in render.rs behind the same
+// feature. C12 adds the About/Privacy pages and their config links.
 #[cfg(feature = "cloud")]
-use crate::{about_html, cloud_search_html, cloud_story_html, cloud_topics_html};
+use crate::{
+    CloudSiteLinks, ROBOTS_TXT, about_html, cloud_search_html, cloud_story_html, cloud_topics_html,
+    privacy_html,
+};
 
 /// Preference topics are learned labels, not free text: the API bounds
 /// them (after trimming) so a client cannot store arbitrarily large
@@ -78,6 +81,22 @@ const KNOWN_FEATURES: [&str; 12] = [
     "lemmy_threads",
     "images",
 ];
+
+/// C12: the site links for the About/Privacy pages, read from the
+/// `[cloud]` config knobs. An empty string counts as unset (the page then
+/// carries its placeholder line); the shapes themselves are refused by
+/// `validate` (base/download https, contact https or mailto), so the
+/// renderer only ever sees clean values.
+#[cfg(feature = "cloud")]
+fn cloud_site_links(entries: &[(String, String)]) -> CloudSiteLinks {
+    let opt =
+        |key: &str| rainbow_config::config_value(entries, key).filter(|v| !v.trim().is_empty());
+    CloudSiteLinks {
+        base: opt("cloud.base_url"),
+        contact: opt("cloud.contact_url"),
+        download: opt("cloud.download_url"),
+    }
+}
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn handle(stream: &mut TcpStream) {
@@ -254,6 +273,22 @@ fn handle_inner(stream: &mut TcpStream) {
     // without touching (or migrating) the DB. GET/HEAD only, like the rest of
     // the read surface.
     if method == "GET" || method == "HEAD" {
+        // C12: the cloud build serves a plain robots.txt from the fast
+        // path (no DB). The public surface is crawlers' food - gists and
+        // links, every article at its publisher - so everything is
+        // allowed; the service honours robots.txt and TDM/AI opt-outs per
+        // source itself.
+        #[cfg(feature = "cloud")]
+        if path == "/robots.txt" {
+            respond_with_extra(
+                stream,
+                200,
+                "text/plain; charset=utf-8",
+                ROBOTS_TXT,
+                "Cache-Control: public, max-age=3600\r\n",
+            );
+            return;
+        }
         if path == "/assets/ui.css" {
             respond_with_extra(
                 stream,
@@ -1228,17 +1263,20 @@ fn handle_inner(stream: &mut TcpStream) {
                 return;
             }
         }
-        // C02: /about is the one new cloud nav item (cloud-plan.md §2).
-        // Stub here; C12 writes the full page (philosophy, how gists are
+        // C02/C12: /about is the one new cloud nav item (cloud-plan.md
+        // §2); C12 fills it (what the site is, philosophy, how gists are
         // made, privacy promise, attribution, opt-out contact, local
-        // download link).
+        // download link) and adds /privacy beside it (cloud-plan.md §4),
+        // linked from the footer of every cloud page. The site links
+        // (base/contact/download URLs) come from the [cloud] config knobs;
+        // unset values render placeholder text, never a dead link.
         //
         // C08: sealed like the rest of the public surface (the plan's CDN
-        // rules cache /about). The page is static - no time content - so
-        // it keys on the window alone.
+        // rules cache /about). The pages are static - no time content - so
+        // they key on the window alone.
         #[cfg(feature = "cloud")]
-        if path == "/about" {
-            let plan = crate::sealed_cache::plan_about();
+        if path == "/about" || path == "/privacy" {
+            let plan = crate::sealed_cache::plan_static(&path);
             if let Some((body, etag)) =
                 crate::sealed_cache::cache().get(&plan.key, plan.window.index)
             {
@@ -1252,7 +1290,13 @@ fn handle_inner(stream: &mut TcpStream) {
                 );
                 return;
             }
-            sealed_render_response(stream, &about_html(), Some(&plan), &headers);
+            let links = cloud_site_links(&config_entries());
+            let html = if path == "/about" {
+                about_html(&links)
+            } else {
+                privacy_html(&links)
+            };
+            sealed_render_response(stream, &html, Some(&plan), &headers);
             return;
         }
         // C01: saved items are per-user server state; the cloud has none.

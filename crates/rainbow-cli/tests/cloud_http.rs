@@ -2012,3 +2012,259 @@ fn c11_ops_metrics_rollup_flushed() {
     );
     assert!(text.contains("/feed"), "{text}");
 }
+
+// ---- C12: the About/Privacy pages, robots.txt, footer and brand ----
+
+/// C12: the config the About/Privacy pages read their links from (the
+/// template placeholders; https and mailto shapes are validate's job).
+#[cfg(feature = "cloud")]
+const C12_CONFIG: &str = "profile = \"cloud\"\n[scheduler]\nenabled = \"false\"\n\
+     [cloud]\nbase_url = \"https://base.invalid\"\n\
+     contact_url = \"https://contact.invalid/opt-out\"\n\
+     download_url = \"https://download.invalid/releases\"\n";
+
+/// Every absolute http(s) URL the page carries in an href or src, in
+/// document order: the "no third-party URLs" assertion's input.
+#[cfg(feature = "cloud")]
+fn external_urls(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for attr in ["href=\"", "src=\""] {
+        let mut rest = html;
+        while let Some(pos) = rest.find(attr) {
+            let after = &rest[pos + attr.len()..];
+            let Some(end) = after.find('"') else { break };
+            let value = &after[..end];
+            if value.starts_with("http://") || value.starts_with("https://") {
+                out.push(value.to_string());
+            }
+            rest = &after[end..];
+        }
+    }
+    out
+}
+
+/// C12: the card's HTTP acceptance test. /about carries the philosophy,
+/// the gist method, the privacy promises, the download link and the
+/// contact link - and nothing third-party.
+#[cfg(feature = "cloud")]
+#[test]
+fn c12_about_page_has_required_sections() {
+    let home = temp_home("c12-about");
+    let srv = start(env!("CARGO_BIN_EXE_rainbow-cloud"), &home, Some(C12_CONFIG));
+    let about = req(&srv.base, "GET", "/about");
+    assert_eq!(about.status, 200);
+    assert!(
+        !about.headers.contains("set-cookie"),
+        "the About page sets no cookie"
+    );
+    // Public brand in the title, heading and footer.
+    assert!(
+        about.body.contains("<title>About · Meadow News</title>"),
+        "the cloud brand in the page title"
+    );
+    assert!(about.body.contains("About Meadow News"), "the heading");
+    // Philosophy, adapted from docs/philosophy.md, in plain words.
+    assert!(about.body.contains("What this is"), "what-this-is section");
+    assert!(
+        about.body.contains("understand the world somewhat better"),
+        "the promise"
+    );
+    // How gists are made, honest to the implemented pipeline.
+    assert!(
+        about.body.contains("How a gist is made"),
+        "gist-method section"
+    );
+    assert!(about.body.contains("grounded in that text"), "grounding");
+    assert!(
+        about.body.contains("full article text is discarded"),
+        "the discard promise (C06)"
+    );
+    assert!(
+        about.body.contains("opts out of text and data mining"),
+        "TDM opt-outs respected (C06)"
+    );
+    // The privacy promises the posture implements.
+    assert!(about.body.contains("What we never do"), "never-do section");
+    assert!(
+        about
+            .body
+            .contains("No accounts, no cookies, no tracking and no analytics scripts."),
+        "the no-data promises"
+    );
+    assert!(about.body.contains("href=\"/privacy\""), "the privacy page");
+    // Sources and attribution.
+    assert!(
+        about.body.contains("Sources and attribution"),
+        "attribution section"
+    );
+    // The download link and the opt-out/takedown contact, from config.
+    assert!(
+        about
+            .body
+            .contains("href=\"https://download.invalid/releases\""),
+        "the download link"
+    );
+    assert!(
+        about
+            .body
+            .contains("href=\"https://contact.invalid/opt-out\""),
+        "the contact link"
+    );
+    assert!(
+        about.body.contains("Opt-out and takedown"),
+        "contact section"
+    );
+    // The canonical link from base_url.
+    assert!(
+        about
+            .body
+            .contains("<link rel=\"canonical\" href=\"https://base.invalid/about\">"),
+        "the canonical link"
+    );
+    // No third-party URLs: every absolute URL on the page is one the
+    // operator configured, and there are no external scripts or images.
+    let allowed = [
+        "https://base.invalid/about",
+        "https://contact.invalid/opt-out",
+        "https://download.invalid/releases",
+    ];
+    for url in external_urls(&about.body) {
+        assert!(
+            allowed.contains(&url.as_str()),
+            "the About page carries an unconfigured external URL: {url}"
+        );
+    }
+    assert!(
+        !about.body.contains("<script src=\"http"),
+        "no external scripts"
+    );
+    assert!(!about.body.contains("<img"), "no images");
+}
+
+/// C12: /privacy states the collection posture, /robots.txt is served,
+/// the footer links the static pages on every cloud page, and the two
+/// static pages seal like the rest of the surface (same window, same
+/// bytes, window contract, no cookie).
+#[cfg(feature = "cloud")]
+#[test]
+fn c12_privacy_robots_footer_and_sealing() {
+    let home = temp_home("c12-privacy");
+    let srv = start(env!("CARGO_BIN_EXE_rainbow-cloud"), &home, Some(C12_CONFIG));
+    // The privacy page: the plain-language collection posture.
+    let privacy = req(&srv.base, "GET", "/privacy");
+    assert_eq!(privacy.status, 200);
+    assert!(privacy.body.contains("collects no personal data"), "claim");
+    assert!(privacy.body.contains("about 14 days"), "retention honesty");
+    assert!(
+        privacy
+            .body
+            .contains("href=\"https://contact.invalid/opt-out\""),
+        "contact"
+    );
+    assert!(
+        !privacy.headers.contains("set-cookie"),
+        "the privacy page sets no cookie"
+    );
+    // robots.txt: plain text, allow-all, short cache.
+    let robots = req(&srv.base, "GET", "/robots.txt");
+    assert_eq!(robots.status, 200);
+    assert!(
+        robots.headers.contains("content-type: text/plain"),
+        "plain text: {}",
+        robots.headers
+    );
+    assert!(robots.body.contains("User-agent: *"), "the directive");
+    assert!(robots.body.contains("Allow: /"), "allow-all");
+    assert!(
+        robots
+            .headers
+            .contains("cache-control: public, max-age=3600"),
+        "cacheable: {}",
+        robots.headers
+    );
+    // The footer links the static pages on the feed and the About page.
+    for path in ["/feed", "/about"] {
+        let page = req(&srv.base, "GET", path);
+        assert!(
+            page.body.contains("<footer class=\"site-foot\">"),
+            "{path} carries the footer"
+        );
+        assert!(page.body.contains("href=\"/about\""), "{path} links About");
+        assert!(
+            page.body.contains("href=\"/privacy\""),
+            "{path} links Privacy"
+        );
+    }
+    // The static pages seal: same window, same bytes, same validator,
+    // the window contract, and no cookie on any of them.
+    for path in ["/about", "/privacy"] {
+        let a = req(&srv.base, "GET", path);
+        let b = req(&srv.base, "GET", path);
+        assert_eq!(a.body, b.body, "{path} sealed bytes");
+        assert_eq!(
+            header_of(&a, "etag"),
+            header_of(&b, "etag"),
+            "{path} same validator"
+        );
+        assert!(
+            a.headers
+                .contains("cache-control: public, max-age=300, stale-while-revalidate=600"),
+            "{path} window contract: {}",
+            a.headers
+        );
+        assert!(!a.headers.contains("set-cookie"), "{path} no cookie");
+    }
+}
+
+/// C12: with no `[cloud]` URLs configured, the static pages carry
+/// plainly-marked placeholders instead of links - no dead link, no
+/// address baked into the code.
+#[cfg(feature = "cloud")]
+#[test]
+fn c12_placeholders_without_configured_links() {
+    let home = temp_home("c12-placeholders");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    let about = req(&srv.base, "GET", "/about");
+    assert_eq!(about.status, 200);
+    assert!(
+        about.body.contains("the first release is not out yet"),
+        "the download placeholder"
+    );
+    assert!(
+        about
+            .body
+            .contains("the opt-out and takedown contact address is being set up"),
+        "the contact placeholder"
+    );
+    assert!(
+        !about.body.contains("https://"),
+        "no external URL while unconfigured"
+    );
+    let privacy = req(&srv.base, "GET", "/privacy");
+    assert!(
+        !privacy.body.contains("https://"),
+        "no external URL on privacy while unconfigured"
+    );
+}
+
+/// C12 (local non-regression): the About/Privacy pages and robots.txt are
+/// cloud surface; the local build keeps 404ing them and its shell keeps
+/// the Rainbow brand with no footer.
+#[cfg(not(feature = "cloud"))]
+#[test]
+fn c12_local_build_does_not_serve_the_cloud_pages() {
+    let home = temp_home("c12-local");
+    let srv = start(env!("CARGO_BIN_EXE_rainbow"), &home, None);
+    for path in ["/about", "/privacy", "/robots.txt"] {
+        let r = req(&srv.base, "GET", path);
+        assert_eq!(r.status, 404, "local {path} stays 404");
+    }
+    let feed = req(&srv.base, "GET", "/feed");
+    assert!(feed.body.contains("· Rainbow</title>"), "local brand");
+    assert!(!feed.body.contains("<footer"), "local shell has no footer");
+    assert!(!feed.body.contains("Meadow"), "no cloud brand locally");
+}

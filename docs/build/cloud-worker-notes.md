@@ -55,6 +55,7 @@ Progress log and claim table for the cloud plan
 | C09 | c09 worker session 2027-01-01 | done; evidence below |
 | C10 | c10 worker session 2027-01-01 | done; evidence below |
 | C11 | c11 worker session 2027-01-01 | done; evidence below |
+| C12 | c12 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -1077,3 +1078,77 @@ Append one block per completed or blocked task:
   reservoir would be the task. (4) `admin logs` exits with journalctl's
   own code; on a host without the unit it prints "-- No entries --"
   via journalctl, which the check accepts.
+
+### C12 — About, philosophy, privacy, download, opt-out page (done)
+- Files: crates/rainbow-cli/src/render.rs (BRAND, cloud_footer_html,
+  CloudSiteLinks, about_html, privacy_html, ROBOTS_TXT, canonical_head),
+  crates/rainbow-cli/src/router.rs (/about + /privacy sealed block,
+  /robots.txt fast path, cloud_site_links), crates/rainbow-cli/src/
+  sealed_cache.rs (plan_about -> plan_static(route)), crates/rainbow-cli/
+  src/lib.rs (cloud exports), crates/rainbow-cli/src/tests/cloud.rs,
+  crates/rainbow-cli/tests/cloud_http.rs, crates/rainbow-config/src/lib.rs
+  (cloud.download_url key + https validation), data/config.cloud.toml,
+  docs/cloud-config.md, crates/rainbow-ui/src/ui.css, scripts/cloud_check.sh.
+- What changed: /about is the full page (what this is + the philosophy in
+  plain words, how a gist is made honest to the C06 pipeline, what we never
+  do, privacy plainly, sources and attribution, local-reader download,
+  opt-out/takedown contact); /privacy states the collection posture
+  (no personal data, aggregate counts ~14 days, full text discarded,
+  GET/HEAD only, localStorage-only topic filter) and never claims to speak
+  for browsers or networks. /robots.txt is allow-all plain text; a cloud-only
+  footer links the two static pages on every page; base_url/contact_url/
+  download_url from the [cloud] knobs render as canonical/contact/download
+  links, unset knobs render plainly-marked placeholders (no dead link, no
+  personal email in the repo). The cloud build renders the public brand
+  Meadow News in titles, header and footer; the local build keeps Rainbow
+  and its byte-identical shell (no footer, 404s the new routes).
+- Decision / deviation from card: (1) /privacy is a separate sealed page
+  (card allows it; cloud-plan §4 names it), linked from footer + About,
+  NOT from the nav (nav stays pinned by C02). (2) Sitemap skipped (card
+  marks it optional; the feed is the index). (3) New config key
+  cloud.download_url (https-only, KNOWN_KEYS) instead of reusing
+  base_url, so the download link has its own lifecycle (C19/C20-era
+  releases); the template ships an example.invalid placeholder. (4) Brand
+  swap is cfg-gated presentation only - no code identifiers renamed; the
+  PWA manifest name and js/35-sheet.js brand strings stay Rainbow for the
+  separate pre-C20 brand-rename task (the sheet never renders in cloud).
+  (5) Copy promises nothing beyond the implemented posture: aggregate-only
+  ops metrics are stated, the $25 budget cap stays an internal ops fact,
+  "no accounts" is kept literally (C02 test pins it).
+- Gate: fmt ok; clippy -D warnings ok on both builds (workspace +
+  -p rainbow-cli --features cloud); cargo test --workspace ok (509 pass);
+  cloud lib 388 pass, cloud_http 23 pass; validate_build ok (46 packets);
+  check_packet ok; validate_cloud_build ok (25 packets); cloud_check ok
+  (210 checks incl. the C12 section and the C08 loops extended with
+  /privacy); check_public ok; contrast_check ok (palette tokens only).
+- End-to-end: bash scripts/cloud_check.sh in fresh temp homes (C12_HOME
+  configured + C12_HOME2 placeholder branch) - /about carries every
+  section needle, no cookie, POST /about is 405, no third-party URL/
+  image/external script outside the configured set, /privacy posture +
+  canonical, /robots.txt plain text allow-all cacheable, both static
+  pages seal (same window bytes + window contract), footer + Meadow News
+  brand on /feed /about /privacy, placeholder branch renders no https
+  URL at all; a manual release-binary run in a temp home printed the
+  heading outline (What this is / How a gist is made / What we never do /
+  Privacy, plainly / Sources and attribution / Run the full reader
+  yourself / Opt-out and takedown), canonical https://meadow.news/about
+  and the three configured links only. Chrome screenshots are pending
+  C18 (the C09 CSP browser check already loads /about clean).
+- New tests: c12_about_page_has_required_sections,
+  c12_privacy_robots_footer_and_sealing,
+  c12_placeholders_without_configured_links,
+  c12_local_build_does_not_serve_the_cloud_pages (cloud_http);
+  c12_page_shell_brand_split_by_build,
+  c12_about_page_renders_the_required_sections,
+  c12_about_placeholders_when_links_unset,
+  c12_privacy_page_states_the_collection_posture (cloud lib);
+  c12_download_url_key_parsed_and_validated (rainbow-config).
+- Follow-ups noticed: (1) ui.css is now 25,526 B against the ~25 KB
+  note budget - C21 (asset weights) should measure the served gzip size
+  and may need the footer/doc rules trimmed or moved. (2) PWA manifest
+  name and js/35-sheet.js brand still say Rainbow (pre-C20 brand task).
+  (3) screenshots desktop/mobile light/dark pending C18. (4) The C12
+  HTTP tests seed no stories, so the pages render without a corpus; if a
+  future card wants a seeded /about snapshot, the fixture pattern from
+  c08 applies. (5) The 106 pre-existing tests/http.rs failures under
+  --features cloud (C10 follow-up 1) are untouched.

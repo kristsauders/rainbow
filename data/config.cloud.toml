@@ -81,12 +81,20 @@ articles.backlog_per_tick = "20"
 images.enabled = "false"
 
 [cloud]
-# The public site URL (canonical links, About). Placeholder: replace with
-# the service's real https URL before deploy.
+# The public site URL (canonical links on /about and /privacy).
+# Placeholder: replace with the service's real https URL before deploy.
+# Consumed by the C12 About/Privacy pages.
 base_url = "https://example.invalid"
-# Opt-out/takedown contact shown on /about (C12). Placeholder: never a
-# personal email in this file.
+# Opt-out/takedown contact shown on /about and /privacy (C12). Never a
+# personal email in this file; an unset value renders plainly-marked
+# placeholder text instead of a link.
 contact_url = "https://example.invalid/contact"
+# The local reader's download/release page link on /about (C12). No
+# release exists yet, so this is a placeholder for the releases page the
+# C19/C20-era releases fill; https only. Delete the line until then and
+# /about carries a clearly-marked "not released yet" placeholder instead
+# of a dead link.
+download_url = "https://example.invalid/download"
 # Sealed-render window in seconds (C08): each feed page is rendered once
 # per window and served byte-identical; the plan default is 300.
 cache_window_secs = "300"
