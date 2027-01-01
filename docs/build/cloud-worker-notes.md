@@ -44,7 +44,7 @@ Progress log and claim table for the cloud plan
 | Task | Claimed by / when | Note |
 |---|---|---|
 | C00 | host session 2027-01-01 | done; evidence below |
-| C24 | host session 2027-01-01 | shortlist delivered; owner picks name/domain before C20 |
+| C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
 
@@ -100,3 +100,15 @@ Append one block per completed or blocked task:
 - Gate: docs-only; check_public ok.
 - Blocked on: owner picks a name and approves the domain purchase before
   C20 deploy.
+
+### C24 — Service name and domain research (done)
+- Files: docs/build/name-options.md.
+- What changed: shortlist researched with dated RDAP checks; owner chose
+  **Meadow News, `meadow.news`** (2027-01-01), buying from GoDaddy.
+  meadownews.com turned out to be registered (Namebright investor hold),
+  so it is not a near-term option.
+- Decision: UI brand strings, page titles and About copy will be renamed
+  to Meadow News in a task before C20 deploy; code identifiers may stay
+  `rainbow`.
+- Gate: docs-only; check_public ok.
+- Follow-ups: brand-rename task before C20; owner purchases the domain.

@@ -56,7 +56,11 @@ inkfeed, lanternnews, somefeed.
 
 ## Decision
 
-Pending owner choice. When decided, record it in
-`docs/build/cloud-worker-notes.md`, then rename in config/docs (code
-identifiers can stay `rainbow` if the owner prefers) and buy the domain
-with owner approval before C20 deploy.
+**Owner chose (2027-01-01): Meadow News, domain `meadow.news`** (RDAP
+confirmed unregistered 2027-01-01; owner buys from GoDaddy, where their
+other domains already point at Azure). `meadownews.com` is registered
+(Namebright investor hold, "client transfer prohibited") despite an
+earlier availability listing; only consider it later via aftermarket.
+"Rainbow" stays the working name in code and docs until the UI brand
+strings, titles and About copy are renamed in a task before C20 deploy;
+code identifiers may stay `rainbow`.

@@ -570,7 +570,7 @@ backup exists, provider budget state, uptime probe; record output in
 | Model provider | OpenRouter-compatible HTTPS adapter, exact host allowlist, env secret via stdin config, provider price sorting + data_collection deny, batch/cheap route if reliable; extractive fallback. |
 | Budgets | Atomic daily claims; hard daily job cap; provider-side spend cap; owner sets cap. |
 | Hosting | **Azure** (owner decision 2027-01-01: existing `az` login + credits), B1s + Cloudflare free in front. Cloudflare Tunnel/Authenticated Origin Pulls; origin hidden. Hetzner documented as fallback only. |
-| Name | Working name stays "Rainbow" in code/docs. Task C24 researches an alternative name with an available domain (rainbow.com is taken); owner picks before C20 deploy. Candidates in `docs/build/name-options.md`. |
+| Name | **Decided (owner 2027-01-01): Meadow News, `meadow.news`** (bought from GoDaddy). "Rainbow" stays the working name in code/docs; UI brand strings, titles and About copy get renamed in a task before C20 deploy. Details in `docs/build/name-options.md`. |
 | Privacy | No IP/PII/cookies/analytics; aggregate-only in-memory/SQLite metrics; admin loopback; public `/healthz` minimal; logs redacted + capped. |
 | CI/CD | CI cloud build/test/size/audit/SBOM/public scan; CD on `cloud-v*` tag/manual with owner approval, atomic deploy + health/rollback, CDN purge, pinned actions/SHAs. |
 | Owner approval | No production deploy, no real paid provider calls beyond the bounded eval, no DNS changes without owner. |
@@ -589,9 +589,8 @@ backup/restore and rollback drilled; CI/CD green and deploy repeatable;
 runbook and evidence in `cloud-worker-notes.md`; license/README docs updated.
 
 **Open for the owner (needed at deploy time, not blocking code tasks):**
-1. **Name** (C24): research recorded in `docs/build/name-options.md`;
-   owner picks the name and domain before C20 deploys. Working name
-   "Rainbow" stays in code until then.
+1. ~~Name~~ decided: **Meadow News, `meadow.news`** (2027-01-01).
+   UI brand rename task still needed before C20 deploy.
 2. ~~Host choice~~ decided: Azure (2027-01-01).
 3. Monthly OpenRouter cap and approval of the evaluated model slug.
 4. Public opt-out/takedown contact method shown on `/about` (URL or form
