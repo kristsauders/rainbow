@@ -43,7 +43,8 @@ Progress log and claim table for the cloud plan
 
 | Task | Claimed by / when | Note |
 |---|---|---|
-| (empty) | | |
+| C00 | host session 2027-01-01 | done; evidence below |
+| C24 | host session 2027-01-01 | shortlist delivered; owner picks name/domain before C20 |
 
 ## Progress log
 
@@ -69,3 +70,33 @@ Append one block per completed or blocked task:
 - Cost model: `docs/cloud.md`
 - Legal posture: `docs/legal-notes.md`
 - Quality gates: `docs/build/quality-gates.md`
+
+### C00 — Cloud tracker validator and gate scaffold (done)
+- Files: scripts/validate_cloud_build.py, scripts/cloud_check.sh,
+  .github/workflows/ci.yml, docs/build/cloud-work.md, cloud-status.tsv.
+- What changed: new validator for the C-track registry (ids, statuses,
+  evidence, prerequisites, cycles) with a --self-test mode; cloud_check.sh
+  skips cleanly until the rainbow-cloud target exists (C01) then will run
+  the cloud build; both wired into the CI checks job.
+- Decision / deviation: none.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace ok (exit 0);
+  validate_build ok (46 packets); check_packet ok; validate_cloud_build ok
+  (25 packets); self-test ok (6 mutations rejected); cloud_check skip ok;
+  check_public ok.
+- End-to-end: python3 scripts/validate_cloud_build.py --self-test and the
+  plain run both pass; bash scripts/cloud_check.sh exits 0 with the skip
+  message.
+- New tests: validator self-test (duplicate id, missing card, unknown
+  prerequisite, done without evidence, bad status, cycle).
+- Follow-ups: none.
+
+### C24 — Service name and domain research (doing)
+- Files: docs/build/name-options.md.
+- What changed: shortlist of 8 candidates with .com availability checked
+  via RDAP on 2027-01-01; top picks Heronfeed and Kestrelfeed; registered
+  names listed as considered-and-rejected.
+- Decision: working name stays "Rainbow" in code/docs until the owner
+  picks; C20 now depends on C24.
+- Gate: docs-only; check_public ok.
+- Blocked on: owner picks a name and approves the domain purchase before
+  C20 deploy.

@@ -39,3 +39,7 @@ jobs:
         run: python3 scripts/reading_flow_check.py
       - name: Packet gate (full suite + privacy scan)
         run: bash scripts/check_packet.sh
+      - name: Cloud build registry (C-track tracker/cards consistency)
+        run: python3 scripts/validate_cloud_build.py
+      - name: Cloud checks (skips cleanly until the cloud binary target lands)
+        run: bash scripts/cloud_check.sh

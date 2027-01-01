@@ -1,5 +1,5 @@
 id	prerequisites	status	claim	evidence
-C00	-	queued	-	-
+C00	-	done	host-2027-01-01	scripts/validate_cloud_build.py + cloud_check.sh + CI steps; self-test rejects 6 mutations; registry ok 25 packets
 C01	C00	queued	-	-
 C02	C01	queued	-	-
 C03	C02	queued	-	-
@@ -19,7 +19,8 @@ C16	C13	queued	-	-
 C17	C13	queued	-	-
 C18	C02,C03,C06,C08,C12	queued	-	-
 C19	C05,C06	queued	-	-
-C20	C15,C16,C17,C18,C19,C21	queued	-	-
+C20	C15,C16,C17,C18,C19,C21,C24	queued	-	-
 C21	C08,C13	queued	-	-
 C22	C02,C03,C04,C05,C06,C08,C09,C10,C11,C12	queued	-	-
 C23	C20,C21,C22	queued	-	-
+C24	-	doing	host-2027-01-01	shortlist in docs/build/name-options.md; awaiting owner pick

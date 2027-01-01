@@ -374,23 +374,23 @@ needs no images and no local GPU, so a tiny VM is enough.
 
 | Option | Compute + disk + IP | Egress | Notes |
 |---|---|---|---|
-| **Hetzner CX23/CAX21 (EU)** | ~$6-12/month, 20 TB included | included | Cheapest reliable VPS; EU legal/egress fit; recommended primary. |
-| Hetzner US / other VPS | ~$6-24/month | included/varied | Fine if users/sources are US-heavy. |
-| **Azure B1s** (1 vCPU/1 GB) | ~$7.59 compute + ~$4.80 disk + ~$3.65 IPv4 ≈ **$16/mo** | first 100 GB free, then ~$0.087/GB | Enough for cloud profile (no images, 33 MB RSS, remote model). |
-| **Azure B1ms** (1/2 GB) | ~$15 + disk/IP ≈ **$21-24/mo** | same | Comfortable small tier. |
-| **Azure B2s** (2 vCPU/4 GB) | ~$30 + disk/IP ≈ **$36-39/mo** | same | Comfortable; only if Azure credits make it free. |
+| **Azure B1s** (1 vCPU/1 GB) | ~$7.59 compute + ~$4.80 disk + ~$3.65 IPv4 ≈ **$16/mo** | first 100 GB free, then ~$0.087/GB | **Chosen by owner 2027-01-01** (existing `az` login + credits). Enough for cloud profile (no images, 33 MB RSS, remote model). |
+| **Azure B1ms** (1/2 GB) | ~$15 + disk/IP ≈ **$21-24/mo** | same | Comfortable small tier; parameter option. |
+| **Azure B2s** (2 vCPU/4 GB) | ~$30 + disk/IP ≈ **$36-39/mo** | same | Comfortable fallback tier if B1s RSS is tight. |
+| Hetzner CX23/CAX21 (EU) | ~$6-12/month, 20 TB included | included | Cheapest fallback; documented but not chosen. |
 | Cloudflare CDN | free tier (Pro optional) | free | Cache, TLS, WAF/rate limit, Tunnel, privacy-first analytics. |
 | Domain | ~$10/year | n/a | |
 | OpenRouter gists | ~$50-200/mo conservative, lower with batch/open-weight routing | n/a | Flat with content; budgets cap it. |
 
-**Recommendation.** Hetzner CX23/CAX21 in the EU + Cloudflare free + an
-EU-hosted or default OpenRouter route is the cheapest and cleanest path:
-roughly $6-12/month infra + gists. Azure is fully supported because the
-owner's `az` CLI is already logged in, and is the right choice if the
-subscription includes monthly credits (then infra can be near-free) or if
-you prefer a familiar console; otherwise it costs about $16-40/month more.
-Build both paths and choose at deploy time; the app artifacts are
-provider-neutral.
+**Host decision (owner, 2027-01-01): Azure.** The owner already has the
+`az` CLI logged in and subscription credits, and the cost gap versus
+Hetzner (~$16-39/month vs ~$6-12) is small enough that the existing
+account wins. Use Azure B1s with Standard SSD (B1ms/B2s parameters
+available), Cloudflare free in front, Cloudflare Tunnel or
+Authenticated Origin Pulls so the origin has no public inbound ports.
+Set a small Azure Budget alert. Hetzner remains the documented fallback
+(the artifacts are provider-neutral); if Azure credits run out the owner
+decides, not the workers.
 
 **Topology (recommended):** Cloudflare edge in front; origin VPS has **no
 inbound ports** (Cloudflare Tunnel `cloudflared`, free) or only Cloudflare
@@ -569,7 +569,8 @@ backup exists, provider budget state, uptime probe; record output in
 | Opt-outs | Honour robots/site TDM/AI opt-outs and a config denylist; never fetch gist text from opted-out sources. |
 | Model provider | OpenRouter-compatible HTTPS adapter, exact host allowlist, env secret via stdin config, provider price sorting + data_collection deny, batch/cheap route if reliable; extractive fallback. |
 | Budgets | Atomic daily claims; hard daily job cap; provider-side spend cap; owner sets cap. |
-| Hosting | Primary Hetzner EU + Cloudflare; Azure path scripted with existing `az` but only preferred if subscription credits make it free. Cloudflare Tunnel/Authenticated Origin Pulls; origin hidden. |
+| Hosting | **Azure** (owner decision 2027-01-01: existing `az` login + credits), B1s + Cloudflare free in front. Cloudflare Tunnel/Authenticated Origin Pulls; origin hidden. Hetzner documented as fallback only. |
+| Name | Working name stays "Rainbow" in code/docs. Task C24 researches an alternative name with an available domain (rainbow.com is taken); owner picks before C20 deploy. Candidates in `docs/build/name-options.md`. |
 | Privacy | No IP/PII/cookies/analytics; aggregate-only in-memory/SQLite metrics; admin loopback; public `/healthz` minimal; logs redacted + capped. |
 | CI/CD | CI cloud build/test/size/audit/SBOM/public scan; CD on `cloud-v*` tag/manual with owner approval, atomic deploy + health/rollback, CDN purge, pinned actions/SHAs. |
 | Owner approval | No production deploy, no real paid provider calls beyond the bounded eval, no DNS changes without owner. |
@@ -579,7 +580,7 @@ backup exists, provider budget state, uptime probe; record output in
 
 ## 12. Definition of done and open owner questions
 
-**Done when:** all tasks C00-C23 done; local profile non-regression green;
+**Done when:** all tasks C00-C24 done; local profile non-regression green;
 cloud live behind CDN+TLS; headers/cookies/privacy checked from the live
 internet; `/about` with philosophy and local download link; feed of gists
 and links with no full text/images; TDM opt-outs respected; OpenRouter
@@ -588,8 +589,10 @@ backup/restore and rollback drilled; CI/CD green and deploy repeatable;
 runbook and evidence in `cloud-worker-notes.md`; license/README docs updated.
 
 **Open for the owner (needed at deploy time, not blocking code tasks):**
-1. Domain name for the service.
-2. Host choice: Hetzner (cheapest) vs Azure (existing login/credits).
+1. **Name** (C24): research recorded in `docs/build/name-options.md`;
+   owner picks the name and domain before C20 deploys. Working name
+   "Rainbow" stays in code until then.
+2. ~~Host choice~~ decided: Azure (2027-01-01).
 3. Monthly OpenRouter cap and approval of the evaluated model slug.
 4. Public opt-out/takedown contact method shown on `/about` (URL or form
    mailto; no personal email in repo).

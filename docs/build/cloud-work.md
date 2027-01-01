@@ -558,3 +558,26 @@ done or blocked with clear reasons.
 **Acceptance evidence:** signed-off checklist in worker notes with commands/
 results, residual risks; tracker consistent; owner notified.
 **Gate:** full gate + cloud checks + live check evidence.
+
+### C24 — Service name and domain research (owner decision before deploy)
+
+**Prerequisites:** -
+**Goal:** a shortlist of easy-to-remember, easy-to-spell names with an
+available domain, so the service can deploy under a name the owner picks.
+"Rainbow" stays the working name in code and docs until the owner decides;
+rainbow.com is already owned by someone else.
+**Do:** brainstorm candidate names (short, spellable on first hearing,
+calm/appropriate for a quiet news feed, no obvious trademark conflict —
+quick web check per candidate); check domain availability via RDAP/whois
+and record the check date; write `docs/build/name-options.md` with at
+least five candidates, each with meaning/feel, domain checked + date,
+and a one-line rationale; present the shortlist to the owner in chat.
+Record the owner's decision in `cloud-worker-notes.md` when it arrives.
+**Do not:** rename anything in code, config or docs before the owner
+decides; register a domain without owner approval; claim a domain is
+available without a dated check.
+**Acceptance evidence:** `docs/build/name-options.md` exists with dated
+availability checks; shortlist delivered to the owner; C20 stays blocked
+on the name decision until the owner picks.
+**Gate:** docs-only; `check_public.sh` (no personal details in the
+options doc).
