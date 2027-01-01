@@ -191,6 +191,44 @@ expect_body_absent "cloud story has no images" '/media/' /story/1
 expect_body "cloud search matches a title" 'href="/story/1"' "/search?q=moon"
 expect_body_absent "cloud search has no article text" 'fresh analysis of archived lunar material' "/search?q=moon"
 
+# ---- C03: the client-side topic filter stays in the browser ----
+
+# The picker, the chip and the data-topic cards are server-rendered;
+# the selection itself lives only in localStorage and never reaches the
+# server (cloud-plan.md §3.4).
+expect_body "cloud /topics renders the picker" 'id="topic-picker"' /topics
+expect_body "cloud /topics renders the chip" 'id="topic-chip"' /topics
+expect_body "cloud /topics chip starts unfiltered" 'Showing all stories' /topics
+expect_body "cloud /topics picker lists topics" 'value="science"' /topics
+expect_body "cloud /topics rows carry a description" 'World and national news' /topics
+expect_body "cloud /topics cards carry data-topic" 'data-topic="science"' /topics
+expect_body "cloud /topics keeps ?topic= links" 'href="/feed?topic=science"' /topics
+expect_body "cloud /topics states the no-JS fallback" 'JavaScript is off' /topics
+expect_body "cloud ui.js carries the filter key" 'rainbow-topics' /assets/ui.js
+expect_body_absent "cloud /topics has no inline click handlers" 'onclick=' /topics
+expect_body_absent "cloud /topics has no inline change handlers" 'onchange=' /topics
+expect_body_absent "cloud /topics has no inline load handlers" 'onload=' /topics
+
+# Byte-identical output regardless of client state: a visitor presenting
+# a (server-ignored) topic cookie gets the exact same bytes, and no
+# public route sets a cookie.
+topics_a=$(curl -sS -H 'Cookie: rainbow-topics=["world"]; rainbow-theme=dark' "http://127.0.0.1:$port/topics" | sha256sum)
+topics_b=$(curl -sS "http://127.0.0.1:$port/topics" | sha256sum)
+if [ "$topics_a" = "$topics_b" ]; then
+  echo "cloud_check: cloud /topics is byte-identical across client states"
+else
+  echo "FAIL: cloud /topics differs between client states"
+  fail=1
+fi
+for c03_path in / /feed /topics /story/1 /search /about /healthz; do
+  if curl -sS -o /dev/null -D - "http://127.0.0.1:$port$c03_path" | grep -qi '^set-cookie:'; then
+    echo "FAIL: cloud $c03_path sets a cookie"
+    fail=1
+  else
+    echo "cloud_check: cloud $c03_path sets no cookie"
+  fi
+done
+
 kill "$srv" 2>/dev/null || true
 wait "$srv" 2>/dev/null || true
 
@@ -198,6 +236,11 @@ wait "$srv" 2>/dev/null || true
 # half under the feature (plus the nav contract unit test), the local
 # non-regression half via the workspace gate.
 step "c02 cloud HTTP tests" cargo test -p rainbow-cli --features cloud c02_
+step "c03 cloud HTTP tests" cargo test -p rainbow-cli --features cloud c03_
+
+# The filter's DOM/logic contract runs headless against a fake DOM; the
+# real-browser half lands with C18 (cloud_flow_check.py).
+step "c03 topic filter JS logic tests" node scripts/topics_filter_check.mjs
 
 # Placeholder checks land with C06 (gist pipeline), C08 (sealed cache),
 # C09 (headers), C10 (admin), C11 (logs). Keep this list in sync with

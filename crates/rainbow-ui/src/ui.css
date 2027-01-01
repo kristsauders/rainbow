@@ -200,6 +200,22 @@ figure{margin:1.5rem 0}
 .topic-tile .t-count{align-self:flex-start;background:var(--bg);border:1px solid var(--line);color:var(--mut);border-radius:999px;padding:.08rem .6rem;font-size:.72rem;letter-spacing:.02em}
 .topic-tile .t-latest{color:var(--mut);font-size:.84rem;line-height:1.45;text-decoration:none;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .topic-tile .t-latest:hover{color:var(--fg);text-decoration:underline;text-decoration-color:var(--accent)}
+/* ── C03: the cloud topic picker. A quiet list of topic rows (checkbox,
+   name, description, live count) under a filter chip that the server
+   pre-renders, so updating the chip never shifts the page. The selection
+   lives only in localStorage; without JS every story stays visible. ── */
+.topic-chip{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.9rem 0 0}
+.topic-chip .tc-label{color:var(--mut);font-size:.85rem;min-height:1.2rem}
+.topic-chip button[disabled]{opacity:.45}
+.topic-picker{border:1px solid var(--line);border-radius:12px;background:var(--card);margin:1.1rem 0 1.4rem;padding:.7rem 1rem}
+.topic-picker legend{font:600 .9rem/1.2 var(--sans);color:var(--fg);padding:0 .35rem}
+.topic-choice{display:flex;align-items:center;gap:.6rem;padding:.4rem .3rem;border-radius:7px;cursor:pointer}
+.topic-choice:hover{background:var(--bg)}
+.topic-choice input[type=checkbox]{flex:none;width:1.1rem;height:1.1rem;min-height:0;padding:0;margin:0;accent-color:var(--accent)}
+.topic-choice .tc-name{font:600 1rem/1.3 var(--serif);color:var(--fg);min-width:6rem;overflow-wrap:anywhere}
+.topic-choice .tc-desc{flex:1;min-width:0;color:var(--mut);font-size:.85rem;line-height:1.35}
+.topic-choice .tc-count{flex:none;color:var(--mut);font-size:.78rem;white-space:nowrap}
+@media(max-width:560px){.topic-choice{flex-wrap:wrap}.topic-choice .tc-desc{flex-basis:100%;order:3}}
 .diary{list-style:none;padding:0;margin:1rem 0;max-width:66ch}
 .diary li{padding:.8rem 0;border-bottom:1px solid var(--line);font-size:.92rem;line-height:1.5}
 .diary strong{font-weight:600}

@@ -4,6 +4,10 @@
 //! exercises the compiled cloud binary end to end (build with
 //! `--features cloud`, refuse a local profile, refuse images on, serve).
 use rainbow_config::{cloud_posture_errors, parse_config, profile, require_cloud_profile};
+// C03: the topics-page unit tests run only in the cloud build (the page
+// itself is cloud-only), so the import is gated with them.
+#[cfg(feature = "cloud")]
+use rusqlite::Connection;
 
 #[test]
 fn c01_cloud_binary_requires_cloud_profile() {
@@ -94,4 +98,77 @@ fn c02_local_nav_markup_is_pinned() {
          <a href=\"/saved\">Saved</a><a href=\"/sources\">Sources</a><a href=\"/search\">Search</a>\
          <a href=\"/what-changed\">Changes</a><a href=\"/settings\">Settings</a></nav>"
     );
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c03_cloud_topics_page_has_picker_chip_and_cards() {
+    // C03: the cloud /topics page renders the picker, the pre-rendered
+    // chip and every story card with its data-topic. The selection lives
+    // only in the browser; the page itself never varies per visitor.
+    use rainbow_store::SCHEMA;
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for (topic, title) in [
+        ("science", "Fixture picker science story"),
+        ("world", "Fixture picker world story"),
+        ("retro", "Fixture picker unknown-topic story"),
+    ] {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES(?1,?2,'','','Fixture Wire (synthetic)',?3,'en',1760000000,3,1,1,0,0)",
+            rusqlite::params![format!("https://fixture.invalid/{topic}"), title, topic],
+        )
+        .unwrap();
+    }
+    let html = crate::render::cloud_topics_html(&conn);
+    // Picker, chip and cards are all server-rendered.
+    assert!(html.contains("id=\"topic-picker\""), "picker present");
+    assert!(html.contains("id=\"topic-chip\""), "chip present");
+    assert!(
+        html.contains("Showing all stories"),
+        "chip starts unfiltered"
+    );
+    for topic in ["science", "world", "retro"] {
+        assert!(
+            html.contains(&format!("value=\"{topic}\"")),
+            "picker row for {topic}"
+        );
+        assert!(
+            html.contains(&format!("data-topic=\"{topic}\"")),
+            "card carries {topic}"
+        );
+        assert!(
+            html.contains(&format!("href=\"/feed?topic={topic}\"")),
+            "card keeps the ?topic= link for {topic}"
+        );
+    }
+    // Curated description for a known topic, honest fallback otherwise.
+    assert!(html.contains("Science and research"), "known topic blurb");
+    assert!(
+        html.contains("Stories tagged retro"),
+        "unknown topic fallback"
+    );
+    // Live counts with the story/stories wording.
+    assert!(html.contains("1 story</span>"), "singular count");
+    // Story titles and the noscript fallback are in the page.
+    assert!(html.contains("Fixture picker science story"), "story card");
+    assert!(html.contains("JavaScript is off"), "noscript note");
+    // No inline handlers anywhere on the page (CSP-safe).
+    for banned in ["onclick=", "onchange=", "oninput=", "onsubmit="] {
+        assert!(!html.contains(banned), "no inline handler {banned}");
+    }
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c03_cloud_topics_page_empty_state_has_no_picker() {
+    // An empty corpus renders the honest empty line, not a dead picker.
+    use rainbow_store::SCHEMA;
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let html = crate::render::cloud_topics_html(&conn);
+    assert!(html.contains("No topics yet"), "empty state");
+    assert!(!html.contains("topic-picker"), "no picker without topics");
+    assert!(!html.contains("topic-chip"), "no chip without topics");
 }

@@ -46,6 +46,7 @@ Progress log and claim table for the cloud plan
 | C00 | host session 2027-01-01 | done; evidence below |
 | C01 | c01 worker session 2027-01-01 | done; evidence below |
 | C02 | c02 worker session 2027-01-01 | done; evidence below |
+| C03 | c03 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -241,3 +242,82 @@ Append one block per completed or blocked task:
   the real /about page (the stub promises nothing beyond "no accounts, no
   cookies, no tracking"); `rainbow doctor` still does not report
   `profile` (C01 follow-up, still out of scope).
+
+### C03 — Client-side topic picker and filter (done)
+- Files: crates/rainbow-ui/src/js/45-topics.js (new),
+  crates/rainbow-ui/src/ui.css, crates/rainbow-cli/src/render.rs,
+  crates/rainbow-cli/src/router.rs, crates/rainbow-cli/src/lib.rs,
+  crates/rainbow-cli/src/tests/cloud.rs,
+  crates/rainbow-cli/tests/cloud_http.rs,
+  scripts/topics_filter_check.mjs (new), scripts/cloud_check.sh,
+  docs/build/cloud-status.tsv.
+- What changed: the cloud /topics page is now the topic picker
+  (cloud-plan.md §3.4): every topic with a one-line description and live
+  count, a pre-rendered "Showing: … / Edit / Show all" chip, and every
+  story as a card carrying its `data-topic`. Selecting topics stores a
+  JSON array in `localStorage["rainbow-topics"]` only; a ~70-line module
+  in the existing ui.js bundle hides cards outside the selection and
+  updates the chip. The server never sees the selection: output is
+  byte-identical for every visitor, no cookie is set anywhere, and the
+  `?topic=` links on the cards stay the no-JS path. Local /topics keeps
+  its tiles byte-identical (the shared handler is split by the cloud
+  feature; the local tile markup is pinned by a test).
+- Decision / deviation from card: (1) The cloud /topics page replaces the
+  tile grid with the picker plus all story cards; the local tile view is
+  untouched. C02's "/topics carries ?topic= links" contract still holds
+  through the card topic links, so the C02 test is unchanged and passes.
+  (2) Filtering is scoped to the /topics page, where the card ties the
+  picker, the chip and the hiding together; the module is generic (it
+  hides any `.card[data-topic]`), so extending it to other surfaces later
+  needs no server change. (3) Topic descriptions: a small curated map
+  for the starter-pack/common topics plus an honest "Stories tagged X"
+  fallback for anything else; there is no server-side topic table and
+  inventing descriptions for arbitrary user topics would be fabrication.
+  (4) The picker is always visible (no collapse), so "Edit" focuses the
+  first checkbox instead of opening a panel; nothing is inserted or
+  removed from the page at runtime, so the chip update cannot shift
+  layout (the buttons are pre-rendered, disabled until a selection
+  exists). (5) An empty selection removes the storage key; a stored topic
+  that no longer has a picker row is dropped on load so storage matches
+  the page. (6) The JS lives in the shared bundle (per the task: existing
+  asset files) and self-gates on `#topic-picker`, so every local page is
+  a no-op; no inline scripts or handlers anywhere (CSP-safe), asserted by
+  tests.
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli; cargo test --workspace ok (489 pass,
+  0 fail; +1 over C02: the new local topics pin test; the two cloud unit
+  tests and the cloud HTTP test compile only under the feature);
+  validate_build ok (46 packets); check_packet ok; validate_cloud_build
+  ok (25 packets); cloud_check ok (80 cloud_check lines, up from 58:
+  +20 C03 runtime checks and the two new c03 test steps);
+  check_public ok; contrast_check ok.
+- End-to-end: `bash scripts/cloud_check.sh` in a temp home (config
+  `profile = "cloud"`, scheduler off, `init` seeds the fixture corpus):
+  /topics renders the picker (6 topic rows with descriptions and counts),
+  the chip and 12 `data-topic` cards; a request presenting a
+  (server-ignored) `rainbow-topics` cookie, an ignored query parameter
+  and a plain repeat request all return byte-identical HTML; none of
+  /, /feed, /topics, /story/1, /search, /about, /healthz sets a cookie.
+  Manual temp-home serve: /topics is 7.9 KB with the fixture corpus.
+  `node scripts/topics_filter_check.mjs` passes all assertions (restore,
+  hide/show, chip text, storage writes, Show all, Edit focus, corrupt and
+  foreign storage, pure helpers, and the no-network/no-cookie source
+  guards).
+- New tests: c03_topic_filter_is_client_side_only
+  (tests/cloud_http.rs, cloud build), c03_local_topics_page_unchanged
+  (tests/cloud_http.rs, local build),
+  c03_cloud_topics_page_has_picker_chip_and_cards and
+  c03_cloud_topics_page_empty_state_has_no_picker
+  (src/tests/cloud.rs, cloud build), scripts/topics_filter_check.mjs
+  (node DOM/logic test, run by cloud_check.sh).
+- Follow-ups noticed: (1) The shared JS bundle source now totals ~43.4 KB
+  (baseline 40.0 KB; cloud-plan §5 budget is ≤ 40 KB) and the CSS ~24.5
+  KB (budget ≤ 25 KB, still inside): C21 measures the served/transfer
+  weights and trims or records the numbers. (2) /topics renders every
+  story without pagination, because the client filter needs the whole set
+  on the page; C21 should measure page weight as the corpus grows and add
+  a cap or pagination with evidence if needed. (3) C18's Chrome flow must
+  verify the real-browser half (chip announce, persistence across reload,
+  CLS, keyboard, dark mode). (4) The cloud tile grid's "latest headline"
+  preview is gone with the tiles (local tiles keep it); say the word if
+  the owner wants it back somewhere on the cloud page.

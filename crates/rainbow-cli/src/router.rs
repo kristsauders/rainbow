@@ -15,9 +15,14 @@ use crate::{
     research_result, respond, respond_bytes_extra, respond_not_found, respond_redirect,
     respond_with_extra, route_label, safe_snippet, scheduler_config, search_article_fts,
     search_fts, search_ranked, set_api_route, stats, stories_for_ranked_ids, story_timeline,
-    suggested_questions_for, summary_for, topic_feed_html, topic_tiles, url_encode, visit_page_ids,
+    suggested_questions_for, summary_for, topic_feed_html, url_encode, visit_page_ids,
     warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered, why_structured,
 };
+// C03: the local /topics tiles come from `topic_tiles`; the cloud topics
+// page builds its picker from the same helper inside render.rs, so the
+// router only needs the import in the local build.
+#[cfg(not(feature = "cloud"))]
+use crate::topic_tiles;
 // C01: imports only the local-only routes use. The cloud feature compiles
 // those routes out (below), so these names go with them.
 #[cfg(not(feature = "cloud"))]
@@ -37,7 +42,7 @@ use crate::{
 // story page, gist-card search, /about stub); those live in render.rs
 // behind the same feature.
 #[cfg(feature = "cloud")]
-use crate::{about_html, cloud_search_html, cloud_story_html};
+use crate::{about_html, cloud_search_html, cloud_story_html, cloud_topics_html};
 
 /// Preference topics are learned labels, not free text: the API bounds
 /// them (after trimming) so a client cannot store arbitrarily large
@@ -810,42 +815,58 @@ fn handle_inner(stream: &mut TcpStream) {
             return;
         }
         if path == "/topics" {
-            let tiles = topic_tiles(&conn);
-            let mut cards = String::new();
-            for (t, n, latest_id, latest) in &tiles {
-                use std::fmt::Write as _;
-                let _ = write!(
-                    cards,
-                    "<div class=\"topic-tile\"><a class=\"t-name\" href=\"/feed?topic={}\">{}</a><span class=\"t-count\">{} {}</span>{}",
-                    url_encode(t),
-                    esc(t),
-                    n,
-                    if *n == 1 { "story" } else { "stories" },
-                    if *latest_id > 0 && !latest.is_empty() {
-                        format!(
-                            "<a class=\"t-latest\" href=\"/story/{latest_id}\">{}</a>",
-                            esc(latest)
-                        )
-                    } else {
-                        String::new()
-                    }
+            // C03: the cloud topics page is the client-side topic picker
+            // (cloud-plan.md §3.4); the local page keeps its tiles below,
+            // byte-identical.
+            #[cfg(feature = "cloud")]
+            {
+                respond(
+                    stream,
+                    200,
+                    "text/html; charset=utf-8",
+                    &cloud_topics_html(&conn),
                 );
-                cards.push_str("</div>");
+                return;
             }
-            let body = if cards.is_empty() {
-                "<p class=\"empty\">No topics yet. Add sources, then ingest.</p>".to_string()
-            } else {
-                format!(
-                    "<div class=\"page-head\"><h1 class=\"page-title\">Topics</h1><p>browse the feed by topic; counts are live stories</p></div><div class=\"topic-grid\">{cards}</div>"
-                )
-            };
-            respond(
-                stream,
-                200,
-                "text/html; charset=utf-8",
-                &page("Topics", &body),
-            );
-            return;
+            #[cfg(not(feature = "cloud"))]
+            {
+                let tiles = topic_tiles(&conn);
+                let mut cards = String::new();
+                for (t, n, latest_id, latest) in &tiles {
+                    use std::fmt::Write as _;
+                    let _ = write!(
+                        cards,
+                        "<div class=\"topic-tile\"><a class=\"t-name\" href=\"/feed?topic={}\">{}</a><span class=\"t-count\">{} {}</span>{}",
+                        url_encode(t),
+                        esc(t),
+                        n,
+                        if *n == 1 { "story" } else { "stories" },
+                        if *latest_id > 0 && !latest.is_empty() {
+                            format!(
+                                "<a class=\"t-latest\" href=\"/story/{latest_id}\">{}</a>",
+                                esc(latest)
+                            )
+                        } else {
+                            String::new()
+                        }
+                    );
+                    cards.push_str("</div>");
+                }
+                let body = if cards.is_empty() {
+                    "<p class=\"empty\">No topics yet. Add sources, then ingest.</p>".to_string()
+                } else {
+                    format!(
+                        "<div class=\"page-head\"><h1 class=\"page-title\">Topics</h1><p>browse the feed by topic; counts are live stories</p></div><div class=\"topic-grid\">{cards}</div>"
+                    )
+                };
+                respond(
+                    stream,
+                    200,
+                    "text/html; charset=utf-8",
+                    &page("Topics", &body),
+                );
+                return;
+            }
         }
         if path == "/search" {
             // C02: cloud search matches and serves title + gist + source

@@ -833,6 +833,89 @@ pub(crate) fn about_html() -> String {
     )
 }
 
+/// C03: one-line descriptions for the topics the starter pack and common
+/// feeds use, so the cloud picker can say what a topic covers without a
+/// server-side topic table. Topics outside the map get an honest
+/// data-derived line instead of an invented description.
+#[cfg(feature = "cloud")]
+const TOPIC_BLURBS: [(&str, &str); 13] = [
+    ("world", "World and national news"),
+    ("us", "United States news"),
+    ("politics", "Politics and policy"),
+    ("ai-tech", "Technology and AI"),
+    ("tech", "Technology"),
+    ("science", "Science and research"),
+    ("astronomy", "Space, telescopes and the night sky"),
+    ("math", "Mathematics and proofs"),
+    ("education", "Schools, teaching and learning"),
+    ("health", "Health and medicine"),
+    ("culture", "Arts, ideas and community life"),
+    ("community", "Local community news"),
+    ("sports", "Sports"),
+];
+
+/// C03: the description shown on a picker row. Known topics get the
+/// curated line; anything else gets an honest label derived from the
+/// data. The result can carry topic text from the database, so callers
+/// escape it before rendering.
+#[cfg(feature = "cloud")]
+fn topic_blurb(topic: &str) -> String {
+    match TOPIC_BLURBS.iter().find(|(t, _)| *t == topic) {
+        Some((_, desc)) => (*desc).to_string(),
+        None => format!("Stories tagged {topic}"),
+    }
+}
+
+/// C03: the cloud /topics page (cloud-plan.md §3.4): the topic picker
+/// plus every story as a card carrying its `data-topic`. The selection
+/// itself lives only in the browser (`localStorage["rainbow-topics"]`,
+/// applied by the shared ui.js bundle): the server never sees it, sets
+/// no cookie, and the page is byte-identical for every visitor in the
+/// window. Without JS every story stays visible, and the `?topic=` links
+/// on the cards remain the server-side path.
+#[cfg(feature = "cloud")]
+pub(crate) fn cloud_topics_html(conn: &Connection) -> String {
+    use std::fmt::Write as _;
+    let tiles = topic_tiles(conn);
+    if tiles.is_empty() {
+        return page(
+            "Topics",
+            "<div class=\"page-head\"><h1 class=\"page-title\">Topics</h1></div><p class=\"empty\">No topics yet. Stories appear here as sources publish them.</p>",
+        );
+    }
+    // Every story, in the same significance/recency order as the rest of
+    // the cloud surface; the client filter hides the ones outside the
+    // reader's selection.
+    let stories = load_stories_lite(conn);
+    let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
+    let gists = gists_for(conn, &ids);
+    let now_ts = now();
+    let mut rows = String::new();
+    for (t, n, _, _) in &tiles {
+        let _ = write!(
+            rows,
+            "<label class=\"topic-choice\"><input type=\"checkbox\" value=\"{v}\"><span class=\"tc-name\">{name}</span><span class=\"tc-desc\">{desc}</span><span class=\"tc-count\">{n} {word}</span></label>",
+            v = esc(t),
+            name = esc(t),
+            desc = esc(&topic_blurb(t)),
+            n = n,
+            word = if *n == 1 { "story" } else { "stories" },
+        );
+    }
+    let mut cards = String::new();
+    for s in &stories {
+        cards.push_str(&cloud_card_inner(
+            s,
+            gists.get(&s.id).map(String::as_str),
+            now_ts,
+        ));
+    }
+    let body = format!(
+        "<div class=\"page-head\"><h1 class=\"page-title\">Topics</h1><p>Pick the topics you want to see. The choice stays in this browser; nothing is sent to the server.</p></div><div class=\"topic-chip\" id=\"topic-chip\"><span class=\"tc-label\" id=\"topic-chip-label\" role=\"status\">Showing all stories</span><button class=\"ghost\" id=\"topic-edit\" type=\"button\" disabled>Edit</button><button class=\"ghost\" id=\"topic-show-all\" type=\"button\" disabled>Show all</button></div><fieldset class=\"topic-picker\" id=\"topic-picker\"><legend>Choose topics</legend>{rows}</fieldset><noscript><p class=\"note\">JavaScript is off: every story below stays visible, and each card links to its topic feed.</p></noscript>{cards}"
+    );
+    page("Topics", &body)
+}
+
 /// T31: feed pager with Previous and Next links. `topic` is carried
 /// through the links (percent-encoded) so paginating a topic-filtered
 /// feed stays in that topic; empty for the unfiltered feed.

@@ -111,15 +111,22 @@ fn probe(port: u16) -> bool {
 
 struct Resp {
     status: u16,
+    /// Lowercased header block (everything before the blank line), so
+    /// tests can assert on headers like Set-Cookie exactly.
+    headers: String,
     body: String,
 }
 
-fn req(base: &str, method: &str, path: &str) -> Resp {
+fn req_with(base: &str, method: &str, path: &str, extra: &[(&str, &str)]) -> Resp {
+    use std::fmt::Write as _;
     let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let head =
-        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    for (k, v) in extra {
+        let _ = write!(head, "{k}: {v}\r\n");
+    }
+    head.push_str("Connection: close\r\n\r\n");
     s.write_all(head.as_bytes()).unwrap();
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).unwrap();
@@ -135,8 +142,13 @@ fn req(base: &str, method: &str, path: &str) -> Resp {
         .unwrap_or(0);
     Resp {
         status,
+        headers,
         body: String::from_utf8_lossy(&raw[split + 4..]).into_owned(),
     }
+}
+
+fn req(base: &str, method: &str, path: &str) -> Resp {
+    req_with(base, method, path, &[])
 }
 
 /// The `<nav aria-label="Main">…</nav>` substring of a page, or "" when
@@ -443,6 +455,120 @@ fn c02_cloud_route_matrix() {
     );
 }
 
+/// C03: the topic filter is purely client-side. The picker, the chip and
+/// the data-topic cards are server-rendered; the selection itself never
+/// reaches the server, so the HTML is byte-identical for every visitor
+/// and no cookie is ever set.
+#[cfg(feature = "cloud")]
+#[test]
+fn c03_topic_filter_is_client_side_only() {
+    let home = temp_home("c03");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    seed_gist(&home);
+    let topics = req(&srv.base, "GET", "/topics");
+    assert_eq!(topics.status, 200);
+
+    // The picker, the chip and every story card are in the server HTML.
+    for needle in [
+        "id=\"topic-picker\"",
+        "<legend>Choose topics</legend>",
+        "id=\"topic-chip\"",
+        "id=\"topic-chip-label\"",
+        "Showing all stories",
+        "id=\"topic-edit\"",
+        "id=\"topic-show-all\"",
+        // one checkbox per fixture topic, with the live count
+        "value=\"world\"",
+        "value=\"science\"",
+        "value=\"astronomy\"",
+        "value=\"math\"",
+        "value=\"education\"",
+        "value=\"culture\"",
+        "5 stories",
+        "1 story</span>",
+        // curated description for a known topic
+        "World and national news",
+        // cards carry the topic for the client filter, plus the gist and
+        // the cacheable ?topic= links (the no-JS path)
+        "data-topic=\"science\"",
+        "href=\"/feed?topic=science\"",
+        "href=\"/story/1\"",
+        "Fixture gist: researchers revisit archived lunar samples.",
+        // the noscript fallback is stated, not left implicit
+        "JavaScript is off",
+    ] {
+        assert!(topics.body.contains(needle), "/topics must carry {needle}");
+    }
+
+    // CSP-safe: no inline event handlers; only the two external asset
+    // scripts (boot.js and ui.js) appear on the page.
+    for banned in ["onclick=", "onchange=", "oninput=", "onsubmit=", "onload="] {
+        assert!(
+            !topics.body.contains(banned),
+            "/topics must not carry inline handler {banned}"
+        );
+    }
+    assert_eq!(
+        topics.body.matches("<script").count(),
+        2,
+        "/topics carries only the two external asset scripts"
+    );
+
+    // Byte-identical regardless of client state: the server never sees
+    // the selection, so a presented (ignored) topic cookie, an ignored
+    // query parameter and a plain repeat request all return the same
+    // bytes, and none of them sets a cookie.
+    let with_cookie = req_with(
+        &srv.base,
+        "GET",
+        "/topics",
+        &[("Cookie", "rainbow-topics=[\"world\"]; rainbow-theme=dark")],
+    );
+    assert_eq!(with_cookie.status, 200);
+    assert_eq!(with_cookie.body, topics.body, "cookie must not change HTML");
+    let with_query = req(&srv.base, "GET", "/topics?ignored=1");
+    assert_eq!(with_query.body, topics.body, "query must not change HTML");
+    let again = req(&srv.base, "GET", "/topics");
+    assert_eq!(again.body, topics.body, "same window, same bytes");
+    for r in [&topics, &with_cookie, &with_query, &again] {
+        assert!(
+            !r.headers.contains("set-cookie"),
+            "/topics must not set a cookie"
+        );
+    }
+
+    // No cookie on any other public route either (plan invariant 1).
+    for path in ["/", "/feed", "/story/1", "/search", "/about", "/healthz"] {
+        let r = req(&srv.base, "GET", path);
+        assert_eq!(r.status, 200, "{path} answers");
+        assert!(!r.headers.contains("set-cookie"), "{path} sets a cookie");
+    }
+
+    // The served bundle carries the filter and its storage key.
+    let js = req(&srv.base, "GET", "/assets/ui.js");
+    assert_eq!(js.status, 200);
+    assert!(
+        js.body.contains("rainbow-topics"),
+        "storage key in the bundle"
+    );
+    assert!(
+        js.body.contains("topic-picker"),
+        "picker wiring in the bundle"
+    );
+
+    // The no-JS path keeps working: ?topic= still serves the topic feed.
+    let topic_feed = req(&srv.base, "GET", "/feed?topic=science");
+    assert_eq!(topic_feed.status, 200);
+    assert!(
+        topic_feed.body.contains("id=\"story-1\""),
+        "?topic= link works"
+    );
+}
+
 // ---- the local half: the default build, run by the workspace gate ----
 
 #[cfg(not(feature = "cloud"))]
@@ -504,4 +630,43 @@ fn c02_local_routes_unchanged() {
         story.body.contains("data-action"),
         "local story keeps reader tools"
     );
+}
+
+/// C03: the local /topics page keeps its tiles, byte for byte, and gains
+/// none of the cloud picker markup. The shared ui.js bundle carries the
+/// (inert) filter module, but the local page never renders the elements
+/// it wires to, so local behaviour is unchanged.
+#[cfg(not(feature = "cloud"))]
+#[test]
+fn c03_local_topics_page_unchanged() {
+    let home = temp_home("c03-local");
+    let srv = start(env!("CARGO_BIN_EXE_rainbow"), &home, None);
+    let topics = req(&srv.base, "GET", "/topics");
+    assert_eq!(topics.status, 200);
+    // The tiles stay, with their cacheable ?topic= links.
+    assert!(topics.body.contains("topic-tile"), "local keeps the tiles");
+    assert!(
+        topics.body.contains("href=\"/feed?topic=world\""),
+        "tile links ?topic="
+    );
+    assert!(
+        topics
+            .body
+            .contains("browse the feed by topic; counts are live stories"),
+        "local topics copy is unchanged"
+    );
+    // None of the cloud picker surfaces appear on the local page.
+    for banned in [
+        "topic-picker",
+        "topic-chip",
+        "topic-choice",
+        "rainbow-topics",
+        "Showing all stories",
+    ] {
+        assert!(
+            !topics.body.contains(banned),
+            "local /topics must not carry {banned}"
+        );
+    }
+    assert!(!topics.headers.contains("set-cookie"));
 }
