@@ -120,6 +120,29 @@ case "${1:-}" in
     # in a temp home (no systemd, no network, no root).
     bash scripts/cloud_deploy_dryrun.sh
     ;;
+  C16)
+    # Hosting IaC artifacts. The cloud-init templates must parse as YAML:
+    # cloud-init is PyYAML and a plain scalar carrying a colon-space
+    # silently kills first boot (this check caught a real C13 bug during
+    # C16). The deploy/destroy scripts pass bash -n (shellcheck is not
+    # installed on the build hosts, so bash -n is the floor). Where az is
+    # present, main.bicep must build - API versions drift, and that drift
+    # is exactly what the repo's check-the-outside-world rule wants caught.
+    python3 - <<'PY'
+import yaml
+for f in ("deploy/cloud/user-data.yaml", "deploy/cloud/hetzner/user-data.yaml"):
+    yaml.safe_load(open(f))
+PY
+    bash -n deploy/cloud/azure/deploy-cloud-azure.sh
+    bash -n deploy/cloud/azure/destroy-cloud-azure.sh
+    if command -v az >/dev/null 2>&1; then
+      BICEP_OUT="$(mktemp "${TMPDIR:-/tmp}/rainbow-c16-bicep.XXXXXX.json")"
+      az bicep build --file deploy/cloud/azure/main.bicep --outfile "$BICEP_OUT"
+      rm -f "$BICEP_OUT"
+    else
+      echo "check_packet C16: az not found; skipping bicep build (run it where az is available)"
+    fi
+    ;;
   X03)
     cargo test --workspace x03_ -- --nocapture
     ;;

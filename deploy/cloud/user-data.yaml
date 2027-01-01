@@ -82,6 +82,9 @@ write_files:
       net.ipv4.ip_unprivileged_port_start = 443
 
 runcmd:
+  # Entries with a ": " inside the command use folded block scalars: a
+  # plain YAML scalar containing colon-space is invalid and cloud-init
+  # (PyYAML) rejects the whole file. Keep new entries as block scalars.
   # 1. The service user: system account, no shell, no home data (its data
   #    dir is /var/lib/rainbow, owned by it).
   - sh -c 'id -u rainbow >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/rainbow --shell /usr/sbin/nologin rainbow'
@@ -97,8 +100,10 @@ runcmd:
   #    replaced the placeholders, so a half-filled template can never cut
   #    itself off from SSH (the Azure serial console stays available).
   - systemctl restart systemd-journald
-  - sh -c 'admin_home=$(getent passwd admin | cut -d: -f6); keys="$admin_home/.ssh/authorized_keys"; if [ -s "$keys" ] && ! grep -q __ADMIN_SSH_PUBLIC_KEY__ "$keys"; then touch /run/rainbow-admin-ready; else echo "cloud-init: admin SSH placeholder unreplaced; skipping sshd hardening restart and ufw"; fi'
-  - sh -c 'if [ -f /run/rainbow-admin-ready ]; then systemctl restart ssh; else echo "cloud-init: leaving sshd as-is until placeholders are replaced"; fi'
+  - >-
+    sh -c 'admin_home=$(getent passwd admin | cut -d: -f6); keys="$admin_home/.ssh/authorized_keys"; if [ -s "$keys" ] && ! grep -q __ADMIN_SSH_PUBLIC_KEY__ "$keys"; then touch /run/rainbow-admin-ready; else echo "cloud-init: admin SSH placeholder unreplaced; skipping sshd hardening restart and ufw"; fi'
+  - >-
+    sh -c 'if [ -f /run/rainbow-admin-ready ]; then systemctl restart ssh; else echo "cloud-init: leaving sshd as-is until placeholders are replaced"; fi'
 
   # 4. Firewall: default-deny inbound, SSH only from the admin CIDR, and
   #    443 for the edge. The host cannot see Azure service tags, so the
@@ -106,11 +111,13 @@ runcmd:
   #    (C16); at the host level 443 is simply open, and every other port
   #    is refused. The admin port (8183) is bound loopback-only by the
   #    app itself and never needs a rule.
-  - sh -c 'if [ -f /run/rainbow-admin-ready ]; then ufw default deny incoming; ufw default allow outgoing; ufw allow from __ADMIN_SSH_CIDR__ to any port 22 proto tcp; ufw allow 443/tcp; ufw --force enable; else echo "cloud-init: skipping ufw (placeholders unreplaced)"; fi'
+  - >-
+    sh -c 'if [ -f /run/rainbow-admin-ready ]; then ufw default deny incoming; ufw default allow outgoing; ufw allow from __ADMIN_SSH_CIDR__ to any port 22 proto tcp; ufw allow 443/tcp; ufw --force enable; else echo "cloud-init: skipping ufw (placeholders unreplaced)"; fi'
 
   # 5. App install when the package is present (uploaded before first
   #    boot, or pushed by the deploy step). The package carries the
   #    hardened unit, the config template and the installer; the
   #    installer runs the atomic-release/backup/flip/health sequence, and
   #    only the service itself runs as the unprivileged rainbow user.
-  - sh -c 'if [ -f /var/tmp/rainbow-cloud.tar.gz ]; then d=$(mktemp -d); tar -xzf /var/tmp/rainbow-cloud.tar.gz -C "$d"; bash "$d/rainbow-cloud/scripts/cloud-install.sh" /var/tmp/rainbow-cloud.tar.gz; rc=$?; rm -rf "$d"; exit $rc; else echo "cloud-init: /var/tmp/rainbow-cloud.tar.gz not found; skipping app install (extract the package and run scripts/cloud-install.sh by hand)"; fi'
+  - >-
+    sh -c 'if [ -f /var/tmp/rainbow-cloud.tar.gz ]; then d=$(mktemp -d); tar -xzf /var/tmp/rainbow-cloud.tar.gz -C "$d"; bash "$d/rainbow-cloud/scripts/cloud-install.sh" /var/tmp/rainbow-cloud.tar.gz; rc=$?; rm -rf "$d"; exit $rc; else echo "cloud-init: /var/tmp/rainbow-cloud.tar.gz not found; skipping app install (extract the package and run scripts/cloud-install.sh by hand)"; fi'

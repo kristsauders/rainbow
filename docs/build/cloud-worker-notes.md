@@ -59,6 +59,7 @@ Progress log and claim table for the cloud plan
 | C13 | c13 worker session 2027-01-01 | done; evidence below |
 | C14 | c14 worker session 2027-01-01 | done; evidence below |
 | C15 | c15 worker session 2027-01-01 | done; evidence below |
+| C16 | c16 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -1483,3 +1484,91 @@ Append one block per completed or blocked task:
   (investigate, never silently pass). (6) The 106 pre-existing
   tests/http.rs failures under --features cloud (C10 follow-up 1) are
   untouched.
+
+### C16 — Hosting IaC: Azure Bicep + Front Door, Hetzner cloud-init, Cloudflare fallback (done)
+- Files: deploy/cloud/azure/main.bicep (new), params.example.json (new),
+  deploy-cloud-azure.sh (new), destroy-cloud-azure.sh (new), SETUP.md
+  (new); deploy/cloud/hetzner/user-data.yaml (new), SETUP.md (new);
+  deploy/cloud/cloudflare/SETUP.md (new); deploy/cloud/user-data.yaml
+  (YAML-validity fix, below); scripts/check_packet.sh (C16 case);
+  docs/build/cloud-status.tsv.
+- What changed: the chosen host (Azure VM + Front Door Standard) is now
+  provisionable from the repo - one params file, one preview command, one
+  deploy script - plus the Hetzner fallback host (cloud-init + guide) and
+  the Cloudflare fallback edge (guide). Nothing is provisioned by the repo
+  itself; every live step stays owner-run, and the edge config beyond the
+  deployment (origin group, route, WAF, DNS) is owner-reviewed in SETUP.md.
+- Decision (owner 2027-01-01, recorded in cloud-plan.md §7 + the bicep
+  header): B1s + AFD Standard; NSG admits 443 only from
+  AzureFrontDoor.Backend + SSH from the admin CIDR and must stay that way
+  (C09's trust_forwarded_for depends on nothing but the edge reaching the
+  origin); meadow.news custom domain with an Azure-managed certificate;
+  custom WAF rules only (jacksonlights pattern); privacy-first diagnostics
+  (off by default); Cloudflare free stays the documented fallback.
+- Decision (this card, recorded in SETUP.md): the origin keeps serving
+  plain HTTP on 443 (C13), the AFD origin uses httpPort 443 and the route
+  forwards HttpOnly - edge-to-origin traffic stays on the Azure backbone.
+  The health probe is deliberately omitted: AFD probes use fixed ports
+  80/443 (MS Learn health-probes doc, checked 2027-01-01) and cannot reach
+  a plain-HTTP-443-only origin, and with a single origin a probe changes
+  nothing (MS best practice). /healthz stays the health surface for the
+  C15 deploy smoke and C20; the probe command for a future second origin
+  is documented. The GoDaddy apex-CNAME constraint (found 2027-01-01) is
+  documented with three options; the bicep default stays meadow.news (the
+  owner's recorded domain).
+- Found + fixed latent C13 bug: deploy/cloud/user-data.yaml was invalid
+  YAML - plain scalars carrying colon-space (`cut -d: -f6`,
+  `echo "cloud-init: ..."`) make cloud-init (PyYAML) reject the whole file
+  at first boot, and scripts/cloud_package.sh ships the file verbatim into
+  the tarball. Fixed by converting the four affected runcmd entries to
+  folded block scalars; all 10 runcmd commands are byte-identical to HEAD;
+  both templates and the Bicep-substituted result parse clean; the
+  check_packet C16 case now parses both templates so it cannot regress.
+  Tarballs built before this fix carry the bug - the next package build
+  picks the fix up automatically.
+- Verified 2027-01-01 (check-the-outside-world): Microsoft.Cdn
+  profile/afdEndpoint/customDomain @2026-10-01 and
+  Microsoft.Consumption/budgets @2023-05-01 are the compiler-known
+  versions (az bicep build 2.94.1, cdn ext 1.0.0b3); `az afd` comes from
+  the cdn extension, resolving the C15 follow-up (there is no
+  `az front-door` group); `az network front-door waf-policy rule create`
+  flags (rule-type/action/rate-limit-*) and match-condition flags checked
+  against local CLI help + MS docs; AFD caching honors origin
+  Cache-Control (private/no-cache/no-store win even against rules) and
+  does not support ETag revalidation (Last-Modified only); custom-domain
+  validation is TXT `_dnsauth.<domain>` + CNAME to the endpoint FQDN
+  (properties.hostName); GoDaddy forbids CNAME at the zone apex; hcloud
+  `server create --user-data-from-file` + console user-data field + 32 KiB
+  cap; Cloudflare free limits (5 custom rules, 1 path-only rate-limit rule
+  per IP over 10 s, Free Managed Ruleset only, sampled security events);
+  Cloudflare proxy modes do not fit a plain-HTTP-443 origin (Flexible ->
+  80, Full -> TLS), so the Tunnel is the documented fallback shape.
+- Gate: full gate green with direct exit codes - cargo fmt --check;
+  clippy --workspace --all-targets -D warnings; cargo test --workspace
+  509 pass 0 fail; validate_build ok (46 packets); check_packet.sh C16
+  exit 0 including the new case (YAML parse + bash -n + bicep build where
+  az exists); validate_cloud_build ok (25 packets); cloud_check.sh exit 0;
+  check_public clean. shellcheck is NOT installed on this host (the card
+  says "where available") - bash -n is the floor and is noted in the
+  evidence.
+- End-to-end: nothing provisioned (card Do-not). Offline proof:
+  `az bicep build` compiles the full template (NSG + 2 rules, VNet/subnet,
+  static PIP, NIC, VM, AFD profile/endpoint/custom domain, budget) exit 0
+  with zero warnings; the substituted cloud-init parses and carries the
+  admin key/CIDR; both scripts pass bash -n and their usage paths; the
+  check_packet C16 case exercises the artifact checks; preview mode
+  (`--preview`: validate + what-if when the group exists) is documented
+  and creates nothing - the live preview/what-if is a C20 item.
+- New tests: none in Rust (infrastructure card); the mechanical checks are
+  the check_packet.sh C16 case and the runs above.
+- Follow-ups: (1) C20 live-verification list in SETUP.md section 13:
+  HttpOnly->443 origin path, probe-port behavior confirmation, ETag/SWR
+  edge interaction, the tightest purge SP role action string (C15
+  follow-up, still open), the custom-domain validation-token query shape
+  on the installed extension, the Azure-DNS apex option, API-version
+  re-check at deploy time. (2) First-boot SSH host key is accepted TOFU
+  in the deploy script (documented); the C15 CI pin step must stay in the
+  runbook. (3) The origin TLS listener (would unlock proxied DNS + AOP on
+  Cloudflare and origin-side probes) stays future work, recorded in the
+  Cloudflare doc. (4) cloud_check.sh does not run the C16 case on every
+  PR (same policy as C15's dry-run); CI runs the suite-only path.

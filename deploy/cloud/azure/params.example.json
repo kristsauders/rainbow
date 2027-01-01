@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "value": "westeurope"
+    },
+    "vmSize": {
+      "value": "Standard_B1s"
+    },
+    "adminUsername": {
+      "value": "admin"
+    },
+    "adminSshPublicKey": {
+      "value": "ssh-ed25519 AAAA...REPLACE-WITH-YOUR-PUBLIC-KEY... you@example.invalid"
+    },
+    "adminSshCidr": {
+      "value": "203.0.113.0/32"
+    },
+    "domainName": {
+      "value": "meadow.news"
+    },
+    "budgetAmountUsd": {
+      "value": 60
+    },
+    "budgetContactEmails": {
+      "value": [
+        "ops@example.invalid"
+      ]
+    }
+  }
+}
