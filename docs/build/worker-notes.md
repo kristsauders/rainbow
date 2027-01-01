@@ -1657,6 +1657,16 @@ owner live testing).
   `strip_inline_comment` in rainbow-config (a whitespace-`#` starts a comment;
   a value-internal `#` like in a URL is kept) with a pinning test. The Lemmy
   adapter also needed a second endpoint (comment list) — see its own commit.
+- Second follow-up from live thumb verification: `curl_once_max` ran the whole
+  curl stdout (body + appended status code) through `String::from_utf8_lossy`
+  before splitting, so every non-UTF-8 byte in a lead image (all of them: JPEG
+  starts FFD8, PNG 8950) was replaced with U+FFFD and `image_magic` rejected
+  the download ("downloaded bytes are not a jpeg/png/webp/avif image") on
+  every site tested (universetoday, france24, pbs, nasa). Text fetches never
+  noticed because HTML is valid UTF-8. Fixed by splitting the ASCII status
+  code off the raw byte stream and keeping the body as raw bytes; the lossy
+  conversion now only touches the status-code suffix. Live re-test after
+  deploy is the evidence (see commit notes).
 
 ## Task note template
 

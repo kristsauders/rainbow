@@ -241,12 +241,29 @@ fn curl_once_max(
     if !out.status.success() {
         return Err(FetchError::CurlExit(out.status.code().unwrap_or(-1)));
     }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let Some((body, code)) = text.rsplit_once('\n') else {
-        return Err(FetchError::Empty);
+    // Split the appended "\n%{http_code}" off the raw stdout. The body can
+    // be binary (lead images), so it must not pass through a UTF-8
+    // conversion or the bytes get mangled; the status code is ASCII and
+    // follows the last newline. Callers that want text convert here.
+    let (body, status) = split_body_and_status(&out.stdout);
+    Ok((status, headers, body))
+}
+
+/// Splits `curl`'s stdout (body + the appended newline-and-status-code
+/// suffix) into raw body bytes and the parsed status code. Binary-safe:
+/// the body never goes through a UTF-8 conversion (a lossy pass once
+/// replaced every non-UTF-8 byte of a lead image with U+FFFD, so
+/// `image_magic` rejected all downloads). A body that itself ends in
+/// newlines is fine: the status code has no newline, so the last newline
+/// is always the separator.
+fn split_body_and_status(stdout: &[u8]) -> (Vec<u8>, i32) {
+    let Some(pos) = stdout.iter().rposition(|&b| b == b'\n') else {
+        return (stdout.to_vec(), -1);
     };
+    let body = stdout[..pos].to_vec();
+    let code = String::from_utf8_lossy(&stdout[pos + 1..]).into_owned();
     let status: i32 = code.trim().parse().unwrap_or(-1);
-    Ok((status, headers, body.as_bytes().to_vec()))
+    (body, status)
 }
 
 pub fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
@@ -402,4 +419,42 @@ pub fn decide_conditional(
             .unwrap_or("")
             .to_string(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_body_and_status;
+
+    #[test]
+    fn split_body_and_status_keeps_binary_body_bytes_intact() {
+        // A JPEG body: FFD8FF... E0 + "\n200". The old lossy-UTF-8 pass
+        // replaced every byte here with U+FFFD and image_magic rejected
+        // the download; the split must return the exact bytes.
+        let mut stdout = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x66];
+        stdout.extend_from_slice(b"\n200");
+        let (body, status) = split_body_and_status(&stdout);
+        assert_eq!(status, 200);
+        assert_eq!(body, vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x66]);
+    }
+
+    #[test]
+    fn split_body_and_status_handles_text_and_newline_edges() {
+        // Plain text body.
+        let (body, status) = split_body_and_status(b"<html>hi</html>\n200");
+        assert_eq!(status, 200);
+        assert_eq!(body, b"<html>hi</html>");
+        // Body that itself ends with newlines: the last newline is still
+        // the separator (the status code carries none).
+        let (body, status) = split_body_and_status(b"line\n\n\n404");
+        assert_eq!(status, 404);
+        assert_eq!(body, b"line\n\n");
+        // Empty body with a status.
+        let (body, status) = split_body_and_status(b"\n304");
+        assert_eq!(status, 304);
+        assert_eq!(body.len(), 0);
+        // No newline at all: status -1, body preserved as-is.
+        let (body, status) = split_body_and_status(b"no-status-here");
+        assert_eq!(status, -1);
+        assert_eq!(body, b"no-status-here");
+    }
 }

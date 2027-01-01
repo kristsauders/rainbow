@@ -834,39 +834,40 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
                 .unwrap_or(0);
             if existing > 0 {
                 commit_job(conn, id, owner, now);
-            } else if let Ok((rel, w, h, origin)) = prepare_lead_image(&story) {
-                if !commit_with_result(conn, id, owner, now, |c| {
-                    register_local_asset(
-                        c,
-                        story_id,
-                        "still",
-                        &rel,
-                        w,
-                        h,
-                        &story.source,
-                        &story.title,
-                        &origin,
-                    )
-                    .map(|_| ())
-                }) {
-                    fail_job(
-                        conn,
-                        id,
-                        owner,
-                        now,
-                        MAX_JOB_ATTEMPTS,
-                        "commit lost the lease",
-                    );
-                }
             } else {
-                fail_job(
-                    conn,
-                    id,
-                    owner,
-                    now,
-                    MAX_JOB_ATTEMPTS,
-                    "no lead image (robots, fetch, sniff or encode)",
-                );
+                match prepare_lead_image(&story) {
+                    Ok((rel, w, h, origin)) => {
+                        if !commit_with_result(conn, id, owner, now, |c| {
+                            register_local_asset(
+                                c,
+                                story_id,
+                                "still",
+                                &rel,
+                                w,
+                                h,
+                                &story.source,
+                                &story.title,
+                                &origin,
+                            )
+                            .map(|_| ())
+                        }) {
+                            fail_job(
+                                conn,
+                                id,
+                                owner,
+                                now,
+                                MAX_JOB_ATTEMPTS,
+                                "commit lost the lease",
+                            );
+                        }
+                    }
+                    // Record the specific cause (robots, fetch, sniff or
+                    // encode) so a failure is diagnosable; last_error is not
+                    // exposed by /stats, which only counts queued jobs.
+                    Err(e) => {
+                        fail_job(conn, id, owner, now, MAX_JOB_ATTEMPTS, &e);
+                    }
+                }
             }
         } else {
             fail_job(
