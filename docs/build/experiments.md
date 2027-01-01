@@ -69,6 +69,17 @@ to change the default or flip the live config; agents do not do that on their ow
 | `tts_engine` | browser speech vs espeak-ng / piper | browser speech | pending | |
 | `pushed_history_ip` | accept vs rewrite public history | accept (recommended) | pending | |
 
+## Live-service testing round (2027-01-01)
+
+Owner asked to test experiments on the real service from his phone instead
+of the command line, so nine visible flags are flipped on in the live
+`data/config.toml` `[feature]` section (backup: `config.toml.bak-20270101`):
+`gravity`, `forms`, `quiet_marker`, `voices`, `why_view`, `header_autohide`,
+`mobile_headlines`, `ask_questions`, `ask_stream`. Skipped: `charts` (only
+visible on stories with stored numbers), `prefetch` and `content_visibility`
+(perf-only, invisible). Owner records keep/drop per experiment after
+testing; each flag flips independently.
+
 ## T96 findings — mobile headlines (2026-12-31)
 
 At 390 px the feed column is ~358 px. Measured on a frozen nine-story
