@@ -11,9 +11,12 @@ use rainbow_core::{
     keywords, plain_text, title_tokens,
 };
 use rainbow_enrich::{enrich_figures, extract_figure_spec, extract_figures};
-use rainbow_extract::{extract_article, is_comments_placeholder, strip_submitted_by_lead_in};
+use rainbow_extract::{
+    extract_article, extract_lead_image, is_comments_placeholder, strip_submitted_by_lead_in,
+};
 use rainbow_fetch::{
-    FetchError, FetchOutcome, check_url, fetch_conditional, fetch_url, robots::robots_allows,
+    FetchError, FetchOutcome, check_url, fetch_conditional, fetch_image, fetch_url,
+    resolve_location, robots::robots_allows,
 };
 use rainbow_intel::{build_report, compare_reports, detect_trends};
 use rainbow_llm::{
@@ -31,6 +34,7 @@ mod media;
 mod proxy;
 mod render;
 mod router;
+mod stats;
 mod visit;
 use visit::{
     active_visit, anchor_page, changed_since_read, ensure_visit, mark_read, mark_seen, read_map,
@@ -98,8 +102,9 @@ pub(crate) use render::{
 pub(crate) use jobs::{
     enqueue_cluster_judgments, enqueue_figures_jobs, enqueue_head_comparisons,
     enqueue_head_summaries, enqueue_job, enqueue_research, enqueue_saved_summaries,
-    enqueue_thin_article_fetches, enqueue_visible_summaries, enqueue_visit_comparisons,
-    job_active_or_failed_today, prune_finished_jobs, requeue_leases, run_one_job, spawn_job_worker,
+    enqueue_thin_article_fetches, enqueue_thumb_jobs, enqueue_visible_summaries,
+    enqueue_visit_comparisons, job_active_or_failed_today, prune_finished_jobs, requeue_leases,
+    run_one_job, spawn_job_worker,
 };
 
 /// T34: health seam re-exported so the scheduler and the tests keep
@@ -108,7 +113,10 @@ pub(crate) use health::health_checks;
 
 /// G19: media seam re-exported so the rest of the crate keeps
 /// resolving these names from the crate root.
-pub(crate) use media::{assets_html, cmd_media, media_content_type, safe_asset_rel};
+pub(crate) use media::{
+    assets_html, cmd_media, encode_args, image_magic, media_content_type, probe_dimensions,
+    register_local_asset, safe_asset_rel, valid_dimensions,
+};
 
 /// G19: auth seam re-exported so the rest of the crate keeps
 /// resolving these names from the crate root.
@@ -3552,6 +3560,12 @@ fn correction_notice(conn: &Connection, s: &Story) -> String {
 
 const CSS: &str = rainbow_ui::CSS;
 const JS: &str = rainbow_ui::JS;
+const PWA_MANIFEST: &str = rainbow_ui::PWA_MANIFEST;
+const PWA_ICON_SVG: &str = rainbow_ui::PWA_ICON_SVG;
+const PWA_ICON_192: &[u8] = rainbow_ui::PWA_ICON_192;
+const PWA_ICON_512: &[u8] = rainbow_ui::PWA_ICON_512;
+const PWA_APPLE_ICON: &[u8] = rainbow_ui::PWA_APPLE_ICON;
+const PWA_HEAD: &str = rainbow_ui::PWA_HEAD;
 
 /// Display-time cleanup for stored bodies (owner feedback 2026-12-30):
 /// drop feed boilerplate (submitted-by lead-ins and trailing source or
@@ -4092,11 +4106,11 @@ fn meta_line(s: &Story, now_ts: i64, changed: bool, reading_min: Option<i64>) ->
 
 #[cfg(test)]
 fn card_with(s: &Story, now_ts: i64, lead: bool) -> String {
-    card_inner(s, now_ts, lead, false, None, false, None)
+    card_inner(s, now_ts, lead, false, None, false, None, None)
 }
 #[cfg(test)]
 fn card_with_gist(s: &Story, now_ts: i64, lead: bool, gist: Option<&str>) -> String {
-    card_inner(s, now_ts, lead, false, gist, false, None)
+    card_inner(s, now_ts, lead, false, gist, false, None, None)
 }
 
 /// Stored gists for the given stories at their current revision, for the
@@ -4119,6 +4133,41 @@ fn gists_for(conn: &Connection, ids: &[i64]) -> std::collections::HashMap<i64, S
         }) {
             for row in rows.flatten() {
                 out.insert(row.0, row.1);
+            }
+        }
+    }
+    out
+}
+
+/// Owner 2027-01-01: stored lead images for feed cards (feature.images).
+/// One batched query; the first still asset per story with its dimensions,
+/// so the browser reserves the right box and nothing shifts.
+pub(crate) fn thumbs_for(
+    conn: &Connection,
+    ids: &[i64],
+) -> std::collections::HashMap<i64, (i64, i64, i64)> {
+    let mut out = std::collections::HashMap::new();
+    if ids.is_empty() {
+        return out;
+    }
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let sql = format!(
+        "SELECT story_id, id, width, height FROM assets WHERE licensed=1 AND kind='still' AND story_id IN ({placeholders}) ORDER BY id"
+    );
+    if let Ok(mut st) = conn.prepare(&sql) {
+        let params: Vec<&dyn rusqlite::ToSql> =
+            ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        if let Ok(rows) = st.query_map(params.as_slice(), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        }) {
+            for row in rows.flatten() {
+                // first asset per story wins (ORDER BY id)
+                out.entry(row.0).or_insert((row.1, row.2, row.3));
             }
         }
     }
@@ -4335,6 +4384,32 @@ fn respond_with_extra(
 }
 fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) {
     respond_with_extra(stream, status, ctype, body, "");
+}
+/// Binary twin of `respond_with_extra` for the PWA icons (PNG bytes cannot
+/// go through the &str path). Same security headers, cache rules and
+/// HEAD-only body suppression.
+fn respond_bytes_extra(
+    stream: &mut TcpStream,
+    status: u16,
+    ctype: &str,
+    body: &[u8],
+    extra_headers: &str,
+) {
+    let cache = if extra_headers.contains("Cache-Control") {
+        ""
+    } else {
+        "Cache-Control: no-cache\r\n"
+    };
+    let header = format!(
+        "HTTP/1.1 {status} {}\r\n{SECURITY_HEADERS}{cache}{extra_headers}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        status_reason(status),
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    if head_only() {
+        return;
+    }
+    let _ = stream.write_all(body);
 }
 /// T87: open a server-sent-events response: the usual security headers,
 /// `text/event-stream`, no caching, and the /api/ route label. The caller
@@ -4610,10 +4685,116 @@ fn fetch_article_text(url: &str) -> Result<String, String> {
     if !robots_allows(url, 10) {
         return Err("robots.txt disallows this URL".to_string());
     }
+    // Owner 2027-01-01: Lemmy threads carry the discussion, not an article.
+    // Behind feature.lemmy_threads: fetch the instance's public API and
+    // store post body + top comments as the grounding text. The API is the
+    // instance's sanctioned interface (its robots.txt only blocks account
+    // paths); the same SSRF-pinned fetcher, timeout and size cap apply.
+    if feature_enabled(&config_entries(), "lemmy_threads")
+        && let Some(api) = lemmy_thread_url(url)
+    {
+        check_url(&api)?;
+        return match fetch_url(&api, ingest_limits().0) {
+            Ok(text) => serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| format_lemmy_thread(&v))
+                .ok_or_else(|| "Lemmy thread had no stored discussion".to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+    }
     match fetch_url(url, ingest_limits().0) {
         Ok(html) => extract_article(&html).ok_or_else(|| "no clean article text found".to_string()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Maps a Lemmy web post URL to the instance's public post API. Only the
+/// instances this feed actually pulls from are mapped (the corpus is
+/// lemmy.world; other sites use /post/ paths too, e.g. abc7ny news
+/// articles), so the list is explicit and new instances get added here.
+/// Returns None for anything else, and the mapped URL is re-validated with
+/// `check_url` before any request.
+fn lemmy_thread_url(url: &str) -> Option<String> {
+    const LEMMY_INSTANCES: [&str; 1] = ["lemmy.world"];
+    let rest = url.strip_prefix("https://")?;
+    let mut parts = rest.split('/');
+    let host = parts.next()?;
+    if !LEMMY_INSTANCES.contains(&host) {
+        return None;
+    }
+    let seg: Vec<&str> = parts.collect();
+    if seg.len() != 2
+        || seg[0] != "post"
+        || seg[1].is_empty()
+        || !seg[1].bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!("https://{host}/api/v3/post?id={}", seg[1]))
+}
+
+/// Pure formatter: Lemmy `/api/v3/post` JSON to grounding text. Title
+/// first, then the post body (link posts name their external source), then
+/// up to twelve top comments by score, each capped at 600 chars and the
+/// comment section at 9000 chars total, so a thread reads like a
+/// transcript. Removed/deleted comments are dropped. None when there is
+/// nothing beyond the headline (a title-only link post gives a gist no
+/// new grounding).
+fn format_lemmy_thread(v: &Value) -> Option<String> {
+    let post = v.get("post_view")?.get("post")?;
+    let title = post.get("name")?.as_str()?.trim();
+    let body = post
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let link = post.get("url").and_then(Value::as_str).unwrap_or("");
+    let mut out = String::new();
+    out.push_str(title);
+    out.push_str("\n\n");
+    if !body.is_empty() {
+        out.push_str(body);
+        out.push_str("\n\n");
+    }
+    if !link.is_empty() {
+        out.push_str("(Link: ");
+        out.push_str(link);
+        out.push_str(")\n\n");
+    }
+    let comments = v.get("comments")?.as_array()?;
+    let mut ranked: Vec<(i64, &str)> = comments
+        .iter()
+        .filter_map(|c| {
+            let cm = c.get("comment")?;
+            if cm.get("removed").and_then(Value::as_bool).unwrap_or(false)
+                || cm.get("deleted").and_then(Value::as_bool).unwrap_or(false)
+            {
+                return None;
+            }
+            let text = cm.get("body")?.as_str()?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some((cm.get("score").and_then(Value::as_i64).unwrap_or(0), text))
+        })
+        .collect();
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    let mut total = 0usize;
+    let mut taken = 0;
+    for &(_, text) in &ranked {
+        if taken >= 12 || total >= 9000 {
+            break;
+        }
+        let piece: String = text.chars().take(600).collect();
+        out.push_str(&piece);
+        out.push_str("\n\n");
+        total += piece.chars().count();
+        taken += 1;
+    }
+    if body.is_empty() && taken == 0 {
+        return None;
+    }
+    Some(out)
 }
 fn article_body(conn: &Connection, story_id: i64) -> Option<String> {
     conn.query_row(
@@ -4650,6 +4831,71 @@ fn maybe_fetch_article(conn: &Connection, story_id: i64, url: &str) -> bool {
 
 pub(crate) fn ingest_limits() -> (u64, usize) {
     ingest_limits_from(&config_entries())
+}
+
+/// Owner 2027-01-01: lead-image fetch config. `fetch.images.enabled` is
+/// opt-in; `backlog_per_tick` drains the visual backlog each scheduler
+/// tick (default 5, clamp 0..20); `max_stored` bounds the total stored
+/// images (default 2000) so the drain never outruns the disk.
+fn images_config(entries: &[(String, String)]) -> (bool, usize, i64) {
+    let enabled = config_value(entries, "fetch.images.enabled")
+        .is_some_and(|v| v == "true" || v == "1" || v == "yes");
+    let tick = config_value(entries, "fetch.images.backlog_per_tick")
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(5, |v| v.clamp(0, 20));
+    let max = config_value(entries, "fetch.images.max_stored")
+        .and_then(|v| v.parse::<i64>().ok())
+        .map_or(2000, |v| v.clamp(0, 100_000));
+    (enabled, tick, max)
+}
+
+/// Owner 2027-01-01: fetch, sniff, re-encode and probe one story's lead
+/// image (the `thumb` job path). Guards match the article fetch, tightened
+/// for images: the bytes must sniff as jpeg/png/webp/avif, are re-encoded
+/// through ffmpeg to a bounded 800px jpeg (stripping metadata and any
+/// embedded content), and probed into bounds before the file is kept. The
+/// encoded file lands on disk; the caller registers the asset row inside
+/// the job commit. The error goes to the job runner, which records it and
+/// skips same-day retries.
+pub(crate) fn prepare_lead_image(s: &Story) -> Result<(String, i64, i64, String), String> {
+    check_url(&s.url)?;
+    if !robots_allows(&s.url, 10) {
+        return Err("robots.txt disallows this URL".to_string());
+    }
+    let html = fetch_url(&s.url, ingest_limits().0).map_err(|e| e.to_string())?;
+    let lead = extract_lead_image(&html).ok_or("no lead image found")?;
+    let img_url = resolve_location(&s.url, &lead);
+    check_url(&img_url)?;
+    let bytes = fetch_image(&img_url, ingest_limits().0).map_err(|e| e.to_string())?;
+    if image_magic(&bytes).is_none() {
+        return Err("downloaded bytes are not a jpeg/png/webp/avif image".to_string());
+    }
+    let dir = data_dir().join("assets");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("assets dir: {e}"))?;
+    let stem = format!("lead-{}-{}", s.id, now());
+    let tmp_in = dir.join(format!("{stem}.in"));
+    let tmp_out = dir.join(format!("{stem}.jpg"));
+    std::fs::write(&tmp_in, &bytes).map_err(|e| format!("write temp: {e}"))?;
+    let in_s = tmp_in.to_string_lossy();
+    let out_s = tmp_out.to_string_lossy();
+    let args = encode_args("still", &in_s, &out_s).ok_or("no encode args for still")?;
+    let status = std::process::Command::new(&args[0])
+        .args(&args[1..])
+        .status()
+        .map_err(|e| format!("ffmpeg: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp_in);
+        let _ = std::fs::remove_file(&tmp_out);
+        return Err("ffmpeg re-encode failed".to_string());
+    }
+    let (w, h) = probe_dimensions(&out_s).ok_or("cannot probe dimensions")?;
+    if !valid_dimensions(w, h) {
+        let _ = std::fs::remove_file(&tmp_in);
+        let _ = std::fs::remove_file(&tmp_out);
+        return Err(format!("dimensions {w}x{h} out of bounds"));
+    }
+    let _ = std::fs::remove_file(&tmp_in);
+    Ok((format!("{stem}.jpg"), w, h, img_url))
 }
 
 /// True when a story exists that was stored after the page-1 seal (its id
@@ -4703,6 +4949,14 @@ fn scheduler_pass(conn: &Connection, now_ts: i64) -> String {
     } else {
         0
     };
+    // Owner 2027-01-01: visual-feed lead images. feature.images renders
+    // them; this drain fetches them, opt-in via fetch.images.enabled.
+    let (images_on, images_tick, images_max) = images_config(&entries);
+    let thumbs = if images_on {
+        enqueue_thumb_jobs(conn, images_tick, images_max)
+    } else {
+        0
+    };
     let jobs_pruned = prune_finished_jobs(conn, now_ts);
     // G18: weekly live-DB integrity pass between drills.
     if let Some(msg) = weekly_quick_check(conn, now_ts) {
@@ -4720,7 +4974,7 @@ fn scheduler_pass(conn: &Connection, now_ts: i64) -> String {
         );
     }
     format!(
-        "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, rev_stubbed={rev_stubbed}, rev_orphans_dropped={rev_dropped}, gist_jobs={gists}, comparison_jobs={comparisons}, cmp_dropped={cmp_dropped}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, figures_jobs={figures}, article_jobs={articles}, jobs_pruned={jobs_pruned}"
+        "scheduler: tick done, jobs={ran}, upkeep={upkeep}, auto_pruned={pruned}, rev_stubbed={rev_stubbed}, rev_orphans_dropped={rev_dropped}, gist_jobs={gists}, comparison_jobs={comparisons}, cmp_dropped={cmp_dropped}, saved_gist_jobs={saved_gists}, cluster_jobs={clusters}, figures_jobs={figures}, article_jobs={articles}, thumb_jobs={thumbs}, jobs_pruned={jobs_pruned}"
     )
 }
 
@@ -4859,7 +5113,7 @@ const DEFAULT_CONFIG_TEMPLATE: &str = "# Rainbow local config (defaults are safe
 /// `resolve_strategy`, `task_budget_remaining`, the figures seam and the
 /// health checks all read the same key, so a limit can never be parsed
 /// two different ways.
-fn task_daily_limit(entries: &[(String, String)], task: &str) -> i64 {
+pub(crate) fn task_daily_limit(entries: &[(String, String)], task: &str) -> i64 {
     entries
         .iter()
         .find(|(k, _)| k == &format!("model.{task}.daily_limit"))

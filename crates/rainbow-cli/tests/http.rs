@@ -2352,6 +2352,53 @@ fn http_story_view_enqueues_ondemand_gist_when_text_exists() {
 }
 
 #[test]
+fn http_stats_endpoint_and_pwa_assets_serve() {
+    let srv = start();
+    // PWA: manifest, icons and the head hooks ship with every page.
+    let feed = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    assert_eq!(feed.status, 200);
+    assert!(
+        feed.body.contains("/assets/manifest.webmanifest"),
+        "manifest linked from the head"
+    );
+    assert!(
+        feed.body.contains("apple-touch-icon"),
+        "apple touch icon linked"
+    );
+    let m = req(&srv.base, "GET", "/assets/manifest.webmanifest", &[], None).unwrap();
+    assert_eq!(m.status, 200);
+    assert!(m.body.contains("\"display\": \"standalone\"") || m.body.contains("\"standalone\""));
+    for icon in ["icon-192.png", "icon-512.png", "apple-touch-icon.png"] {
+        let r = req(&srv.base, "GET", &format!("/assets/{icon}"), &[], None).unwrap();
+        assert_eq!(r.status, 200, "{icon} serves");
+        assert!(r.body.len() > 100, "{icon} has bytes");
+    }
+    // /stats: aggregate operational JSON. Hit a few routes first so the
+    // snapshot has something to report.
+    let _ = req(&srv.base, "GET", "/feed", &[], None).unwrap();
+    let _ = req(&srv.base, "GET", "/topics", &[], None).unwrap();
+    let s = req(&srv.base, "GET", "/stats", &[], None).unwrap();
+    assert_eq!(s.status, 200);
+    let v: serde_json::Value = serde_json::from_str(&s.body).expect("stats JSON");
+    assert!(v["uptime_secs"].as_u64().is_some());
+    assert!(v["features"].is_object());
+    assert_eq!(v["features"]["gravity"], false, "test config has no flags");
+    assert!(v["routes"].as_array().is_some_and(|a| !a.is_empty()));
+    let feed_route = v["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["route"] == "/feed");
+    assert!(feed_route.is_some(), "feed route recorded");
+    assert!(feed_route.unwrap()["requests"].as_u64().unwrap() >= 1);
+    // No story ids leak: every route label is `{id}`-collapsed or static.
+    for r in v["routes"].as_array().unwrap() {
+        let route = r["route"].as_str().unwrap();
+        assert!(!route.contains("/story/1"), "no raw story ids: {route}");
+    }
+}
+
+#[test]
 fn http_model_judged_duplicate_merges_in_feed_and_lists_related() {
     // S05: a cached model "same" verdict merges the near-duplicate out of
     // the feed and lists it as another version on the story page. The pair

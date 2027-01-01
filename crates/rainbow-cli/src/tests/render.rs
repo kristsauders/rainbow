@@ -1055,6 +1055,7 @@ fn t79_card_form_all_four_branches() {
         None,
         false,
         card_form(&lead_story, true, true),
+        None,
     );
     assert!(lead.contains("data-form=\"lead\""), "{lead}");
     assert!(lead.contains("class=\"card lead\""), "{lead}");
@@ -1069,6 +1070,7 @@ fn t79_card_form_all_four_branches() {
         None,
         false,
         card_form(&brief_story, false, true),
+        None,
     );
     assert!(brief.contains("data-form=\"brief\""), "{brief}");
     assert!(
@@ -1087,6 +1089,7 @@ fn t79_card_form_all_four_branches() {
         None,
         false,
         card_form(&long_story, false, true),
+        None,
     );
     assert!(long.contains("data-form=\"long\""), "{long}");
     assert!(long.contains("8 min"), "the quiet reading pace: {long}");
@@ -1105,6 +1108,7 @@ fn t79_card_form_all_four_branches() {
         None,
         false,
         card_form(&std_story, false, true),
+        None,
     );
     assert!(standard.contains("data-form=\"standard\""), "{standard}");
     assert!(standard.contains("<p class=\"lede\">"), "{standard}");
@@ -1131,7 +1135,7 @@ fn t79_card_form_boundaries_and_flag_off() {
     // Brief with the flag on.
     let thin = t79_card_story(5, &"x".repeat(10), 1);
     assert_eq!(card_form(&thin, false, false), None);
-    let off = card_inner(&thin, 0, false, false, None, false, None);
+    let off = card_inner(&thin, 0, false, false, None, false, None, None);
     assert!(
         !off.contains("data-form"),
         "flag off adds no attribute: {off}"
@@ -1612,4 +1616,47 @@ fn t96_mobile_headline_css_rule() {
         css.contains("text-wrap:balance"),
         "desktop keeps balanced wrapping"
     );
+}
+
+// Owner 2027-01-01: feed lead images (feature.images).
+
+#[test]
+fn card_inner_renders_the_stored_lead_image_lazily() {
+    let s = Story {
+        id: 9,
+        url: "https://ex.com".into(),
+        title: "Visual story".into(),
+        summary: "Short.".into(),
+        body: "Body.".into(),
+        source: "Src".into(),
+        topic: "world".into(),
+        lang: "en".into(),
+        published: 1000,
+        significance: 50,
+        independent: 1,
+        revision: 1,
+        corrected: false,
+    };
+    let with = card_inner(
+        &s,
+        1000,
+        false,
+        false,
+        None,
+        false,
+        None,
+        Some((7, 800, 450)),
+    );
+    assert!(
+        with.contains("<img class=\"thumb\" loading=\"lazy\" decoding=\"async\" src=\"/media/7\" width=\"800\" height=\"450\" alt=\"\">"),
+        "lazy local thumb with reserved box: {with}"
+    );
+    // The thumb sits between the headline and the meta line.
+    let h2 = with.find("</h2>").expect("headline");
+    let img = with.find("class=\"thumb\"").expect("thumb");
+    let meta = with.find("class=\"meta\"").unwrap_or(with.len());
+    assert!(h2 < img && img < meta, "thumb after headline, before meta");
+    // No asset: markup unchanged (no empty img).
+    let without = card_inner(&s, 1000, false, false, None, false, None, None);
+    assert!(!without.contains("<img"), "no asset, no img tag");
 }

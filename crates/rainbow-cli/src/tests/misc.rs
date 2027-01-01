@@ -2421,6 +2421,7 @@ fn t11_save_validates_story_and_unsave_removes() {
             true,
             None,
             false,
+            None,
             None
         )
         .contains("data-action=\"unsave\"")

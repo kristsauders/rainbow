@@ -4,10 +4,10 @@ use crate::{
     active_visit, cluster_candidates, cluster_key, cmd_ingest, commit_job, comparison_eligible_ids,
     comparison_for, config_entries, display_body, fetch_article_text, generate_cluster_verdict,
     generate_comparison, generate_figures, generate_summary, get_story, has_full_article,
-    ingest_limits, now, open_db, placeholder_only, research_story, stored_figures, story_by_url,
-    summary_for, task_budget_remaining, visit_head_ids, write_article_failure,
-    write_article_success, write_cluster_judgment, write_comparison, write_figures,
-    write_research_result, write_summary,
+    ingest_limits, now, open_db, placeholder_only, prepare_lead_image, register_local_asset,
+    research_story, stored_figures, story_by_url, summary_for, task_budget_remaining,
+    visit_head_ids, write_article_failure, write_article_success, write_cluster_judgment,
+    write_comparison, write_figures, write_research_result, write_summary,
 };
 use rainbow_llm::{provider_available, strategy_for};
 use rusqlite::{Connection, params};
@@ -318,6 +318,46 @@ pub(crate) fn enqueue_thin_article_fetches(conn: &Connection, budget: usize) -> 
     {
         for id in rows {
             enqueue_job(conn, "article", &id.to_string());
+            enqueued += 1;
+        }
+    }
+    enqueued
+}
+
+/// Owner 2027-01-01: lead images for the visual feed. The scheduler pass
+/// gates this on `fetch.images.enabled`; `cap` is the per-tick drain and
+/// `max_stored` a total storage bound so the drain never outruns the disk.
+/// Visible stories without a stored asset get a `thumb` job; failures are
+/// recorded by the job runner and not retried the same day.
+pub(crate) fn enqueue_thumb_jobs(conn: &Connection, cap: usize, max_stored: i64) -> i64 {
+    if cap == 0 {
+        return 0;
+    }
+    let stored: i64 = conn
+        .query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))
+        .unwrap_or(0);
+    if stored >= max_stored {
+        return 0;
+    }
+    let mut enqueued = 0;
+    if let Ok(mut st) = conn.prepare(
+        "SELECT id FROM stories
+         WHERE significance > 0
+           AND source <> 'Fixture Wire (synthetic)'
+           AND id NOT IN (SELECT story_id FROM assets)
+         ORDER BY significance DESC, published DESC, id DESC
+         LIMIT ?1",
+    ) && let Ok(rows) = st
+        .query_map(params![i64::try_from(cap).unwrap_or(i64::MAX)], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map(|it| it.filter_map(Result::ok).collect::<Vec<i64>>())
+    {
+        for id in rows {
+            if job_active_or_failed_today(conn, "thumb", &id.to_string(), now()) {
+                continue;
+            }
+            enqueue_job(conn, "thumb", &id.to_string());
             enqueued += 1;
         }
     }
@@ -773,6 +813,69 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
                 now,
                 MAX_JOB_ATTEMPTS,
                 "story gone or already fetched",
+            );
+        }
+    } else if kind == "thumb" {
+        // Owner 2027-01-01: visual-feed lead image. One guarded fetch per
+        // story; the asset row commits atomically with the job. A story
+        // that already carries an asset commits straight away.
+        let payload: String = conn
+            .query_row("SELECT payload FROM jobs WHERE id=?1", [id], |r| r.get(0))
+            .unwrap_or_default();
+        if let Ok(story_id) = payload.trim().parse::<i64>()
+            && let Some(story) = get_story(conn, story_id)
+        {
+            let existing: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM assets WHERE story_id=?1",
+                    [story_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if existing > 0 {
+                commit_job(conn, id, owner, now);
+            } else if let Ok((rel, w, h, origin)) = prepare_lead_image(&story) {
+                if !commit_with_result(conn, id, owner, now, |c| {
+                    register_local_asset(
+                        c,
+                        story_id,
+                        "still",
+                        &rel,
+                        w,
+                        h,
+                        &story.source,
+                        &story.title,
+                        &origin,
+                    )
+                    .map(|_| ())
+                }) {
+                    fail_job(
+                        conn,
+                        id,
+                        owner,
+                        now,
+                        MAX_JOB_ATTEMPTS,
+                        "commit lost the lease",
+                    );
+                }
+            } else {
+                fail_job(
+                    conn,
+                    id,
+                    owner,
+                    now,
+                    MAX_JOB_ATTEMPTS,
+                    "no lead image (robots, fetch, sniff or encode)",
+                );
+            }
+        } else {
+            fail_job(
+                conn,
+                id,
+                owner,
+                now,
+                MAX_JOB_ATTEMPTS,
+                "story gone or no lead image",
             );
         }
     } else if kind == "ping" {

@@ -2,15 +2,16 @@
 //! verbatim out of main.rs).
 use crate::{
     ASK_RATE, ASK_RATE_LIMIT, ByteRange, CSS, DISCOVER_RATE, DISCOVER_RATE_LIMIT, EMBEDDING_MODEL,
-    HEAD_ONLY, JS, MAX_PREFERENCE_TOPIC, MAX_QUESTION_CHARS, PAGE_SIZE, PAIR_RATE, RESEARCH_RATE,
-    RESEARCH_RATE_LIMIT, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP, SECURITY_HEADERS, Story, TcpStream,
-    Value, Write, active_visit, add_source_packs, add_source_row, anchor_page, ask, assets_html,
-    background_html, card_inner, changed_since_read, chat_completion, chat_completion_stream,
-    comparison_for, comparison_html, config_entries, consume_pairing, correction_notice, data_dir,
-    deck_summary, delete_source, detect_trends, diary_html, discover_source_feeds, display_body,
-    enqueue_job, enqueue_research, ensure_visit, esc, exhaustion_state, feature_enabled,
-    figures_html_for_story, get_story, gist_html, gists_for, gravity_move_reason, has_full_article,
-    head_only, host_without_port, install_opml, is_local_host, iso_day, issue_session,
+    HEAD_ONLY, JS, MAX_PREFERENCE_TOPIC, MAX_QUESTION_CHARS, PAGE_SIZE, PAIR_RATE, PWA_APPLE_ICON,
+    PWA_ICON_192, PWA_ICON_512, PWA_ICON_SVG, PWA_MANIFEST, RESEARCH_RATE, RESEARCH_RATE_LIMIT,
+    SEARCH_PAGE_SIZE, SEARCH_RANK_CAP, SECURITY_HEADERS, Story, TcpStream, Value, Write,
+    active_visit, add_source_packs, add_source_row, anchor_page, ask, assets_html, background_html,
+    card_inner, changed_since_read, chat_completion, chat_completion_stream, comparison_for,
+    comparison_html, config_entries, consume_pairing, correction_notice, data_dir, deck_summary,
+    delete_source, detect_trends, diary_html, discover_source_feeds, display_body, enqueue_job,
+    enqueue_research, ensure_visit, esc, exhaustion_state, feature_enabled, figures_html_for_story,
+    get_story, gist_html, gists_for, gravity_move_reason, has_full_article, head_only,
+    host_without_port, install_opml, is_local_host, iso_day, issue_session,
     job_active_or_failed_today, json, keywords, layout_script, listen_cache_key, listen_segments,
     load_stories_by_ids, load_stories_lite, load_stories_sorted, mark_read, mark_seen,
     media_content_type, model_same_set, now, open_db, open_original_button, opml_export, page,
@@ -19,13 +20,14 @@ use crate::{
     query_params, quotes_for, quotes_html_for, read_map, read_next_html, readable_body,
     reading_time, record_feedback, related_html, related_versions_same, relative_time,
     remove_preference, render_feed_cards, research_result, reset_learned_state,
-    reset_source_backoff, resolve_strategy, respond, respond_not_found, respond_redirect,
-    respond_with_extra, route_label, safe_asset_rel, safe_snippet, save_story, saved_ids,
-    scheduler_config, search_article_fts, search_fts, search_ranked, set_api_route, set_preference,
-    settings_html, sources_html, sse_event, sse_open, stories_for_ranked_ids, story_timeline,
-    stream_bounded, suggested_questions_for, summary_for, toggle_source, topic_feed_html,
-    topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode, visit_page_ids,
-    warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered, why_structured,
+    reset_source_backoff, resolve_strategy, respond, respond_bytes_extra, respond_not_found,
+    respond_redirect, respond_with_extra, route_label, safe_asset_rel, safe_snippet, save_story,
+    saved_ids, scheduler_config, search_article_fts, search_fts, search_ranked, set_api_route,
+    set_preference, settings_html, sources_html, sse_event, sse_open, stats,
+    stories_for_ranked_ids, story_timeline, stream_bounded, suggested_questions_for, summary_for,
+    task_daily_limit, toggle_source, topic_feed_html, topic_tiles, undo_diary, unix_day_local,
+    unsave_story, url_encode, visit_page_ids, warm_head_jobs, welcome_panel_html,
+    what_changed_html, why_clustered, why_structured,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -39,8 +41,47 @@ fn preference_topic_error() -> String {
     json!({"error": format!("topic must be 1-{MAX_PREFERENCE_TOPIC} characters")}).to_string()
 }
 
+/// The feature flags `/stats` reports (owner 2027-01-01). Kept explicit so
+/// the snapshot is a stable contract; a flag added to code but not here is
+/// simply not reported.
+const KNOWN_FEATURES: [&str; 14] = [
+    "gravity",
+    "forms",
+    "quiet_marker",
+    "voices",
+    "charts",
+    "ask_questions",
+    "ask_stream",
+    "content_visibility",
+    "prefetch",
+    "header_autohide",
+    "why_view",
+    "mobile_headlines",
+    "lemmy_threads",
+    "images",
+];
+
 #[allow(clippy::too_many_lines)]
 pub(crate) fn handle(stream: &mut TcpStream) {
+    // Owner 2027-01-01: aggregate request telemetry. The route label is
+    // set inside `handle_inner` (ids collapsed to `{id}`); the wrapper
+    // records count + latency once the response is written.
+    let t0 = std::time::Instant::now();
+    handle_inner(stream);
+    // as_millis() is u128; clamp into u64 without a lossy cast.
+    let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if let Some(route) = LAST_ROUTE.with(|r| r.borrow().clone()) {
+        stats::record(&route, ms);
+    }
+}
+
+thread_local! {
+    static LAST_ROUTE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[allow(clippy::too_many_lines)]
+fn handle_inner(stream: &mut TcpStream) {
     let (method, target, body, headers) = match parse_request(stream) {
         Ok(Some(v)) => v,
         Ok(None) => return,
@@ -54,6 +95,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
     // response (including the pre-dispatch 403s), so health scripts and
     // logs can group by route without story ids in headers.
     let route_path = target.split('?').next().unwrap_or("/");
+    LAST_ROUTE.with(|r| *r.borrow_mut() = Some(route_label(route_path)));
     if route_path.starts_with("/api/") {
         set_api_route(Some(route_label(route_path)));
     }
@@ -120,6 +162,57 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                 200,
                 "text/javascript; charset=utf-8",
                 &layout_script(),
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            );
+            return;
+        }
+        // Home-screen web app (owner 2027-01-01): manifest and icons.
+        if path == "/assets/manifest.webmanifest" {
+            respond_with_extra(
+                stream,
+                200,
+                "application/manifest+json; charset=utf-8",
+                PWA_MANIFEST,
+                "Cache-Control: public, max-age=3600\r\n",
+            );
+            return;
+        }
+        if path == "/assets/icon.svg" {
+            respond_with_extra(
+                stream,
+                200,
+                "image/svg+xml",
+                PWA_ICON_SVG,
+                "Cache-Control: public, max-age=86400, immutable\r\n",
+            );
+            return;
+        }
+        if path == "/assets/icon-192.png" {
+            respond_bytes_extra(
+                stream,
+                200,
+                "image/png",
+                PWA_ICON_192,
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            );
+            return;
+        }
+        if path == "/assets/icon-512.png" {
+            respond_bytes_extra(
+                stream,
+                200,
+                "image/png",
+                PWA_ICON_512,
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            );
+            return;
+        }
+        if path == "/assets/apple-touch-icon.png" {
+            respond_bytes_extra(
+                stream,
+                200,
+                "image/png",
+                PWA_APPLE_ICON,
                 "Cache-Control: public, max-age=31536000, immutable\r\n",
             );
             return;
@@ -626,6 +719,63 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
         }
+        // Owner 2027-01-01: aggregate operational stats for judging live
+        // experiments. Route labels collapse story ids to `{id}`; no
+        // reader data, query strings or story ids appear here.
+        if path == "/stats" {
+            let (uptime, routes) = stats::snapshot();
+            let entries = config_entries();
+            let mut features = serde_json::Map::new();
+            for f in KNOWN_FEATURES {
+                features.insert(f.to_string(), json!(feature_enabled(&entries, f)));
+            }
+            let day = now().div_euclid(86_400);
+            let mut budgets: Vec<serde_json::Value> = Vec::new();
+            if let Ok(mut st) =
+                conn.prepare("SELECT task, used FROM budget_claims WHERE day=?1 ORDER BY task")
+            {
+                let rows: Vec<(String, i64)> = st
+                    .query_map(params![day], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_or_default(|it| it.filter_map(Result::ok).collect());
+                for (task, used) in rows {
+                    budgets.push(json!({
+                        "task": task, "used": used,
+                        "limit": task_daily_limit(&entries, &task),
+                    }));
+                }
+            }
+            let mut queued: Vec<(String, i64)> = Vec::new();
+            if let Ok(mut st) = conn.prepare(
+                "SELECT kind, COUNT(*) FROM jobs WHERE status='queued' GROUP BY kind ORDER BY kind",
+            ) {
+                queued = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_or_default(|it| it.filter_map(Result::ok).collect());
+            }
+            let assets: i64 = conn
+                .query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))
+                .unwrap_or(0);
+            let body = json!({
+                "uptime_secs": uptime,
+                "features": features,
+                "budgets_today": budgets,
+                "jobs_queued": queued,
+                "assets": assets,
+                "routes": routes.iter().map(|(r, a)| json!({
+                    "route": r,
+                    "requests": a.count,
+                    "avg_ms": a.sum_ms.checked_div(a.count).unwrap_or(0),
+                    "max_ms": a.max_ms,
+                })).collect::<Vec<_>>(),
+            });
+            respond(
+                stream,
+                200,
+                "application/json; charset=utf-8",
+                &body.to_string(),
+            );
+            return;
+        }
         if path == "/topics" {
             let tiles = topic_tiles(&conn);
             let mut cards = String::new();
@@ -754,6 +904,9 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         // T79: forms are a feed feature; search results
                         // keep the plain card.
                         None,
+                        // Owner 2027-01-01: lead images stay a feed
+                        // feature; search keeps the plain card.
+                        None,
                     )
                     .replace(
                         "</article>",
@@ -842,6 +995,9 @@ pub(crate) fn handle(stream: &mut TcpStream) {
                         changed_since_read(&reads, s),
                         // T79: forms are a feed feature; the saved list
                         // keeps the plain card.
+                        None,
+                        // Owner 2027-01-01: lead images stay a feed
+                        // feature; saved keeps the plain card.
                         None,
                     ));
                 }

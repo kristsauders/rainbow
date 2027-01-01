@@ -18,6 +18,27 @@ pub(crate) fn media_kind_for(url: &str) -> Option<&'static str> {
     }
 }
 
+/// Owner 2027-01-01: format sniffing for downloaded lead images. Magic
+/// bytes beat URL extensions (which lie, or are missing): only jpeg, png,
+/// webp and avif pass, so svg (scriptable) and anything else never reaches
+/// the re-encode step.
+pub(crate) fn image_magic(buf: &[u8]) -> Option<&'static str> {
+    if buf.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpeg")
+    } else if buf.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if buf.len() >= 12 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WEBP" {
+        Some("webp")
+    } else if buf.len() >= 12
+        && &buf[4..8] == b"ftyp"
+        && (&buf[8..12] == b"avif" || &buf[8..12] == b"avis")
+    {
+        Some("avif")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn valid_dimensions(w: i64, h: i64) -> bool {
     (16..=4096).contains(&w) && (16..=4096).contains(&h)
 }

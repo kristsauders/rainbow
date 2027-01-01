@@ -1332,3 +1332,66 @@ answer. The first four change what he will experience or something he decided.
 - **Why:** owner likes the swipe left/right but sees value in canonical
   pages; will revisit.
 - **Status:** deferred by owner 2027-01-01.
+
+## 2027-01-01 — Home-screen web app (PWA)
+- **Decision:** Every page carries a web app manifest, theme-color, and
+  apple-touch-icon hooks, and the manifest plus three install-size icons
+  (svg, 192, 512) serve from `/assets/`. "Add to Home Screen" on iOS and the
+  Chrome install prompt on Android now work; the app opens standalone on
+  `/feed`.
+- **Why:** owner asked for a home-screen web app. Icons replicate the
+  favicon design (rounded slate tile, two bars) so the install tile matches
+  the browser tab.
+- **Alternatives:** a generated favicon-only set (lower quality install
+  tiles); a service worker for offline (deferred: the feed is live news,
+  offline value is low and caching complicates invalidation).
+- **Status:** accepted (owner instruction 2027-01-01). Android home-screen
+  install still needs HTTPS; LAN HTTP offers iOS Add-to-Home-Screen now.
+
+## 2027-01-01 — Lemmy content adapter
+- **Decision:** Article fetch for a `lemmy.world` `/post/<id>` URL calls the
+  instance's public API (`/api/v3/post?id=`) and stores the post body plus
+  the top comments as the story text, behind `feature.lemmy_threads`
+  (default off). The host allowlist is explicit (`["lemmy.world"]`) because
+  other sites (abc7ny.com and others) also use `/post/` paths.
+- **Why:** owner asked for a Lemmy content adapter. Lemmy is open (robots
+  only blocks account paths; the post API is public), unlike Reddit which is
+  fully blocked. 660 Lemmy stories exist in the store, 396 thin.
+- **Alternatives:** hotlinking Lemmy comments (no stored text); a general
+  ActivityPub adapter (out of scope now).
+- **Status:** accepted (owner instruction 2027-01-01); pending live testing.
+
+## 2027-01-01 — Aggregate request telemetry
+- **Decision:** A `/stats` JSON route reports uptime, per-feature on/off for
+  the known experiment flags, per-route request count / avg / max latency,
+  today's model budget claims vs limits, queued job counts by kind, and the
+  stored asset count. Route labels collapse numeric path segments to `{id}`;
+  no reader data, query strings, story ids or headers are recorded or
+  exposed. Counters are in-memory only (reset on restart).
+- **Why:** owner wants to judge live experiments with numbers from the real
+  service. Aggregate-only keeps it privacy-safe on a public repo and a LAN
+  service.
+- **Alternatives:** per-request logging (privacy risk, disk cost); a full
+  metrics backend (overkill for a local reader).
+- **Status:** accepted (owner instruction 2027-01-01).
+
+## 2027-01-01 — Visual feed: server-stored lead images
+- **Decision:** Each visible story may carry one lead image. A `thumb` job
+  (opt-in via `fetch.images.enabled`, per-tick drain `backlog_per_tick`,
+  total bound `max_stored`) fetches the page, extracts the lead image
+  (og:image / twitter:image / first img), downloads it through the same
+  SSRF-pinned hop-by-hop guard with an 8 MB ceiling, sniffs the magic bytes
+  (jpeg/png/webp/avif only), re-encodes through ffmpeg to a bounded 800px
+  jpeg (stripping metadata and any embedded content), probes dimensions, and
+  registers a local asset with credit and origin. Feed cards render it lazy,
+  async-decoded, with width/height reserved, behind `feature.images`
+  (default off). `/media/<id>` stays pairing-gated for non-loopback peers.
+- **Why:** owner asked to make the feed more visual and to think through
+  perf/storage/security. Server-side fetch beats hotlinking on privacy
+  (no leak of reader IP to publishers) and link-rot; re-encode bounds size
+  and strips anything scriptable; one size per story keeps storage and
+  bandwidth predictable.
+- **Alternatives:** hotlinking publisher images (privacy + link-rot);
+  storing original bytes (unbounded size, embedded content risk).
+- **Status:** accepted (owner direction 2027-01-01); pending live testing.
+  Phone needs one-time `/pair` pairing for LAN `/media/` images.

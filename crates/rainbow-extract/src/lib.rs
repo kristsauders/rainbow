@@ -647,9 +647,107 @@ pub fn extract_article(html: &str) -> Option<String> {
     Some(out)
 }
 
+/// Owner 2027-01-01: the lead image a feed card may show. Priority:
+/// `og:image:secure_url`, `og:image`, `twitter:image`, then the first
+/// ordinary `<img src>` (data: URIs and svg skipped, since the server only
+/// ever re-encodes and serves jpeg/png/webp/avif stills). Returns the URL
+/// as written; the caller resolves a relative one against the page URL.
+pub fn extract_lead_image(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    for key in ["og:image:secure_url", "og:image", "twitter:image"] {
+        let mut i = 0;
+        while let Some(rel) = lower[i..].find(key) {
+            let at = i + rel;
+            // walk back to the '<' of the tag that carries the key
+            let Some(tag_start) = lower[..at].rfind('<') else {
+                break;
+            };
+            let Some(tag_rel_end) = lower[tag_start..].find('>') else {
+                break;
+            };
+            let tag_end = tag_start + tag_rel_end;
+            let tag = &lower[tag_start..=tag_end];
+            let orig = &html[tag_start..=tag_end];
+            if tag.contains("content=")
+                && let Some(v) = attr_value(orig, "content")
+            {
+                let v = v.trim();
+                if !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+            i = at + key.len();
+        }
+    }
+    let mut i = 0;
+    while let Some(rel) = lower[i..].find("<img") {
+        let start = i + rel;
+        let Some(tag_end) = lower[start..].find('>') else {
+            break;
+        };
+        let orig = &html[start..=(start + tag_end)];
+        if let Some(src) = attr_value(orig, "src") {
+            let s = src.trim();
+            let sl = s.to_ascii_lowercase();
+            // `sl` is already lowercased, so the extension check is
+            // case-insensitive by construction.
+            #[allow(clippy::case_sensitive_file_extension_comparisons)]
+            if !s.is_empty() && !sl.starts_with("data:") && !sl.ends_with(".svg") {
+                return Some(s.to_string());
+            }
+        }
+        i = start + 4;
+    }
+    None
+}
+
+/// One `attr="value"` pair from a tag fragment. Quoted values only;
+/// unquoted HTML is not something the lead-image scan needs to trust.
+fn attr_value<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let lower = tag.to_ascii_lowercase();
+    let a = lower.find(attr)?;
+    let rest = &tag[a + attr.len()..].trim_start();
+    let rest = rest.strip_prefix('=')?;
+    let rest = rest.trim_start();
+    let q = rest.chars().next()?;
+    if q == '"' || q == '\'' {
+        let end = rest[1..].find(q)?;
+        Some(&rest[1..=end])
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lead_image_prefers_og_tags_then_first_img() {
+        // og:image wins over an earlier twitter:image and over body imgs.
+        let html = r#"<html><head><meta name="twitter:image" content="https://ex.com/tw.jpg"><meta property="og:image" content="https://ex.com/og.jpg"></head><body><img src="https://ex.com/body.jpg"></body></html>"#;
+        assert_eq!(
+            extract_lead_image(html),
+            Some("https://ex.com/og.jpg".to_string())
+        );
+        // secure_url beats plain og:image.
+        let html2 = r#"<meta property="og:image" content="https://ex.com/plain.jpg"><meta property="og:image:secure_url" content="https://ex.com/secure.jpg">"#;
+        assert_eq!(
+            extract_lead_image(html2),
+            Some("https://ex.com/secure.jpg".to_string())
+        );
+        // No og/twitter: first ordinary img, data: and svg skipped.
+        let html3 = r#"<body><img src="data:image/png;base64,AAAA"><img src="/icon.svg"><img src="https://ex.com/first.jpg"></body>"#;
+        assert_eq!(
+            extract_lead_image(html3),
+            Some("https://ex.com/first.jpg".to_string())
+        );
+        // Nothing at all.
+        assert_eq!(
+            extract_lead_image("<html><body><p>no images</p></body></html>"),
+            None
+        );
+    }
 
     #[test]
     fn atom_entry_link_comes_from_the_link_element_not_content_hrefs() {

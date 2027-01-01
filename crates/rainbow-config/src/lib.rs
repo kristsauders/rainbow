@@ -22,6 +22,13 @@ pub const KNOWN_KEYS: &[&str] = &[
     // visible thin stories the first-come first-served ingest budget
     // never revisited.
     "fetch.articles.backlog_per_tick",
+    // Owner 2027-01-01: visual-feed lead images. `enabled` opts the
+    // background fetch in; `backlog_per_tick` is the per-tick drain;
+    // `max_stored` bounds the total stored images so the drain never
+    // outruns the disk. Rendering is gated separately by feature.images.
+    "fetch.images.enabled",
+    "fetch.images.backlog_per_tick",
+    "fetch.images.max_stored",
     "fetch.browser.enabled",
     "fetch.browser.allow",
 ];

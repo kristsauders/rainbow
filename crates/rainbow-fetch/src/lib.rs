@@ -187,13 +187,26 @@ pub fn curl_once(
     pin: Option<(&str, u16, std::net::IpAddr)>,
     timeout_secs: u64,
 ) -> Result<(i32, String, Vec<u8>), FetchError> {
+    curl_once_max(url, extra_headers, pin, timeout_secs, 1_048_576)
+}
+
+/// `curl_once` with an explicit download ceiling. Owner 2027-01-01:
+/// lead-image fetches allow more bytes than the 1 MB HTML default while
+/// staying bounded; callers re-encode before anything is served.
+fn curl_once_max(
+    url: &str,
+    extra_headers: &[(String, String)],
+    pin: Option<(&str, u16, std::net::IpAddr)>,
+    timeout_secs: u64,
+    max_filesize: u64,
+) -> Result<(i32, String, Vec<u8>), FetchError> {
     let header_path = unique_temp_header("headers", 0);
     let mut args: Vec<String> = vec![
         "-sS".into(),
         "--max-time".into(),
         timeout_secs.to_string(),
         "--max-filesize".into(),
-        "1048576".into(),
+        max_filesize.to_string(),
         "-A".into(),
         "Rainbow/0.1 (+local news reader)".into(),
         "-H".into(),
@@ -277,14 +290,24 @@ pub fn fetch_hop_by_hop(
     extra_headers: &[(String, String)],
     timeout_secs: u64,
 ) -> Result<(i32, String, Vec<u8>), FetchError> {
+    fetch_hop_by_hop_max(url, extra_headers, timeout_secs, 1_048_576)
+}
+
+fn fetch_hop_by_hop_max(
+    url: &str,
+    extra_headers: &[(String, String)],
+    timeout_secs: u64,
+    max_filesize: u64,
+) -> Result<(i32, String, Vec<u8>), FetchError> {
     let mut current = url.to_string();
     for hop in 0..=MAX_REDIRECTS {
         let (host, port, ip) = resolve_public_target(&current).map_err(FetchError::Blocked)?;
-        let (status, headers, body) = curl_once(
+        let (status, headers, body) = curl_once_max(
             &current,
             extra_headers,
             Some((&host, port, ip)),
             timeout_secs,
+            max_filesize,
         )?;
         if (300..400).contains(&status)
             && let Some(loc) = header_value(&headers, "location")
@@ -313,6 +336,22 @@ pub fn fetch_url(url: &str, timeout_secs: u64) -> Result<String, FetchError> {
         return Err(FetchError::Empty);
     }
     Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Lead-image fetch (owner 2027-01-01): the same SSRF-pinned hop-by-hop
+/// discipline as article fetches, with an 8 MB ceiling instead of 1 MB.
+/// Returns the raw bytes; callers sniff the format and re-encode before
+/// anything is served.
+pub fn fetch_image(url: &str, timeout_secs: u64) -> Result<Vec<u8>, FetchError> {
+    const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+    let (status, _headers, body) = fetch_hop_by_hop_max(url, &[], timeout_secs, MAX_IMAGE_BYTES)?;
+    if !status.to_string().starts_with('2') {
+        return Err(FetchError::Http(status));
+    }
+    if body.is_empty() {
+        return Err(FetchError::Empty);
+    }
+    Ok(body)
 }
 
 /// I03: conditional fetch. Sends stored validators, returns Fresh body with

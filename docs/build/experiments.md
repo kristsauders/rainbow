@@ -58,6 +58,8 @@ to change the default or flip the live config; agents do not do that on their ow
 | `header_autohide` | off vs on (hide on scroll down) | off | keep on (owner 2027-01-01: likes it) | 2027-01-01 |
 | `why_view` | off vs on (structured Why this?) | off | keep on (owner 2027-01-01) | 2027-01-01 |
 | `mobile_headlines` | off vs on (narrow-screen text-wrap approach) | off | keep on (owner 2027-01-01: likes it) | 2027-01-01 |
+| `images` | off vs on (feed lead images) | off | enabled for live testing (owner 2027-01-01); pending | |
+| `lemmy_threads` | off vs on (Lemmy thread text via instance API) | off | enabled for live testing (owner 2027-01-01); pending | |
 | `significance` | narrow markers vs evaluated broadening | narrow (owner decision 1) | pending | |
 | `ask_scope` | global vs story-scoped | global (eval recommends) | pending | |
 | `summary_upgrade` | extractive terminal vs upgrade path | terminal (eval recommends A) | pending | |

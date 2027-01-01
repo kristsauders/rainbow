@@ -1612,6 +1612,43 @@ This is the shared notebook for small models working through
   200.
 - Follow-ups noticed: none.
 
+## Owner-directed product improvements (2027-01-01, host-opencode)
+
+Not queue tasks; four owner-requested units landed together on the live
+service. Decisions recorded in `docs/decisions.md`; experiment rows in
+`docs/build/experiments.md` (`images`, `lemmy_threads` default off, pending
+owner live testing).
+
+- **PWA home-screen app**: manifest + theme-color + apple-touch-icon in every
+  page head; manifest and three install icons serve from `/assets/`. New
+  `respond_bytes_extra` binary helper; five asset routes. Tests:
+  `http_stats_endpoint_and_pwa_assets_serve` (manifest/icons serve, head
+  hooks present).
+- **Lemmy content adapter**: `feature.lemmy_threads` gates a `lemmy.world`
+  `/post/<id>` API fetch (`/api/v3/post?id=`) storing post + top comments as
+  story text; explicit host allowlist (other sites use `/post/` paths too).
+  Unit tests in `tests/media.rs` (URL shape + thread formatting).
+- **Aggregate request telemetry**: `/stats` JSON (uptime, feature flags,
+  per-route count/avg/max ms, today's budgets vs limits, queued jobs by kind,
+  asset count). In-memory counters, route labels collapse ids to `{id}`, no
+  reader data. `stats.rs` + `handle` wrapper + HTTP test.
+- **Visual feed lead images**: `thumb` job (opt-in `fetch.images.enabled`,
+  drain `backlog_per_tick`, bound `max_stored`) fetches og:image/twitter/first
+  img through the SSRF guard (8 MB cap), magic-byte sniff (jpeg/png/webp/avif),
+  ffmpeg re-encode to 800px jpeg, probe, register local asset; feed cards
+  render lazy/async with reserved width/height behind `feature.images`.
+  `fetch.images.*` keys added to `KNOWN_KEYS` (were dropping as unknown).
+  Tests: `image_magic_only_passes_real_still_images`,
+  `enqueue_thumb_jobs_bounds_and_dedupes`, `images_config_defaults_and_clamps`,
+  `card_inner_renders_the_stored_lead_image_lazily`,
+  `lead_image_prefers_og_tags_then_first_img`.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 333 unit + 108
+  http + suites pass; validate_build ok (46 packets); check_public clean;
+  reading-flow ok (console_errors=0).
+- Deploy: binary changed — release rebuilt, service restarted, healthz/feed
+  200 (see commit notes). Live config: `lemmy_threads` + `images` flags on,
+  figures provider restart pending owner live test.
+
 ## Task note template
 
 Append one block per completed or blocked task:

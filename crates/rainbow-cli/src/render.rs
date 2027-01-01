@@ -2,13 +2,13 @@
 //! cards, catch-up digest, day markers, relative time and the page shell.
 
 use crate::{
-    CSS, EvidencePassage, JS, PAGE_SIZE, STARTER_OPML, Story, WELCOME_PACKS, article_fetch_config,
-    background_for, changed_since_read, clean_summary, comparison_for, config_entries,
-    dedupe_versions, feature_enabled, feed_order_with, figures_for_story, get_story, gists_for,
-    gravity_adjacent, linkify_urls, load_stories_lite, meta_line, now, parse_opml,
-    quiet_source_names, read_map, read_next, reading_time, scheduler_config, source_health_detail,
-    stored_fig_spec, story_timeline_entries, summary_for, topic_deltas, url_encode,
-    weekly_worth_it, what_changed,
+    CSS, EvidencePassage, JS, PAGE_SIZE, PWA_HEAD, STARTER_OPML, Story, WELCOME_PACKS,
+    article_fetch_config, background_for, changed_since_read, clean_summary, comparison_for,
+    config_entries, dedupe_versions, feature_enabled, feed_order_with, figures_for_story,
+    get_story, gists_for, gravity_adjacent, linkify_urls, load_stories_lite, meta_line, now,
+    parse_opml, quiet_source_names, read_map, read_next, reading_time, scheduler_config,
+    source_health_detail, stored_fig_spec, story_timeline_entries, summary_for, thumbs_for,
+    topic_deltas, url_encode, weekly_worth_it, what_changed,
 };
 use rainbow_config::ui_defaults_from;
 use rainbow_core::{Figure, MONTHS, SpecFigure, esc, esc_md, plain_text, truncate_lead};
@@ -67,6 +67,11 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
     let gists = gists_for(conn, &ids);
     let reads = read_map(conn);
     let forms = feature_enabled(&config_entries(), "forms");
+    let thumbs = if feature_enabled(&config_entries(), "images") {
+        thumbs_for(conn, &ids)
+    } else {
+        HashMap::new()
+    };
     let mut cards = String::new();
     for (i, s) in ordered
         .iter()
@@ -82,6 +87,7 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
             gists.get(&s.id).map(String::as_str),
             changed_since_read(&reads, s),
             card_form(s, i == 0 && pg == 1, forms),
+            thumbs.get(&s.id).copied(),
         ));
     }
     if total == 0 {
@@ -123,6 +129,11 @@ pub(crate) fn render_feed_cards(
     let gists = gists_for(conn, &ids);
     let reads = read_map(conn);
     let forms = feature_enabled(&config_entries(), "forms");
+    let thumbs = if feature_enabled(&config_entries(), "images") {
+        thumbs_for(conn, &ids)
+    } else {
+        HashMap::new()
+    };
     let mut out = String::new();
     let mut prev = prev_day;
     // T81: the quiet marker fires at most once per rendered sequence. The
@@ -161,6 +172,7 @@ pub(crate) fn render_feed_cards(
             gists.get(&s.id).map(String::as_str),
             changed_since_read(&reads, s),
             card_form(s, i == 0, forms),
+            thumbs.get(&s.id).copied(),
         ));
     }
     out
@@ -231,8 +243,9 @@ pub(crate) fn page_with_head(title: &str, body: &str, head_extra: &str) -> Strin
         format!(r#" class="{}""#, body_cls.join(" "))
     };
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%2327272a'/%3E%3Crect%20x='8'%20y='10'%20width='16'%20height='4'%20rx='2'%20fill='%23fafafa'/%3E%3Crect%20x='8'%20y='18'%20width='10'%20height='4'%20rx='2'%20fill='%23a1a1aa'/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/ui.css?v={cssv}"><script src="/assets/boot.js?v={bootv}"></script>{head_extra}</head><body{cv}><a class='skip' href='#main'>Skip to feed</a><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/topics">Topics</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main id="main" tabindex="-1">{body}</main><script src="/assets/ui.js?v={jsv}" defer></script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%2327272a'/%3E%3Crect%20x='8'%20y='10'%20width='16'%20height='4'%20rx='2'%20fill='%23fafafa'/%3E%3Crect%20x='8'%20y='18'%20width='10'%20height='4'%20rx='2'%20fill='%23a1a1aa'/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/ui.css?v={cssv}"><script src="/assets/boot.js?v={bootv}"></script>{pwa}{head_extra}</head><body{cv}><a class='skip' href='#main'>Skip to feed</a><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/topics">Topics</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main id="main" tabindex="-1">{body}</main><script src="/assets/ui.js?v={jsv}" defer></script></body></html>"#,
         title = esc(title),
+        pwa = PWA_HEAD,
         head_extra = head_extra,
         cv = cv,
         cssv = css_version(),
@@ -507,7 +520,9 @@ pub(crate) fn picture_rhythm(has_picture: &mut [bool]) {
 /// stored gist for its current revision, that grounded line leads the card
 /// (truncated tighter); the publisher's summary is the fallback. `form`
 /// comes from `card_form` and drives the T79 data-form attribute, the
-/// Brief lede suppression and the Long reading pace.
+/// Brief lede suppression and the Long reading pace. `thumb` is the stored
+/// lead image `(asset_id, width, height)` for the feature.images feed card.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn card_inner(
     s: &Story,
     now_ts: i64,
@@ -516,6 +531,7 @@ pub(crate) fn card_inner(
     gist: Option<&str>,
     changed: bool,
     form: Option<&'static str>,
+    thumb: Option<(i64, i64, i64)>,
 ) -> String {
     // T79: a Brief carries headline + meta + actions, no lede.
     let lede = if form == Some("brief") {
@@ -549,12 +565,21 @@ pub(crate) fn card_inner(
             s.id
         )
     };
+    // Owner 2027-01-01: the feed lead image (feature.images). Lazy, async
+    // decoded, and width/height set from the stored asset so the browser
+    // reserves the box and the page never shifts.
+    let thumb_html = thumb.map_or_else(String::new, |(aid, w, h)| {
+        format!(
+            "<img class=\"thumb\" loading=\"lazy\" decoding=\"async\" src=\"/media/{aid}\" width=\"{w}\" height=\"{h}\" alt=\"\">"
+        )
+    });
     format!(
-        "<article class=\"card{lead_cls}\" id=\"story-{id}\"{data_form} data-action=\"open-sheet\" data-id=\"{id}\"><h2><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></h2>{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" data-action=\"listen\" data-id=\"{id}\">Listen</button><button class=\"ghost\" data-action=\"hide\" data-id=\"{id}\" title=\"Mark as read without opening\">Read</button></div></article>",
+        "<article class=\"card{lead_cls}\" id=\"story-{id}\"{data_form} data-action=\"open-sheet\" data-id=\"{id}\"><h2><a href=\"/story/{id}\" data-action=\"open-sheet\" data-id=\"{id}\">{title}</a></h2>{thumb}{meta}{lede}<div class=\"acts\">{save_btn}<button class=\"ghost\" data-action=\"listen\" data-id=\"{id}\">Listen</button><button class=\"ghost\" data-action=\"hide\" data-id=\"{id}\" title=\"Mark as read without opening\">Read</button></div></article>",
         lead_cls = if lead { " lead" } else { "" },
         id = s.id,
         data_form = form.map_or_else(String::new, |f| format!(" data-form=\"{f}\"")),
         title = esc(&s.title),
+        thumb = thumb_html,
         meta = meta_line(s, now_ts, changed, reading_min),
         lede = lede,
         save_btn = save_btn,

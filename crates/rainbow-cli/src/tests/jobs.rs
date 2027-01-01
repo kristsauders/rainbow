@@ -3259,3 +3259,73 @@ fn t84_figures_spec_column_migration() {
         .collect();
     assert!(cols.iter().any(|c| c == "spec"), "fresh schema has spec");
 }
+
+// Owner 2027-01-01: visual-feed lead-image drain (fetch.images).
+
+#[test]
+fn enqueue_thumb_jobs_bounds_and_dedupes() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now: i64 = 1_000_000;
+    // Two visible stories without assets.
+    for i in 0..2 {
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance) VALUES(?1,?2,'TestWire','body text here','world',?3,50)",
+            rusqlite::params![format!("https://ex.com/{i}"), format!("Story {i}"), now - i * 60],
+        )
+        .unwrap();
+    }
+    let n = enqueue_thumb_jobs(&conn, 5, 2000);
+    assert_eq!(n, 2, "both visible stories queued");
+    let queued: i64 = conn
+        .query_row("SELECT COUNT(*) FROM jobs WHERE kind='thumb'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(queued, 2);
+    // A second pass does not double-queue (active job today).
+    let n2 = enqueue_thumb_jobs(&conn, 5, 2000);
+    assert_eq!(n2, 0, "deduped by the active job");
+    // cap=0 disables; max_stored bounds the total.
+    assert_eq!(enqueue_thumb_jobs(&conn, 0, 2000), 0);
+    conn.execute(
+        "INSERT INTO assets(story_id,kind,path,width,height,credit,alt,origin_url,licensed,created) VALUES(1,'still','x.jpg',800,450,'','','',1,?1)",
+        [now],
+    )
+    .unwrap();
+    assert_eq!(enqueue_thumb_jobs(&conn, 5, 1), 0, "max_stored reached");
+    // Free story 2's job (done, not active) so the pass can reach it again:
+    // story 1 is excluded by its asset, story 2 queues.
+    conn.execute(
+        "UPDATE jobs SET status='done' WHERE kind='thumb' AND payload='2'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        enqueue_thumb_jobs(&conn, 5, 2000),
+        1,
+        "asset-having story excluded, the other queues"
+    );
+}
+
+#[test]
+fn images_config_defaults_and_clamps() {
+    // Keys must be known, or parse_config would drop them and the drain
+    // would never see the owner's settings.
+    let (entries, unknown) = parse_config(
+        "[fetch.images]\nenabled = \"true\"\nbacklog_per_tick = \"7\"\nmax_stored = \"500\"\n",
+    );
+    assert!(unknown.is_empty(), "keys must be known: {unknown:?}");
+    assert_eq!(images_config(&entries), (true, 7, 500));
+    // Absent: off, default drain 5, default bound 2000.
+    assert_eq!(images_config(&[]), (false, 5, 2000));
+    // Drain clamps to 0..20; bound clamps to 0..100_000.
+    let (over, _) = parse_config(
+        "[fetch.images]\nenabled = \"yes\"\nbacklog_per_tick = \"99\"\nmax_stored = \"999999\"\n",
+    );
+    assert_eq!(images_config(&over), (true, 20, 100_000));
+    let (off, _) = parse_config(
+        "[fetch.images]\nenabled = \"false\"\nbacklog_per_tick = \"0\"\nmax_stored = \"0\"\n",
+    );
+    assert_eq!(images_config(&off), (false, 0, 0));
+}

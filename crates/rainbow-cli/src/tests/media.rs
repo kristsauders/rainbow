@@ -284,3 +284,125 @@ fn x02_assets_are_local_encoded_and_dimension_bounded() {
     assert!(register_local_asset(&conn, 7, "video", "7-video.mp4", 10, 10, "", "", "").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Owner 2027-01-01: the Lemmy thread adapter (feature.lemmy_threads).
+
+#[test]
+fn lemmy_thread_url_maps_only_post_urls_to_the_public_api() {
+    assert_eq!(
+        lemmy_thread_url("https://lemmy.world/post/56411636"),
+        Some("https://lemmy.world/api/v3/post?id=56411636".to_string())
+    );
+    // Not Lemmy post URLs: the generic article path keeps them. Other
+    // news sites use /post/ paths too (abc7ny), so only the mapped
+    // instances qualify.
+    assert_eq!(lemmy_thread_url("https://lemmy.world/wiki/something"), None);
+    assert_eq!(lemmy_thread_url("https://abc7ny.com/post/12"), None);
+    assert_eq!(lemmy_thread_url("https://example.com/post/12"), None);
+    assert_eq!(lemmy_thread_url("http://lemmy.world/post/12"), None);
+    assert_eq!(lemmy_thread_url("https://lemmy.world/post/12/extra"), None);
+    assert_eq!(lemmy_thread_url("https://lemmy.world/post/abc"), None);
+    assert_eq!(lemmy_thread_url("https://user@lemmy.world/post/12"), None);
+}
+
+#[test]
+fn lemmy_thread_formatter_orders_comments_and_drops_removed() {
+    let v = json!({
+        "post_view": {"post": {
+            "name": "How to open a file in Emacs",
+            "body": "I keep fumbling the keybinding.",
+            "url": "https://example.com/emacs-tip"
+        }},
+        "comments": [
+            {"comment": {"body": "Use C-x C-f. It is the classic way and works everywhere.", "score": 12, "removed": false, "deleted": false}},
+            {"comment": {"body": "M-x find-file also works if you prefer the name over the chord.", "score": 30, "removed": false, "deleted": false}},
+            {"comment": {"body": "removed spam", "score": 5, "removed": true, "deleted": false}},
+            {"comment": {"body": "deleted by author", "score": 9, "removed": false, "deleted": true}},
+            {"comment": {"body": "   ", "score": 1, "removed": false, "deleted": false}}
+        ]
+    });
+    let out = format_lemmy_thread(&v).expect("thread formats");
+    assert!(
+        out.starts_with("How to open a file in Emacs"),
+        "title leads"
+    );
+    assert!(
+        out.contains("I keep fumbling the keybinding."),
+        "post body stored"
+    );
+    assert!(
+        out.contains("(Link: https://example.com/emacs-tip)"),
+        "link named"
+    );
+    let top = out.find("M-x find-file").expect("top comment");
+    let second = out.find("Use C-x C-f").expect("second comment");
+    assert!(top < second, "comments ordered by score");
+    assert!(
+        !out.contains("removed spam") && !out.contains("deleted by author"),
+        "removed/deleted dropped"
+    );
+    assert!(!out.contains("   \n"), "blank comments dropped");
+}
+
+#[test]
+fn lemmy_thread_formatter_needs_something_beyond_the_headline() {
+    // A title-only link post: no body, no comments -> None, so the story
+    // keeps its feed description instead of storing a bare title.
+    let v = json!({
+        "post_view": {"post": {"name": "Look at this", "body": "", "url": "https://example.com/pic.jpg"}},
+        "comments": []
+    });
+    assert!(format_lemmy_thread(&v).is_none());
+    // With a body it formats.
+    let v2 = json!({
+        "post_view": {"post": {"name": "Look at this", "body": "The caption carries context.", "url": ""}},
+        "comments": []
+    });
+    assert!(format_lemmy_thread(&v2).is_some());
+}
+
+#[test]
+fn lemmy_thread_formatter_caps_comments() {
+    let mut comments = Vec::new();
+    for i in 0..20 {
+        comments.push(json!({"comment": {
+            "body": format!("Comment number {i} with enough text to be kept by the formatter."),
+            "score": 100 - i, "removed": false, "deleted": false
+        }}));
+    }
+    let v = json!({
+        "post_view": {"post": {"name": "Busy thread", "body": "", "url": ""}},
+        "comments": comments
+    });
+    let out = format_lemmy_thread(&v).expect("formats");
+    assert!(out.contains("Comment number 0"), "top kept");
+    assert!(
+        !out.contains("Comment number 19"),
+        "tail dropped by the 12 cap"
+    );
+    assert!(out.contains("Comment number 11"), "twelfth kept");
+}
+
+// Owner 2027-01-01: lead-image format sniffing (feature.images).
+
+#[test]
+fn image_magic_only_passes_real_still_images() {
+    use crate::media::image_magic;
+    assert_eq!(image_magic(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0]), Some("jpeg"));
+    assert_eq!(
+        image_magic(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]),
+        Some("png")
+    );
+    let webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
+    assert_eq!(image_magic(&webp), Some("webp"));
+    let avif = b"\0\0\0 ftypavif".to_vec();
+    assert_eq!(image_magic(&avif), Some("avif"));
+    // svg, html, gif, truncations: refused.
+    assert_eq!(
+        image_magic(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"),
+        None
+    );
+    assert_eq!(image_magic(b"GIF89a"), None);
+    assert_eq!(image_magic(&[0xFF, 0xD8]), None);
+    assert_eq!(image_magic(b""), None);
+}
