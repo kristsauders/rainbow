@@ -1,9 +1,10 @@
 # Proposal: multi-user Rainbow (2027-01-01)
 
 Status: proposal only, no code written. Nothing here is decided; the owner
-picks it up or drops it. It supersedes the "one instance per person"
-conclusion in `docs/cloud.md` if adopted, and it subsumes the open LAN
-mutation auth question (T06): accounts replace loopback trust on mutations.
+picks it up or drops it. It subsumes the open LAN mutation auth question
+(T06): accounts replace loopback trust on mutations. In the tiered access
+model in `docs/cloud.md`, this shape is tier 3 (account) feeding tier 4
+(paid ask); the anonymous and browser-local tiers need no part of it.
 Read `docs/cloud.md` (cost baseline) and the schema below first.
 
 ## Current state
