@@ -25,18 +25,21 @@ path = "src/cloud_main.rs"
 cloud = ["rainbow-llm/cloud"]
 
 [dependencies]
-rainbow-core = { path = "../rainbow-core" }
-rainbow-fetch = { path = "../rainbow-fetch" }
-rainbow-extract = { path = "../rainbow-extract" }
-rainbow-config = { path = "../rainbow-config" }
-rainbow-store = { path = "../rainbow-store" }
-rainbow-llm = { path = "../rainbow-llm" }
-rainbow-enrich = { path = "../rainbow-enrich" }
-rainbow-intel = { path = "../rainbow-intel" }
+# Internal crates carry an explicit version requirement next to the path
+# (cargo-deny's wildcard ban, C14); the workspace version is 0.1.0 and a
+# mismatch fails resolution loudly rather than silently.
+rainbow-core = { path = "../rainbow-core", version = "0.1.0" }
+rainbow-fetch = { path = "../rainbow-fetch", version = "0.1.0" }
+rainbow-extract = { path = "../rainbow-extract", version = "0.1.0" }
+rainbow-config = { path = "../rainbow-config", version = "0.1.0" }
+rainbow-store = { path = "../rainbow-store", version = "0.1.0" }
+rainbow-llm = { path = "../rainbow-llm", version = "0.1.0" }
+rainbow-enrich = { path = "../rainbow-enrich", version = "0.1.0" }
+rainbow-intel = { path = "../rainbow-intel", version = "0.1.0" }
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }
 serde_json = "1"
 signal-hook = "0.3"
-rainbow-ui = { path = "../rainbow-ui" }
+rainbow-ui = { path = "../rainbow-ui", version = "0.1.0" }
 
 [dev-dependencies]
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }

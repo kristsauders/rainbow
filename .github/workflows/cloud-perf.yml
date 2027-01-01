@@ -1,0 +1,38 @@
+name: Cloud perf (manual / nightly)
+
+# C14 stub for C21's scripts/cloud_perf_check.sh (cloud-plan.md §8:
+# perf needs a warm runner, so it runs on demand or nightly, never on
+# every push). C21 owns the script; until it lands this job is a clearly
+# marked skip. When the script exists, this workflow runs it unchanged -
+# no edits needed here, just the script in scripts/.
+#
+# Manual: Actions tab -> "Cloud perf (manual / nightly)" -> Run workflow.
+# Nightly: the schedule below (GitHub disables schedules on repos with
+# no recent default-branch activity; that is fine until C21 lands).
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * *" # nightly, off the hour
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-perf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Cloud perf check (C21; skips cleanly until the script lands)
+        run: |
+          if [ -f scripts/cloud_perf_check.sh ]; then
+            bash scripts/cloud_perf_check.sh
+          else
+            echo "cloud_perf_check.sh not landed yet (C21 owns it); nothing to run."
+          fi

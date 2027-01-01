@@ -1,0 +1,56 @@
+# cargo-deny configuration for the Rainbow workspace (C14).
+#
+# Runs in the CI cloud job as `cargo deny check` (advisories, licenses,
+# bans, sources). The baseline below was measured on 2027-01-01 against
+# the locked workspace graph:
+#   cargo metadata --format-version 1 --all-features
+# (45 packages; licenses MIT, Apache-2.0, Zlib, Unlicense, Unicode-3.0
+# and their OR/AND combinations; no duplicate versions; no wildcards;
+# crates.io and path dependencies only).
+#
+# Any new license, duplicate version or non-crates.io source must be
+# reviewed and added here deliberately - not worked around.
+
+[graph]
+# The cloud feature ships (the rainbow-cloud binary), so its dependency
+# edges are checked too.
+all-features = true
+
+[advisories]
+# version = 2 opts in to the stricter defaults (PR #611): every advisory
+# class (vulnerability, unmaintained, unsound, notice) denies.
+version = 2
+# Nothing is ignored today; a future ignore needs a reason and a review.
+ignore = []
+
+[licenses]
+# version = 2: unlicensed crates deny by default, and a license not in
+# the allow list below denies (PR #611).
+version = 2
+# Everything in the current tree resolves to one of these SPDX licenses
+# (cargo-deny evaluates OR/AND expressions, so the combinations like
+# "MIT OR Apache-2.0" or "(MIT OR Apache-2.0) AND Unicode-3.0" are
+# covered by the atoms).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Zlib",
+    "Unlicense",
+    "Unicode-3.0",
+]
+
+[bans]
+# No duplicate crate versions in the resolved tree today (verified with
+# cargo metadata --all-features); keep it that way. A future dependency
+# that forces a second version needs a skip entry with a recorded reason.
+multiple-versions = "deny"
+# Wildcard version requirements are never acceptable.
+wildcards = "deny"
+# Highlight everything that trips a ban (default; explicit for review).
+highlight = "all"
+
+[sources]
+# Only crates.io and in-workspace path dependencies are allowed.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

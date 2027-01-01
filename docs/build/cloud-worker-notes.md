@@ -57,6 +57,7 @@ Progress log and claim table for the cloud plan
 | C11 | c11 worker session 2027-01-01 | done; evidence below |
 | C12 | c12 worker session 2027-01-01 | done; evidence below |
 | C13 | c13 worker session 2027-01-01 | done; evidence below |
+| C14 | c14 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -1250,3 +1251,113 @@ Append one block per completed or blocked task:
   tweak; kept as a test-harness task. (4) Offsite backup copy, Front
   Door purge and the CD forced-command wrapper are C15. (5) The runbook
   is a stub structure with the C13 commands; C17 completes it.
+
+### C14 — CI: cloud build, tests, size, audit, SBOM (done)
+- Files: .github/workflows/ci.yml (new `cloud` job; the rust/checks jobs
+  are byte-identical), .github/workflows/cloud-perf.yml (new),
+  deny.toml (new), .gitignore (*.cdx.json), crates/rainbow-cli,
+  crates/rainbow-enrich, crates/rainbow-extract, crates/rainbow-intel,
+  crates/rainbow-llm, crates/rainbow-store Cargo.toml (version
+  requirement on every internal path dep), docs/build/cloud-status.tsv.
+- What changed: every PR now proves the cloud build and its supply
+  chain. The new `cloud` job in ci.yml runs, in order: the locked cloud
+  build (`cargo build --release --locked -p rainbow-cli --features
+  cloud --bin rainbow-cloud`), a binary size gate against the cloud-plan
+  §5 budget (4500000 bytes; the binary is 4409976), the filtered cloud
+  test steps (the local gate's shape - the default workspace suite runs
+  in the rust job, the feature steps here; deliberately never the
+  unfiltered `--features cloud` run of tests/http.rs, which fails 106 at
+  the C07 profile gate outside the gate), `cloud_check.sh` (temp-home
+  cloud E2E + the per-task filtered steps), `validate_cloud_build.py`,
+  `check_public.sh`, `cargo audit`, `cargo deny check` against the
+  committed `deny.toml`, the CycloneDX SBOM (`cargo cyclonedx
+  --manifest-path crates/rainbow-cli/Cargo.toml --describe binaries
+  --format json --all-features`), the C13 package script (which produces
+  the `rainbow-cloud-<version>-linux-x86_64.tar.gz` artifact and
+  verifies it from a clean extraction) and the C13 smoke script, then
+  uploads the tarball and the cloud binary's SBOM as artifacts. The job
+  carries `permissions: contents: read`, every action is pinned to a
+  full commit SHA (verified against the upstream tags/branches through
+  the GitHub API on 2027-01-01), no repository secret is referenced
+  anywhere, and every test runs offline against mock providers or local
+  fixture servers only. The new `cloud-perf.yml` (workflow_dispatch +
+  nightly schedule) is the clearly-marked stub for C21: it runs
+  `scripts/cloud_perf_check.sh` as-is once C21 lands it, and skips with
+  exit 0 and a plain message until then.
+- Decision / deviation from card: (1) cargo-deny 0.22 flags version-less
+  path dependencies as wildcards, and `version.workspace = true` is
+  package-level inheritance only (it fails to parse in a dependency
+  table), so the six internal manifests now carry an explicit
+  `version = "0.1.0"` next to each path dep instead of weakening the
+  ban: Cargo.lock is unchanged (`cargo metadata --locked` ok) and a
+  future version mismatch fails resolution loudly rather than silently.
+  The card did not anticipate the manifest touch; it is the minimum that
+  keeps `wildcards = "deny"` honest. (2) deny.toml opts into cargo-deny
+  `version = 2` for [advisories] and [licenses] (PR #611: the 0.22
+  schema removed `unlicensed`; v2 makes unlicensed and any
+  non-allow-listed license deny, and every advisory class deny). The
+  allow list is the measured atom set of the 45-package tree (MIT,
+  Apache-2.0, Zlib, Unlicense, Unicode-3.0); nothing is ignored.
+  (3) SBOM: the card allows cyclonedx or a metadata JSON artifact; the
+  per-binary CycloneDX JSON is the most precise description of the
+  artifact, so the workflow generates both binaries' SBOMs and uploads
+  only the cloud one (`crates/rainbow-cli/rainbow-cloud_bin.cdx.json`);
+  cargo-cyclonedx emits one file per workspace member/binaries, so the
+  run is scoped to the rainbow-cli manifest and the generated `*.cdx.json`
+  files are gitignored. (4) The size gate threshold is 4500000 bytes
+  (decimal MB, matching the C13 evidence's "4409976 B <= 4.5 MB"
+  reading); C21 owns the full budget suite. (5) The existing rust/checks
+  jobs are byte-identical per the card's "keep existing jobs green", so
+  their actions stay tag-pinned; the new job sets the SHA-pinning
+  standard for new workflow work (follow-up below). (6) No C14 case was
+  added to check_packet.sh: the C-track gate list governs, and
+  audit/deny/cyclonedx need registry fetches, so they stay out of the
+  hermetic local gate - they were run here explicitly and run in CI.
+- Gate: fmt ok; clippy -D warnings ok (workspace); cargo test
+  --workspace ok (509 pass, 0 fail - the 107 tests/http.rs pass in the
+  default build, which is the gate's shape); validate_build ok (46
+  packets); check_packet ok; validate_cloud_build ok (25 packets);
+  cloud_check ok (exit 0, 210 check lines; its filtered cloud test
+  steps total 102 pass, 0 fail); check_public ok. Every new CI step
+  command was run on this host with its exit code checked directly (no
+  pipes masking them): cargo audit 0 (1729 advisories loaded, 45 deps
+  scanned, no vulnerabilities); cargo deny check 0 (advisories/bans/
+  licenses/sources ok); cargo cyclonedx 0 (valid CycloneDX 1.3 JSON,
+  component rainbow-cloud 0.1.0, 32 components incl. the cloud-only
+  rainbow-config); the filtered cloud test steps (rainbow-cli cloud lib
+  388 pass, cloud_http 23 pass, rainbow-llm cloud 12 pass);
+  cloud_package.sh 0 (tarball 2186869 B, binary 4409976 B, clean-
+  extraction checksums + packaged-binary validate + systemd-analyze
+  verify ok); cloud_smoke_container.sh 0 (temp-home fallback: healthz,
+  feed, about, admin stats, /saved 404, serve RSS 6832 kB); the size
+  gate and version-extraction snippets from the workflow; the perf-stub
+  skip (exit 0). Both workflow files parse with python yaml; every new
+  `uses:` entry is a full 40-hex SHA; zero `secrets.` references in
+  either file; the ci.yml diff is additive only.
+- End-to-end: one proof pass ran all of the above in sequence on this
+  host (full command list in the Gate block; every exit code 0). The
+  package script produced `rainbow-cloud-0.1.0-linux-x86_64.tar.gz`
+  and the smoke script then served that exact tarball from a temp home
+  and hit /healthz, /feed, /about, the loopback admin port and the
+  /saved 404 - the same artifact the CI job uploads.
+- New tests: none in Rust (CI/packaging card); the mechanical checks
+  are the workflow steps, the committed deny.toml and the
+  audit/deny/SBOM/package/smoke commands, all run green locally above.
+- Follow-ups noticed: (1) The pre-existing rust/checks jobs still use
+  tag-pinned actions (left untouched per the card); pinning them to the
+  same SHAs is a trivial follow-up if the owner wants one standard
+  across the file. (2) The cloud job installs cargo-audit, cargo-deny
+  and cargo-cyclonedx from source on every run (minutes each); a cached
+  or prebuilt install is the optimization if job time hurts. (3) The
+  smoke script's container path remains unexercised on this host (no
+  glibc-2.39-compatible local image); on CI it takes the container path
+  when a local ubuntu:24.04 image is present, else the temp-home
+  fallback proven here. (4) The 106 pre-existing tests/http.rs failures
+  under --features cloud (C10 follow-up 1) stay outside the gate; the
+  cloud job's filtered test shape and its comment document why. (5)
+  cloud-perf.yml's nightly schedule only fires on the default branch
+  once the repo has recent activity; C21 lands the script. (6) The
+  SBOM's path-dependency bom-refs carry the builder's absolute paths
+  (`path+file:///...`); on CI those are the generic runner paths, but
+  if a provider-neutral, path-free SBOM is ever wanted, that is a tool
+  option or a post-process, not a workflow change.

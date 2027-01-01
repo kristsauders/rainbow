@@ -23,4 +23,4 @@ serde_json = "1"
 # the cloud posture check and the transport check (`is_openrouter_endpoint`)
 # share one implementation. Optional: only the cloud feature's remote
 # adapter uses it.
-rainbow-config = { path = "../rainbow-config", optional = true }
+rainbow-config = { path = "../rainbow-config", version = "0.1.0", optional = true }

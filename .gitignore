@@ -18,5 +18,8 @@ __pycache__/
 *.pyc
 rainbow-release.tar.gz
 rainbow-cloud-*-linux-*.tar.gz
+# Generated CycloneDX SBOMs (cargo cyclonedx; the CI cloud job uploads
+# the cloud binary's one as an artifact instead of tracking it).
+*.cdx.json
 /config.toml
 public-scan-deny

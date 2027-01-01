@@ -43,3 +43,97 @@ jobs:
         run: python3 scripts/validate_cloud_build.py
       - name: Cloud checks (skips cleanly until the cloud binary target lands)
         run: bash scripts/cloud_check.sh
+
+  cloud:
+    # C14: every PR proves the cloud build and its supply chain, on top of
+    # the local-build jobs above. No repository secret is referenced
+    # anywhere in this job (nothing to leak to fork PRs), and every test
+    # runs offline against mock providers or local fixture servers only
+    # (cloud-plan.md §8). Test shapes match the local gate: the default
+    # workspace suite runs in the rust job, the cloud steps below are the
+    # filtered feature steps cloud_check.sh uses - never the unfiltered
+    # `--features cloud` run of tests/http.rs, a known pre-existing
+    # failure outside the gate (cloud-worker-notes C10 follow-up 1).
+    # Actions are pinned to full commit SHAs (verified against the
+    # upstream tags/branches on 2027-01-01 via the GitHub API).
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Cloud build (locked, cloud feature, rainbow-cloud target)
+        run: cargo build --release --locked -p rainbow-cli --features cloud --bin rainbow-cloud
+
+      - name: "Binary size gate (cloud-plan §5 budget: <= 4.5 MB stripped)"
+        run: |
+          size=$(stat -c %s target/release/rainbow-cloud)
+          echo "rainbow-cloud: $size bytes"
+          if [ "$size" -gt 4500000 ]; then
+            echo "FAIL: rainbow-cloud is $size bytes; the cloud budget is 4500000 bytes"
+            exit 1
+          fi
+
+      - name: Cloud tests (filtered feature steps; offline, mock providers only)
+        run: |
+          cargo test -p rainbow-cli --features cloud --lib
+          cargo test -p rainbow-cli --features cloud --test cloud_http
+          cargo test -p rainbow-llm --features cloud
+
+      - name: Cloud checks (per-task filtered steps + temp-home cloud E2E)
+        run: bash scripts/cloud_check.sh
+
+      - name: Cloud build registry (C-track tracker/cards consistency)
+        run: python3 scripts/validate_cloud_build.py
+
+      - name: Public-repo safety scan
+        run: bash scripts/check_public.sh
+
+      - name: Supply-chain audit (cargo audit)
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+      - name: Supply-chain deny (cargo deny, committed deny.toml)
+        run: |
+          cargo install cargo-deny --locked
+          cargo deny check
+
+      - name: "SBOM (CycloneDX JSON per binary; the cloud one is the artifact)"
+        run: |
+          cargo install cargo-cyclonedx --locked
+          cargo cyclonedx --manifest-path crates/rainbow-cli/Cargo.toml --describe binaries --format json --all-features
+          ls -l crates/rainbow-cli/*_bin.cdx.json
+
+      - name: "Cloud package artifact (C13 script: build, tar, verify, unit lint)"
+        id: package
+        run: |
+          bash scripts/cloud_package.sh
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c \
+            'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="rainbow-cli"))')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          ls -l rainbow-cloud-*-linux-*.tar.gz
+
+      - name: "Package smoke (C13 script: clean container when available, else temp home)"
+        run: bash scripts/cloud_smoke_container.sh
+
+      - name: Upload cloud artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rainbow-cloud-${{ steps.package.outputs.version }}-linux-x86_64
+          path: rainbow-cloud-${{ steps.package.outputs.version }}-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rainbow-cloud-${{ steps.package.outputs.version }}-sbom
+          path: crates/rainbow-cli/rainbow-cloud_bin.cdx.json
+          if-no-files-found: error
