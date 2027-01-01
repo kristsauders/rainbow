@@ -3,6 +3,10 @@
 
 /// W02: known flat config keys under [ui] / [ingest]; secrets are redacted on display.
 pub const KNOWN_KEYS: &[&str] = &[
+    // C01: build profile. `local` (default) keeps every local feature;
+    // `cloud` selects the anonymous public-service posture the
+    // `rainbow-cloud` binary enforces. Any other value is a config error.
+    "profile",
     "ui.theme",
     "ui.layout",
     "ingest.max_per_feed",
@@ -48,6 +52,75 @@ pub fn config_value(entries: &[(String, String)], key: &str) -> Option<String> {
 pub fn feature_enabled(entries: &[(String, String)], name: &str) -> bool {
     config_value(entries, &format!("feature.{name}"))
         .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on"))
+}
+
+/// C01: the `profile` key selects the build posture. `local` (the default
+/// when absent) keeps every local feature; `cloud` selects the anonymous
+/// public-service posture. The value is read verbatim; [`profile`]
+/// validates it.
+pub fn profile_value(entries: &[(String, String)]) -> String {
+    config_value(entries, "profile").unwrap_or_else(|| "local".to_string())
+}
+
+/// C01: the profile key must be exactly "local" or "cloud"; anything else
+/// is a config error with a plain-language message.
+///
+/// # Errors
+///
+/// Returns `Err` naming the invalid value when `profile` is neither
+/// "local" nor "cloud".
+pub fn profile(entries: &[(String, String)]) -> Result<&'static str, String> {
+    match profile_value(entries).as_str() {
+        "local" => Ok("local"),
+        "cloud" => Ok("cloud"),
+        other => Err(format!(
+            "profile must be \"local\" or \"cloud\", got \"{other}\""
+        )),
+    }
+}
+
+/// C01: the cloud binary refuses to start unless the config explicitly
+/// selects the cloud profile. The local build is the default `rainbow`
+/// binary and never needs this key; the local build accepts either value
+/// for testing (cloud-plan.md §3.1).
+///
+/// # Errors
+///
+/// Returns `Err` naming the required key when the profile is anything
+/// other than "cloud" (including absent).
+pub fn require_cloud_profile(entries: &[(String, String)]) -> Result<(), String> {
+    match profile(entries)? {
+        "cloud" => Ok(()),
+        _ => Err(
+            "the cloud build requires profile = \"cloud\" in config.toml; the local \
+             reader is the default `rainbow` binary"
+                .to_string(),
+        ),
+    }
+}
+
+/// C01: settings that violate the cloud posture. The cloud binary refuses
+/// them at startup and `validate`. C01 names images (the cloud serves no
+/// images at all, and no image jobs may run); C07 grows this list (remote
+/// provider allowlist, ask/research strategies, accounts/cookies if any
+/// ever exist). Plain errors, never paths or secrets.
+pub fn cloud_posture_errors(entries: &[(String, String)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    if feature_enabled(entries, "images") {
+        errors.push(
+            "feature.images must be off in the cloud profile: the cloud serves no images"
+                .to_string(),
+        );
+    }
+    let images_fetch_on = config_value(entries, "fetch.images.enabled")
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on"));
+    if images_fetch_on {
+        errors.push(
+            "fetch.images.enabled must be off in the cloud profile: no image jobs run in the cloud"
+                .to_string(),
+        );
+    }
+    errors
 }
 
 /// T63: true when `key` is a well-formed `feature.<simple-token>` key. The
@@ -175,7 +248,63 @@ pub fn scheduler_config(entries: &[(String, String)]) -> (bool, u64, u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{feature_enabled, is_feature_key, parse_config};
+    use super::{
+        cloud_posture_errors, feature_enabled, is_feature_key, parse_config, profile,
+        profile_value, require_cloud_profile,
+    };
+
+    #[test]
+    fn c01_profile_key_parsed_and_defaulted() {
+        // `profile` is a known flat key; absent means the local default.
+        let (entries, unknown) = parse_config("profile = \"cloud\"\n");
+        assert!(unknown.is_empty(), "profile is a known key: {unknown:?}");
+        assert_eq!(profile(&entries).unwrap(), "cloud");
+        let (entries, _) = parse_config("[ui]\ntheme = \"auto\"\n");
+        assert_eq!(profile_value(&entries), "local");
+        assert_eq!(profile(&entries).unwrap(), "local");
+        // Anything else is a config error, named plainly.
+        let (entries, _) = parse_config("profile = \"banana\"\n");
+        let err = profile(&entries).unwrap_err();
+        assert!(err.contains("banana"), "{err}");
+    }
+
+    #[test]
+    fn c01_require_cloud_profile_locks_the_cloud_binary() {
+        // The cloud build runs only on an explicit `profile = "cloud"`.
+        let (entries, _) = parse_config("profile = \"cloud\"\n");
+        assert!(require_cloud_profile(&entries).is_ok());
+        let (entries, _) = parse_config("profile = \"local\"\n");
+        let err = require_cloud_profile(&entries).unwrap_err();
+        assert!(err.contains("profile = \"cloud\""), "{err}");
+        let (entries, _) = parse_config("[ui]\ntheme = \"auto\"\n");
+        assert!(require_cloud_profile(&entries).is_err(), "missing profile");
+    }
+
+    #[test]
+    fn c01_cloud_posture_rejects_images_on() {
+        let (entries, _) = parse_config("profile = \"cloud\"\n[feature]\nimages = \"on\"\n");
+        let errors = cloud_posture_errors(&entries);
+        assert!(
+            errors.iter().any(|e| e.contains("feature.images")),
+            "{errors:?}"
+        );
+        // The image fetch job is the same surface: off in cloud too.
+        let (entries, _) =
+            parse_config("profile = \"cloud\"\n[fetch]\nimages.enabled = \"true\"\n");
+        assert!(
+            cloud_posture_errors(&entries)
+                .iter()
+                .any(|e| e.contains("fetch.images.enabled")),
+            "{:?}",
+            cloud_posture_errors(&entries)
+        );
+        // A clean cloud config has no posture violations.
+        let (entries, _) = parse_config("profile = \"cloud\"\n[feature]\nimages = \"off\"\n");
+        assert!(
+            cloud_posture_errors(&entries).is_empty(),
+            "images off is clean"
+        );
+    }
 
     #[test]
     fn t63_feature_enabled_only_on_true_1_on() {

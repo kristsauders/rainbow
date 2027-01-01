@@ -1,49 +1,59 @@
 //! HTTP routing: the request dispatch and route handlers (G19 step 2, moved
 //! verbatim out of main.rs).
 use crate::{
-    ASK_RATE, ASK_RATE_LIMIT, ByteRange, CSS, DISCOVER_RATE, DISCOVER_RATE_LIMIT, EMBEDDING_MODEL,
-    HEAD_ONLY, JS, MAX_PREFERENCE_TOPIC, MAX_QUESTION_CHARS, PAGE_SIZE, PAIR_RATE, PWA_APPLE_ICON,
-    PWA_ICON_192, PWA_ICON_512, PWA_ICON_SVG, PWA_MANIFEST, RESEARCH_RATE, RESEARCH_RATE_LIMIT,
-    SEARCH_PAGE_SIZE, SEARCH_RANK_CAP, SECURITY_HEADERS, Story, TcpStream, Value, Write,
-    active_visit, add_source_packs, add_source_row, anchor_page, ask, assets_html, background_html,
-    card_inner, changed_since_read, chat_completion, chat_completion_stream, comparison_for,
-    comparison_html, config_entries, consume_pairing, correction_notice, data_dir, deck_summary,
-    delete_source, detect_trends, diary_html, discover_source_feeds, display_body, enqueue_job,
-    enqueue_research, ensure_visit, esc, exhaustion_state, feature_enabled, figures_html_for_story,
-    get_story, gist_html, gists_for, gravity_move_reason, has_full_article, head_only,
-    host_without_port, install_opml, is_local_host, iso_day, issue_session,
-    job_active_or_failed_today, json, keywords, layout_script, listen_cache_key, listen_segments,
-    load_stories_by_ids, load_stories_lite, load_stories_sorted, mark_read, mark_seen,
-    media_content_type, model_same_set, now, open_db, open_original_button, opml_export, page,
-    page_with_head, pager_html, pair_page_html, pairing_valid, paragraphs, params,
-    parse_byte_range, parse_request, plain_text, preferences_html, prompt_for, provider_for,
+    CSS, EMBEDDING_MODEL, HEAD_ONLY, JS, PAGE_SIZE, PWA_APPLE_ICON, PWA_ICON_192, PWA_ICON_512,
+    PWA_ICON_SVG, PWA_MANIFEST, SEARCH_PAGE_SIZE, SEARCH_RANK_CAP, TcpStream, Value, active_visit,
+    anchor_page, assets_html, background_html, card_inner, changed_since_read, comparison_for,
+    comparison_html, config_entries, correction_notice, deck_summary, detect_trends, display_body,
+    enqueue_job, ensure_visit, esc, exhaustion_state, feature_enabled, figures_html_for_story,
+    get_story, gist_html, gists_for, gravity_move_reason, has_full_article, host_without_port,
+    is_local_host, iso_day, job_active_or_failed_today, json, keywords, layout_script,
+    load_stories_by_ids, load_stories_lite, load_stories_sorted, model_same_set, now, open_db,
+    open_original_button, page, page_with_head, pager_html, paragraphs, parse_request, plain_text,
     query_params, quotes_for, quotes_html_for, read_map, read_next_html, readable_body,
-    reading_time, record_feedback, related_html, related_versions_same, relative_time,
-    remove_preference, render_feed_cards, research_result, reset_learned_state,
-    reset_source_backoff, resolve_strategy, respond, respond_bytes_extra, respond_not_found,
-    respond_redirect, respond_with_extra, route_label, safe_asset_rel, safe_snippet, save_story,
-    saved_ids, scheduler_config, search_article_fts, search_fts, search_ranked, set_api_route,
-    set_preference, settings_html, sources_html, sse_event, sse_open, stats,
-    stories_for_ranked_ids, story_timeline, stream_bounded, suggested_questions_for, summary_for,
-    task_daily_limit, toggle_source, topic_feed_html, topic_tiles, undo_diary, unsave_story,
-    url_encode, visit_page_ids, warm_head_jobs, welcome_panel_html, what_changed_html,
-    why_clustered, why_structured,
+    reading_time, related_html, related_versions_same, relative_time, render_feed_cards,
+    research_result, respond, respond_bytes_extra, respond_not_found, respond_redirect,
+    respond_with_extra, route_label, safe_snippet, scheduler_config, search_article_fts,
+    search_fts, search_ranked, set_api_route, stats, stories_for_ranked_ids, story_timeline,
+    suggested_questions_for, summary_for, topic_feed_html, topic_tiles, url_encode, visit_page_ids,
+    warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered, why_structured,
+};
+// C01: imports only the local-only routes use. The cloud feature compiles
+// those routes out (below), so these names go with them.
+#[cfg(not(feature = "cloud"))]
+use crate::{
+    ASK_RATE, ASK_RATE_LIMIT, ByteRange, DISCOVER_RATE, DISCOVER_RATE_LIMIT, MAX_PREFERENCE_TOPIC,
+    MAX_QUESTION_CHARS, PAIR_RATE, RESEARCH_RATE, RESEARCH_RATE_LIMIT, SECURITY_HEADERS, Story,
+    Write, add_source_packs, add_source_row, ask, chat_completion, chat_completion_stream,
+    consume_pairing, data_dir, delete_source, diary_html, discover_source_feeds, enqueue_research,
+    head_only, install_opml, issue_session, listen_cache_key, listen_segments, mark_read,
+    mark_seen, media_content_type, opml_export, pair_page_html, pairing_valid, params,
+    parse_byte_range, preferences_html, prompt_for, provider_for, record_feedback,
+    remove_preference, reset_learned_state, reset_source_backoff, resolve_strategy, safe_asset_rel,
+    save_story, saved_ids, set_preference, settings_html, sources_html, sse_event, sse_open,
+    stream_bounded, task_daily_limit, toggle_source, undo_diary, unsave_story,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
 /// them (after trimming) so a client cannot store arbitrarily large
-/// strings in preferences/diary.
+/// strings in preferences/diary. C01: preferences are a local-only
+/// surface (the cloud filters topics client-side), so the helper and its
+/// routes are compiled out of the cloud build.
+#[cfg(not(feature = "cloud"))]
 fn preference_topic_ok(topic: &str) -> bool {
     !topic.is_empty() && topic.chars().count() <= MAX_PREFERENCE_TOPIC
 }
 
+#[cfg(not(feature = "cloud"))]
 fn preference_topic_error() -> String {
     json!({"error": format!("topic must be 1-{MAX_PREFERENCE_TOPIC} characters")}).to_string()
 }
 
 /// The feature flags `/stats` reports (owner 2027-01-01). Kept explicit so
 /// the snapshot is a stable contract; a flag added to code but not here is
-/// simply not reported.
+/// simply not reported. C01: `/stats` is local-only (the cloud exposes no
+/// public stats), so the list is compiled out with it.
+#[cfg(not(feature = "cloud"))]
 const KNOWN_FEATURES: [&str; 12] = [
     "gravity",
     "forms",
@@ -98,13 +108,21 @@ fn handle_inner(stream: &mut TcpStream) {
         set_api_route(Some(route_label(route_path)));
     }
     // X01: assets from a non-loopback peer need a live pairing code.
+    // C01: peer identity only feeds local pairing and rate-limited
+    // routes; the cloud build has none of those, so it never looks at the
+    // peer (and the request body goes unparsed: no mutation routes).
+    #[cfg(not(feature = "cloud"))]
     let peer_addr = stream.peer_addr().ok();
+    #[cfg(not(feature = "cloud"))]
     let peer_local = peer_addr.is_some_and(|a| a.ip().is_loopback());
     // T70: rate-limit windows key by peer IP; a peer whose address cannot be
     // read shares the loopback bucket as a fail-safe.
+    #[cfg(not(feature = "cloud"))]
     let peer_ip = peer_addr.map_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), |a| {
         a.ip()
     });
+    #[cfg(feature = "cloud")]
+    let _ = &body;
     // I07: Host must be loopback or a private LAN address; POST Origin,
     // when present, must match the full Host authority including port
     // (blocks cross-site and cross-port mutation).
@@ -351,6 +369,10 @@ fn handle_inner(stream: &mut TcpStream) {
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
         }
+        // C01: local-only routes are compiled out of the cloud build
+        // (`not(feature = "cloud")`); requests for them fall through to
+        // the 404 below. C02 grows this into the full cloud route matrix.
+        #[cfg(not(feature = "cloud"))]
         if let Some(rest) = path.strip_prefix("/api/research/")
             && let Ok(id) = rest.parse::<i64>()
         {
@@ -374,6 +396,8 @@ fn handle_inner(stream: &mut TcpStream) {
             return;
         }
 
+        // C01: the cloud serves no images; /media/* is compiled out.
+        #[cfg(not(feature = "cloud"))]
         if let Some(rest) = path.strip_prefix("/media/")
             && let Ok(id) = rest.parse::<i64>()
         {
@@ -693,7 +717,10 @@ fn handle_inner(stream: &mut TcpStream) {
         }
         // Owner 2027-01-01: aggregate operational stats for judging live
         // experiments. Route labels collapse story ids to `{id}`; no
-        // reader data, query strings or story ids appear here.
+        // reader data, query strings or story ids appear here. C01:
+        // local-only; the cloud build has no public stats (C10 adds the
+        // loopback admin port instead).
+        #[cfg(not(feature = "cloud"))]
         if path == "/stats" {
             let (uptime, routes) = stats::snapshot();
             let entries = config_entries();
@@ -941,6 +968,8 @@ fn handle_inner(stream: &mut TcpStream) {
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
         }
+        // C01: saved items are per-user server state; the cloud has none.
+        #[cfg(not(feature = "cloud"))]
         if path == "/saved" {
             let ids = saved_ids(&conn);
             // Saved stories are kept regardless of feed filler filtering
@@ -989,6 +1018,8 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         }
+        // C01: what-changed (diary) is a local per-user surface.
+        #[cfg(not(feature = "cloud"))]
         if path == "/what-changed" {
             respond(
                 stream,
@@ -998,6 +1029,9 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         }
+        // C01: pairing is a local LAN/media surface; the cloud has no
+        // pairing and never sets cookies.
+        #[cfg(not(feature = "cloud"))]
         if path == "/pair" {
             respond(
                 stream,
@@ -1007,6 +1041,8 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         }
+        // C01: source management is admin-CLI only in the cloud.
+        #[cfg(not(feature = "cloud"))]
         if path == "/sources" {
             let body = sources_html(&conn);
             respond(
@@ -1017,11 +1053,14 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         }
+        #[cfg(not(feature = "cloud"))]
         if path == "/sources/export" {
             let xml = opml_export(&conn);
             respond(stream, 200, "text/x-opml; charset=utf-8", &xml);
             return;
         }
+        // C01: preferences are replaced by the client-side topic filter.
+        #[cfg(not(feature = "cloud"))]
         if path == "/preferences" {
             let body = preferences_html(&conn);
             respond(
@@ -1032,6 +1071,9 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         }
+        // C01: settings are local; the cloud keeps layout/theme as
+        // client-side header controls only (C02).
+        #[cfg(not(feature = "cloud"))]
         if path == "/settings" {
             let body = settings_html();
             respond(
@@ -1042,6 +1084,9 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         }
+        // C01: the sources/preferences/saved APIs belong to the removed
+        // local surfaces (admin-CLI only in the cloud; no per-user state).
+        #[cfg(not(feature = "cloud"))]
         if path == "/api/sources" {
             let list: Vec<Value> = match conn
                 .prepare("SELECT id,name,url,topic,enabled,last_status,last_checked FROM sources ORDER BY name")
@@ -1069,6 +1114,7 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         }
+        #[cfg(not(feature = "cloud"))]
         if path == "/api/preferences" {
             let list: Vec<Value> =
                 match conn.prepare("SELECT topic,weight FROM preferences ORDER BY topic") {
@@ -1090,6 +1136,7 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         }
+        #[cfg(not(feature = "cloud"))]
         if path == "/api/saved" {
             let ids = saved_ids(&conn);
             respond(
@@ -1118,7 +1165,12 @@ fn handle_inner(stream: &mut TcpStream) {
         respond_not_found(stream, &path);
         return;
     }
+    // C01: the cloud build registers no mutation routes at all. The local
+    // handlers below are compiled out (`not(feature = "cloud")`), so in
+    // the cloud build every POST falls through to the 404 below (C02/C09
+    // tighten the public surface further).
     if method == "POST" {
+        #[cfg(not(feature = "cloud"))]
         let Ok(v) = serde_json::from_str::<Value>(&body) else {
             respond(
                 stream,
@@ -1128,6 +1180,8 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         };
+        // C01: read-aloud is a local feature; the cloud serves no audio.
+        #[cfg(not(feature = "cloud"))]
         if let Some(rest) = path.strip_prefix("/api/listen/")
             && let Ok(id) = rest.parse::<i64>()
         {
@@ -1168,6 +1222,7 @@ fn handle_inner(stream: &mut TcpStream) {
             return;
         }
         match path.as_str() {
+            #[cfg(not(feature = "cloud"))]
             "/api/sources/add" => {
                 let name = v.get("name").and_then(Value::as_str).unwrap_or("");
                 let url = v.get("url").and_then(Value::as_str).unwrap_or("");
@@ -1187,6 +1242,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     ),
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/sources/toggle" => {
                 let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
                 let enabled = v.get("enabled").and_then(Value::as_bool);
@@ -1201,6 +1257,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/sources/retry" => {
                 // G24: clear the backoff so the next tick retries now.
                 let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
@@ -1215,6 +1272,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/sources/discover" => {
                 // G25: suggest feed URLs from a site page; never subscribes.
                 // Rate limit before the outbound fetch: each request can
@@ -1253,6 +1311,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     ),
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/sources/pack" => {
                 // G26: add selected starter topic packs; duplicates ignored.
                 let packs: Vec<String> =
@@ -1279,6 +1338,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     ),
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/sources/delete" => {
                 let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
                 if delete_source(&conn, id) {
@@ -1292,6 +1352,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/sources/import" => {
                 let xml = v.get("opml").and_then(Value::as_str).unwrap_or("");
                 if xml.trim().is_empty() {
@@ -1317,6 +1378,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/preference/remove" => {
                 if let Some(topic) = v.get("topic").and_then(Value::as_str) {
                     let topic = topic.trim();
@@ -1335,6 +1397,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/read" => {
                 let Some(id) = v.get("story_id").and_then(Value::as_i64) else {
                     respond(
@@ -1362,6 +1425,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/save" => {
                 let Some(id) = v.get("story_id").and_then(Value::as_i64) else {
                     respond(
@@ -1391,12 +1455,14 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/unsave" => {
                 if let Some(id) = v.get("story_id").and_then(Value::as_i64) {
                     unsave_story(&conn, id);
                 }
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/feedback" => {
                 let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
                 if ![
@@ -1450,6 +1516,7 @@ fn handle_inner(stream: &mut TcpStream) {
                 let _ = record_feedback(&conn, sid, kind);
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/topic/adjust" => {
                 if let (Some(topic), Some(delta)) = (
                     v.get("topic").and_then(Value::as_str),
@@ -1478,6 +1545,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/diary/undo" => {
                 let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
                 if undo_diary(&conn, id) {
@@ -1491,16 +1559,19 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/learning/reset" => {
                 reset_learned_state(&conn);
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/reading/reset" => {
                 let _ = conn.execute("DELETE FROM reads", []);
                 let _ = conn.execute("DELETE FROM seen", []);
                 let _ = conn.execute("DELETE FROM feed_visit", []);
                 respond(stream, 200, "application/json", "{\"ok\":true}");
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/seen" => {
                 let mut marked = 0;
                 // One transaction per batch (owner 2027-01-01): marking up
@@ -1530,6 +1601,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     &json!({"ok": true, "marked": marked}).to_string(),
                 );
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/prefer" => {
                 if let (Some(topic), Some(weight)) = (
                     v.get("topic").and_then(Value::as_str),
@@ -1551,6 +1623,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     "{\"error\":\"topic and weight required\"}",
                 );
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/pair" => {
                 let allowed = PAIR_RATE
                     .lock()
@@ -1597,6 +1670,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     );
                 }
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/ask" => {
                 let q = v.get("question").and_then(Value::as_str).unwrap_or("");
                 // Input validation, not a ranking threshold: the 1 MB body
@@ -1679,6 +1753,7 @@ fn handle_inner(stream: &mut TcpStream) {
                 }
                 respond(stream, 200, "application/json", &ans.to_string());
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/ask/stream" => {
                 // T87: grounded streaming Ask. Validation and rate limiting
                 // are identical to /api/ask; the extractive answer and its
@@ -1751,6 +1826,7 @@ fn handle_inner(stream: &mut TcpStream) {
                     &json!({"citations": citations, "done": true}).to_string(),
                 );
             }
+            #[cfg(not(feature = "cloud"))]
             "/api/research" => {
                 // Rate limit before any work: each accepted enqueue becomes
                 // a model job, so unbounded posting would bloat the queue

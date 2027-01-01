@@ -1,6 +1,6 @@
 id	prerequisites	status	claim	evidence
 C00	-	done	host-2027-01-01	scripts/validate_cloud_build.py + cloud_check.sh + CI steps; self-test rejects 6 mutations; registry ok 25 packets
-C01	C00	queued	-	-
+C01	C00	done	c01-worker-2027-01-01	rainbow + rainbow-cloud (--features cloud) release builds ok; cloud bin refuses missing/local profile and feature.images on with plain errors; removed routes 404 in cloud build (cloud_check.sh, 15 checks); tests c01_cloud_binary_requires_cloud_profile, c01_cloud_profile_rejects_images_on; workspace 485 tests pass; sizes: rainbow 4433400 B, rainbow-cloud 4279416 B
 C02	C01	queued	-	-
 C03	C02	queued	-	-
 C04	C01	queued	-	-

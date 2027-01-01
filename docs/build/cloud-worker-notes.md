@@ -44,6 +44,7 @@ Progress log and claim table for the cloud plan
 | Task | Claimed by / when | Note |
 |---|---|---|
 | C00 | host session 2027-01-01 | done; evidence below |
+| C01 | c01 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -112,3 +113,63 @@ Append one block per completed or blocked task:
   `rainbow`.
 - Gate: docs-only; check_public ok.
 - Follow-ups: brand-rename task before C20; owner purchases the domain.
+
+### C01 — Cloud build profile and `rainbow-cloud` binary (done)
+- Files: crates/rainbow-cli/Cargo.toml, crates/rainbow-cli/src/lib.rs
+  (renamed from src/main.rs), src/main.rs, src/cloud_main.rs,
+  src/router.rs, src/commands.rs, src/tests/cloud.rs,
+  crates/rainbow-config/src/lib.rs, scripts/cloud_check.sh,
+  docs/build/cloud-status.tsv.
+- What changed: one repo now builds both products. Cargo feature `cloud`
+  and a second bin target `rainbow-cloud` (built with `--features cloud`);
+  the crate root moved to `src/lib.rs` so both bins share one dispatch
+  (`run`) and the unit tests compile once. New `profile` config key
+  (`local` default, `cloud`): the cloud binary refuses every command
+  (except showing usage) unless config says `profile = "cloud"`, and
+  refuses posture violations (C01: `feature.images` on, `fetch.images.enabled`
+  on) with plain errors; `rainbow validate` reports the profile and rejects
+  invalid values. Local-only routes (saved, sources, settings, preferences,
+  pair, what-changed, stats, media, ask/research and the per-user mutation
+  APIs) are compiled out behind `not(feature = "cloud")`, so the cloud build
+  404s them; the local `rainbow` binary is byte-identical in behavior and
+  help. `cloud_check.sh` now builds with the feature and runs 15 runtime
+  checks (refusals + serve + removed-route 404s).
+- Decision / deviation from card: (1) lib + two thin bin targets instead of
+  two bins from one file, so tests run once and each binary is a distinct
+  target; `rainbow-cloud` refuses to run if built without the feature.
+  (2) Gating covers C02's removed list plus the other local-only surfaces
+  (/api/pair, /api/listen, source-management and preference/diary/learning/
+  reading mutations, /api/read) because the cloud has no per-user server
+  state and never sets cookies; /api/trends and the story/feed/topics/search
+  pages stay for C02 to reshape. (3) C01 posture list is images only (the
+  card's example + the image fetch job); C07 extends it. (4) The cloud
+  binary also refuses `init` on a fresh home (error names the key); C07 adds
+  the cloud config template. (5) A crate-scoped
+  `#![cfg_attr(feature = "cloud", allow(dead_code, unused_imports))]` keeps
+  the cloud build warning-free while shared helpers stay compiled (local
+  build and unit tests need them); C02+ can drop it as the surface is trimmed.
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli; cargo test --workspace ok (485 pass,
+  0 fail); validate_build ok (46 packets); check_packet ok;
+  validate_cloud_build ok (25 packets); cloud_check ok (15 checks);
+  check_public ok.
+- End-to-end: `bash scripts/cloud_check.sh` in a temp home: missing and
+  `local` profiles refused naming `profile = "cloud"`, `feature.images = on`
+  refused naming `feature.images`, `profile = "cloud"` validates, then the
+  cloud binary serves: /healthz and /feed 200; /saved, /sources, /settings,
+  /preferences, /pair, /what-changed, /stats, /media/1 and POST /api/save
+  all 404. Manual: local `rainbow validate` accepts `profile = "cloud"`
+  (local stays permissive) and exits 2 on `profile = "banana"`; local help
+  unchanged. Binary sizes (release, stripped): `rainbow` 4,433,400 B;
+  `rainbow-cloud` 4,279,416 B (cloud ≤ local; both within the 4.5 MB C21
+  budget).
+- New tests: c01_cloud_binary_requires_cloud_profile,
+  c01_cloud_profile_rejects_images_on (rainbow-cli);
+  c01_profile_key_parsed_and_defaulted,
+  c01_require_cloud_profile_locks_the_cloud_binary,
+  c01_cloud_posture_rejects_images_on (rainbow-config).
+- Follow-ups noticed: C02 decides /api/trends and the cloud nav/story
+  variants (cloud pages still render the local nav until then); C07 adds the
+  cloud config template, extends the posture list (remote host allowlist,
+  ask/research strategies) and cloud `init`; `rainbow doctor` does not
+  report `profile` yet (not in C01 scope).

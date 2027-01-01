@@ -9,6 +9,19 @@ license.workspace = true
 name = "rainbow"
 path = "src/main.rs"
 
+# C01: the cloud product binary. Build it with the `cloud` feature, which
+# compiles out local-only handlers/routes and enforces `profile = "cloud"`
+# at startup; the default `rainbow` bin above is never built with it.
+[[bin]]
+name = "rainbow-cloud"
+path = "src/cloud_main.rs"
+
+[features]
+# C01: cloud build profile. Not a runtime toggle: the local `rainbow`
+# binary is built without it and keeps identical behaviour, and cloud
+# behaviour is never available to local users through config flags.
+cloud = []
+
 [dependencies]
 rainbow-core = { path = "../rainbow-core" }
 rainbow-fetch = { path = "../rainbow-fetch" }

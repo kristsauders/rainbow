@@ -448,6 +448,17 @@ pub(crate) fn cmd_validate() {
         out_line!("ok: no config.toml yet; defaults apply (init writes one).");
         return;
     }
+    // C01: the profile key selects the build posture. An invalid value is
+    // a config error like an unknown key; the local build accepts either
+    // value (cloud-plan.md §3.1), the cloud binary's own gate refuses
+    // anything but `profile = "cloud"` before validate even runs.
+    match rainbow_config::profile(&entries) {
+        Ok(p) => out_line!("profile: {p}"),
+        Err(e) => {
+            eprintln!("profile: {e}");
+            std::process::exit(2);
+        }
+    }
     for (k, v) in &entries {
         out_line!("{k} = {}", redact_secret(k, v));
     }
