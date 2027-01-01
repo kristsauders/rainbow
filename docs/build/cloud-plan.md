@@ -382,44 +382,47 @@ needs no images and no local GPU, so a tiny VM is enough.
 | **Azure B1s** (1 vCPU/1 GB) | ~$7.59 compute + ~$4.80 disk + ~$3.65 IPv4 ≈ **$16/mo** | first 100 GB free, then ~$0.087/GB | **Chosen by owner 2027-01-01** (existing `az` login + credits). Enough for cloud profile (no images, 33 MB RSS, remote model). |
 | **Azure B1ms** (1/2 GB) | ~$15 + disk/IP ≈ **$21-24/mo** | same | Comfortable small tier; parameter option. |
 | **Azure B2s** (2 vCPU/4 GB) | ~$30 + disk/IP ≈ **$36-39/mo** | same | Comfortable fallback tier if B1s RSS is tight. |
+| **Azure Front Door Standard** (edge/CDN/WAF) | $35/mo base | $0.083/GB to visitors, $0.009/10k requests | **Chosen by owner 2027-01-01** (single-vendor simplicity; credits). Custom WAF rules included; managed rules/bot protection are Premium ($330) and not needed per owner's jacksonlights experience. Switchable to Cloudflare free later. |
 | Hetzner CX23/CAX21 (EU) | ~$6-12/month, 20 TB included | included | Cheapest fallback; documented but not chosen. |
-| Cloudflare CDN | free tier (Pro optional) | free | Cache, TLS, WAF/rate limit, Tunnel, privacy-first analytics. |
-| Domain | ~$10/year | n/a | |
-| OpenRouter gists | ~$50-200/mo conservative, lower with batch/open-weight routing | n/a | Flat with content; budgets cap it. |
+| Cloudflare free | $0 | $0 | Documented fallback edge (Tunnel, privacy-first analytics); switch later if desired. |
+| Domain | meadow.news (owner bought 2027-01-01, GoDaddy) | n/a | |
+| OpenRouter gists | ~$5-19/mo on DeepSeek V4.1 Flash at 500-2,000 stories/day | n/a | **Cap $25/month (owner-confirmed 2027-01-01)**; telemetry must show spend and budget exhaustion. |
 
-**Host decision (owner, 2027-01-01): Azure.** The owner already has the
-`az` CLI logged in and subscription credits, and the cost gap versus
-Hetzner (~$16-39/month vs ~$6-12) is small enough that the existing
-account wins. Use Azure B1s with Standard SSD (B1ms/B2s parameters
-available), Cloudflare free in front, Cloudflare Tunnel or
-Authenticated Origin Pulls so the origin has no public inbound ports.
-Set a small Azure Budget alert. Hetzner remains the documented fallback
-(the artifacts are provider-neutral); if Azure credits run out the owner
+**Host decision (owner, 2027-01-01): Azure VM + Azure Front Door Standard.**
+The owner already has the `az` CLI logged in and subscription credits, and
+prefers one vendor and manual WAF rules (their jacksonlights site runs on
+Front Door custom rules without managed rule sets). Use Azure B1s with
+Standard SSD (B1ms/B2s parameters available) behind a Front Door Standard
+profile. Hetzner and Cloudflare free remain documented fallbacks (the
+artifacts are provider-neutral); if costs or credits change, the owner
 decides, not the workers.
 
-**Topology (recommended):** Cloudflare edge in front; origin VPS has **no
-inbound ports** (Cloudflare Tunnel `cloudflared`, free) or only Cloudflare
-Authenticated Origin Pulls + firewall allowlist. Cloudflare is authoritative
-DNS, TLS at edge, proxies the domain, caches the public pages, rate-limits
-`/search`, and purges on deploy. Origin binds only localhost + tunnel socket
-(or firewall-limited port for the CDN). SSH is key-only from the admin IP.
+**Topology (chosen):** Front Door Standard in front; `meadow.news` CNAMEs
+to the Front Door hostname from GoDaddy (no nameserver move needed);
+managed TLS certificate on the profile. The origin VM keeps a public IP but
+its NSG allows inbound 443 **only** from the `AzureFrontDoor.Backend`
+service tag (plus SSH from the admin IP), so the app is reachable only
+through the edge. Front Door caches the public pages (cache rules below),
+rate-limits `/search` via a custom WAF rule, and purges on deploy. Origin
+binds 127.0.0.1 + the edge-facing port; admin port never exposed.
 
 **Azure path (`deploy/cloud/azure/`):** Bicep + `deploy-cloud-azure.sh`
 using `az`:
 - Resource group, location parameter (default EU region), VNet + subnet,
-  NSG (no public inbound except SSH from admin CIDR; optionally 443/80 closed
-  if using Cloudflare Tunnel), Ubuntu 24.04 LTS VM (default Standard_B1s,
-  parameter for B1ms/B2s), 30 GB Standard SSD, public IP only if needed for
-  SSH (Azure static IPv4 is ~$3.65/mo; with Tunnel the app port is not
-  exposed), cloud-init installing the package from C13, creating the
-  `rainbow` user, writing config, starting hardened systemd unit, enabling
-  unattended-upgrades and journald limits.
+  NSG (inbound 443 only from `AzureFrontDoor.Backend` service tag; SSH only
+  from admin CIDR), Ubuntu 24.04 LTS VM (default Standard_B1s, parameter
+  for B1ms/B2s), 30 GB Standard SSD, public IP (needed behind Front Door
+  Standard; private link is Premium-only), Front Door Standard profile +
+  endpoint with managed certificate for meadow.news, cloud-init installing
+  the package from C13, creating the `rainbow` user, writing config,
+  starting hardened systemd unit, enabling unattended-upgrades and
+  journald limits.
 - Secrets: OpenRouter key supplied at deploy from an owner-provided secret
   (prompt/env; never echoed) written to `/etc/rainbow/cloud.env` mode 600; no
   secrets in Bicep parameters files or git.
 - Optional Azure Key Vault if the owner prefers; not required.
-- Azure Budget alert at a small monthly amount; destroy script with
-  confirmation (`destroy-cloud-azure.sh`).
+- Azure Budget alert at a small monthly amount (VM + Front Door); destroy
+  script with confirmation (`destroy-cloud-azure.sh`).
 - CI deploy can use GitHub OIDC federated credential scoped to the resource
   group (no stored Azure password) or the provider-neutral SSH forced-command
   deploy; choose SSH deploy as primary (works for both hosts) and document
@@ -429,14 +432,21 @@ using `az`:
 the same as Azure cloud-init + firewall rules; optional `hcloud` CLI
 commands in `SETUP.md`; all provider-neutral artifacts shared with Azure.
 
-**Cloudflare setup (`deploy/cloud/cloudflare/SETUP.md`):** DNS proxied
-record; SSL Full (strict) with Origin Certificate or Tunnel; Always Use
-HTTPS + HSTS; cache rules (cache public HTML/static, bypass admin/health/
-search); Brotli on; Rocket Loader and any script-injecting optimizations
-off; WAF managed rules + rate limiting on `/search` and origin paths;
-analytics/privacy: aggregate only, no raw IP logs, short retention; purge
-token scoped to Zone.Cache Purge only; optional health check on `/healthz`.
-Origin firewall only allows Tunnel/Cloudflare; admin port never forwarded.
+**Front Door setup (`deploy/cloud/azure/SETUP.md`):** custom domain with
+managed certificate (CNAME + TXT validation from GoDaddy); origin group +
+health probe on `/healthz`; caching enabled for public HTML/static with
+query-string handling per the sealed-page design, bypass for `/search` and
+admin paths; compression on; custom WAF rules only (owner-proven pattern):
+rate limit on `/search`, block common scanner paths, geo/ASN rules if
+wanted; diagnostic logging configured privacy-first (disable or sample; do
+not retain raw visitor IPs long); purge endpoint used by the deploy script;
+HTTPS redirect + HSTS enforced at the origin headers too.
+
+**Cloudflare fallback (`deploy/cloud/cloudflare/SETUP.md`):** kept
+documented for a later switch: proxied DNS record, Tunnel or Authenticated
+Origin Pulls, free managed WAF + rate limiting, privacy-first analytics,
+purge token scoped to Zone.Cache Purge only. Switching is a DNS/nameserver
+change plus origin firewall update; no app change.
 
 **Staging:** optional second VM or local tunnel-backed staging; production
 deploy only after owner sign-off on the local demo (C18) and live checks.
@@ -478,9 +488,10 @@ deploy only after owner sign-off on the local demo (C18) and live checks.
   via stdin, never argv.
 
 **Secrets checklist (names only, values never in repo):** `CLOUD_SSH_KEY`,
-`CLOUD_HOST`, `CLOUD_SSH_KNOWN_HOSTS`, `CLOUDFLARE_API_TOKEN` (purge only),
-optional `OPENROUTER_API_KEY`, optional Azure OIDC IDs. Owner enters them in
-GitHub environment settings.
+`CLOUD_HOST`, `CLOUD_SSH_KNOWN_HOSTS`, optional `AZURE_CREDENTIALS` (OIDC
+or service principal for AFD purge/Bicep), optional `OPENROUTER_API_KEY`,
+`CLOUDFLARE_API_TOKEN` only if the Cloudflare fallback edge is ever used.
+Owner enters them in GitHub environment settings.
 
 ## 9. Logs, telemetry and admin (valuable, minimal, private)
 
@@ -490,11 +501,26 @@ GitHub environment settings.
 - Pipeline: ingest runs, new stories, gists written/extractive fallback,
   job queue depth, failures by reason code, last successful ingest time.
 - Model: calls, prompt/completion tokens, estimated cost, latency, error
-  codes; daily budget used/limit.
+  codes; daily budget used/limit; **monthly spend vs the $25 cap** (owner-
+  confirmed 2027-01-01).
 - Host: DB size, asset count (should be 0 in cloud), process RSS/CPU
   (self-reported or systemd), disk free, uptime, build version.
 - Errors: bounded ring of recent error summaries with reason codes, no
   article text, no prompt/response, no paths beyond generic labels.
+
+**Budget-exhaustion visibility (owner requirement, 2027-01-01):** when the
+cap is hit or approached and the service can no longer run model gists for
+new stories, telemetry must say so plainly, not just silently degrade:
+- a reason-coded log event (`budget_exhausted` / `budget_near_limit` at
+  80% of cap) with the day's spend, no secrets;
+- admin stats fields: month-to-date spend, cap, percent used, stories
+  awaiting a model gist (backlog), extractive-fallback count and rate;
+- the daily ops digest leads with the spend/cap line when either event is
+  active;
+- the feed keeps working on extractive gists, but the backlog number shows
+  the owner exactly how much processing the cap is blocking, so they can
+  raise it or optimize with real patterns in hand (owner: "we can optimize
+  more when it's running and we see the patterns").
 
 **Never collected:** IP addresses, user agents, cookies, referrers, search
 query text (count only), user identifiers, device IDs, third-party
@@ -573,8 +599,8 @@ backup exists, provider budget state, uptime probe; record output in
 | Full text | Fetch → summarize → discard. `stories.body`/`article_texts` cleared or never stored; assert in tests. |
 | Opt-outs | Honour robots/site TDM/AI opt-outs and a config denylist; never fetch gist text from opted-out sources. |
 | Model provider | OpenRouter-compatible HTTPS adapter, exact host allowlist, env secret via stdin config, provider price sorting + data_collection deny, batch/cheap route if reliable; extractive fallback. **Owner chose DeepSeek V4.1 Flash, price-sorted providers (2027-01-01)**; C19 live eval verifies real cost/quality and records the slug; Qwen3.7 Flash / Qwen3.5-9B stay documented cheap fallbacks. Working budget cap ~$25/month pending owner confirmation. |
-| Budgets | Atomic daily claims; hard daily job cap; provider-side spend cap; owner sets cap. |
-| Hosting | **Azure** (owner decision 2027-01-01: existing `az` login + credits), B1s + Cloudflare free in front. Cloudflare Tunnel/Authenticated Origin Pulls; origin hidden. Hetzner documented as fallback only. |
+| Budgets | Atomic daily claims; hard daily job cap; **$25/month OpenRouter cap (owner-confirmed 2027-01-01)** enforced key-side and tracked; budget-exhaustion telemetry per §9; owner raises cap or optimizes with real patterns. |
+| Hosting | **Azure VM (B1s) + Azure Front Door Standard** (owner decision 2027-01-01: existing `az` login + credits, single-vendor simplicity, custom WAF rules like jacksonlights). Origin NSG allows 443 only from `AzureFrontDoor.Backend`. Cloudflare free and Hetzner documented as fallbacks; switching edges is a DNS/firewall change, no app change. |
 | Name | **Decided (owner 2027-01-01): Meadow News, `meadow.news`** (bought from GoDaddy). "Rainbow" stays the working name in code/docs; UI brand strings, titles and About copy get renamed in a task before C20 deploy. Details in `docs/build/name-options.md`. |
 | Privacy | No IP/PII/cookies/analytics; aggregate-only in-memory/SQLite metrics; admin loopback; public `/healthz` minimal; logs redacted + capped. |
 | CI/CD | CI cloud build/test/size/audit/SBOM/public scan; CD on `cloud-v*` tag/manual with owner approval, atomic deploy + health/rollback, CDN purge, pinned actions/SHAs. |
@@ -598,7 +624,8 @@ runbook and evidence in `cloud-worker-notes.md`; license/README docs updated.
    UI brand rename task still needed before C20 deploy.
 2. ~~Host choice~~ decided: Azure (2027-01-01).
 3. ~~Model slug~~ decided: DeepSeek V4.1 Flash (2027-01-01), C19 verifies.
-   Still open: monthly OpenRouter cap confirmation (suggested $25/month).
+   ~~Cap~~ decided: $25/month (owner, 2027-01-01), with exhaustion
+   telemetry per §9.
 4. Public opt-out/takedown contact method shown on `/about` (URL or form
    mailto; no personal email in repo).
 5. Retention days for cloud gists/stories.

@@ -150,7 +150,11 @@ tests.
 `scripts/eval_cloud_gist.py`, tests.
 **Acceptance evidence:** mock tests for budget stop, retry/backoff, 429
 respect, invalid JSON fallback, max tokens cap, dedupe/skip; eval script
-runs on fixtures and reports table; reason codes logged without secrets.
+runs on fixtures and reports table; reason codes logged without secrets;
+**budget-exhaustion telemetry per cloud-plan §9**: reason-coded log events
+(`budget_near_limit` at 80% of the $25/month cap, `budget_exhausted`),
+month-to-date spend vs cap, and a backlog count of stories awaiting a
+model gist, all visible in admin stats.
 **Gate:** full gate + cloud checks.
 
 ### C06 — Cloud gist pipeline: fetch, summarize, discard, opt-outs
@@ -265,7 +269,9 @@ text in stats.
 **Files likely:** `src/stats.rs`, `src/router.rs`, `src/main.rs`, tests.
 **Acceptance evidence:** tests `c10_public_healthz_minimal`,
 `c10_public_stats_404`, `c10_admin_requires_token`,
-`c10_admin_bound_loopback`; CLI output tested.
+`c10_admin_bound_loopback`; admin stats include month-to-date model spend
+vs the $25/month cap, percent used, and the stories-awaiting-gist backlog;
+CLI output tested.
 **Gate:** full gate + cloud checks.
 
 ### C11 — Privacy-safe structured logging and metrics rollups
@@ -370,8 +376,9 @@ signature (cosign/minisign key in secrets or GitHub attestation) + release;
 deploy over SSH with dedicated deploy user forced command
 (`rainbow-deploy`) that verifies checksum, installs to
 `/opt/rainbow/releases/<version>`, backs up DB, flips `current`, restarts,
-waits for health, rolls back on failure; purge Cloudflare cache via scoped
-token; post-deploy live smoke script; step summary; pinned host key;
+waits for health, rolls back on failure; purge the Front Door cache via
+`az` (scoped; document the Cloudflare fallback purge); post-deploy live
+smoke script; step summary; pinned host key;
 secrets from environment secrets only; never echo. Add
 `scripts/cloud_deploy.sh` (host-side) with `--rollback`, tested against a
 local container/VM (dry-run mode). Document in runbook. Primary deploy
@@ -386,31 +393,41 @@ workflow syntax validated; dry-run log shows atomic swap and rollback;
 secrets list documented.
 **Gate:** full gate + cloud checks + public scan.
 
-### C16 — Hosting IaC: Azure Bicep, Hetzner cloud-init, Cloudflare setup
+### C16 — Hosting IaC: Azure Bicep + Front Door, Hetzner cloud-init, Cloudflare fallback
 
 **Prerequisites:** C13
-**Goal:** a path forward on either host, provisioned from the repo.
+**Goal:** a path forward on the chosen host (Azure VM + Front Door Standard,
+owner decision 2027-01-01), provisioned from the repo.
 **Do:** create `deploy/cloud/azure/` (Bicep `main.bicep` + params example;
-resource group, VNet/subnet, NSG allowing SSH only from admin CIDR and app
-port only if not using Tunnel, Ubuntu 24.04 LTS VM default Standard_B1s with
-B1ms/B2s param, 30 GB Standard SSD, optional public IP, cloud-init from C13,
-Azure Budget alert optional) + `deploy-cloud-azure.sh` using `az` (creates
-RG/deployment; reads OpenRouter key from prompt/env without echoing; writes
-secret to host via cloud-init protected or sets on host; optional Key Vault)
-+ `destroy-cloud-azure.sh` with confirmation. Create `deploy/cloud/hetzner/`
-cloud-init + `SETUP.md` (hcloud CLI or console). Create
-`deploy/cloud/cloudflare/SETUP.md` (DNS proxy, SSL Full strict + Origin
-Cert/Tunnel, HSTS, cache rules, bypass rules, Brotli, disable script-injecting
-optimizations, WAF/rate limit `/search`, privacy-first analytics/no raw IP
-logs, purge token scope, health check). Cost table in doc. No secrets in
-repo. Scripts pass shellcheck where available.
+resource group, VNet/subnet, NSG allowing SSH only from admin CIDR and
+inbound 443 only from the `AzureFrontDoor.Backend` service tag, Ubuntu
+24.04 LTS VM default Standard_B1s with B1ms/B2s param, 30 GB Standard SSD,
+public IP, **Front Door Standard profile + endpoint with managed
+certificate for the service domain**, cloud-init from C13, Azure Budget
+alert) + `deploy-cloud-azure.sh` using `az` (creates RG/deployment/Front
+Door; reads OpenRouter key from prompt/env without echoing; writes secret
+to host via cloud-init protected or sets on host; optional Key Vault) +
+`destroy-cloud-azure.sh` with confirmation + `deploy/cloud/azure/SETUP.md`
+(Front Door custom domain CNAME/TXT from GoDaddy, origin group + health
+probe on `/healthz`, cache rules per the sealed-page design, bypass for
+`/search`/admin, compression, custom WAF rules only per the owner's
+jacksonlights pattern: rate limit `/search`, block scanner paths; diagnostic
+logging privacy-first: disable or sample, no long raw-IP retention; purge
+via az; HTTPS redirect + HSTS). Create `deploy/cloud/hetzner/` cloud-init +
+`SETUP.md` (hcloud CLI or console). Create `deploy/cloud/cloudflare/
+SETUP.md` as the documented fallback edge (proxied DNS, Tunnel or
+Authenticated Origin Pulls, free managed WAF + rate limiting, privacy-first
+analytics, purge token scope, health check); switching edges is a DNS/
+firewall change, no app change. Cost table in doc ($35/mo AFD Standard +
+$0.083/GB + requests vs Cloudflare free). No secrets in repo. Scripts pass
+shellcheck where available.
 **Do not:** actually provision/deploy in this task; create resources without
 owner approval; store credentials.
 **Files likely:** `deploy/cloud/azure/*`, `deploy/cloud/hetzner/*`,
 `deploy/cloud/cloudflare/SETUP.md`, scripts.
-**Acceptance evidence:** `az bicep build` compiles; cloud-init YAML parses;
-scripts shellcheck clean; dry-run/preview commands shown; no secrets; docs
-complete with exact commands.
+**Acceptance evidence:** `az bicep build` compiles (Front Door resources
+included); cloud-init YAML parses; scripts shellcheck clean; dry-run/
+preview commands shown; no secrets; docs complete with exact commands.
 **Gate:** full gate + cloud checks + public scan.
 
 ### C17 — Production hardening, backup/restore, secret rotation runbook
@@ -488,9 +505,11 @@ decision entry; G29 test passes; budget defaults set.
 
 **Prerequisites:** C15, C16, C17, C18, C19, C21
 **Goal:** live service behind CDN/TLS, verified from the public internet.
-**Do (owner approval required):** run chosen IaC (Hetzner or Azure), Cloudflare
-setup, host hardening, install secret and config, trigger CD deploy from a
-`cloud-v*` tag, configure DNS/Tunnel/cache, enable uptime probe. Run
+**Do (owner approval required):** run chosen IaC (Azure VM + Front Door
+Standard per the owner decision), host hardening, install secret and config,
+trigger CD deploy from a `cloud-v*` tag, configure DNS (GoDaddy CNAME to the
+Front Door hostname + managed certificate)/cache rules/custom WAF rules,
+enable uptime probe. Run
 `scripts/cloud_live_check.sh` from outside: TLS/HSTS, headers/CSP, zero
 cookies, cache HIT after warm, `/healthz`, `/about`, feed gist page, story
 link out, removed routes 404, admin stats over SSH tunnel, journal logs
