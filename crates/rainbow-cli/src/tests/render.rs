@@ -159,7 +159,7 @@ fn t57_feed_day_markers_research_status_popstate_abort() {
 }
 
 #[test]
-fn ui_design_study_relative_time_compact_cards_and_fullscreen_reader() {
+fn ui_relative_time_compact_cards_and_fullscreen_reader() {
     assert_eq!(relative_time(0, 1_000_000), "");
     assert_eq!(relative_time(1000, 1030), "just now");
     assert_eq!(relative_time(1000, 1000 + 5 * 60), "5m ago");
@@ -203,12 +203,6 @@ fn ui_design_study_relative_time_compact_cards_and_fullscreen_reader() {
         false,
     );
     assert!(fixed.contains("corrected"));
-    // Design study ships in the app with multiple options.
-    assert!(
-        DESIGN_STUDY.contains("Broadsheet")
-            && DESIGN_STUDY.contains("Wire")
-            && DESIGN_STUDY.contains("Night desk")
-    );
     // Full-screen reader and typography tokens.
     assert!(CSS.contains("#sheet{position:fixed;inset:0"));
     assert!(CSS.contains(".reader h1") && CSS.contains("var(--serif)"));
@@ -479,23 +473,6 @@ fn t10_feedback_from_ui_save_topic_adjust_undo_and_reset() {
         html.contains("undoDiary(") || html.contains("diary"),
         "{html}"
     );
-}
-
-#[test]
-fn t41_design_study_uses_external_js_no_inline_handlers() {
-    assert!(!DESIGN_STUDY.contains("onclick"), "no inline handlers");
-    assert!(
-        !DESIGN_STUDY.contains("<script>"),
-        "no inline script blocks"
-    );
-    // The strict CSP (style-src 'self') silently blocked an inline
-    // <style> and the page rendered unstyled; styles and behaviour
-    // must both be external assets.
-    assert!(!DESIGN_STUDY.contains("<style"), "no inline styles");
-    assert!(DESIGN_STUDY.contains("/assets/design.css"));
-    assert!(DESIGN_CSS.contains(".opt-a") && DESIGN_CSS.contains(".opt-b"));
-    assert!(DESIGN_STUDY.contains("/assets/design.js"));
-    assert!(DESIGN_JS.contains("data-action=\"pick\""));
 }
 
 #[test]

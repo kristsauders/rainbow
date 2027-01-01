@@ -228,7 +228,6 @@ fn http_route_table_statuses_and_csp() {
         "/sources",
         "/preferences",
         "/settings",
-        "/design",
         "/what-changed",
         "/pair",
         "/healthz",
@@ -2586,30 +2585,6 @@ fn assert_media_ranges(base: &str, path: &str) {
     let (st, _, body) = raw_range_req(base, path, "bytes=abc");
     assert_eq!(st, 200, "malformed range ignored");
     assert_eq!(body.len(), total, "whole file served");
-}
-
-#[test]
-fn design_study_assets_serve_under_the_strict_csp() {
-    // The study must not inline styles or scripts: the CSP allows only
-    // same-origin assets. Both must serve with the right content type.
-    let srv = start();
-    let page = req(&srv.base, "GET", "/design", &[], None).unwrap();
-    assert_eq!(page.status, 200);
-    assert!(
-        page.body.contains("/assets/design.css"),
-        "links external css"
-    );
-    assert!(!page.body.contains("<style"), "no inline styles");
-    let css = req(&srv.base, "GET", "/assets/design.css", &[], None).unwrap();
-    assert_eq!(css.status, 200);
-    assert!(
-        css.headers
-            .to_lowercase()
-            .contains("content-type: text/css"),
-        "css content type: {}",
-        css.headers
-    );
-    assert!(css.body.contains(".opt-b"), "study styles present");
 }
 
 #[test]

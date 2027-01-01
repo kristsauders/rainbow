@@ -1288,3 +1288,15 @@ answer. The first four change what he will experience or something he decided.
   value.
 - **Alternatives:** keep as-is; gate behind a feature flag.
 - **Status:** accepted (owner said to get rid of it).
+
+## 2027-01-01 — Remove the in-product design study
+- **Decision:** Remove the `/design` page, its `design.js`/`design.css`
+  assets, the nav link, the settings row and the tests that pinned them.
+  `docs/design-study.html` and `docs/design-study.md` stay as historical
+  record.
+- **Why:** owner feedback: the study is pointless now; the reading/index
+  layouts and light/dark themes already carry the design directions, and no
+  competing design ideas surfaced that would justify keeping it.
+- **Alternatives:** keep the page as a reference tab.
+- **Status:** accepted (owner proposed removal; implementer had no ideas to
+  compare).

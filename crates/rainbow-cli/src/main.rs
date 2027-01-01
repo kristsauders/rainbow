@@ -3552,9 +3552,6 @@ fn correction_notice(conn: &Connection, s: &Story) -> String {
 
 const CSS: &str = rainbow_ui::CSS;
 const JS: &str = rainbow_ui::JS;
-const DESIGN_JS: &str = rainbow_ui::DESIGN_JS;
-const DESIGN_CSS: &str = rainbow_ui::DESIGN_CSS;
-const DESIGN_STUDY: &str = include_str!("../../../docs/design-study.html");
 
 /// Display-time cleanup for stored bodies (owner feedback 2026-12-30):
 /// drop feed boilerplate (submitted-by lead-ins and trailing source or
