@@ -49,6 +49,7 @@ Progress log and claim table for the cloud plan
 | C03 | c03 worker session 2027-01-01 | done; evidence below |
 | C04 | c04 worker session 2027-01-01 | done; evidence below |
 | C05 | c05 worker session 2027-01-01 | done; evidence below |
+| C06 | c06 worker session 2027-01-01 | done; evidence below |
 | C07 | c07 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
@@ -596,3 +597,111 @@ Append one block per completed or blocked task:
   after the live eval. (4) Cloud retention days remain an open owner
   question (template ships 30). (5) `rainbow doctor` still does not
   report `profile` (C01 follow-up, unchanged).
+
+### C06 — Cloud gist pipeline: fetch, summarize, discard (done)
+- Files: crates/rainbow-fetch/src/tdm.rs (new),
+  crates/rainbow-fetch/src/robots.rs (public `robots_text_for` wrapper),
+  crates/rainbow-fetch/src/lib.rs, crates/rainbow-cli/src/cloud_pipeline.rs
+  (new), crates/rainbow-cli/src/lib.rs, crates/rainbow-cli/src/jobs.rs,
+  crates/rainbow-cli/src/ingest.rs, crates/rainbow-cli/src/tests/cloud.rs,
+  scripts/cloud_check.sh, docs/build/cloud-status.tsv.
+- What changed: the cloud build now runs exactly one model task - the
+  gist. For each summary job under `profile = "cloud"` the new
+  `cloud_pipeline` module decides the grounding text (opt-out checks
+  first, then the existing guarded fetcher gated on
+  `fetch.articles.enabled`), runs the unchanged summary path on it
+  (C04 remote adapter, C05 call shape and budgets, grounding guards,
+  extractive fallback), and commits the gist together with the discard
+  of the full text in one transaction: `stories.body` emptied, the
+  `article_texts` row and its `article_fts` entry deleted. The TDM/AI
+  opt-out layer is new pure policy in `rainbow-fetch::tdm` (the
+  `[cloud] ai_optout_domains` list, robots.txt TDM directives and the
+  `Content-Signal` response header) with the conservative
+  unclear-reservation rule the card asked for; reason codes are stable
+  and carry no article text. Non-summary job kinds fail under the cloud
+  profile instead of running local-only paths, and the scheduler,
+  warm-head and per-ingest paths stop enqueuing or storing full text
+  (comparisons, clusters, figures, article drain, image thumbs), so no
+  full text and no images are ever retained on the cloud route. The
+  local binary never compiles the module and its behaviour is unchanged.
+- Decision / deviation from card: (1) The conservative unclear-
+  reservation rule, as codified in `tdm.rs`: ANY `Disallow` under an
+  AI-related user-agent (the known-agent list OR any agent whose name
+  looks AI-related, via a broad token list) reserves the whole host for
+  TDM purposes, not just the disallowed paths; a present-but-
+  unparseable `Content-Signal` header is respected as an opt-out;
+  absence of both signals is NOT a reservation (the fetch proceeds
+  under the existing guards); an unfetchable robots.txt is treated as
+  no signal - fail-open, matching the robots layer's documented
+  behaviour - while the SSRF guard still fails closed on the fetch
+  itself. Reason codes: `robots_tdm_disallow:<agent>`,
+  `robots_tdm_unclear:<agent>`, `content_signal:<key>`,
+  `content_signal_unclear`. (2) The cloud gist is a PLAIN gist: the
+  timeline from a `summary@3` reply is dropped, not kept inside the
+  gist payload (the plan's proposal), so no dated expression travels
+  beyond the gist prose and its short validated quotes. (3) Opt-out
+  sources are not fetched at all; their gist is extractive-only,
+  grounded on the feed body the publisher already delivered (the
+  card's "or extractive-only" branch). (4) `fetch.articles.enabled =
+  false` stops the gist fetch too (plan §3.3: fetch only when
+  extraction is enabled); a legacy stored full text is reused instead
+  of re-fetched, then discarded like any other. (5) Legacy non-summary
+  job rows under the cloud profile fail with a plain reason instead of
+  running (the article and thumb kinds would store full text or
+  images, which the cloud never retains). (6) The fetch step is an
+  injected seam (`cloud_summary_with_fetch`) so the pipeline is proven
+  offline; the production closure is the guarded `fetch_gist_article`
+  (URL check, SSRF-pinned hop-by-hop fetch, size cap, robots crawl
+  etiquette, TDM checks before the request and `Content-Signal` after
+  it - the body is dropped unparsed and unstored on an opt-out).
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli and rainbow-llm (via
+  cloud_check.sh); cargo test --workspace ok (503 pass, 0 fail; +7 over
+  C07: the tdm policy tests, which compile in both builds; the 8 c06
+  pipeline tests are cloud-feature-gated and run in the cloud_check
+  steps); validate_build ok (46 packets); check_packet ok;
+  validate_cloud_build ok (25 packets); cloud_check ok (exit 0, incl.
+  the new C06 steps and temp-home E2E); check_public ok.
+- End-to-end: `bash scripts/cloud_check.sh` temp home (keyless, no
+  network): (A) a fixture story whose body was lengthened gets its
+  gist - the worker logs the pipeline's grounding reason, the stored
+  model is `extractive` (model unavailable), the gist is non-empty and
+  plain (timeline `[]`), `stories.body` is emptied and no `article_texts`
+  row survives, and the served story page still carries the gist and
+  the title; (B) an `ai_optout_domains` source is blocked by reason
+  code `ai_optout_domain` before any fetch, gets an extractive-only
+  gist from its feed body, and its body is cleared too; (C) a story
+  pointing at a local fixture HTTP server is refused by the private-IP
+  guard and the fixture server logs zero requests. The guarded-fetch
+  loopback refusal is also pinned as a unit test.
+- New tests: c06_known_ai_agent_disallow_reserves_the_host,
+  c06_unknown_ai_looking_agent_is_the_conservative_unclear_rule,
+  c06_no_ai_agent_means_no_tdm_reservation,
+  c06_content_signal_ai_keys_no_is_an_optout,
+  c06_content_signal_without_ai_keys_or_absent_is_no_signal,
+  c06_content_signal_unclear_header_is_respected,
+  c06_ai_name_tokens_are_broad_but_not_every_bot (rainbow-fetch::tdm,
+  both builds); c06_cloud_pipeline_gates_on_the_cloud_profile,
+  c06_optout_domain_matching_is_suffix_not_substring,
+  c06_fetch_gist_article_refuses_an_optout_domain_without_network,
+  c06_cloud_discards_full_text, c06_optout_source_not_processed,
+  c06_robots_tdm_reservations_block_the_fetch,
+  c06_guarded_fetch_refuses_a_loopback_fixture_server,
+  c06_retention_prunes_cloud_stories_per_config (rainbow-cli
+  tests/cloud.rs, cloud feature).
+- Follow-ups noticed: (1) The 107 `tests/http.rs` integration tests
+  fail under `--features cloud` because C07's startup posture gate
+  refuses configs without `profile = "cloud"` and those fixtures write
+  none - verified pre-existing at HEAD (stash + rerun), untouched here
+  and outside the gate (which runs the workspace/local build); the
+  cloud-profile fixture or gating belongs to a test-harness task
+  (C13 packaging is the natural home). (2) C08's sealed cache should
+  seal the post-discard page state (the body is now empty; the sealed
+  bytes must not carry a body snapshot from before the gist). (3) The
+  pipeline's reason codes (ai_optout_domain, robots_tdm_*,
+  content_signal*, fetch_articles_disabled) are log-only today; C10
+  admin stats could surface them. (4) The AI-looking-agent token list
+  is conservative but not exhaustive; C19/C22 can revisit. (5) C05's
+  note (2) said C06 would reuse `remote_summary_reply` and the reason
+  codes: done - the pipeline reuses the whole summary path unchanged,
+  so those reason codes still apply to the model call.

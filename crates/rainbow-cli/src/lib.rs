@@ -53,6 +53,11 @@ mod auth;
 // local build never compiles it, so the local binary stays unchanged.
 #[cfg(feature = "cloud")]
 mod budget;
+// C06: the cloud gist pipeline (fetch -> gist -> discard, TDM/AI opt-outs).
+// Cloud-only: the local build never compiles it, so the local binary
+// stays unchanged.
+#[cfg(feature = "cloud")]
+mod cloud_pipeline;
 mod commands;
 mod health;
 mod ingest;
@@ -2187,11 +2192,25 @@ fn generate_summary_with(
     s: &Story,
 ) -> Option<(String, String, String, Vec<String>, String)> {
     let body = display_body(conn, s);
+    generate_summary_from_body(entries, conn, s, &body)
+}
+
+/// C06 seam: the summary path over an explicit grounding text. The cloud
+/// gist pipeline calls this with the freshly fetched (or opt-out-fallback)
+/// text instead of the stored body; the stored-body path above is unchanged
+/// for every other caller. The grounding guards validate against the same
+/// text the model saw.
+fn generate_summary_from_body(
+    entries: &[(String, String)],
+    conn: &Connection,
+    s: &Story,
+    body: &str,
+) -> Option<(String, String, String, Vec<String>, String)> {
     if body.chars().count() < 160 {
         return None; // thin sources are not summarized
     }
     let terms = keywords(&s.title);
-    let (passage_gist, mut cites) = extractive_gist(&body, &terms).unwrap_or_default();
+    let (passage_gist, mut cites) = extractive_gist(body, &terms).unwrap_or_default();
     for c in &mut cites {
         c.story_id = s.id;
         c.revision = s.revision;
@@ -2211,7 +2230,7 @@ fn generate_summary_with(
         // the local path keeps the full stored text unchanged.
         #[cfg(feature = "cloud")]
         let user = match &source {
-            SummarySource::Remote(_) => remote_summary_user(entries, conn, s, &body),
+            SummarySource::Remote(_) => remote_summary_user(entries, conn, s, body),
             SummarySource::Local(_) => Some(format!(
                 "Story {} (revision {}): {}\n\nText:\n{}",
                 s.id, s.revision, s.title, body
@@ -2233,14 +2252,14 @@ fn generate_summary_with(
                 // F2: summary@3 replies are JSON {summary, timeline}; the
                 // timeline arrives already grounded entry by entry. An
                 // unparseable reply falls through to the extractive gist.
-                && let Some((summary, timeline)) = parse_summary_reply(&reply, &body)
+                && let Some((summary, timeline)) = parse_summary_reply(&reply, body)
             {
                 let model = match &source {
                     SummarySource::Local(pr) => pr.model.clone(),
                     #[cfg(feature = "cloud")]
                     SummarySource::Remote(pr) => pr.model.clone(),
                 };
-                let kept = guard_summary_sentences(&summary, &body);
+                let kept = guard_summary_sentences(&summary, body);
                 if !kept.is_empty() {
                     return Some((
                         kept.join(" "),
@@ -5157,9 +5176,18 @@ pub(crate) fn prepare_lead_image(s: &Story) -> Result<(String, i64, i64, String)
 /// new visit does not wait for the next scheduler tick to get gists/notes.
 fn warm_head_jobs(conn: &Connection) {
     let _ = enqueue_head_summaries(conn, 10);
-    let _ = enqueue_head_comparisons(conn, 10);
+    // C06: the cloud profile runs the gist pipeline only - comparisons are
+    // not enqueued there (they are not served on the cloud route surface
+    // either).
+    #[cfg(feature = "cloud")]
+    let cloud = crate::cloud_pipeline::cloud_profile_active(&config_entries());
+    #[cfg(not(feature = "cloud"))]
+    let cloud = false;
+    if !cloud {
+        let _ = enqueue_head_comparisons(conn, 10);
+        let _ = enqueue_visit_comparisons(conn, 10);
+    }
     let _ = enqueue_visible_summaries(conn, 20);
-    let _ = enqueue_visit_comparisons(conn, 10);
 }
 
 /// G28: one scheduler upkeep pass, split out of the thread loop so tests can
@@ -5180,32 +5208,54 @@ fn scheduler_pass(conn: &Connection, now_ts: i64) -> String {
     let upkeep = maintenance_tick(conn, now_ts);
     let pruned = auto_prune_if_due(conn, now_ts);
     let (rev_stubbed, rev_dropped) = bound_revisions_if_due(conn, now_ts);
+    let entries = config_entries();
+    // C06: the cloud profile runs the gist pipeline only. Comparisons,
+    // model clusters, figures, the image drain and the article-backlog
+    // drain are not enqueued there: the gist pipeline fetches article text
+    // itself (opt-out checked) and discards it after the gist, so the
+    // storing paths would only retain full text the cloud never keeps.
+    #[cfg(feature = "cloud")]
+    let cloud_only = crate::cloud_pipeline::cloud_profile_active(&entries);
+    #[cfg(not(feature = "cloud"))]
+    let cloud_only = false;
     let gists = enqueue_visible_summaries(conn, 30);
     // F10: drop comparisons whose cited evidence no longer
     // verifies before the queue pass, so they re-qualify today.
     let cmp_dropped = sweep_stale_comparisons(conn);
-    let comparisons = enqueue_visit_comparisons(conn, 20);
+    let comparisons = if cloud_only {
+        0
+    } else {
+        enqueue_visit_comparisons(conn, 20)
+    };
     let saved_gists = enqueue_saved_summaries(conn, 5);
-    let clusters = enqueue_cluster_judgments(conn, 10);
+    let clusters = if cloud_only {
+        0
+    } else {
+        enqueue_cluster_judgments(conn, 10)
+    };
     // T49/F5: model figures enrichment rides the job queue, so the read
     // path stays model-free. Only queued when a local figures provider is
     // configured; the daily budget still gates actual calls.
-    let figures = enqueue_figures_jobs(conn, 5);
+    let figures = if cloud_only {
+        0
+    } else {
+        enqueue_figures_jobs(conn, 5)
+    };
     // The backlog drain rides the owner's article-fetch master switch:
     // fetch.articles.enabled = false stops both the per-ingest fetches and
-    // the drain (2026-12-30).
-    let entries = config_entries();
+    // the drain (2026-12-30). The cloud profile stops it too (C06).
     let (articles_enabled, _) = article_fetch_config(&entries);
     let backlog = article_backlog_config(&entries);
-    let articles = if articles_enabled {
+    let articles = if articles_enabled && !cloud_only {
         enqueue_thin_article_fetches(conn, backlog)
     } else {
         0
     };
     // Owner 2027-01-01: visual-feed lead images. feature.images renders
     // them; this drain fetches them, opt-in via fetch.images.enabled.
+    // The cloud profile never fetches images (C06: no images on cloud).
     let (images_on, images_tick, images_max) = images_config(&entries);
-    let thumbs = if images_on {
+    let thumbs = if images_on && !cloud_only {
         enqueue_thumb_jobs(conn, images_tick, images_max)
     } else {
         0

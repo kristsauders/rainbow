@@ -3,6 +3,7 @@
 //! SSRF-guarded HTTP fetching via curl subprocess.
 
 pub mod robots;
+pub mod tdm;
 
 use std::net::ToSocketAddrs;
 use std::process::Command;

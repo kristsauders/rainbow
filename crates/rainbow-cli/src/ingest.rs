@@ -247,6 +247,14 @@ pub(crate) fn cmd_ingest(args: &[String]) -> bool {
     }
     let (_timeout_secs, max_per_feed) = ingest_limits();
     let (articles_enabled, mut articles_left) = article_fetch_config(&config_entries());
+    // C06: the cloud profile never stores full article text. The gist
+    // pipeline fetches article text on demand (opt-out checked) and
+    // discards it after the gist, so the per-ingest storing fetch stays
+    // off here; the local path is unchanged.
+    #[cfg(feature = "cloud")]
+    let cloud = crate::cloud_pipeline::cloud_profile_active(&config_entries());
+    #[cfg(not(feature = "cloud"))]
+    let cloud = false;
     let mut new_count = 0;
     let mut revised_count = 0;
     let mut unchanged_count = 0;
@@ -294,7 +302,7 @@ pub(crate) fn cmd_ingest(args: &[String]) -> bool {
                         // Not stored: skip the article fetch for it.
                         Err(_) => continue,
                     }
-                    if articles_enabled && articles_left > 0 {
+                    if articles_enabled && articles_left > 0 && !cloud {
                         let sid: Option<i64> = conn
                             .query_row("SELECT id FROM stories WHERE url=?1", [&it.url], |r| {
                                 r.get(0)

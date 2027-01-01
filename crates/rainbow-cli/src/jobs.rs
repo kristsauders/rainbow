@@ -593,6 +593,26 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
             r.get(0)
         })
         .unwrap_or_default();
+    // C06: the cloud profile runs the gist pipeline only (plus ingest and
+    // ping). Comparison, cluster, figures, article, thumb and research
+    // jobs are not enqueued there; a legacy row that still exists fails
+    // with a plain reason instead of running a local-only path (the
+    // article and thumb kinds would store full text or images, which the
+    // cloud never retains).
+    #[cfg(feature = "cloud")]
+    if crate::cloud_pipeline::cloud_profile_active(&config_entries())
+        && !matches!(kind.as_str(), "summary" | "ingest" | "ping")
+    {
+        fail_job(
+            conn,
+            id,
+            owner,
+            now,
+            MAX_JOB_ATTEMPTS,
+            "the cloud profile runs the gist pipeline only (no images, comparisons, figures, ask/research or model cluster)",
+        );
+        return Some(id);
+    }
     if kind == "ingest" {
         if cmd_ingest(&[]) {
             commit_job(conn, id, owner, now);
@@ -643,28 +663,61 @@ pub(crate) fn run_one_job(conn: &Connection, owner: &str, now: i64) -> Option<i6
             .unwrap_or_default();
         if let Ok(story_id) = payload.trim().parse::<i64>()
             && let Some(story) = get_story(conn, story_id)
-            && let Some((body, model, citations, timeline, sentence_citations)) =
-                generate_summary(conn, &story)
         {
-            if !commit_with_result(conn, id, owner, now, |c| {
-                write_summary(
-                    c,
-                    story_id,
-                    story.revision,
-                    &body,
-                    &model,
-                    &citations,
-                    &timeline,
-                    &sentence_citations,
-                )
-            }) {
+            // C06: the cloud profile runs the gist pipeline (opt-out
+            // checked fetch -> grounded gist -> discard of the full body);
+            // every other build/profile keeps the plain stored-text
+            // summary path.
+            #[cfg(feature = "cloud")]
+            let cloud_job = crate::cloud_pipeline::cloud_profile_active(&config_entries());
+            #[cfg(feature = "cloud")]
+            let generated = if cloud_job {
+                crate::cloud_pipeline::cloud_summary(conn, &story)
+            } else {
+                generate_summary(conn, &story)
+            };
+            #[cfg(not(feature = "cloud"))]
+            let generated = generate_summary(conn, &story);
+            if let Some((body, model, citations, timeline, sentence_citations)) = generated {
+                if !commit_with_result(conn, id, owner, now, |c| {
+                    let r = write_summary(
+                        c,
+                        story_id,
+                        story.revision,
+                        &body,
+                        &model,
+                        &citations,
+                        &timeline,
+                        &sentence_citations,
+                    );
+                    // C06: the gist and the discard commit in one
+                    // transaction, so a story can never sit with both a
+                    // stored gist and a stored full body.
+                    #[cfg(feature = "cloud")]
+                    let r = if r.is_ok() && cloud_job {
+                        crate::cloud_pipeline::discard_full_text(c, story_id)
+                    } else {
+                        r
+                    };
+                    r
+                }) {
+                    fail_job(
+                        conn,
+                        id,
+                        owner,
+                        now,
+                        MAX_JOB_ATTEMPTS,
+                        "commit lost the lease",
+                    );
+                }
+            } else {
                 fail_job(
                     conn,
                     id,
                     owner,
                     now,
                     MAX_JOB_ATTEMPTS,
-                    "commit lost the lease",
+                    "story gone or no grounded summary (thin source, guard or model)",
                 );
             }
         } else {

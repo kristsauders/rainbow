@@ -25,6 +25,7 @@ step() {
 # C05_HOME below).
 C04_HOME=""
 C05_HOME=""
+C06_HOME=""
 C07_HOME=""
 
 # Build the cloud binary locked (no manifest drift), with the cloud
@@ -37,7 +38,8 @@ CLOUD_BIN=target/release/rainbow-cloud
 C01_HOME=$(mktemp -d)
 cleanup() {
   if [ -n "${srv:-}" ]; then kill "$srv" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C07_HOME:+"$C07_HOME"}
+  if [ -n "${c06_srv:-}" ]; then kill "$c06_srv" 2>/dev/null || true; fi
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"}
 }
 trap cleanup EXIT
 
@@ -468,7 +470,208 @@ expect_refusal "c07 refuses images on" 'feature.images' \
 # builds (the posture check is pure config).
 step "c07 config tests" cargo test -p rainbow-config c07_
 
-# Placeholder checks land with C06 (gist pipeline), C08 (sealed cache),
+# ---- C06: the gist pipeline - fetch, summarize, discard, opt-outs ----
+
+# The TDM policy is pure (rainbow-fetch::tdm) and the pipeline is driven
+# through an injected fetch seam (rainbow-cli), so both halves run offline;
+# the production fetch closure is the guarded fetch_gist_article. The
+# key env names are deliberately absurd so nothing can leave the box.
+step "c06 tdm unit tests" cargo test -p rainbow-fetch c06_
+step "c06 pipeline unit tests" cargo test -p rainbow-cli --features cloud --lib c06_
+
+# Temp-home end-to-end. (A) a fixture story gets its gist and the full
+# body is cleared from stories.body and article_texts; (B) an
+# ai_optout_domains source is never fetched for gist text (extractive
+# only); (C) the guarded fetcher never touches a loopback fixture HTTP
+# server - the SSRF guard is not weakened for the pipeline. The fixture
+# corpus URLs (fixture.rainbow.local) do not resolve, so the pipeline
+# logs its fallback reason and grounds the gist on the feed body; that
+# is the documented extractive fallback path, with the model unavailable.
+C06_HOME=$(mktemp -d)
+cat >"$C06_HOME/config.toml" <<'EOF'
+profile = "cloud"
+[scheduler]
+enabled = "false"
+[agent]
+summary.strategy = "model"
+[fetch]
+articles.enabled = "true"
+[model]
+summary.endpoint = "https://openrouter.ai/api/v1"
+summary.model = "deepseek/deepseek-v4.1-flash"
+summary.api_key = "env:RAINBOW_C06_E2E_KEY_MUST_BE_UNSET"
+[cloud]
+ai_optout_domains = "optout.example"
+EOF
+step "c06 init (fixture corpus)" env RAINBOW_HOME="$C06_HOME" "$CLOUD_BIN" init
+
+# (A) c06_cloud_discards_full_text
+step "c06 lengthen fixture body" sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "UPDATE stories SET body='A fictional fixture story about the moon landing anniversary. Researchers describe a fresh analysis of archived lunar samples, and what the new look at the samples could still teach about the early solar system. The review of the archived lunar material continues.' WHERE id=1;"
+step "c06 enqueue summary" env RAINBOW_HOME="$C06_HOME" "$CLOUD_BIN" enqueue summary 1
+c06_a_rc=0
+c06_a_out=$(env RAINBOW_HOME="$C06_HOME" "$CLOUD_BIN" worker once 2>&1) || c06_a_rc=$?
+if [ "$c06_a_rc" -ne 0 ]; then
+  echo "FAIL: c06 discard worker run exited $c06_a_rc: $c06_a_out"
+  fail=1
+fi
+if printf '%s' "$c06_a_out" | grep -q "cloud gist: story 1"; then
+  echo "cloud_check: c06 worker logged the gist pipeline fallback reason"
+else
+  echo "FAIL: c06 worker output lacks the pipeline reason: $c06_a_out"
+  fail=1
+fi
+c06_a_model=$(sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "SELECT model FROM story_summaries WHERE story_id=1;")
+if [ "$c06_a_model" = "extractive" ]; then
+  echo "cloud_check: c06 gist stored (extractive, model unavailable)"
+else
+  echo "FAIL: c06 summary model is \"$c06_a_model\", want extractive"
+  fail=1
+fi
+c06_a_gist=$(sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "SELECT length(body) FROM story_summaries WHERE story_id=1;")
+if [ "${c06_a_gist:-0}" -gt 0 ] 2>/dev/null; then
+  echo "cloud_check: c06 the gist is stored and non-empty"
+else
+  echo "FAIL: c06 gist missing or empty (length \"$c06_a_gist\")"
+  fail=1
+fi
+c06_a_timeline=$(sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "SELECT timeline FROM story_summaries WHERE story_id=1;")
+if [ "$c06_a_timeline" = "[]" ]; then
+  echo "cloud_check: c06 the cloud gist is plain (timeline dropped)"
+else
+  echo "FAIL: c06 timeline is \"$c06_a_timeline\", want []"
+  fail=1
+fi
+c06_a_body=$(sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "SELECT length(body) FROM stories WHERE id=1;")
+if [ "${c06_a_body:-1}" = "0" ] 2>/dev/null; then
+  echo "cloud_check: c06 stories.body is emptied after the gist"
+else
+  echo "FAIL: c06 stories.body length is \"$c06_a_body\", want 0"
+  fail=1
+fi
+c06_a_articles=$(sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "SELECT COUNT(*) FROM article_texts WHERE story_id=1 AND body<>'';")
+if [ "$c06_a_articles" = "0" ]; then
+  echo "cloud_check: c06 no full article text is retained"
+else
+  echo "FAIL: c06 retained $c06_a_articles full-text article row(s)"
+  fail=1
+fi
+
+# (B) c06_optout_source_not_processed: the configured opt-out domain is
+# refused before any fetch; the reason is logged and the gist is
+# extractive-only from the feed body, which is then cleared.
+sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+   VALUES('https://optout.example/story-1','Opt-out fixture story','','A fictional fixture story about the opt-out source. The publisher signals that its full articles are not for AI or text-and-data-mining use, and the pipeline must respect that signal: no full text is fetched for this story, and the gist stays extractive from the feed body the publisher already delivered.','OptOut Fixture (synthetic)','world','en',strftime('%s','now'),3,1,1,0,strftime('%s','now'));"
+c06_b_id=$(sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "SELECT id FROM stories WHERE url='https://optout.example/story-1';")
+step "c06 enqueue summary (opt-out source)" env RAINBOW_HOME="$C06_HOME" "$CLOUD_BIN" enqueue summary "$c06_b_id"
+c06_b_rc=0
+c06_b_out=$(env RAINBOW_HOME="$C06_HOME" "$CLOUD_BIN" worker once 2>&1) || c06_b_rc=$?
+if [ "$c06_b_rc" -ne 0 ]; then
+  echo "FAIL: c06 opt-out worker run exited $c06_b_rc: $c06_b_out"
+  fail=1
+fi
+if printf '%s' "$c06_b_out" | grep -q "ai_optout_domain"; then
+  echo "cloud_check: c06 opt-out source blocked by reason code before any fetch"
+else
+  echo "FAIL: c06 opt-out worker output lacks the reason: $c06_b_out"
+  fail=1
+fi
+c06_b_model=$(sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "SELECT model FROM story_summaries WHERE story_id=$c06_b_id;")
+if [ "$c06_b_model" = "extractive" ]; then
+  echo "cloud_check: c06 opt-out source gets an extractive-only gist"
+else
+  echo "FAIL: c06 opt-out summary model is \"$c06_b_model\", want extractive"
+  fail=1
+fi
+c06_b_body=$(sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "SELECT length(body) FROM stories WHERE id=$c06_b_id;")
+if [ "${c06_b_body:-1}" = "0" ] 2>/dev/null; then
+  echo "cloud_check: c06 opt-out story body is cleared too"
+else
+  echo "FAIL: c06 opt-out story body length is \"$c06_b_body\", want 0"
+  fail=1
+fi
+
+# (C) the fixture HTTP server the guard must never touch.
+mkdir -p "$C06_HOME/fixture-site"
+cat >"$C06_HOME/fixture-site/article.html" <<'EOF'
+<!doctype html>
+<html><head><title>Fictional fixture article</title></head>
+<body><article><p>A fictional fixture article about the harbour cleanup.
+Volunteers report the first return of the otter to the restored docks in
+a decade, and what the cleaned water could mean for the bay. The survey
+of the restored berths continues through the season.</p></article></body></html>
+EOF
+c06_fx_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+python3 -m http.server --directory "$C06_HOME/fixture-site" "$c06_fx_port" \
+  >"$C06_HOME/fixture.log" 2>&1 &
+c06_fx=$!
+sleep 1
+sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+   VALUES('http://127.0.0.1:$c06_fx_port/article.html','Loopback fixture story','','A fictional fixture story pointing at the loopback fixture server. The guarded fetcher must refuse it: the SSRF guard fails closed on private and loopback hosts, and the pipeline must not weaken that guard to fetch article text, so the story grounds on its feed body instead.','Fixture Wire (synthetic)','world','en',strftime('%s','now'),3,1,1,0,strftime('%s','now'));"
+c06_c_id=$(sqlite3 "$C06_HOME/rainbow.sqlite3" \
+  "SELECT id FROM stories WHERE url LIKE 'http://127.0.0.1:%';")
+step "c06 enqueue summary (loopback fixture server)" env RAINBOW_HOME="$C06_HOME" "$CLOUD_BIN" enqueue summary "$c06_c_id"
+c06_c_rc=0
+c06_c_out=$(env RAINBOW_HOME="$C06_HOME" "$CLOUD_BIN" worker once 2>&1) || c06_c_rc=$?
+if [ "$c06_c_rc" -ne 0 ]; then
+  echo "FAIL: c06 loopback worker run exited $c06_c_rc: $c06_c_out"
+  fail=1
+fi
+if printf '%s' "$c06_c_out" | grep -q "private IP blocked"; then
+  echo "cloud_check: c06 the guard refuses the loopback fixture server"
+else
+  echo "FAIL: c06 loopback worker output lacks the refusal: $c06_c_out"
+  fail=1
+fi
+if grep -q "GET" "$C06_HOME/fixture.log"; then
+  echo "FAIL: c06 the fixture server saw a request (see $C06_HOME/fixture.log)"
+  fail=1
+else
+  echo "cloud_check: c06 the fixture server saw zero requests"
+fi
+kill "$c06_fx" 2>/dev/null || true
+wait "$c06_fx" 2>/dev/null || true
+
+# The cloud story page still serves the gist (and never the body); the
+# serve half runs last so its background job worker can never race the
+# `worker once` runs above for the enqueued jobs. (The C02 expect_body
+# helper is bound to the C02 server's $port, so these two checks curl
+# $c06_port directly.)
+c06_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+env RAINBOW_HOME="$C06_HOME" "$CLOUD_BIN" serve "127.0.0.1:$c06_port" >"$C06_HOME/serve.log" 2>&1 &
+c06_srv=$!
+up=0
+for _ in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:$c06_port/healthz"; then up=1; break; fi
+  sleep 0.1
+done
+if [ "$up" -ne 1 ]; then
+  echo "FAIL: c06 serve did not start (see $C06_HOME/serve.log)"
+  fail=1
+else
+  for c06_needle in 'The gist' 'Moon landing anniversary'; do
+    if curl -fsS "http://127.0.0.1:$c06_port/story/1" | grep -qF "$c06_needle"; then
+      echo "cloud_check: c06 story page carries \"$c06_needle\""
+    else
+      echo "FAIL: c06 story page missing \"$c06_needle\""
+      fail=1
+    fi
+  done
+fi
+kill "$c06_srv" 2>/dev/null || true
+wait "$c06_srv" 2>/dev/null || true
+
+# Placeholder checks land with C08 (sealed cache),
 # C09 (headers), C10 (admin), C11 (logs). Keep this list in sync with
 # docs/build/cloud-work.md.
 

@@ -531,3 +531,435 @@ fn c05_dedupe_skips_duplicates_and_unchanged_revisions() {
         "one call per story per revision, never per duplicate"
     );
 }
+
+// ---- C06: the cloud gist pipeline - fetch, summarize, discard ----
+
+/// C06: a fixture story whose feed body clears the 160-char summary floor,
+/// for the pipeline tests. Fictional fixture text only.
+#[cfg(feature = "cloud")]
+fn c06_fixture_story(conn: &Connection, url: &str) -> super::Story {
+    c05_story_with_body(
+        conn,
+        url,
+        "Moon landing anniversary prompts new look at lunar samples",
+        "A fictional fixture story about the moon landing anniversary. Researchers describe a fresh analysis of archived lunar samples, and what the new look at the samples could still teach about the early solar system. The review of the archived lunar material continues.",
+    )
+}
+
+/// C06: the cloud entries the pipeline tests drive: the cloud profile, the
+/// summary task on the model strategy, article fetching enabled and the
+/// key env var name deliberately absurd so key resolution fails before any
+/// transport runs (no network, ever).
+#[cfg(feature = "cloud")]
+fn c06_cloud_entries() -> Vec<(String, String)> {
+    let (entries, unknown) = parse_config(
+        "profile = \"cloud\"\n\
+         [agent]\nsummary.strategy = \"model\"\n\
+         [fetch]\narticles.enabled = \"true\"\n\
+         [model]\n\
+         summary.endpoint = \"https://openrouter.ai/api/v1\"\n\
+         summary.model = \"deepseek/deepseek-v4.1-flash\"\n\
+         summary.api_key = \"env:RAINBOW_C06_UNITTEST_KEY_MUST_BE_UNSET\"\n",
+    );
+    assert!(unknown.is_empty(), "C06 config is known: {unknown:?}");
+    entries
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c06_cloud_pipeline_gates_on_the_cloud_profile() {
+    // The discard discipline applies only under profile = "cloud" (the
+    // cloud binary refuses anything else at startup; the local build with
+    // a cloud profile config keeps local behaviour, mirroring C04).
+    use super::cloud_pipeline::cloud_profile_active;
+    let (cloud, _) = parse_config("profile = \"cloud\"\n");
+    assert!(cloud_profile_active(&cloud));
+    let (local, _) = parse_config("profile = \"local\"\n");
+    assert!(!cloud_profile_active(&local));
+    let (bare, _) = parse_config("[ui]\ntheme = \"auto\"\n");
+    assert!(!cloud_profile_active(&bare), "absent profile is local");
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c06_optout_domain_matching_is_suffix_not_substring() {
+    use super::cloud_pipeline::{ai_optout_domains, domain_is_opted_out};
+    let (entries, _) =
+        parse_config("[cloud]\nai_optout_domains = \"optout.example, Other.example\"\n");
+    let domains = ai_optout_domains(&entries);
+    assert_eq!(
+        domains,
+        vec!["optout.example".to_string(), "other.example".to_string()]
+    );
+    // Exact host and subdomains match; lookalikes never do.
+    assert!(domain_is_opted_out("https://optout.example/a", &domains));
+    assert!(domain_is_opted_out(
+        "https://www.optout.example/a",
+        &domains
+    ));
+    assert!(domain_is_opted_out(
+        "https://deep.sub.optout.example/a",
+        &domains
+    ));
+    assert!(!domain_is_opted_out(
+        "https://notoptout.example/a",
+        &domains
+    ));
+    assert!(!domain_is_opted_out(
+        "https://optout.example.evil.test/a",
+        &domains
+    ));
+    assert!(!domain_is_opted_out(
+        "https://other.example.org/a",
+        &domains
+    ));
+    // An empty list never opts anything out.
+    assert!(!domain_is_opted_out("https://optout.example/a", &[]));
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c06_fetch_gist_article_refuses_an_optout_domain_without_network() {
+    // The config list is checked before any request: the reason code comes
+    // back with no robots lookup, no fetch and nothing stored.
+    use super::cloud_pipeline::fetch_gist_article;
+    let (mut entries, _) = parse_config("[cloud]\nai_optout_domains = \"optout.example\"\n");
+    entries.push(("fetch.articles.enabled".to_string(), "true".to_string()));
+    let err = fetch_gist_article("https://optout.example/article", &entries)
+        .expect_err("opt-out domains are never fetched");
+    assert_eq!(err, "ai_optout_domain");
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c06_cloud_discards_full_text() {
+    // C06 acceptance (unit half): a fixture story gets a gist from the
+    // fetched text, and once the gist is stored the full body is gone -
+    // stories.body emptied, no article_texts row, no article_fts entry.
+    // The key-less remote attempt falls back to the extractive gist, so no
+    // network is involved; the fetch step is injected (the production
+    // closure is the guarded fetch_gist_article).
+    use super::cloud_pipeline::{cloud_summary_with_fetch, discard_full_text};
+    use rainbow_store::SCHEMA;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let entries = c06_cloud_entries();
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let story = c06_fixture_story(&conn, "https://fixture.invalid/c06-discard");
+    // The fetched full text: richer than the feed body, title keywords in
+    // it so the extractive fallback has grounded sentences to pick.
+    let fetched = "Officials recount the moon landing anniversary and a new look at the lunar samples. Researchers describe a fresh analysis of archived lunar samples, and what the early solar system analysis could still teach. The review of the archived lunar material continues, and the moon landing record grows.";
+    let fetch_count = AtomicUsize::new(0);
+    let (gist, model, citations, timeline, _sent) =
+        cloud_summary_with_fetch(&conn, &story, &entries, &|_url| {
+            fetch_count.fetch_add(1, Ordering::SeqCst);
+            Ok(fetched.to_string())
+        })
+        .expect("a grounded gist from the fetched text");
+    assert_eq!(
+        fetch_count.load(Ordering::SeqCst),
+        1,
+        "the text was fetched once"
+    );
+    assert_eq!(model, "extractive", "key-less remote: extractive gist");
+    assert!(!gist.is_empty(), "the gist is served");
+    assert!(timeline.is_empty(), "C06 decision: the cloud gist is plain");
+    // The job layer commits the gist and the discard in one transaction;
+    // drive both here exactly the way run_one_job does.
+    super::write_summary(
+        &conn,
+        story.id,
+        story.revision,
+        &gist,
+        &model,
+        &citations,
+        &timeline,
+        "[]",
+    )
+    .unwrap();
+    assert!(
+        citations_json_nonempty(&conn, story.id),
+        "the short validated quotes ride along"
+    );
+    discard_full_text(&conn, story.id).unwrap();
+    let body: String = conn
+        .query_row("SELECT body FROM stories WHERE id=?1", [story.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(body, "", "stories.body is emptied after the gist");
+    let stored: String = conn
+        .query_row(
+            "SELECT body FROM story_summaries WHERE story_id=?1",
+            [story.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!stored.is_empty(), "only the gist is stored");
+    let articles: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM article_texts WHERE story_id=?1",
+            [story.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(articles, 0, "no article_texts row survives");
+    let fts: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM article_fts WHERE rowid=?1",
+            [story.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fts, 0, "the article-text index is cleared too");
+    // A legacy stored full text is reused (not re-fetched) and then
+    // discarded as well: the cloud never keeps it.
+    super::store_article_success(&conn, story.id, &story.url, fetched);
+    let refetch_count = AtomicUsize::new(0);
+    let (gist2, _model2, _c2, _t2, _s2) = cloud_summary_with_fetch(
+        &conn,
+        &super::get_story(&conn, story.id).unwrap(),
+        &entries,
+        &|_url| {
+            refetch_count.fetch_add(1, Ordering::SeqCst);
+            Err("must not re-fetch".to_string())
+        },
+    )
+    .expect("the legacy stored text grounds the gist");
+    assert_eq!(
+        refetch_count.load(Ordering::SeqCst),
+        0,
+        "stored text is reused"
+    );
+    assert!(!gist2.is_empty(), "the legacy stored text grounds a gist");
+    discard_full_text(&conn, story.id).unwrap();
+    let articles: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM article_texts WHERE story_id=?1",
+            [story.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(articles, 0, "the legacy full text is discarded");
+}
+
+/// C06 test helper: does the story's stored gist carry citations?
+#[cfg(feature = "cloud")]
+fn citations_json_nonempty(conn: &Connection, story_id: i64) -> bool {
+    conn.query_row(
+        "SELECT citations FROM story_summaries WHERE story_id=?1",
+        [story_id],
+        |r| r.get::<_, String>(0),
+    )
+    .is_ok_and(|c| c != "[]")
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c06_optout_source_not_processed() {
+    // C06 acceptance (opt-out half): a source in [cloud]
+    // ai_optout_domains is never fetched for gist text - the fetch closure
+    // must not run at all - and the story's gist is extractive-only,
+    // grounded on the feed body; the body is then cleared like every
+    // gisted story.
+    use super::cloud_pipeline::{cloud_summary_with_fetch, discard_full_text};
+    use rainbow_store::SCHEMA;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (entries, unknown) = parse_config(
+        "profile = \"cloud\"\n\
+         [agent]\nsummary.strategy = \"model\"\n\
+         [fetch]\narticles.enabled = \"true\"\n\
+         [cloud]\nai_optout_domains = \"optout.example\"\n\
+         [model]\n\
+         summary.endpoint = \"https://openrouter.ai/api/v1\"\n\
+         summary.model = \"deepseek/deepseek-v4.1-flash\"\n\
+         summary.api_key = \"env:RAINBOW_C06_UNITTEST_KEY_MUST_BE_UNSET\"\n",
+    );
+    assert!(
+        unknown.is_empty(),
+        "C06 opt-out config is known: {unknown:?}"
+    );
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let story = c06_fixture_story(&conn, "https://optout.example/story-1");
+    let fetched = AtomicBool::new(false);
+    let (gist, model, _citations, _timeline, _sent) =
+        cloud_summary_with_fetch(&conn, &story, &entries, &|_url| {
+            fetched.store(true, Ordering::SeqCst);
+            Err("fetch must not run for an opt-out source".to_string())
+        })
+        .expect("the feed body still grounds an extractive gist");
+    assert!(
+        !fetched.load(Ordering::SeqCst),
+        "the opt-out source was never fetched"
+    );
+    assert_eq!(model, "extractive", "opt-out sources are extractive-only");
+    assert!(!gist.is_empty(), "the extractive gist is served");
+    discard_full_text(&conn, story.id).unwrap();
+    let body: String = conn
+        .query_row("SELECT body FROM stories WHERE id=?1", [story.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(body, "", "the body is cleared even for opt-out stories");
+    // The block reason is a stable code with no article text in it.
+    let reason =
+        super::cloud_pipeline::gist_fetch_block_reason("https://optout.example/story-1", &entries)
+            .expect("blocked");
+    assert_eq!(reason, "ai_optout_domain");
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c06_robots_tdm_reservations_block_the_fetch() {
+    // robots.txt TDM directives: a known AI agent's Disallow and an
+    // AI-looking unknown agent's Disallow (the conservative unclear-
+    // reservation rule) both stop the gist fetch; the fetch closure must
+    // not run. Seeded cache: the SSRF guard means a local server can never
+    // serve robots.txt, so seeding is how the path is proven offline.
+    use super::cloud_pipeline::{cloud_summary_with_fetch, gist_fetch_block_reason};
+    use rainbow_fetch::robots::robots_cache_seed;
+    use rainbow_store::SCHEMA;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Seeded hosts are unique to this test and the cache is never cleared
+    // here, so no other test's seeds can be raced away.
+    robots_cache_seed("tdm.example", Some("User-agent: GPTBot\nDisallow: /\n"));
+    robots_cache_seed(
+        "unclear.example",
+        Some(
+            "User-agent: *\nDisallow: /private\nUser-agent: MysteryAiCrawler/1.0\nDisallow: /articles\n",
+        ),
+    );
+    robots_cache_seed("plain.example", Some("User-agent: *\nDisallow: /private\n"));
+    let entries = c06_cloud_entries();
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    // The reason codes are stable and carry no article text.
+    assert_eq!(
+        gist_fetch_block_reason("https://tdm.example/a", &entries).as_deref(),
+        Some("robots_tdm_disallow:gptbot")
+    );
+    assert_eq!(
+        gist_fetch_block_reason("https://unclear.example/a", &entries).as_deref(),
+        Some("robots_tdm_unclear:mysteryaicrawler")
+    );
+    assert_eq!(
+        gist_fetch_block_reason("https://plain.example/a", &entries),
+        None,
+        "ordinary crawl rules are not a TDM reservation"
+    );
+    for host in ["tdm.example", "unclear.example"] {
+        let story = c06_fixture_story(&conn, &format!("https://{host}/story"));
+        let fetched = AtomicBool::new(false);
+        let (gist, model, _citations, _timeline, _sent) =
+            cloud_summary_with_fetch(&conn, &story, &entries, &|_url| {
+                fetched.store(true, Ordering::SeqCst);
+                Err("fetch must not run for a TDM-reserved source".to_string())
+            })
+            .expect("the feed body grounds an extractive gist");
+        assert!(
+            !fetched.load(Ordering::SeqCst),
+            "{host}: the reserved source was never fetched"
+        );
+        assert_eq!(model, "extractive");
+        assert!(!gist.is_empty(), "the feed body grounds the gist");
+    }
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c06_guarded_fetch_refuses_a_loopback_fixture_server() {
+    // The fixture HTTP server half of the C06 tests: a local server serves
+    // a fictional article, and the pipeline's fetch must refuse to touch
+    // it - the SSRF guard fails closed on loopback/private hosts and is
+    // never weakened for the gist pipeline. Zero connections reach the
+    // server; the pipeline falls back to the feed body instead.
+    use super::cloud_pipeline::fetch_gist_article;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_thread = Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            hits_thread.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut stream) = stream {
+                let body = "<html><body><p>A fictional fixture article about the river restoration.</p></body></html>";
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                let _ = stream.flush();
+            }
+        }
+    });
+    // Let the accept thread come up (it blocks on accept anyway).
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let entries = c06_cloud_entries();
+    let err = fetch_gist_article(&format!("http://127.0.0.1:{port}/article.html"), &entries)
+        .expect_err("the guard refuses loopback, fixture server or not");
+    assert!(
+        err.contains("private"),
+        "refused by the private-IP guard: {err}"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "the fixture server was never contacted"
+    );
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c06_retention_prunes_cloud_stories_per_config() {
+    // Retention prunes as configured: the tracked cloud template ships a
+    // 30-day window, and the prune cascades to the gist and any stored
+    // article text, so the cloud database stays bounded.
+    use rainbow_store::SCHEMA;
+    let template = include_str!("../../../../data/config.cloud.toml");
+    let (entries, _) = parse_config(template);
+    assert_eq!(
+        super::retention_days(&entries),
+        Some(30),
+        "the template ships the 30-day window"
+    );
+    assert!(super::cloud_pipeline::cloud_profile_active(&entries));
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let now = super::now();
+    let old = now - 31 * 86_400;
+    for (id, published) in [(1, old), (2, now)] {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,created)
+             VALUES(?1,'Fixture retention story','','A fictional fixture body about the river restoration study.','Fixture Wire (synthetic)','world',?2,3,?2)",
+            rusqlite::params![format!("https://fixture.invalid/retention-{id}"), published],
+        )
+        .unwrap();
+        super::store_summary(&conn, id, 1, "a gist", "extractive", "[]");
+        super::store_article_success(
+            &conn,
+            id,
+            &format!("https://fixture.invalid/a-{id}"),
+            "full text",
+        );
+    }
+    assert_eq!(super::try_prune_old_at(&conn, 30, now).unwrap(), 1);
+    let stories: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stories, 1, "only the fresh story survives");
+    let summaries: i64 = conn
+        .query_row("SELECT COUNT(*) FROM story_summaries", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(summaries, 1, "the old gist cascades away");
+    let articles: i64 = conn
+        .query_row("SELECT COUNT(*) FROM article_texts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(articles, 1, "the old stored text cascades away");
+}

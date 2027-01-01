@@ -215,6 +215,14 @@ pub fn robots_allows(url: &str, timeout_secs: u64) -> bool {
     !robots_block(url, robots_text(url, timeout_secs).as_deref())
 }
 
+/// C06: the cached robots.txt text for a URL's host, without applying the
+/// crawl rules. The TDM layer reads AI/TDM reservation directives from it;
+/// `None` means it could not be fetched (the caller's documented fail-open
+/// applies - this is not a security boundary, the SSRF guard is).
+pub fn robots_text_for(url: &str, timeout_secs: u64) -> Option<String> {
+    robots_text(url, timeout_secs)
+}
+
 /// Test seam: pre-seed a host's robots.txt so the disallow path can be
 /// proven offline (the fetch path is SSRF-guarded, so a local server can
 /// never serve robots.txt). Key is the lowercase host.
