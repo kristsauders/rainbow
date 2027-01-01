@@ -25,6 +25,7 @@ step() {
 # C05_HOME below).
 C04_HOME=""
 C05_HOME=""
+C07_HOME=""
 
 # Build the cloud binary locked (no manifest drift), with the cloud
 # feature: that is the only build the rainbow-cloud target means (C01).
@@ -36,7 +37,7 @@ CLOUD_BIN=target/release/rainbow-cloud
 C01_HOME=$(mktemp -d)
 cleanup() {
   if [ -n "${srv:-}" ]; then kill "$srv" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"}
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C07_HOME:+"$C07_HOME"}
 }
 trap cleanup EXIT
 
@@ -429,6 +430,43 @@ fi
 # The C05 eval script runs offline by default (fixture corpus, no API);
 # its --live half is C19's bounded live eval with the owner's token.
 step "c05 eval script (fixture mode)" python3 scripts/eval_cloud_gist.py
+
+# ---- C07: the cloud config template and the enforced posture ----
+
+# The tracked template (data/config.cloud.toml) is the contract's
+# artifact: a known-keys, secret-free cloud config that validates as-is,
+# with the model key by env reference only. Unit tests pin it in
+# rainbow-config (include_str); here the real binary accepts it.
+C07_HOME=$(mktemp -d)
+cp data/config.cloud.toml "$C07_HOME/config.toml"
+c07_out=$(env RAINBOW_HOME="$C07_HOME" "$CLOUD_BIN" validate) || {
+  echo "FAIL: c07 template does not validate: $c07_out"
+  fail=1
+}
+if printf '%s' "$c07_out" | grep -q "allowlisted cloud provider"; then
+  echo "cloud_check: c07 template validates and labels the allowlisted provider"
+else
+  echo "FAIL: c07 validate output lacks the allowlisted provider label: $c07_out"
+  fail=1
+fi
+
+# The posture refusals name the offending key plainly. Same mutations the
+# rainbow-config unit tests cover, on the real binary.
+sed 's/summary.strategy = "model"/ask.strategy = "model"/' data/config.cloud.toml \
+  > "$C07_HOME/config.toml"
+expect_refusal "c07 refuses ask on a model strategy" 'agent.ask.strategy' \
+  env RAINBOW_HOME="$C07_HOME" "$CLOUD_BIN" validate
+sed 's#https://openrouter.ai/api/v1#https://openrouter.ai.attacker.example/api/v1#' \
+  data/config.cloud.toml > "$C07_HOME/config.toml"
+expect_refusal "c07 refuses an off-allowlist endpoint" 'model.summary.endpoint' \
+  env RAINBOW_HOME="$C07_HOME" "$CLOUD_BIN" validate
+printf 'profile = "cloud"\n[feature]\nimages = "on"\n' > "$C07_HOME/config.toml"
+expect_refusal "c07 refuses images on" 'feature.images' \
+  env RAINBOW_HOME="$C07_HOME" "$CLOUD_BIN" validate
+
+# The unit tests: template validity and the refusal matrix, in both
+# builds (the posture check is pure config).
+step "c07 config tests" cargo test -p rainbow-config c07_
 
 # Placeholder checks land with C06 (gist pipeline), C08 (sealed cache),
 # C09 (headers), C10 (admin), C11 (logs). Keep this list in sync with

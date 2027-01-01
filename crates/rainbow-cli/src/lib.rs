@@ -14,8 +14,9 @@
 // rate limiters) and their crate-root re-exports stay compiled but
 // unreachable; the local build and the unit tests still need them. The
 // allowance is scoped to this feature and to these two lints only; local
-// builds lint as before. C02+ trims the surface further and can then drop
-// the allowance.
+// builds lint as before. C07 measured the drop: it still takes gating the
+// remaining local-only helpers, a surface-trim task of its own (worker
+// notes), so the allowance stays.
 #![cfg_attr(feature = "cloud", allow(dead_code, unused_imports))]
 use rainbow_config::{
     config_value, feature_enabled, ingest_limits_from, parse_config, scheduler_config,

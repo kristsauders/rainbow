@@ -1,0 +1,104 @@
+# Rainbow cloud config template (C07).
+#
+# Install by copying to the service's data dir as config.toml and editing
+# the placeholders. This file is tracked and must stay secret-free: no API
+# keys, no personal emails, no real hostnames - placeholders only. The
+# OpenRouter key never lives here: keep it in the OPENROUTER_API_KEY
+# environment variable (or a mode-600 secret file referenced as
+# model.summary.api_key), never as a raw value in this file.
+#
+# `rainbow-cloud validate` and startup refuse any setting that breaks the
+# cloud posture: images on, model endpoints off the allowlist, ask/research
+# (or any non-summary task) on a model strategy, anything that smells of
+# accounts or cookies. See docs/cloud-config.md for every key.
+
+profile = "cloud"
+
+[scheduler]
+enabled = "true"
+
+# Sources are not configured here. They come from the curated starter pack
+# and the admin CLI: `rainbow-cloud sources install [pack.opml]`,
+# `rainbow-cloud sources list`. Every fetch stays behind the existing
+# guarded fetcher (SSRF guard, size cap, robots/refusal handling).
+
+[retention]
+# Prune stories/gists older than this many days, once a day. The cloud
+# owner has not pinned the number yet (cloud-plan.md open question); 0
+# disables pruning, which the disk-space guard does not want on a public
+# service.
+story_days = 30
+
+[agent]
+# The cloud runs exactly one model task: summary (the gist). Every other
+# task stays extractive; `rainbow-cloud validate` refuses any of them
+# switched to "model".
+summary.strategy = "model"
+ask.strategy = "extractive"
+research.strategy = "extractive"
+comparison.strategy = "extractive"
+figures.strategy = "extractive"
+cluster.strategy = "extractive"
+
+[model]
+# The one permitted remote provider: exact-host allowlist (C04), https
+# only. Placeholder model slug (owner chose the DeepSeek V4.1 Flash class,
+# price-sorted providers, data_collection deny); C19 pins the exact slug
+# after the bounded live eval.
+summary.endpoint = "https://openrouter.ai/api/v1"
+summary.model = "deepseek/deepseek-v4.1-flash"
+# Key reference only: env var name or a mode-600 secret file path. A raw
+# key pasted here is refused, not used.
+summary.api_key = "env:OPENROUTER_API_KEY"
+# Owner decisions (2027-01-01): $25/month spend cap (enforced key-side on
+# the OpenRouter key and tracked here), price-sorted providers that deny
+# data collection, fallbacks allowed.
+summary.monthly_cap_usd = "25"
+summary.provider_sort = "price"
+summary.data_collection = "deny"
+summary.allow_fallbacks = "true"
+# Call shape (C05): bounded output, low temperature, cleaned input capped,
+# bounded retries with backoff. Malformed values clamp, never widen.
+summary.max_tokens = "1024"
+summary.temperature = "0.2"
+summary.input_max_chars = "6000"
+summary.retries = "1"
+summary.retry_backoff_secs = "2"
+# Hard daily brake on top of the monthly cap: gist calls per day.
+summary.daily_limit = "500"
+
+[feature]
+# The cloud serves no images, ever. Validate refuses these on.
+images = "off"
+
+[fetch]
+# Full-article text is fetched only to make the gist, then discarded (C06).
+# The guarded fetcher keeps its existing bounds.
+articles.enabled = "true"
+articles.max_per_ingest = "5"
+articles.backlog_per_tick = "20"
+# No image jobs run in the cloud.
+images.enabled = "false"
+
+[cloud]
+# The public site URL (canonical links, About). Placeholder: replace with
+# the service's real https URL before deploy.
+base_url = "https://example.invalid"
+# Opt-out/takedown contact shown on /about (C12). Placeholder: never a
+# personal email in this file.
+contact_url = "https://example.invalid/contact"
+# Sealed-render window in seconds (C08): each feed page is rendered once
+# per window and served byte-identical; the plan default is 300.
+cache_window_secs = "300"
+# Cap on article characters sent to the model (cloud-plan.md section 6).
+# Keep equal to model.summary.input_max_chars; validate refuses a mismatch.
+max_input_chars = "6000"
+# Publisher domains with a TDM/AI opt-out: no gist text is fetched from
+# them (C06). Comma-separated bare domains; empty until owners opt out.
+ai_optout_domains = ""
+# Loopback-only admin port (C10); never exposed through the edge.
+admin_port = "8183"
+# The exact remote host allowlist. This is a constant, not a knob: the
+# compiled allowlist (C04) is the security property; validate refuses a
+# drift here so config and code can never disagree.
+allowed_remote_host = "openrouter.ai"

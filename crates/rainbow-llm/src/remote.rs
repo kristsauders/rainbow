@@ -380,31 +380,12 @@ pub fn remote_gist_call(
 /// whitespace/control/percent/backslash characters, no lookalike or
 /// suffix hosts. The host comparison is case-insensitive (DNS is); the
 /// path is exact.
+///
+/// C07: the check itself is canonical in `rainbow-config` (shared with the
+/// cloud posture check, so config validation and this transport can never
+/// disagree); this is the adapter's entry point to it.
 pub fn is_openrouter_endpoint(ep: &str) -> bool {
-    // Reject anything that could smuggle credentials, whitespace or
-    // control characters past the check before looking at the pieces.
-    if ep
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || c == '%' || c == '\\')
-    {
-        return false;
-    }
-    let Some(rest) = ep.strip_prefix("https://") else {
-        return false;
-    };
-    // The authority runs to the first '/': no userinfo, no port, and no
-    // query/fragment characters anywhere in it.
-    let (authority, path) = match rest.split_once('/') {
-        Some((a, p)) => (a, p),
-        None => (rest, ""),
-    };
-    if authority.contains(['@', ':', '?', '#']) || !authority.eq_ignore_ascii_case("openrouter.ai")
-    {
-        return false;
-    }
-    // Exact paths only: the API base, or the base plus the chat suffix.
-    // No trailing slash, no extra segments, no bare host.
-    matches!(path, "api/v1" | "api/v1/chat/completions")
+    rainbow_config::cloud_endpoint_is_allowlisted(ep)
 }
 
 /// C04: true when the config selects the cloud profile (the key must be

@@ -111,7 +111,11 @@ personalisation-free baseline: major-event markers raise the score, capped at
 preferences.
 
 The model layer is opt-in per task. `model.{task}.endpoint` in `config.toml`
-points at a local OpenAI-compatible server; the endpoint must be loopback.
+points at a local OpenAI-compatible server; the local build's endpoint must
+be loopback. The cloud build (`rainbow-cloud`) adds exactly one remote
+provider - the exact-host-allowlisted OpenRouter endpoint for the `summary`
+task only - and refuses any posture-breaking setting at startup; see
+[`docs/cloud-config.md`](cloud-config.md) (C04/C07).
 Tasks: `summary` (story gist), `comparison` (how coverage differs),
 `research`, `ask`, `figures`, `cluster`. Each task has a daily budget
 (`model.{task}.daily_limit`, counted in `budget_claims`, code default 10);
@@ -329,7 +333,10 @@ tracked in `docs/build/improvements.md`.
   revisit only with latency evidence at larger scale.
 - **Job priorities, dedupe keys, dead-letter states.** Lease plus backoff
   covers the current load.
-- **Ollama / remote providers.** Loopback-only is a security property.
+- **Ollama / arbitrary remote providers.** The local build stays
+  loopback-only, a security property. The cloud build's single
+  allowlisted remote provider (C04/C07, `docs/cloud-config.md`) is the one
+  documented exception; anything off the allowlist is refused.
 - **TTS binaries.** E03 deferred by owner decision; the browser's
   `speechSynthesis` is used meanwhile.
 - **Authenticated LAN mutations.** Known gap, owner decision pending (T06).

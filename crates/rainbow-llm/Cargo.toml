@@ -13,7 +13,14 @@ workspace = true
 # Compiled only into the cloud build (`rainbow-cli` forwards its `cloud`
 # feature here); the local `rainbow` binary never contains the remote
 # path, so a local profile keeps loopback-only providers by construction.
-cloud = []
+# C07: the adapter also pulls in rainbow-config, whose exact-host
+# allowlist it shares with the cloud posture check.
+cloud = ["dep:rainbow-config"]
 
 [dependencies]
 serde_json = "1"
+# C07: the exact-host remote allowlist is canonical in rainbow-config so
+# the cloud posture check and the transport check (`is_openrouter_endpoint`)
+# share one implementation. Optional: only the cloud feature's remote
+# adapter uses it.
+rainbow-config = { path = "../rainbow-config", optional = true }

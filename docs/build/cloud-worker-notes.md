@@ -49,6 +49,7 @@ Progress log and claim table for the cloud plan
 | C03 | c03 worker session 2027-01-01 | done; evidence below |
 | C04 | c04 worker session 2027-01-01 | done; evidence below |
 | C05 | c05 worker session 2027-01-01 | done; evidence below |
+| C07 | c07 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -509,3 +510,89 @@ Append one block per completed or blocked task:
   still an owner decision (C04 follow-up, unchanged). (5) C06's
   fetch->summarize->discard pipeline reuses `remote_summary_reply` and
   the reason codes as C04 noted.
+
+### C07 — Cloud config profile and validation (done)
+- Files: data/config.cloud.toml (new, tracked), .gitignore,
+  crates/rainbow-config/src/lib.rs, crates/rainbow-llm/Cargo.toml,
+  crates/rainbow-llm/src/remote.rs, crates/rainbow-cli/src/commands.rs,
+  crates/rainbow-cli/src/lib.rs (comment only), scripts/cloud_check.sh,
+  docs/cloud-config.md (new), docs/architecture.md,
+  docs/build/cloud-status.tsv.
+- What changed: the cloud build now ships a tracked, secret-free config
+  template and enforces the full posture at `validate` and startup. The
+  template pins the owner decisions ($25/month cap, price-sorted
+  providers, data_collection deny), the one model task (summary on the
+  exact allowlisted OpenRouter endpoint, placeholder slug for C19),
+  images off, retention, and the new `[cloud]` knob section. The posture
+  check grew from C01's two images rules to: non-summary model
+  strategies refused, every configured model endpoint required to be the
+  exact allowlisted remote (loopback included), `cloud.allowed_remote_host`
+  drift refused, account/cookie/session/auth/login keys refused if they
+  ever exist, and malformed `[cloud]` knobs (incl. the two input-char
+  caps disagreeing) refused - all with plain errors naming the key. The
+  exact-host allowlist is now canonical in rainbow-config
+  (`cloud_endpoint_is_allowlisted`) and the adapter's
+  `is_openrouter_endpoint` delegates to it (optional dep under the cloud
+  feature), so config validation and the transport can never drift.
+- Decision / deviation from card: (1) Loopback endpoints are refused in
+  cloud configs too, not just off-allowlist remote ones: the cloud has
+  exactly one provider (owner decision 2027-01-01), and a loopback
+  endpoint would point the service at a model server it is not supposed
+  to have. (2) The account/cookie guard only sees parsed keys; unknown
+  sections never reach `cloud_posture_errors` (validate refuses them as
+  unknown keys), so the guard is the backstop for `feature.*` and future
+  known keys - tested that way. (3) `cloud.max_input_chars` must agree
+  with `model.summary.input_max_chars` (the call shape reads the model
+  key; the `[cloud]` key is the operator-facing cap) - validate refuses
+  the drift instead of guessing which wins. (4) The template keeps the
+  C04 placeholder slug `deepseek/deepseek-v4.1-flash`; C19 pins the real
+  one. Retention ships 30 days (the cloud number is still an open owner
+  question, cloud-plan.md §12). (5) The C01 crate-scoped
+  `allow(dead_code, unused_imports)` was NOT dropped: measured, dropping
+  it yields 109 cloud-feature warnings because the local-only helpers
+  still compile into the cloud build; gating them is a surface-trim task
+  of its own (follow-up below), which is the "excessive churn" the card
+  allows skipping. The C01 comment now records the measurement.
+  (6) `rainbow-cloud validate` in a cloud build labels the allowlisted
+  endpoint "remote (allowlisted cloud provider)" instead of the old
+  "refused for model output" (misleading once the posture gate has
+  verified it); local build wording unchanged. (7) Split a third test
+  (`c07_cloud_rejects_off_allowlist_endpoints`) out of the named refusal
+  test to stay under clippy's 100-line limit. (8) `.gitignore` changed
+  from `data/` to `data/*` + `**/data/*` + `!data/config.cloud.toml` so
+  the template is trackable while every data dir at any depth (including
+  the T16 `private-report.md` written into the crate-relative data dir
+  by tests) stays ignored. (9) `rainbow-cloud init` on a fresh home
+  still refuses (C01 behavior): the operator installs the template; C13
+  packaging automates that. Not changed here to keep local/init behavior
+  identical.
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli and rainbow-llm; cargo test
+  --workspace ok (496 pass, 0 fail; +3 over C05: the three c07 config
+  tests, which compile in both builds); validate_build ok (46 packets);
+  check_packet ok; validate_cloud_build ok (25 packets); cloud_check ok
+  (exit 0, 109 checks incl. the new C07 steps); check_public ok (re-run
+  after staging so the tracked template is scanned).
+- End-to-end: `bash scripts/cloud_check.sh` temp home: the template
+  copied as config.toml passes `rainbow-cloud validate` and the output
+  labels the provider "allowlisted cloud provider"; the ask-strategy
+  mutation is refused naming `agent.ask.strategy`, the lookalike-host
+  mutation naming `model.summary.endpoint`, images-on naming
+  `feature.images`. Manual: local `rainbow validate` on the live data
+  dir exits 0 with `profile: local` and unchanged output (local config
+  behavior untouched); `git status` shows only the template and the new
+  doc as additions, every other data file still ignored.
+- New tests: c07_cloud_config_valid,
+  c07_cloud_rejects_unsafe_settings,
+  c07_cloud_rejects_off_allowlist_endpoints (rainbow-config; the
+  template is pinned via include_str, so a template edit that breaks the
+  posture or adds a secret-ish string fails the build).
+- Follow-ups noticed: (1) Surface-trim task: gate the local-only helpers
+  still compiled into the cloud build so C01's crate-scoped lint
+  allowance can go (109 warnings measured in C07). (2) The `[cloud]`
+  knobs are known and validated but not yet consumed: C06 reads
+  `ai_optout_domains`, C08 `cache_window_secs`, C10 `admin_port`, C12
+  `base_url`/`contact_url`. (3) C19 updates the template's model slug
+  after the live eval. (4) Cloud retention days remain an open owner
+  question (template ships 30). (5) `rainbow doctor` still does not
+  report `profile` (C01 follow-up, unchanged).

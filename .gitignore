@@ -1,5 +1,11 @@
 /target/
-data/
+# Data dirs at any depth hold live state, databases and local config and
+# stay out of the repo. One tracked exception: the cloud config template
+# (C07). The negation works because the pattern excludes the contents,
+# not the directory itself.
+data/*
+**/data/*
+!data/config.cloud.toml
 *.db
 *.db-shm
 *.db-wal

@@ -440,6 +440,19 @@ fn emit_job_failure_lines(conn: &Connection, now: i64) {
     }
 }
 
+/// C07: under the cloud feature an endpoint on the compiled allowlist is
+/// the cloud's provider (the posture gate has already verified it before
+/// validate runs); in the local build every remote endpoint stays refused.
+#[cfg(feature = "cloud")]
+fn cloud_provider_label(endpoint: &str) -> bool {
+    rainbow_llm::remote::is_openrouter_endpoint(endpoint)
+}
+
+#[cfg(not(feature = "cloud"))]
+fn cloud_provider_label(_endpoint: &str) -> bool {
+    false
+}
+
 pub(crate) fn cmd_validate() {
     let path = data_dir().join("config.toml");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -463,15 +476,22 @@ pub(crate) fn cmd_validate() {
         out_line!("{k} = {}", redact_secret(k, v));
     }
     for pr in providers_from_config(&entries) {
+        // C07: under the cloud gate every endpoint is already verified to
+        // be the allowlisted remote, so validate labels it as the cloud
+        // provider instead of calling it refused. The local build keeps
+        // the loopback-only wording.
+        let kind = if is_local_endpoint(&pr.endpoint) {
+            "local"
+        } else if cloud_provider_label(&pr.endpoint) {
+            "remote (allowlisted cloud provider)"
+        } else {
+            "remote (refused for model output; extractive fallback)"
+        };
         out_line!(
             "provider {}: {} ({}, {})",
             pr.task,
             redact_secret("endpoint", &pr.endpoint),
-            if is_local_endpoint(&pr.endpoint) {
-                "local"
-            } else {
-                "remote (refused for model output; extractive fallback)"
-            },
+            kind,
             pr.policy
         );
     }
