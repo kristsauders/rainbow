@@ -210,6 +210,10 @@ pub(crate) fn cloud_summary_with_fetch(
             "cloud gist: story {}: {reason}; grounding on the feed body only",
             story.id
         );
+        // C10: the same reason code joins the admin stats' recent-errors
+        // ring; the ring's sanitizer drops anything that is not a stable
+        // code shape (no URLs, free text or addresses).
+        crate::admin::note_error(reason);
     }
     // Prefer the fetched full text when it is thick enough to ground a
     // gist; otherwise fall back to the stored feed body (which may itself

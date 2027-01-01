@@ -207,6 +207,10 @@ struct Inner {
     entries: HashMap<String, SealedEntry>,
     window: Option<i64>,
     next_seq: u64,
+    // C10: aggregate cache telemetry for the admin stats (hit ratio).
+    // Counters only - no keys, no request data.
+    hits: u64,
+    misses: u64,
 }
 
 /// The bounded LRU itself. One process-wide instance; a window rollover
@@ -229,13 +233,20 @@ impl SealedCache {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (body, etag) = match inner.entries.get(key) {
-            Some(entry) if entry.window == window => (entry.body.clone(), entry.etag.clone()),
-            _ => {
-                inner.entries.remove(key);
-                return None;
-            }
+        // C10: hit/miss counters for the admin stats. The owned clone
+        // ends the borrow first, so the counters can move in the same
+        // critical section.
+        let found = inner
+            .entries
+            .get(key)
+            .filter(|e| e.window == window)
+            .map(|e| (e.body.clone(), e.etag.clone()));
+        let Some((body, etag)) = found else {
+            inner.misses += 1;
+            inner.entries.remove(key);
+            return None;
         };
+        inner.hits += 1;
         // LRU touch: a fresh sequence moves the entry to the back of
         // the eviction order.
         inner.next_seq += 1;
@@ -281,6 +292,17 @@ impl SealedCache {
         {
             inner.entries.remove(&oldest);
         }
+    }
+
+    /// C10 telemetry: cumulative hits and misses over cacheable
+    /// requests (a miss is any cacheable request not served from the
+    /// sealed cache). Counters only - the keys never leave this module.
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        let inner = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (inner.hits, inner.misses)
     }
 
     /// Test seam: entries currently held.

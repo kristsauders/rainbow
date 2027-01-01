@@ -92,7 +92,7 @@ The cloud configures one provider for the one model task:
 | `cache_window_secs` | Sealed-render window: each feed page renders once per window and is served byte-identical. Plan default 300. | C08 |
 | `max_input_chars` | Operator-facing cap on article characters sent to the model; must agree with `model.summary.input_max_chars` (validate refuses drift). | template/C05 |
 | `ai_optout_domains` | Publisher domains with a TDM/AI opt-out: no gist text is fetched from them. Comma-separated bare domains; empty for now. | C06 |
-| `admin_port` | Loopback-only admin listener port (default 8183); never exposed through the edge. | C10 |
+| `admin_port` | Loopback-only admin listener port (default 8183): `/admin/stats`, `/admin/readyz`, `/admin/metrics` on 127.0.0.1 only, never exposed through the edge; reach it over an ssh -L tunnel, optionally behind `RAINBOW_ADMIN_TOKEN` (constant-time compare, never logged). | C10 |
 | `allowed_remote_host` | Constant mirror of the compiled allowlist (`openrouter.ai`); validate refuses drift. | C07 |
 | `search_rate_limit` | `/search` token-bucket allowance: requests per minute per client (bucket capacity = one full minute). Default 30. | C09 |
 | `rate_limit_per_min` | Catch-all token-bucket allowance on every other route (requests per minute per client). Default 600. | C09 |

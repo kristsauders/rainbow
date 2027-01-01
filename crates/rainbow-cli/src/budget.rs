@@ -76,6 +76,16 @@ pub(crate) fn budget_event_code(state: u8) -> Option<&'static str> {
     }
 }
 
+/// The state as a stable label for the admin stats and metrics: the same
+/// three states, named without the `budget_` event prefix.
+pub(crate) fn budget_state_name(spend_usd: f64, cap_usd: f64) -> &'static str {
+    match budget_state(spend_usd, cap_usd) {
+        STATE_NEAR => "near_limit",
+        STATE_EXHAUSTED => "exhausted",
+        _ => "ok",
+    }
+}
+
 /// The event for a state change: only a transition logs, so a long run
 /// near the cap says it once, not per job. A drop back to OK (a new
 /// month) is silent - there is nothing to warn about.
@@ -137,6 +147,12 @@ pub(crate) fn note_monthly_budget_with(
         return;
     }
     last.store(next, Ordering::Relaxed);
+    // C10: the transition also joins the admin stats' recent-errors ring
+    // (reason code only, no spend figures beyond what the ring's own
+    // numbers carry; see cloud-plan.md §9).
+    if let Some(code) = budget_event_code(next) {
+        crate::admin::note_error(code);
+    }
     let pct = if cap > 0.0 { spend / cap * 100.0 } else { 0.0 };
     match next {
         STATE_NEAR => eprintln!(
@@ -194,6 +210,7 @@ pub(crate) fn budget_telemetry_json(
     };
     let percent_used = if cap > 0.0 { spend / cap * 100.0 } else { 0.0 };
     json!({
+        "state": budget_state_name(spend, cap),
         "month_spend_usd": round_cents(spend),
         "monthly_cap_usd": round_cents(cap),
         "percent_used": (percent_used * 10.0).round() / 10.0,

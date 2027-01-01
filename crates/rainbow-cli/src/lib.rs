@@ -49,6 +49,11 @@ use rainbow_llm::{
 use rainbow_llm::remote::{ModelUsage, is_openrouter_endpoint, remote_provider_selected};
 use rainbow_store::{bound_story_revisions, insert_story, migrate};
 mod auth;
+// C10: the admin plane - a loopback-only second listener with the ops
+// stats/readyz/metrics surface and the recent-errors ring. Cloud-only:
+// the local build never compiles it, so the local binary stays unchanged.
+#[cfg(feature = "cloud")]
+mod admin;
 // C05: the cloud budget telemetry (cloud-plan.md §9). Cloud-only: the
 // local build never compiles it, so the local binary stays unchanged.
 #[cfg(feature = "cloud")]
@@ -2089,6 +2094,9 @@ fn remote_summary_reply(
                 "summary: remote model call failed (reason={}); using extractive gist",
                 e.reason()
             );
+            // C10: the reason code joins the admin stats' recent-errors
+            // ring (aggregate, bounded; never the key or a body).
+            admin::note_error(e.reason());
             None
         }
     }
@@ -5481,6 +5489,17 @@ fn serve(bind: &str) {
             eprintln!("rainbow: cannot install a {sig} handler; shutdown will be abrupt");
         }
     }
+    // C10: the admin plane is a second listener on loopback only - never
+    // registered on this public port, never through the edge (cloud-plan.md
+    // §3.5). It shares the stop flag, so a deploy drains both; a bind
+    // failure is reported on stderr and the public feed keeps serving.
+    #[cfg(feature = "cloud")]
+    {
+        let admin_port = admin::admin_port(&config_entries());
+        let admin_stop = Arc::clone(&stop);
+        let admin_started = std::time::Instant::now();
+        std::thread::spawn(move || admin::serve_admin(admin_port, admin_started, &admin_stop));
+    }
     spawn_scheduler(Arc::clone(&stop));
     spawn_job_worker(Arc::clone(&stop));
     let active = Arc::new(AtomicUsize::new(0));
@@ -7706,6 +7725,10 @@ pub fn run(args: &[String]) {
             );
             serve(&bind);
         }
+        // C10: the cloud admin CLI (human summary from the local DB,
+        // works over SSH); not a local surface, so not compiled locally.
+        #[cfg(feature = "cloud")]
+        Some("admin") => commands::cmd_admin(&args[1..]),
         Some("doctor") => commands::cmd_doctor(&args[1..]),
         Some("health") => commands::cmd_health(),
         Some("validate") => commands::cmd_validate(),
@@ -7740,7 +7763,7 @@ pub fn run(args: &[String]) {
         _ => {
             #[cfg(feature = "cloud")]
             println!(
-                "Rainbow 0.1.0 (cloud build)\n\nUsage:\n  rainbow-cloud serve [bind]          # default 127.0.0.1:8181; requires profile = \"cloud\"\n  rainbow-cloud ingest [url ...]      # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow-cloud validate | doctor     # config and health checks\n  rainbow-cloud backup [path] | restore <path>\n  rainbow-cloud sources list | install\n  rainbow-cloud --help                # this help\n\nThe cloud build serves the anonymous public feed (gists plus links to the\noriginals; no images, no accounts, no cookies). It refuses to start unless\nconfig.toml sets profile = \"cloud\". The local reader is the default\n`rainbow` binary."
+                "Rainbow 0.1.0 (cloud build)\n\nUsage:\n  rainbow-cloud serve [bind]          # default 127.0.0.1:8181; requires profile = \"cloud\"\n  rainbow-cloud admin stats           # human summary from the local DB (works over SSH)\n  rainbow-cloud ingest [url ...]      # RSS/Atom/JSON Feed, SSRF-guarded\n  rainbow-cloud validate | doctor     # config and health checks\n  rainbow-cloud backup [path] | restore <path>\n  rainbow-cloud sources list | install\n  rainbow-cloud --help                # this help\n\nThe cloud build serves the anonymous public feed (gists plus links to the\noriginals; no images, no accounts, no cookies). It refuses to start unless\nconfig.toml sets profile = \"cloud\". The local reader is the default\n`rainbow` binary. Ops stats also live on a loopback-only admin port\n(cloud.admin_port, default 8183; /admin/stats, /admin/readyz, /admin/metrics,\noptionally behind RAINBOW_ADMIN_TOKEN), never on the public port."
             );
             #[cfg(not(feature = "cloud"))]
             println!(

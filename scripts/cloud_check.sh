@@ -29,6 +29,8 @@ C06_HOME=""
 C07_HOME=""
 C08_HOME=""
 C09_HOME=""
+C10_HOME=""
+C10_HOME2=""
 
 # Build the cloud binary locked (no manifest drift), with the cloud
 # feature: that is the only build the rainbow-cloud target means (C01).
@@ -43,7 +45,9 @@ cleanup() {
   if [ -n "${c06_srv:-}" ]; then kill "$c06_srv" 2>/dev/null || true; fi
   if [ -n "${c08_srv:-}" ]; then kill "$c08_srv" 2>/dev/null || true; fi
   if [ -n "${c09_srv:-}" ]; then kill "$c09_srv" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"}
+  if [ -n "${c10_srv:-}" ]; then kill "$c10_srv" 2>/dev/null || true; fi
+  if [ -n "${c10_srv2:-}" ]; then kill "$c10_srv2" 2>/dev/null || true; fi
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"} ${C10_HOME:+"$C10_HOME"} ${C10_HOME2:+"$C10_HOME2"}
 }
 trap cleanup EXIT
 
@@ -1071,7 +1075,234 @@ step "c09 CSP browser check (real Chrome)" python3 scripts/csp_browser_check.py
 kill "$c09_srv" 2>/dev/null || true
 wait "$c09_srv" 2>/dev/null || true
 
-# Placeholder checks land with C10 (admin), C11 (logs). Keep this list
+# ---- C10: the admin plane (loopback-only listener), the minimal public
+# health probe, the owner's numbers on the admin stats and the admin CLI
+# (cloud-plan.md §3.5, §9) ----
+
+C10_HOME=$(mktemp -d)
+C10_HOME2=$(mktemp -d)
+free_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
+}
+c10_port=$(free_port)
+c10_admin_port=$(free_port)
+printf 'profile = "cloud"\n[scheduler]\nenabled = "false"\n[cloud]\nadmin_port = "%s"\n' "$c10_admin_port" > "$C10_HOME/config.toml"
+step "c10 init (fixture corpus)" env RAINBOW_HOME="$C10_HOME" "$CLOUD_BIN" init
+# Seed the numbers the admin stats must show: month-to-date spend at 84%
+# of the $25/month cap (owner decision 2027-01-01) and one story awaiting
+# a model gist (the backlog the cap would block).
+python3 - "$C10_HOME/rainbow.sqlite3" <<'PYEOF'
+import sqlite3, sys, time
+conn = sqlite3.connect(sys.argv[1])
+now = int(time.time())
+conn.execute(
+    "INSERT INTO model_usage(task,story_id,model,prompt_tokens,completion_tokens,cost,created) VALUES('summary',1,'m',1200,80,21.0,?)",
+    (now,),
+)
+conn.execute(
+    "INSERT INTO stories(url,title,source,topic,body,significance,revision,published,created) VALUES('https://example.invalid/c10','C10 seed','C10 Test Wire','world',?,5,1,?,?)",
+    ("x" * 200, now, now),
+)
+conn.commit()
+PYEOF
+env RAINBOW_HOME="$C10_HOME" "$CLOUD_BIN" serve "127.0.0.1:$c10_port" >"$C10_HOME/serve.log" 2>&1 &
+c10_srv=$!
+up=0
+for _ in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:$c10_port/healthz"; then up=1; break; fi
+  sleep 0.1
+done
+if [ "$up" -ne 1 ]; then
+  echo "FAIL: c10 serve did not start (see $C10_HOME/serve.log)"
+  fail=1
+fi
+
+# 1. The public health probe is minimal: exactly {"ok":true,"version":...}
+# as JSON, no DB/budget/path details (cloud-plan.md §3.5).
+c10_hz=$(curl -sS "http://127.0.0.1:$c10_port/healthz")
+c10_hz_ct=$(curl -sS -o /dev/null -w '%{content_type}' "http://127.0.0.1:$c10_port/healthz")
+if printf '%s' "$c10_hz" | python3 -c '
+import json, sys
+v = json.loads(sys.stdin.read())
+assert set(v) == {"ok", "version"}, v
+assert v["ok"] is True, v
+assert isinstance(v["version"], str) and v["version"], v
+blob = json.dumps(v)
+for banned in ("sqlite", "budget", "db", "/", "127.0.0.1", "home"):
+    assert banned not in blob, f"healthz carries {banned}: {blob}"
+'; then
+  echo "cloud_check: c10 /healthz is the minimal ok+version JSON"
+else
+  echo "FAIL: c10 /healthz is not the minimal JSON ($c10_hz)"
+  fail=1
+fi
+case "$c10_hz_ct" in
+  application/json*) echo "cloud_check: c10 /healthz answers application/json" ;;
+  *) echo "FAIL: c10 /healthz content-type is \"$c10_hz_ct\""; fail=1 ;;
+esac
+
+# 2. The public port keeps /stats removed and never registers the admin
+# surface (C01/C02 compiled it out; C10 keeps it that way). (expect_status
+# targets the C01 server's $port, so this section checks with curl.)
+c10_public_ok=1
+for c10_path in /stats /admin/stats /admin/readyz /admin/metrics; do
+  c10_code=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$c10_port$c10_path")
+  if [ "$c10_code" != "404" ]; then
+    echo "FAIL: c10 public $c10_path -> $c10_code, want 404"
+    fail=1; c10_public_ok=0
+  fi
+done
+if [ "$c10_public_ok" -eq 1 ]; then
+  echo "cloud_check: c10 the public port keeps /stats and the admin paths 404"
+fi
+
+# 3. The admin plane answers on its own loopback port, with the owner's
+# numbers: month spend vs the $25 cap, percent used, the backlog, and no
+# reader data anywhere.
+c10_stats=$(curl -sS "http://127.0.0.1:$c10_admin_port/admin/stats")
+printf '%s' "$c10_stats" | python3 -c '
+import json, sys
+v = json.loads(sys.stdin.read())
+b = v["budget"]
+assert b["month_spend_usd"] == 21.0, b
+assert b["monthly_cap_usd"] == 25.0, b
+assert b["percent_used"] == 84.0, b
+assert b["state"] == "near_limit", b
+assert b["gist_backlog"] == 1, b
+assert v["assets"] == 0, "the cloud has no images"
+assert v["db_bytes"] > 0
+assert isinstance(v["uptime_secs"], int)
+assert isinstance(v["version"], str) and v["version"]
+assert isinstance(v["routes"], list)
+assert isinstance(v["cache"]["hit_ratio_percent"], int)
+assert isinstance(v["jobs"]["queued"], int)
+assert isinstance(v["provider"]["month_calls"], int)
+assert isinstance(v["recent_errors"], list)
+assert v["last_ingest"] is not None
+blob = json.dumps(v)
+for banned in ("127.0.0.1", "0.0.0.0", "sqlite", "/home", "example.invalid"):
+    assert banned not in blob, f"stats carry {banned}"
+' && echo "cloud_check: c10 /admin/stats carries the owner numbers and no reader data" \
+  || { echo "FAIL: c10 /admin/stats ($c10_stats)"; fail=1; }
+
+# 4. Readiness and the Prometheus scrape answer on the admin port.
+c10_ready=$(curl -sS "http://127.0.0.1:$c10_admin_port/admin/readyz")
+if printf '%s' "$c10_ready" | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["ok"] is True, v'; then
+  echo "cloud_check: c10 /admin/readyz reports ok"
+else
+  echo "FAIL: c10 /admin/readyz ($c10_ready)"; fail=1
+fi
+c10_metrics=$(curl -sS "http://127.0.0.1:$c10_admin_port/admin/metrics")
+c10_metrics_ct=$(curl -sS -o /dev/null -w '%{content_type}' "http://127.0.0.1:$c10_admin_port/admin/metrics")
+if printf '%s' "$c10_metrics" | grep -qF 'rainbow_budget_month_spend_usd 21' \
+  && printf '%s' "$c10_metrics" | grep -qF 'rainbow_gist_backlog 1' \
+  && printf '%s' "$c10_metrics" | grep -qF 'rainbow_uptime_seconds'; then
+  echo "cloud_check: c10 /admin/metrics is Prometheus text with the numbers"
+else
+  echo "FAIL: c10 /admin/metrics ($c10_metrics)"; fail=1
+fi
+case "$c10_metrics_ct" in
+  text/plain*) echo "cloud_check: c10 /admin/metrics answers text/plain" ;;
+  *) echo "FAIL: c10 /admin/metrics content-type is \"$c10_metrics_ct\""; fail=1 ;;
+esac
+
+# 5. The admin listener is bound to loopback only: the LISTEN entry for
+# the admin port is 0100007F (127.0.0.1) in /proc/net/tcp, never 0.0.0.0.
+if [ -r /proc/net/tcp ]; then
+  if python3 - "$c10_admin_port" <<'PYEOF'
+import sys
+port = int(sys.argv[1])
+found = []
+for line in open("/proc/net/tcp").read().splitlines()[1:]:
+    f = line.split()
+    if len(f) >= 4 and f[3] == "0A" and f[1].endswith(":%04X" % port):
+        found.append(f[1])
+assert found, "the admin port is not listening"
+assert all(a.startswith("0100007F:") for a in found), f"not loopback: {found}"
+PYEOF
+  then
+    echo "cloud_check: c10 the admin port listens on 127.0.0.1 only"
+  else
+    echo "FAIL: c10 the admin port is not loopback-bound"
+    fail=1
+  fi
+else
+  echo "cloud_check: c10 /proc/net/tcp unavailable; the loopback pin runs in the Rust tests"
+fi
+
+kill "$c10_srv" 2>/dev/null || true
+wait "$c10_srv" 2>/dev/null || true
+
+# 6. With RAINBOW_ADMIN_TOKEN set, every admin endpoint demands it, and
+# the token never reaches the log.
+c10_port2=$(free_port)
+c10_admin_port2=$(free_port)
+printf 'profile = "cloud"\n[scheduler]\nenabled = "false"\n[cloud]\nadmin_port = "%s"\n' "$c10_admin_port2" > "$C10_HOME2/config.toml"
+step "c10 init (token home)" env RAINBOW_HOME="$C10_HOME2" "$CLOUD_BIN" init
+# A synthetic value for the check; never a real secret anywhere.
+c10_token="c10-check-token-not-a-secret"
+env RAINBOW_HOME="$C10_HOME2" RAINBOW_ADMIN_TOKEN="$c10_token" "$CLOUD_BIN" serve "127.0.0.1:$c10_port2" >"$C10_HOME2/serve.log" 2>&1 &
+c10_srv2=$!
+up=0
+for _ in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:$c10_port2/healthz"; then up=1; break; fi
+  sleep 0.1
+done
+if [ "$up" -ne 1 ]; then
+  echo "FAIL: c10 token serve did not start (see $C10_HOME2/serve.log)"
+  fail=1
+fi
+c10_token_ok=1
+for c10_path in /admin/stats /admin/readyz /admin/metrics; do
+  c10_code=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$c10_admin_port2$c10_path")
+  if [ "$c10_code" != "401" ]; then
+    echo "FAIL: c10 $c10_path without a token -> $c10_code, want 401"; fail=1; c10_token_ok=0
+  fi
+  c10_code=$(curl -sS -o /dev/null -w '%{http_code}' -H "x-rainbow-admin-token: wrong-token" "http://127.0.0.1:$c10_admin_port2$c10_path")
+  if [ "$c10_code" != "401" ]; then
+    echo "FAIL: c10 $c10_path with a wrong token -> $c10_code, want 401"; fail=1; c10_token_ok=0
+  fi
+  c10_code=$(curl -sS -o /dev/null -w '%{http_code}' -H "x-rainbow-admin-token: $c10_token" "http://127.0.0.1:$c10_admin_port2$c10_path")
+  if [ "$c10_code" != "200" ]; then
+    echo "FAIL: c10 $c10_path with the token -> $c10_code, want 200"; fail=1; c10_token_ok=0
+  fi
+done
+if grep -qF "$c10_token" "$C10_HOME2/serve.log"; then
+  echo "FAIL: c10 the admin token reached the serve log"
+  fail=1; c10_token_ok=0
+fi
+if [ "$c10_token_ok" -eq 1 ]; then
+  echo "cloud_check: c10 the admin token gates every endpoint and never reaches the log"
+fi
+
+kill "$c10_srv2" 2>/dev/null || true
+wait "$c10_srv2" 2>/dev/null || true
+
+# 7. The CLI prints the human summary from the local DB (works over SSH),
+# and an unknown subcommand is a usage error.
+c10_cli=$(env RAINBOW_HOME="$C10_HOME" "$CLOUD_BIN" admin stats)
+c10_cli_ok=1
+for c10_needle in 'month spend $21.00 of $25.00 cap (84.0% used)' 'state near_limit' 'backlog awaiting a model gist: 1' 'assets: 0' 'last ingest:' 'admin port'; do
+  if ! printf '%s' "$c10_cli" | grep -qF "$c10_needle"; then
+    echo "FAIL: c10 admin stats CLI missing \"$c10_needle\": $c10_cli"
+    fail=1; c10_cli_ok=0
+  fi
+done
+c10_rc=0
+env RAINBOW_HOME="$C10_HOME" "$CLOUD_BIN" admin nope >/dev/null 2>&1 || c10_rc=$?
+if [ "$c10_rc" -eq 0 ]; then
+  echo "FAIL: c10 admin with an unknown subcommand exits 0"
+  fail=1; c10_cli_ok=0
+fi
+if [ "$c10_cli_ok" -eq 1 ]; then
+  echo "cloud_check: c10 the admin stats CLI prints the summary and refuses unknown subcommands"
+fi
+
+# 8. The unit and HTTP test halves of the C10 contract.
+step "c10 admin unit tests" cargo test -p rainbow-cli --features cloud --lib c10_
+step "c10 HTTP tests" cargo test -p rainbow-cli --features cloud --test cloud_http c10_
+
+# Placeholder checks land with C11 (logs). Keep this list
 # in sync with docs/build/cloud-work.md.
 
 exit "$fail"

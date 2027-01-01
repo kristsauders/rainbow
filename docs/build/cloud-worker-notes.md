@@ -53,6 +53,7 @@ Progress log and claim table for the cloud plan
 | C07 | c07 worker session 2027-01-01 | done; evidence below |
 | C08 | c08 worker session 2027-01-01 | done; evidence below |
 | C09 | c09 worker session 2027-01-01 | done; evidence below |
+| C10 | c10 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -905,3 +906,68 @@ Append one block per completed or blocked task:
   (4) `scripts/csp_browser_check.py` skips cleanly where Chrome or the
   websockets package is absent, like `reading_flow_check.py`; on this
   machine it runs and is part of cloud_check.
+
+### C10 — Admin-only stats/metrics and minimal health (done)
+- Files: crates/rainbow-cli/src/admin.rs (new, cloud-only), lib.rs
+  (mod decl, admin thread spawn in serve, `admin` dispatch + help,
+  remote-failure ring hook), router.rs (cloud /healthz), budget.rs
+  (state name + state key + transition ring hook), sealed_cache.rs
+  (hit/miss counters), cloud_pipeline.rs (skip-reason ring hook),
+  commands.rs (cmd_admin/cmd_admin_stats), tests/cloud_http.rs (6 new
+  tests), scripts/cloud_check.sh (C10 section), data/config.cloud.toml
+  + docs/cloud-config.md (admin_port docs).
+- What changed: a second listener on 127.0.0.1 only (cloud.admin_port,
+  default 8183) serves /admin/stats, /admin/readyz and /admin/metrics,
+  optionally behind RAINBOW_ADMIN_TOKEN (constant-time compare, never
+  logged); the public /healthz is now the minimal ok+version JSON and
+  every admin path stays 404 on the public port; a bounded recent-errors
+  ring (reason codes only, sanitizer drops anything URL/address/text
+  shaped) feeds the stats; `rainbow-cloud admin stats` prints the human
+  summary from the local DB over SSH.
+- Decision / deviation from card: the card's "budgets used/limit" is the
+  existing C05 budget block plus a state label; route latency comes from
+  the existing in-memory stats snapshot (labels already collapse story
+  ids), so the admin plane adds no new collection. The admin listener
+  fail-safe: a bind failure logs loudly and the public feed keeps
+  serving (the journal shows the admin plane down). tests/http.rs was
+  left alone - see follow-up (1).
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli; cargo test --workspace ok (505
+  pass, 0 fail - the C10 tests are cloud-gated so the local count is
+  unchanged); validate_build ok (46 packets); check_packet ok;
+  validate_cloud_build ok (25 packets); cloud_check ok (exit 0, 187
+  checks, +14 over C09); check_public ok.
+- End-to-end: `bash scripts/cloud_check.sh` in a temp home (fresh C10
+  home seeded with one 21.00 usage row and one backlog story): /healthz
+  is exactly the two-key JSON with application/json; /stats and all four
+  admin paths 404 on the public port; /admin/stats shows 21.00 of 25.00
+  (84.0%, near_limit), backlog 1, assets 0, db_bytes > 0 and no banned
+  substring (address/path/story URL); /admin/readyz ok; /admin/metrics
+  carries the gauges as text/plain; the admin port's LISTEN entry is
+  0100007F in /proc/net/tcp; with RAINBOW_ADMIN_TOKEN every endpoint is
+  401 without/wrong and 200 with, and the token is absent from the serve
+  log; the CLI prints the summary (84.0% used, backlog 1, assets 0) and
+  refuses `admin nope`; the c10 unit and HTTP test steps pass.
+- New tests: c10_admin_bind_addr_is_always_loopback,
+  c10_ring_code_keeps_stable_codes_only,
+  c10_token_gate_is_optional_and_constant_time,
+  c10_admin_stats_json_has_the_owner_numbers,
+  c10_readyz_flags_stuck_leases_and_a_backlog,
+  c10_metrics_text_carries_the_numbers_and_no_reader_data (admin.rs
+  unit); c10_public_healthz_minimal, c10_public_stats_404,
+  c10_admin_requires_token, c10_admin_bound_loopback,
+  c10_admin_stats_have_owner_numbers, c10_admin_stats_cli_prints_summary
+  (cloud_http). Cloud lib now 375 pass, cloud_http 17 pass.
+- Follow-ups noticed: (1) `cargo test -p rainbow-cli --features cloud`
+  (the full cloud-feature run, including tests/http.rs) fails 106 of 107
+  http.rs tests at the profile gate - pre-existing since the cloud gate
+  (rainbow-config), not run by any gate step (the workspace gate runs
+  http.rs without the feature); a later task should cfg-gate or config-
+  adjust http.rs if that combination ever joins the gate. (2) C11 owns
+  the log posture: the admin surface writes no access log at all by
+  design, and its stderr bind line carries only the loopback address.
+  (3) The admin stats report the DB as a byte count via the shared
+  db_path(); if C13 ever moves the data dir, the size read follows
+  automatically. (4) Default-port collision is fail-safe by design: a
+  second instance on the default 8183 logs the bind failure and keeps
+  serving publicly.

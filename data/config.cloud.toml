@@ -96,7 +96,10 @@ max_input_chars = "6000"
 # Publisher domains with a TDM/AI opt-out: no gist text is fetched from
 # them (C06). Comma-separated bare domains; empty until owners opt out.
 ai_optout_domains = ""
-# Loopback-only admin port (C10); never exposed through the edge.
+# Loopback-only admin port (C10): serves /admin/stats, /admin/readyz and
+# /admin/metrics on 127.0.0.1 only, never through the edge; reach it over
+# an ssh -L tunnel, optionally behind RAINBOW_ADMIN_TOKEN (constant-time
+# compare, never logged).
 admin_port = "8183"
 # Read-only origin guard (C09): in-memory token-bucket rate limits, keyed
 # per client, never logged (no IP retention). `search_rate_limit` is the

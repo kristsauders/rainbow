@@ -651,6 +651,113 @@ pub(crate) fn cmd_drift() {
     }
 }
 
+/// C10: `rainbow-cloud admin stats` - the human summary of the ops
+/// numbers, straight from the local database, so it works over SSH
+/// without the admin listener (cloud-plan.md §9). Aggregate numbers
+/// only: no IP, no reader data, no secrets; the in-memory route/uptime
+/// numbers live on the loopback admin port, and the hint at the end says
+/// where. Cloud-only (the dispatch arm is feature-gated).
+#[cfg(feature = "cloud")]
+pub(crate) fn cmd_admin(args: &[String]) {
+    if args.first().map(String::as_str) == Some("stats") {
+        cmd_admin_stats();
+    } else {
+        eprintln!("usage: rainbow-cloud admin stats");
+        err_exit("unknown admin subcommand");
+    }
+}
+
+#[cfg(feature = "cloud")]
+fn cmd_admin_stats() {
+    let conn = open_db();
+    let entries = config_entries();
+    let now_ts = now();
+    let t = super::budget::budget_telemetry_json(&conn, &entries, now_ts);
+    let (calls, prompt, completion) = super::admin::provider_month_summary(&conn, now_ts);
+    let port = super::admin::admin_port(&entries);
+    let money = |key: &str| t[key].as_f64().unwrap_or(0.0);
+    let num = |key: &str| t[key].as_i64().unwrap_or(0);
+    println!("version: {}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "budget (summary): month spend ${:.2} of ${:.2} cap ({:.1}% used) - state {}",
+        money("month_spend_usd"),
+        money("monthly_cap_usd"),
+        money("percent_used"),
+        t["state"].as_str().unwrap_or("ok"),
+    );
+    println!(
+        "  today: {} call(s), ${:.2} spent; daily budget {}/{}",
+        num("today_calls"),
+        money("today_spend_usd"),
+        num("daily_budget_used"),
+        num("daily_budget_limit"),
+    );
+    println!(
+        "  gists: {} total, {} extractive ({:.1}% fallback); backlog awaiting a model gist: {}",
+        num("gists_total"),
+        num("gists_extractive"),
+        money("fallback_rate"),
+        num("gist_backlog"),
+    );
+    println!(
+        "provider: {calls} call(s) this month, {prompt} prompt + {completion} completion tokens"
+    );
+    let queued: i64 = conn
+        .query_row("SELECT COUNT(*) FROM jobs WHERE status='queued'", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    let leased: i64 = conn
+        .query_row("SELECT COUNT(*) FROM jobs WHERE status='leased'", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    let stuck: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE status='leased' AND lease_until < ?1",
+            params![now_ts - 120],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let failed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE status='failed' AND COALESCE(done_at,created) > ?1",
+            params![now_ts - 86_400],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    println!(
+        "jobs: {queued} queued, {leased} leased ({stuck} stuck past expiry), {failed} failed in the last 24h"
+    );
+    let last_ingest: Option<i64> = conn
+        .query_row("SELECT MAX(published) FROM stories", [], |r| {
+            r.get::<_, Option<i64>>(0)
+        })
+        .unwrap_or(None);
+    println!(
+        "last ingest: {}",
+        last_ingest.map_or_else(|| "never".to_string(), |ts| relative_time(ts, now_ts))
+    );
+    let assets: i64 = conn
+        .query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))
+        .unwrap_or(0);
+    println!("assets: {assets} (the cloud build serves no images)");
+    let db_bytes = std::fs::metadata(db_path()).map_or(0, |m| m.len());
+    println!("database: {db_bytes} bytes");
+    let errors = super::admin::recent_errors(10);
+    if errors.is_empty() {
+        println!("recent errors: none");
+    } else {
+        println!("recent errors:");
+        for (ts, code) in errors {
+            println!("  {}: {code}", relative_time(ts, now_ts));
+        }
+    }
+    println!(
+        "route latency and uptime live on the admin port (loopback only): ssh -L {port}:127.0.0.1:{port} <host>, then curl http://127.0.0.1:{port}/admin/stats"
+    );
+}
+
 /// Read-only timing of the feed's hot in-memory functions on the current
 /// store. Used by `scripts/perf_scale_check.sh`; prints median milliseconds.
 pub(crate) fn cmd_bench(args: &[String]) {

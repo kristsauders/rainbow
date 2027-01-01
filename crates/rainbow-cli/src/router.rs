@@ -310,6 +310,16 @@ fn handle_inner(stream: &mut TcpStream) {
             return;
         }
         if path == "/healthz" {
+            // C10: the cloud public health probe carries only the ok flag
+            // and the build version - no DB, budget or path details (the
+            // full readiness surface lives on the loopback admin port,
+            // cloud-plan.md §3.5). The local probe stays the plain "ok".
+            #[cfg(feature = "cloud")]
+            {
+                let body = json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}).to_string();
+                respond(stream, 200, "application/json; charset=utf-8", &body);
+            }
+            #[cfg(not(feature = "cloud"))]
             respond(stream, 200, "text/plain", "ok");
             return;
         }

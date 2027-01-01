@@ -1345,3 +1345,367 @@ fn c09_error_no_stacktrace() {
         );
     }
 }
+
+// ---- C10: the admin plane and the minimal public health ----
+
+/// C10: a cloud config with an explicit admin port (the tests never share
+/// the default 8183 with each other).
+#[cfg(feature = "cloud")]
+fn c10_config(admin_port: u16) -> String {
+    format!(
+        "profile = \"cloud\"\n[scheduler]\nenabled = \"false\"\n[cloud]\nadmin_port = \"{admin_port}\"\n"
+    )
+}
+
+/// C10: serve with an explicit admin port and (optionally) the admin
+/// token, capturing stderr so a test can assert the token never reaches
+/// the log. Returns the public server, the admin base URL and the log
+/// path.
+#[cfg(feature = "cloud")]
+fn start_admin(
+    home: &Path,
+    config: &str,
+    admin_port: u16,
+    token: Option<&str>,
+) -> (Server, String, PathBuf) {
+    std::fs::write(home.join("config.toml"), config).unwrap();
+    let init = Command::new(env!("CARGO_BIN_EXE_rainbow-cloud"))
+        .args(["init"])
+        .env("RAINBOW_HOME", home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .output()
+        .expect("run init");
+    assert!(
+        init.status.success(),
+        "init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let port = free_port();
+    let log = home.join("serve.log");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rainbow-cloud"));
+    cmd.args(["serve", &format!("127.0.0.1:{port}")])
+        .env("RAINBOW_HOME", home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            std::fs::File::create(&log).expect("create serve log"),
+        ));
+    if let Some(token) = token {
+        cmd.env("RAINBOW_ADMIN_TOKEN", token);
+    }
+    let child = cmd.spawn().expect("spawn serve");
+    let base = format!("http://127.0.0.1:{port}");
+    let admin_base = format!("http://127.0.0.1:{admin_port}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let admin_up = TcpStream::connect(("127.0.0.1", admin_port)).is_ok();
+        if probe(port) && admin_up {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server or admin port did not come up"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (
+        Server {
+            child,
+            base,
+            home: home.to_path_buf(),
+        },
+        admin_base,
+        log,
+    )
+}
+
+/// C10: seed the numbers the admin stats must show - one month-to-date
+/// usage row at 84% of the $25 cap and one story awaiting a model gist
+/// (a non-fixture source, so the backlog count sees it).
+#[cfg(feature = "cloud")]
+fn seed_admin_numbers(home: &Path) {
+    let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+    conn.execute(
+        "INSERT INTO model_usage(task,story_id,model,prompt_tokens,completion_tokens,cost,created) VALUES('summary',1,'m',1200,80,21.0,strftime('%s','now'))",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,source,topic,body,significance,revision,published,created) VALUES('https://example.invalid/c10','C10 seed','C10 Test Wire','world',?1,5,1,strftime('%s','now'),strftime('%s','now'))",
+        rusqlite::params!["x".repeat(200)],
+    )
+    .unwrap();
+}
+
+/// C10: the public health probe is minimal - exactly `{"ok":true,
+/// "version":"..."}` and nothing else (cloud-plan.md §3.5): no DB, no
+/// budget, no path, no address. The local build keeps its plain "ok".
+#[cfg(feature = "cloud")]
+#[test]
+fn c10_public_healthz_minimal() {
+    let home = temp_home("c10-healthz");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    let r = req(&srv.base, "GET", "/healthz");
+    assert_eq!(r.status, 200);
+    assert!(
+        r.headers.contains("content-type: application/json"),
+        "healthz is JSON: {}",
+        r.headers
+    );
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("healthz parses");
+    assert_eq!(
+        v.as_object().map(serde_json::Map::len),
+        Some(2),
+        "exactly two keys: {}",
+        r.body
+    );
+    assert_eq!(v["ok"], serde_json::json!(true));
+    assert_eq!(v["version"], serde_json::json!(env!("CARGO_PKG_VERSION")));
+    for banned in [
+        "sqlite",
+        "budget",
+        "db",
+        "/home",
+        "127.0.0.1",
+        "8183",
+        ".rs",
+        "src/",
+    ] {
+        assert!(
+            !r.body.contains(banned),
+            "healthz leaks \"{banned}\": {}",
+            r.body
+        );
+    }
+    // HEAD answers the same probe without a body.
+    let h = req(&srv.base, "HEAD", "/healthz");
+    assert_eq!(h.status, 200);
+    assert!(h.body.is_empty(), "HEAD carries no body");
+}
+
+/// C10: the public `/stats` stays removed in the cloud build (C01/C02
+/// compiled it out; C10 keeps it that way - the ops numbers live on the
+/// loopback admin port only).
+#[cfg(feature = "cloud")]
+#[test]
+fn c10_public_stats_404() {
+    let home = temp_home("c10-stats404");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    assert_eq!(req(&srv.base, "GET", "/stats").status, 404);
+    assert_eq!(req(&srv.base, "GET", "/admin/stats").status, 404);
+}
+
+/// C10: with `RAINBOW_ADMIN_TOKEN` set, every admin endpoint demands it
+/// (401 without or wrong, 200 with), and the token never reaches the log.
+#[cfg(feature = "cloud")]
+#[test]
+fn c10_admin_requires_token() {
+    let home = temp_home("c10-token");
+    let admin_port = free_port();
+    // A synthetic value for the test; never a real secret anywhere.
+    let token = "c10-test-token";
+    let (_srv, admin_base, log) =
+        start_admin(&home, &c10_config(admin_port), admin_port, Some(token));
+    for path in ["/admin/stats", "/admin/readyz", "/admin/metrics"] {
+        let none = req(&admin_base, "GET", path);
+        assert_eq!(none.status, 401, "{path} without a token");
+        assert!(none.body.contains("unauthorized"), "{path} says why");
+        let wrong = req_with(
+            &admin_base,
+            "GET",
+            path,
+            &[("x-rainbow-admin-token", "not-the-token")],
+        );
+        assert_eq!(wrong.status, 401, "{path} with a wrong token");
+        let ok = req_with(
+            &admin_base,
+            "GET",
+            path,
+            &[("x-rainbow-admin-token", token)],
+        );
+        assert_eq!(ok.status, 200, "{path} with the token");
+    }
+    // The token never appears in the serve log (cloud-plan.md §3.5).
+    let log_text = std::fs::read_to_string(&log).unwrap();
+    assert!(!log_text.contains(token), "the token must never be logged");
+}
+
+/// C10: the admin listener binds loopback only - it answers on the admin
+/// port over 127.0.0.1, never on the public port, and the listening
+/// socket itself is 127.0.0.1-bound (the Linux /proc view pins the
+/// address, not just the code path).
+#[cfg(feature = "cloud")]
+#[test]
+fn c10_admin_bound_loopback() {
+    let home = temp_home("c10-loopback");
+    let admin_port = free_port();
+    let (srv, admin_base, _log) = start_admin(&home, &c10_config(admin_port), admin_port, None);
+    // The admin plane answers on its own loopback port...
+    assert_eq!(req(&admin_base, "GET", "/admin/stats").status, 200);
+    // ...and the public port knows nothing about it.
+    for path in ["/admin", "/admin/stats", "/admin/readyz", "/admin/metrics"] {
+        assert_eq!(
+            req(&srv.base, "GET", path).status,
+            404,
+            "{path} must not be registered on the public port"
+        );
+    }
+    // The listening socket for the admin port is 127.0.0.1-bound (0100007F
+    // in /proc/net/tcp), never 0.0.0.0 (00000000). Skipped where /proc is
+    // not available; the bind-address unit test pins the code path.
+    if let Ok(proc) = std::fs::read_to_string("/proc/net/tcp") {
+        let needle = format!(":{admin_port:04X}");
+        // /proc/net/tcp fields: sl, local_address, rem_address, st.
+        let fields = |line: &str| {
+            let mut f = line.split_whitespace();
+            f.next();
+            let local = f.next().unwrap_or("").to_string();
+            f.next();
+            let state = f.next().unwrap_or("").to_string();
+            (local, state)
+        };
+        let listening = proc.lines().any(|line| {
+            let (local, state) = fields(line);
+            state == "0A" && local.ends_with(&needle)
+        });
+        assert!(listening, "the admin port should be listening");
+        let loopback_only = proc.lines().all(|line| {
+            let (local, state) = fields(line);
+            state != "0A" || !local.ends_with(&needle) || local.starts_with("0100007F:")
+        });
+        assert!(
+            loopback_only,
+            "the admin port must listen on 127.0.0.1 only"
+        );
+    }
+}
+
+/// C10: the admin stats carry the owner's numbers - month-to-date model
+/// spend vs the $25/month cap, percent used, the stories-awaiting-gist
+/// backlog - plus the rest of the §9 surface, and nothing reader-side.
+#[cfg(feature = "cloud")]
+#[test]
+fn c10_admin_stats_have_owner_numbers() {
+    let home = temp_home("c10-owner-numbers");
+    let admin_port = free_port();
+    let (_srv, admin_base, _log) = start_admin(&home, &c10_config(admin_port), admin_port, None);
+    seed_admin_numbers(&home);
+    let r = req(&admin_base, "GET", "/admin/stats");
+    assert_eq!(r.status, 200);
+    assert!(
+        r.headers.contains("content-type: application/json"),
+        "{}",
+        r.headers
+    );
+    assert!(
+        r.headers.contains("cache-control: no-store"),
+        "stats are never cached: {}",
+        r.headers
+    );
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("stats parse");
+    // The owner numbers (cloud-plan.md §9, $25/month cap decision).
+    assert_eq!(v["budget"]["month_spend_usd"], serde_json::json!(21.0));
+    assert_eq!(v["budget"]["monthly_cap_usd"], serde_json::json!(25.0));
+    assert_eq!(v["budget"]["percent_used"].as_f64(), Some(84.0));
+    assert_eq!(v["budget"]["state"], serde_json::json!("near_limit"));
+    assert_eq!(v["budget"]["gist_backlog"], serde_json::json!(1));
+    assert_eq!(v["assets"], serde_json::json!(0), "the cloud has no images");
+    assert!(v["db_bytes"].as_u64().unwrap_or(0) > 0, "database size");
+    assert!(v["uptime_secs"].is_number());
+    assert_eq!(v["version"], serde_json::json!(env!("CARGO_PKG_VERSION")));
+    assert!(v["routes"].is_array());
+    assert!(v["cache"]["hit_ratio_percent"].is_number());
+    assert!(v["jobs"]["queued"].is_number());
+    assert_eq!(v["provider"]["month_calls"].as_i64(), Some(1));
+    assert!(v["recent_errors"].is_array());
+    assert!(v["last_ingest"].as_i64().unwrap_or(0) > 0);
+    // Privacy: no address, no path, no story URL or text anywhere.
+    for banned in ["127.0.0.1", "0.0.0.0", "sqlite", "/home", "example.invalid"] {
+        assert!(
+            !r.body.contains(banned),
+            "stats leak \"{banned}\" in the response"
+        );
+    }
+    // Readiness answers, metrics scrape.
+    let ready = req(&admin_base, "GET", "/admin/readyz");
+    assert_eq!(ready.status, 200);
+    assert!(ready.body.contains("\"ok\":true"), "{}", ready.body);
+    let m = req(&admin_base, "GET", "/admin/metrics");
+    assert_eq!(m.status, 200);
+    assert!(m.headers.contains("text/plain"), "{}", m.headers);
+    assert!(
+        m.body.contains("rainbow_budget_month_spend_usd 21"),
+        "{}",
+        m.body
+    );
+    assert!(m.body.contains("rainbow_gist_backlog 1"), "{}", m.body);
+}
+
+/// C10: `rainbow-cloud admin stats` prints the human summary straight
+/// from the local database (works over SSH), and an unknown subcommand
+/// is a usage error.
+#[cfg(feature = "cloud")]
+#[test]
+fn c10_admin_stats_cli_prints_summary() {
+    let home = temp_home("c10-cli");
+    std::fs::write(home.join("config.toml"), CLOUD_CONFIG).unwrap();
+    let init = Command::new(env!("CARGO_BIN_EXE_rainbow-cloud"))
+        .args(["init"])
+        .env("RAINBOW_HOME", &home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .output()
+        .expect("run init");
+    assert!(
+        init.status.success(),
+        "init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    seed_admin_numbers(&home);
+    let out = Command::new(env!("CARGO_BIN_EXE_rainbow-cloud"))
+        .args(["admin", "stats"])
+        .env("RAINBOW_HOME", &home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .env_remove("RAINBOW_ADMIN_TOKEN")
+        .output()
+        .expect("run admin stats");
+    assert!(
+        out.status.success(),
+        "admin stats: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        text.contains(&format!("version: {}", env!("CARGO_PKG_VERSION"))),
+        "{text}"
+    );
+    assert!(
+        text.contains("month spend $21.00 of $25.00 cap (84.0% used)"),
+        "{text}"
+    );
+    assert!(text.contains("state near_limit"), "{text}");
+    assert!(text.contains("backlog awaiting a model gist: 1"), "{text}");
+    assert!(text.contains("last ingest:"), "{text}");
+    assert!(text.contains("assets: 0"), "{text}");
+    assert!(text.contains("admin port"), "{text}");
+    let bad = Command::new(env!("CARGO_BIN_EXE_rainbow-cloud"))
+        .args(["admin", "nope"])
+        .env("RAINBOW_HOME", &home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .output()
+        .expect("run admin nope");
+    assert!(!bad.status.success(), "an unknown subcommand fails");
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("usage: rainbow-cloud admin stats"),
+        "{}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+}
