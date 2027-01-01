@@ -385,21 +385,6 @@ pub struct Figure {
     pub sentence: String,
 }
 
-/// T84: a structured chart row for the `charts` feature. `sentence` is
-/// copied verbatim from the stored text and `label`, `value` and `unit`
-/// all appear inside that sentence, so every plotted number traces back
-/// to a sentence the article already states. Nothing here is ever drawn
-/// as model-authored SVG; the code draws from these rows (T85).
-#[derive(Debug, Clone, PartialEq)]
-pub struct SpecFigure {
-    /// "bars" or "timeline".
-    pub kind: String,
-    pub label: String,
-    pub value: String,
-    pub unit: String,
-    pub sentence: String,
-}
-
 pub fn keywords(q: &str) -> Vec<String> {
     q.split_whitespace()
         .map(|w| {

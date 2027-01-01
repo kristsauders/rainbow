@@ -3020,15 +3020,7 @@ fn figures_job_is_revision_pinned_and_read_path_is_model_free() {
         unit: "million".into(),
         sentence: "Sales rose $1.2 million last year.".into(),
     }];
-    write_figures(
-        &conn,
-        s.id,
-        1,
-        &figures_to_json(&stored),
-        "[]",
-        "test-model",
-    )
-    .unwrap();
+    write_figures(&conn, s.id, 1, &figures_to_json(&stored), "test-model").unwrap();
     assert_eq!(figures_for_story(&conn, &s), stored);
     assert_eq!(task_budget_used(&conn, "figures", now()), 0);
     // A correction bumps the revision: the stale row no longer applies and
@@ -3041,15 +3033,7 @@ fn figures_job_is_revision_pinned_and_read_path_is_model_free() {
     assert!(figs2.iter().all(|f| s2.body.contains(&f.sentence)));
     assert_eq!(task_budget_used(&conn, "figures", now()), 0);
     // The worker re-pins at the new revision; the read path follows.
-    write_figures(
-        &conn,
-        s.id,
-        2,
-        &figures_to_json(&stored),
-        "[]",
-        "test-model",
-    )
-    .unwrap();
+    write_figures(&conn, s.id, 2, &figures_to_json(&stored), "test-model").unwrap();
     assert_eq!(figures_for_story(&conn, &s2), stored);
     // Retention cascades the cache with the story (S01).
     try_prune_old_at(&conn, 30, now()).unwrap();
@@ -3160,68 +3144,6 @@ fn health_budget_cluster_message_is_honest() {
         "cluster must not claim a fallback that does not exist: {}",
         cluster.message
     );
-}
-
-/// T84: chart spec rows are accepted only when fully grounded. The model
-/// may propose anything; only rows whose sentence appears verbatim in the
-/// body and whose label/value/unit appear inside that sentence survive.
-/// Malformed JSON falls back to the extractive result (an empty spec), so
-/// no ungrounded number can ever reach a chart.
-#[test]
-fn figure_spec_rejects_ungrounded_rows() {
-    let body = "Harvest yields rose 12 percent to 4.5 million tons, the ministry \
-                said. The festival began on March 3 in the valley.";
-    // Two grounded rows: a bars row and a timeline row with an empty unit.
-    let good = concat!(
-        "Sure, here you go: [{\"type\": \"bars\", \"label\": \"Harvest yields\", ",
-        "\"value\": \"12\", \"unit\": \"percent\", \"sentence\": \"Harvest yields rose 12 percent to 4.5 million tons, the ministry said.\"}, ",
-        "{\"type\": \"timeline\", \"label\": \"festival\", \"value\": \"March 3\", \"unit\": \"\", ",
-        "\"sentence\": \"The festival began on March 3 in the valley.\"}]",
-    );
-    let rows = extract_figure_spec(good, body);
-    assert_eq!(rows.len(), 2, "both grounded rows survive: {rows:?}");
-    assert_eq!(rows[0].kind, "bars");
-    assert_eq!(rows[0].value, "12");
-    assert_eq!(rows[1].kind, "timeline");
-    assert_eq!(rows[1].unit, "");
-    // A numeric value is stringified and must still appear in the sentence.
-    let numeric = r#"[{"type": "bars", "label": "Harvest yields", "value": 12, "unit": "percent", "sentence": "Harvest yields rose 12 percent to 4.5 million tons, the ministry said."}]"#;
-    let rows = extract_figure_spec(numeric, body);
-    assert_eq!(
-        rows.len(),
-        1,
-        "a numeric value is kept when grounded: {rows:?}"
-    );
-    assert_eq!(rows[0].value, "12");
-    // Each grounding failure rejects the row on its own.
-    let rejected = [
-        // Sentence not in the body at all.
-        r#"[{"type": "bars", "label": "Harvest yields", "value": "12", "unit": "percent", "sentence": "Stocks rose 9 percent."}]"#,
-        // Label not in the sentence.
-        r#"[{"type": "bars", "label": "Unemployment", "value": "12", "unit": "percent", "sentence": "Harvest yields rose 12 percent to 4.5 million tons, the ministry said."}]"#,
-        // Value not in the sentence (an invented number).
-        r#"[{"type": "bars", "label": "Harvest yields", "value": "99", "unit": "percent", "sentence": "Harvest yields rose 12 percent to 4.5 million tons, the ministry said."}]"#,
-        // Unit not in the sentence.
-        r#"[{"type": "bars", "label": "Harvest yields", "value": "12", "unit": "bushels", "sentence": "Harvest yields rose 12 percent to 4.5 million tons, the ministry said."}]"#,
-        // Unknown chart type.
-        r#"[{"type": "pie", "label": "Harvest yields", "value": "12", "unit": "percent", "sentence": "Harvest yields rose 12 percent to 4.5 million tons, the ministry said."}]"#,
-        // Empty label.
-        r#"[{"type": "bars", "label": "", "value": "12", "unit": "percent", "sentence": "Harvest yields rose 12 percent to 4.5 million tons, the ministry said."}]"#,
-    ];
-    for reply in rejected {
-        assert!(
-            extract_figure_spec(reply, body).is_empty(),
-            "ungrounded row rejected: {reply}"
-        );
-    }
-    // Malformed JSON (or no JSON) yields nothing: the caller keeps the
-    // extractive figures instead.
-    for reply in ["not json at all", "", "[{broken", "{\"type\": \"bars\"}"] {
-        assert!(
-            extract_figure_spec(reply, body).is_empty(),
-            "malformed reply yields an empty spec: {reply:?}"
-        );
-    }
 }
 
 /// T84: the `spec` column migration is idempotent and gives old databases

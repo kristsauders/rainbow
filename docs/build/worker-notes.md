@@ -1712,6 +1712,31 @@ owner live testing).
   chars, T69 design: thin stories get no gist) plus one straggler that a tick
   later picked up. Today's stories: 61/76 covered; feed page 1: 16/20, the 4
   missing all thin by design.
+- 2027-01-01 charts removed (owner direction, decision entry added):
+  the owner inspected a live chart (story 208) and found overlapping
+  labels/bars, a doubled unit ("0.4% %") and percent values plotted on the
+  same scale as gigawatts with a single-unit footer. Confirmed in the
+  served SVG and a CDP element screenshot. Removed: `figures-chart@1`
+  prompt, `SpecFigure` + spec grounding (`extract_figure_spec`,
+  `spec_rows_from_json`, `spec_field`, `spec_json_array`), `stored_fig_spec`,
+  `charts_from_spec` + SVG drawing + chart CSS, `feature.charts` flag and
+  its live-config entry, spec-writing in `generate_figures`/`write_figures`
+  (now `(figures_json, model)`), and the T84/T85 tests. The grounded
+  typed-sentence figure list (`figures@1`) is untouched and is now the only
+  figures rendering. The legacy `story_figures.spec` column stays (nothing
+  reads it; no destructive migration). Gate: fmt, clippy -D warnings,
+  cargo test --workspace, validate_build, check_packet, check_public,
+  reading-flow (real Chrome, console_errors=0) all ok.
+- 2027-01-01 timeline audit (owner request): 75 of 1051 summarized stories
+  carry timelines (the summary@2 prompt already asks for them only for
+  dated event sequences and grounds every entry against the body). Entry
+  distribution: 16 one-entry, 12 two, 19 three, 14 four, 14 five. 13 of 75
+  have near-duplicate entries (two entries sharing a digit run; all recent
+  story ids). 25 of 75 are revision >= 2 stories, but genuine event
+  timelines (truce sequences, a shooting) arrive as single stories, so a
+  revision-only restriction would lose them. Options put to the owner:
+  keep as-is, drop one-entry timelines, add an entry near-dup guard. No
+  prompt/threshold change made (needs eval + decision entry).
 
 ## Task note template
 

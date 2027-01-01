@@ -44,12 +44,11 @@ fn preference_topic_error() -> String {
 /// The feature flags `/stats` reports (owner 2027-01-01). Kept explicit so
 /// the snapshot is a stable contract; a flag added to code but not here is
 /// simply not reported.
-const KNOWN_FEATURES: [&str; 14] = [
+const KNOWN_FEATURES: [&str; 13] = [
     "gravity",
     "forms",
     "quiet_marker",
     "voices",
-    "charts",
     "ask_questions",
     "ask_stream",
     "content_visibility",

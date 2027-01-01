@@ -1414,3 +1414,29 @@ answer. The first four change what he will experience or something he decided.
   daily limits were the binding constraint).
 - **Status:** accepted (owner instruction 2027-01-01); live config updated,
   backups kept.
+
+## 2027-01-01 — Remove the code-drawn SVG charts (feature.charts)
+- **Decision:** owner direction after inspecting a live chart (story 208,
+  climate highs/lows): remove the `charts` feature entirely. The
+  `figures-chart@1` prompt, the grounded-spec pipeline (`SpecFigure`,
+  spec JSON, grounding checks), the SVG drawing code, the chart CSS and
+  the `feature.charts` flag are all deleted. The extractive/model figure
+  list (grounded number sentences, `figures@1`) is untouched and remains
+  the only figures rendering.
+- **Why:** the rendered chart was not usable: labels collided with bars
+  and values, the unit was doubled ("0.4% %"), and rows with different
+  units (percent vs gigawatts) were plotted on one shared scale with a
+  footer claiming a single unit. Bars of incomparable quantities invite
+  false comparisons. The grounded typed-sentence list carries the same
+  facts without the false comparison.
+- **Alternatives:** keep charts restricted to single-unit stories
+  (rejected for now: the pipeline cannot reliably tell unit equivalence,
+  and the owner judged the value low); improve label layout only
+  (rejected: does not fix the mixed-units problem).
+- **Status:** accepted (owner direction 2027-01-01). The legacy
+  `story_figures.spec` column stays in the schema (harmless, nothing
+  reads it); old spec rows are simply ignored. `feature.charts` removed
+  from the live config. Timelines audit (owner request, same day): 75
+  stories carry timelines, 13 have near-duplicate entries; owner is
+  considering restricting timelines to unfolding events — decision
+  pending, no change made yet.

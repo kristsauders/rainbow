@@ -7,11 +7,11 @@ use crate::{
     config_entries, dedupe_versions, feature_enabled, feed_order_with, figures_for_story,
     get_story, gists_for, gravity_adjacent, linkify_urls, load_stories_lite, meta_line, now,
     parse_opml, quiet_source_names, read_map, read_next, reading_time, scheduler_config,
-    source_health_detail, stored_fig_spec, story_timeline_entries, summary_for, thumbs_for,
-    topic_deltas, url_encode, weekly_worth_it, what_changed,
+    source_health_detail, story_timeline_entries, summary_for, thumbs_for, topic_deltas,
+    url_encode, weekly_worth_it, what_changed,
 };
 use rainbow_config::ui_defaults_from;
-use rainbow_core::{Figure, MONTHS, SpecFigure, esc, esc_md, plain_text, truncate_lead};
+use rainbow_core::{Figure, MONTHS, esc, esc_md, plain_text, truncate_lead};
 use rainbow_enrich::figures_from;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
@@ -780,22 +780,13 @@ pub(crate) fn diary_html(conn: &Connection) -> String {
     )
 }
 
-/// Figures shown on the page/sheet: with `feature.charts` on and a
-/// non-empty current-revision spec, code-drawn inline SVG charts replace
-/// the typed sentences; otherwise the extraction stays pure, while any
-/// figure whose sentence is already visible in the story timeline is
-/// dropped there so the reader never sees the same sentence twice.
+/// Figures shown on the page/sheet: the typed, grounded sentences from the
+/// stored extraction. While a figure's sentence is already visible in the
+/// story timeline it is dropped there so the reader never sees the same
+/// sentence twice. (The code-drawn SVG charts that once replaced this list
+/// were removed 2027-01-01: mixed units made them uncomparable and the
+/// labels collided; see docs/decisions.md.)
 pub(crate) fn figures_html_for_story(conn: &Connection, s: &Story) -> String {
-    // T85: draw from the validated spec rows when the charts flag is on.
-    // An empty/absent spec falls through to the typed-sentence fallback.
-    if feature_enabled(&config_entries(), "charts")
-        && let Some(spec) = stored_fig_spec(conn, s.id, s.revision)
-    {
-        let charts = charts_from_spec(&spec);
-        if !charts.is_empty() {
-            return charts;
-        }
-    }
     let timeline = story_timeline_entries(s);
     let figures = figures_for_story(conn, s);
     let kept: Vec<Figure> = figures
@@ -806,215 +797,6 @@ pub(crate) fn figures_html_for_story(conn: &Connection, s: &Story) -> String {
         })
         .collect();
     figures_from(&kept)
-}
-
-/// T85: render validated chart spec rows as small inline SVGs built only
-/// from code-drawn paths. Bars start at zero and are labelled directly;
-/// the unit and source are stated and a screen-reader text version lists
-/// every value and source sentence, so no meaning is trapped in the
-/// graphic. Rows with an empty sentence cannot trace to a validated
-/// sentence and are never drawn. Returns empty when nothing is drawable,
-/// so the caller keeps the typed-sentence fallback.
-pub(crate) fn charts_from_spec(spec: &[SpecFigure]) -> String {
-    let grounded: Vec<&SpecFigure> = spec
-        .iter()
-        .filter(|r| !r.sentence.trim().is_empty())
-        .collect();
-    let bars: Vec<&SpecFigure> = grounded
-        .iter()
-        .copied()
-        .filter(|r| r.kind == "bars")
-        .take(4)
-        .collect();
-    let timeline: Vec<&SpecFigure> = grounded
-        .iter()
-        .copied()
-        .filter(|r| r.kind == "timeline")
-        .take(5)
-        .collect();
-    let mut out = String::new();
-    if !bars.is_empty() {
-        out.push_str(&bars_chart_svg(&bars));
-    }
-    if !timeline.is_empty() {
-        out.push_str(&timeline_chart_svg(&timeline));
-    }
-    out
-}
-
-/// T85: the first number in a value string (commas and one decimal point
-/// allowed), for proportional bar widths. Unparseable values yield 0 and
-/// draw a minimal stub bar; the exact value still appears as text.
-fn chart_number(value: &str) -> f64 {
-    let mut num = String::new();
-    let mut seen = false;
-    for c in value.chars() {
-        if c.is_ascii_digit() {
-            num.push(c);
-            seen = true;
-        } else if c == '.' && seen && !num.contains('.') {
-            num.push(c);
-        } else if seen {
-            break;
-        }
-    }
-    num.parse().unwrap_or(0.0)
-}
-
-/// T85: keep a label short enough to sit beside its bar without overflow.
-fn chart_truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
-        t.push('\u{2026}');
-        t
-    }
-}
-
-/// T85: the screen-reader text version — every value, unit and source
-/// sentence, so the chart is never only a picture.
-fn chart_text_version(rows: &[&SpecFigure]) -> String {
-    rows.iter()
-        .map(|r| {
-            let unit = if r.unit.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", r.unit)
-            };
-            format!("{}: {}{}. {}", r.label, r.value, unit, r.sentence)
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// T85: horizontal bar chart. One accent colour (no hue coding), bars
-/// start at the zero baseline on the left, each labelled directly, with
-/// the value and unit at the bar end. Row counts are tiny and bounded, so
-/// the usize→f64 casts for geometry are lossless in practice.
-#[allow(clippy::cast_precision_loss)]
-fn bars_chart_svg(bars: &[&SpecFigure]) -> String {
-    use std::fmt::Write as _;
-    let unit = bars
-        .iter()
-        .map(|b| b.unit.as_str())
-        .find(|u| !u.is_empty())
-        .unwrap_or("");
-    let row_h = 34.0;
-    let label_w = 110.0;
-    let plot_w = 170.0;
-    let height = row_h * bars.len() as f64 + 16.0;
-    let vals: Vec<f64> = bars.iter().map(|b| chart_number(&b.value)).collect();
-    let max = vals.iter().copied().fold(0.0f64, f64::max).max(1.0);
-    let aria = bars
-        .iter()
-        .map(|b| format!("{} {}", b.label, b.value))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut svg = String::new();
-    let _ = write!(
-        svg,
-        "<svg role=\"img\" aria-label=\"Bar chart: {}\" viewBox=\"0 0 400 {:.0}\" width=\"400\" height=\"{:.0}\" xmlns=\"http://www.w3.org/2000/svg\">",
-        esc(&aria),
-        height,
-        height
-    );
-    // Zero baseline: every bar starts here.
-    let _ = write!(
-        svg,
-        "<line x1=\"{label_w:.0}\" y1=\"6\" x2=\"{label_w:.0}\" y2=\"{:.0}\" stroke=\"var(--line)\" stroke-width=\"1\"/>",
-        height - 10.0
-    );
-    for (i, b) in bars.iter().enumerate() {
-        let y = 8.0 + i as f64 * row_h;
-        let w = ((vals[i] / max) * plot_w).max(2.0);
-        let _ = write!(
-            svg,
-            "<text x=\"0\" y=\"{:.0}\" class=\"chart-label\">{}</text>",
-            y + 15.0,
-            esc(&chart_truncate(&b.label, 20))
-        );
-        let _ = write!(
-            svg,
-            "<rect x=\"{label_w:.0}\" y=\"{y:.0}\" width=\"{w:.1}\" height=\"20\" rx=\"2\" fill=\"var(--accent)\"/>",
-        );
-        let unit_txt = if b.unit.is_empty() {
-            String::new()
-        } else {
-            format!(" {}", esc(&b.unit))
-        };
-        let _ = write!(
-            svg,
-            "<text x=\"{:.1}\" y=\"{:.0}\" class=\"chart-value\">{}{}</text>",
-            label_w + w + 6.0,
-            y + 15.0,
-            esc(&b.value),
-            unit_txt
-        );
-    }
-    svg.push_str("</svg>");
-    format!(
-        "<figure class=\"chart\" data-chart=\"bars\">{svg}<figcaption class=\"chart-caption\"><span class=\"chart-unit\">{}</span><span class=\"sr\">{}</span></figcaption></figure>",
-        if unit.is_empty() {
-            String::new()
-        } else {
-            format!("Unit: {}.", esc(unit))
-        },
-        esc(&chart_text_version(bars))
-    )
-}
-
-/// T85: dated timeline. A vertical spine with one dot per entry, the date
-/// and label drawn directly beside it, in the same single accent colour.
-/// Row counts are tiny and bounded, so the usize→f64 casts are lossless.
-#[allow(clippy::cast_precision_loss)]
-fn timeline_chart_svg(rows: &[&SpecFigure]) -> String {
-    use std::fmt::Write as _;
-    let row_h = 44.0;
-    let height = row_h * rows.len() as f64 + 12.0;
-    let aria = rows
-        .iter()
-        .map(|r| format!("{} {}", r.value, r.label))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut svg = String::new();
-    let _ = write!(
-        svg,
-        "<svg role=\"img\" aria-label=\"Timeline: {}\" viewBox=\"0 0 400 {:.0}\" width=\"400\" height=\"{:.0}\" xmlns=\"http://www.w3.org/2000/svg\">",
-        esc(&aria),
-        height,
-        height
-    );
-    // Vertical spine the dots sit on.
-    let _ = write!(
-        svg,
-        "<line x1=\"10\" y1=\"8\" x2=\"10\" y2=\"{:.0}\" stroke=\"var(--line)\" stroke-width=\"1\"/>",
-        height - 4.0
-    );
-    for (i, r) in rows.iter().enumerate() {
-        let y = 16.0 + i as f64 * row_h;
-        let _ = write!(
-            svg,
-            "<circle cx=\"10\" cy=\"{y:.0}\" r=\"4\" fill=\"var(--accent)\"/>",
-        );
-        let _ = write!(
-            svg,
-            "<text x=\"26\" y=\"{:.0}\" class=\"chart-date\">{}</text>",
-            y - 2.0,
-            esc(&chart_truncate(&r.value, 24))
-        );
-        let _ = write!(
-            svg,
-            "<text x=\"26\" y=\"{:.0}\" class=\"chart-tl-label\">{}</text>",
-            y + 15.0,
-            esc(&chart_truncate(&r.label, 40))
-        );
-    }
-    svg.push_str("</svg>");
-    format!(
-        "<figure class=\"chart\" data-chart=\"timeline\">{svg}<figcaption class=\"chart-caption\"><span class=\"sr\">{}</span></figcaption></figure>",
-        esc(&chart_text_version(rows))
-    )
 }
 
 /// S02: the "The gist" panel — a grounded generated summary; the quiet

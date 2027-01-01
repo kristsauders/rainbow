@@ -165,18 +165,6 @@ figure{margin:1.5rem 0}
 .figure{display:block;background:var(--card);border-left:3px solid var(--accent);border-radius:0 7px 7px 0;padding:.65rem .9rem;margin:.6rem 0;font:500 1rem/1.45 var(--sans);max-width:66ch}
 .figure strong{font:600 1.15rem/1.2 var(--serif);color:var(--fg);margin-right:.25rem}
 .figure-src{display:block;margin-top:.25rem;font:400 .92rem/1.5 var(--sans);color:var(--mut)}
-/* T85: code-drawn charts. One accent colour (no hue coding), bars start
-   at zero, labels sit directly beside their bar; the figcaption states the
-   unit and the sr-only text version lists every value and source sentence.
-   Inline SVG elements only, no <script>, so the CSP img-src stays as is. */
-.chart{margin:.8rem 0;max-width:66ch}
-.chart svg{display:block;max-width:100%;height:auto}
-.chart-label{font:500 .85rem var(--sans);fill:var(--fg)}
-.chart-value{font:600 .85rem var(--sans);fill:var(--fg)}
-.chart-date{font:600 .85rem var(--sans);fill:var(--fg)}
-.chart-tl-label{font:400 .85rem var(--sans);fill:var(--mut)}
-.chart-caption{display:block;margin-top:.3rem;font:400 .85rem/1.5 var(--sans);color:var(--mut)}
-.chart-unit{font-weight:600;color:var(--fg)}
 .timeline{list-style:none;padding:0;margin:.4rem 0 1.2rem;border-left:2px solid var(--line);max-width:66ch}
 .timeline li{position:relative;padding:.2rem 0 .7rem 1.1rem;font-size:.95rem;line-height:1.5;color:var(--fg)}
 .timeline li:before{content:"";position:absolute;left:-5px;top:.62rem;width:8px;height:8px;border-radius:50%;background:var(--accent)}

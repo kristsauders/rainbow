@@ -219,7 +219,8 @@ mod tests {
     #[test]
     fn parse_config_strips_inline_comments_but_keeps_value_hashes() {
         // A trailing " # ..." comment must not glue itself to the value, or
-        // strategy_for("figures") would miss "model" and charts never run.
+        // strategy_for("figures") would miss "model" and the model figures
+        // path never runs.
         let (entries, _) = parse_config(
             "[agent]\nfigures.strategy = \"model\"  # owner note\n\
              summary.strategy = \"model\"\t# tab comment\n",

@@ -2,8 +2,8 @@
 //! main.rs (G19 step 1).
 use super::*;
 use crate::render::{
-    card_form, card_inner, charts_from_spec, civil_from_days, day_label, iso_day, iso_day_offset,
-    local_offset_secs, picture_rhythm, timeline_html, unix_day, weekday_name,
+    card_form, card_inner, civil_from_days, day_label, iso_day, iso_day_offset, local_offset_secs,
+    picture_rhythm, timeline_html, unix_day, weekday_name,
 };
 use rainbow_core::days_from_civil;
 use rainbow_store::SCHEMA;
@@ -1354,106 +1354,9 @@ fn t83_gist_paragraph_carries_system_voice() {
     );
 }
 
-/// T85: the code-drawn charts. Every rendered value traces to a validated
-/// sentence (the screen-reader text version lists each one), bars start at
-/// the zero baseline and are labelled directly, the unit and source are
-/// stated, and there is no script, no legend and no hue coding (one accent
-/// fill). Rows with an empty sentence are never drawn.
-#[test]
-fn t85_charts_draw_from_validated_spec() {
-    let spec = vec![
-        SpecFigure {
-            kind: "bars".into(),
-            label: "Harvest yields".into(),
-            value: "12".into(),
-            unit: "percent".into(),
-            sentence: "Harvest yields rose 12 percent to 4.5 million tons.".into(),
-        },
-        SpecFigure {
-            kind: "bars".into(),
-            label: "Festival crowds".into(),
-            value: "4.5".into(),
-            unit: "million".into(),
-            sentence: "Festival crowds reached 4.5 million in the valley.".into(),
-        },
-        SpecFigure {
-            kind: "timeline".into(),
-            label: "ceasefire".into(),
-            value: "March 3".into(),
-            unit: String::new(),
-            sentence: "The ceasefire began on March 3 in the valley.".into(),
-        },
-    ];
-    let html = charts_from_spec(&spec);
-    // Both chart kinds render as inline SVG with a role and a kind hook.
-    assert_eq!(html.matches("<svg role=\"img\"").count(), 2, "{html}");
-    assert!(html.contains("data-chart=\"bars\""), "{html}");
-    assert!(html.contains("data-chart=\"timeline\""), "{html}");
-    // Bars start at the zero baseline: every rect sits at the baseline x
-    // that the drawn baseline line marks.
-    let baseline = html
-        .split("<line x1=\"")
-        .nth(1)
-        .and_then(|r| r.split('"').next())
-        .unwrap_or("");
-    assert!(!baseline.is_empty(), "a zero baseline is drawn: {html}");
-    assert!(
-        html.contains(&format!("<rect x=\"{baseline}\"")),
-        "bars start at the zero baseline: {html}"
-    );
-    // Labels and values are drawn directly (text elements), the unit is
-    // stated in the caption, and the sr-only version lists every sentence.
-    assert!(
-        html.contains("class=\"chart-label\">Harvest yields"),
-        "{html}"
-    );
-    assert!(html.contains("class=\"chart-value\">12 percent"), "{html}");
-    assert!(
-        html.contains("Unit: percent."),
-        "the unit is stated: {html}"
-    );
-    assert!(
-        html.contains("Harvest yields rose 12 percent to 4.5 million tons."),
-        "the source sentence is in the text version: {html}"
-    );
-    assert!(
-        html.contains("The ceasefire began on March 3 in the valley."),
-        "the timeline sentence is in the text version: {html}"
-    );
-    // No script, no legend, no hue coding: the only fills are the accent
-    // and the neutral line token.
-    assert!(!html.contains("<script"), "no script in a chart: {html}");
-    assert!(!html.contains("legend"), "no legend: {html}");
-    let fills: Vec<&str> = html
-        .match_indices("fill=\"")
-        .map(|(i, _)| {
-            let rest = &html[i + 6..];
-            &rest[..rest.find('"').unwrap()]
-        })
-        .collect();
-    assert!(
-        fills
-            .iter()
-            .all(|f| *f == "var(--accent)" || *f == "var(--line)"),
-        "no hue coding, only accent+line: {fills:?}"
-    );
-    // A row with an empty sentence cannot trace to a validated sentence,
-    // so it is never drawn.
-    let ungrounded = vec![SpecFigure {
-        kind: "bars".into(),
-        label: "Ghost".into(),
-        value: "7".into(),
-        unit: String::new(),
-        sentence: "   ".into(),
-    }];
-    assert!(
-        charts_from_spec(&ungrounded).is_empty(),
-        "an empty-sentence row is not drawn"
-    );
-}
-
-/// T85: with no stored spec the story page keeps the typed-sentence
-/// figure fallback (never an empty chart, never a promise).
+/// Figures always render as the typed-sentence list (the code-drawn SVG
+/// charts were removed 2027-01-01: mixed units made them uncomparable).
+/// The page never shows an empty figures block or a promise of one.
 #[test]
 fn t85_figures_fall_back_to_typed_sentences_without_spec() {
     let conn = Connection::open_in_memory().unwrap();
@@ -1478,7 +1381,10 @@ fn t85_figures_fall_back_to_typed_sentences_without_spec() {
         html.contains("class=\"figure\""),
         "the typed-sentence fallback renders: {html}"
     );
-    assert!(!html.contains("<svg"), "no chart without a spec: {html}");
+    assert!(
+        !html.contains("<svg"),
+        "no SVG, only typed sentences: {html}"
+    );
 }
 
 fn t93_conn() -> Connection {
