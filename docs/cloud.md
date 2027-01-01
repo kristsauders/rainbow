@@ -77,7 +77,9 @@ trust is an open question (`docs/decisions.md`, T06). For N people, run N
 instances: cost is linear, ~$6-24/month each for tier A, plus model cost if
 they want it. A single shared instance with many readers would also hit the
 SQLite single-writer limit on the write paths (seen-marks, saves), though
-reads are cheap (feed p50 well under 100 ms on the home instance).
+reads are cheap (feed p50 well under 100 ms on the home instance). (A
+multi-user shape is sketched in `docs/proposals-multi-user-2027-01-01.md`;
+if it is ever adopted, this section changes.)
 
 ## Gotchas that are not about money
 
