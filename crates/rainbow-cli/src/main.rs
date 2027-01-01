@@ -99,7 +99,7 @@ pub(crate) use jobs::{
     enqueue_cluster_judgments, enqueue_figures_jobs, enqueue_head_comparisons,
     enqueue_head_summaries, enqueue_job, enqueue_research, enqueue_saved_summaries,
     enqueue_thin_article_fetches, enqueue_visible_summaries, enqueue_visit_comparisons,
-    prune_finished_jobs, requeue_leases, run_one_job, spawn_job_worker,
+    job_active_or_failed_today, prune_finished_jobs, requeue_leases, run_one_job, spawn_job_worker,
 };
 
 /// T34: health seam re-exported so the scheduler and the tests keep

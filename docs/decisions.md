@@ -1300,3 +1300,35 @@ answer. The first four change what he will experience or something he decided.
 - **Alternatives:** keep the page as a reference tab.
 - **Status:** accepted (owner proposed removal; implementer had no ideas to
   compare).
+
+## 2027-01-01 — Reader tools fully expanded by default
+- **Decision:** The "Reader tools" disclosure on the story page and in the
+  reader sheet ships with the `open` attribute (still collapsible, but open
+  by default).
+- **Why:** owner feedback: collapsed-by-default was not intuitive and the
+  tuck itself did not seem necessary.
+- **Alternatives:** remove the disclosure entirely (kept collapsible to stay
+  reversible).
+- **Status:** accepted (owner instruction 2027-01-01).
+
+## 2027-01-01 — On-demand gist enqueue on story view
+- **Decision:** Viewing a story whose stored text is at least 160 chars and
+  which has no current-revision summary enqueues one summary job (deduped per
+  story per day, daily model budget still gates calls, thin stories never
+  enqueue). The page renders without the gist until the worker processes it.
+- **Why:** the head backlog (`enqueue_visible_summaries`) only reaches
+  visible (sig > 0) stories, so search hits and deep links to invisible
+  stories stayed gist-less forever. Owner asked for gists to be available
+  more consistently. Verified 2026-12-31 store: all 873 visible stories with
+  text already had gists; the 1096 thick stories without one were all
+  invisible.
+- **Alternatives:** raise the head-backlog cap to cover invisible stories
+  (wastes budget on stories nobody reads); leave as is.
+- **Status:** accepted (owner direction 2027-01-01).
+
+## 2027-01-01 — Reader sheet and full page stay separate (deferred)
+- **Decision:** No change now. The sheet keeps its swipe gestures and the
+  full page stays the canonical URL.
+- **Why:** owner likes the swipe left/right but sees value in canonical
+  pages; will revisit.
+- **Status:** deferred by owner 2027-01-01.

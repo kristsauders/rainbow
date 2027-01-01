@@ -8,24 +8,24 @@ use crate::{
     background_html, card_inner, changed_since_read, chat_completion, chat_completion_stream,
     comparison_for, comparison_html, config_entries, consume_pairing, correction_notice, data_dir,
     deck_summary, delete_source, detect_trends, diary_html, discover_source_feeds, display_body,
-    enqueue_research, ensure_visit, esc, exhaustion_state, feature_enabled, figures_html_for_story,
-    get_story, gist_html, gists_for, gravity_move_reason, has_full_article, head_only,
-    host_without_port, install_opml, is_local_host, iso_day, issue_session, json, keywords,
-    layout_script, listen_cache_key, listen_segments, load_stories_by_ids, load_stories_lite,
-    load_stories_sorted, mark_read, mark_seen, media_content_type, model_same_set, now, open_db,
-    open_original_button, opml_export, page, page_with_head, pager_html, pair_page_html,
-    pairing_valid, paragraphs, params, parse_byte_range, parse_request, plain_text,
-    preferences_html, prompt_for, provider_for, query_params, quotes_for, quotes_html_for,
-    read_map, read_next_html, readable_body, reading_time, record_feedback, related_html,
-    related_versions_same, relative_time, remove_preference, render_feed_cards, research_result,
-    reset_learned_state, reset_source_backoff, resolve_strategy, respond, respond_not_found,
-    respond_redirect, respond_with_extra, route_label, safe_asset_rel, safe_snippet, save_story,
-    saved_ids, scheduler_config, search_article_fts, search_fts, search_ranked, set_api_route,
-    set_preference, settings_html, sources_html, sse_event, sse_open, stories_for_ranked_ids,
-    story_timeline, stream_bounded, suggested_questions_for, summary_for, toggle_source,
-    topic_feed_html, topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode,
-    visit_page_ids, warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered,
-    why_structured,
+    enqueue_job, enqueue_research, ensure_visit, esc, exhaustion_state, feature_enabled,
+    figures_html_for_story, get_story, gist_html, gists_for, gravity_move_reason, has_full_article,
+    head_only, host_without_port, install_opml, is_local_host, iso_day, issue_session,
+    job_active_or_failed_today, json, keywords, layout_script, listen_cache_key, listen_segments,
+    load_stories_by_ids, load_stories_lite, load_stories_sorted, mark_read, mark_seen,
+    media_content_type, model_same_set, now, open_db, open_original_button, opml_export, page,
+    page_with_head, pager_html, pair_page_html, pairing_valid, paragraphs, params,
+    parse_byte_range, parse_request, plain_text, preferences_html, prompt_for, provider_for,
+    query_params, quotes_for, quotes_html_for, read_map, read_next_html, readable_body,
+    reading_time, record_feedback, related_html, related_versions_same, relative_time,
+    remove_preference, render_feed_cards, research_result, reset_learned_state,
+    reset_source_backoff, resolve_strategy, respond, respond_not_found, respond_redirect,
+    respond_with_extra, route_label, safe_asset_rel, safe_snippet, save_story, saved_ids,
+    scheduler_config, search_article_fts, search_fts, search_ranked, set_api_route, set_preference,
+    settings_html, sources_html, sse_event, sse_open, stories_for_ranked_ids, story_timeline,
+    stream_bounded, suggested_questions_for, summary_for, toggle_source, topic_feed_html,
+    topic_tiles, undo_diary, unix_day_local, unsave_story, url_encode, visit_page_ids,
+    warm_head_jobs, welcome_panel_html, what_changed_html, why_clustered, why_structured,
 };
 
 /// Preference topics are learned labels, not free text: the API bounds
@@ -526,6 +526,19 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let read_time = reading_time(&full_body)
                 .map_or_else(String::new, |m| format!("<span>{m} min</span>"));
             let gist = gist_html(&conn, &s, voices);
+            // Owner 2027-01-01: on-demand gist. Viewing a story whose text
+            // is thick but has no current-revision summary enqueues one. The
+            // head backlog only reaches visible stories, so search hits and
+            // deep links used to stay gist-less forever. Queue-only, deduped
+            // per story per day; the job worker picks it up in seconds and
+            // the gist appears on the next load. The daily model budget still
+            // gates actual model calls; thin stories are never enqueued.
+            if summary_for(&conn, s.id, s.revision).is_none()
+                && full_body.chars().count() >= 160
+                && !job_active_or_failed_today(&conn, "summary", &s.id.to_string(), now())
+            {
+                let _ = enqueue_job(&conn, "summary", &s.id.to_string());
+            }
             let comparison = comparison_html(&conn, &s, &rel);
             let moved = gravity_move_reason(&conn, s.id);
             // T93: with the flag on, the reader-tools "Why this story?"
@@ -576,7 +589,7 @@ pub(crate) fn handle(stream: &mut TcpStream) {
             let html = page(
                 &s.title,
                 &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\"><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section>{why_section}<section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"{ask_stream}><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required>{suggested}<button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
+                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\" open><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section>{why_section}<section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"{ask_stream}><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required>{suggested}<button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
                     title = esc(&s.title),
                     dv_h1 = dv("source"),
                     dv_prose = dv("source"),

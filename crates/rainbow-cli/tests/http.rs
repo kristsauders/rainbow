@@ -2302,6 +2302,56 @@ fn http_article_job_fetch_is_guarded_and_records_failure() {
 }
 
 #[test]
+fn http_story_view_enqueues_ondemand_gist_when_text_exists() {
+    let srv = start();
+    // Owner 2027-01-01: the head backlog only reaches visible stories, so
+    // an invisible (sig=0) story with thick text stayed gist-less forever.
+    // Viewing its page must enqueue a summary job. The worker may pick it
+    // up within seconds, so the assertion is on job existence, not status.
+    let id: i64 = {
+        let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance) VALUES('https://example.com/ondemand-gist','On-demand gist target','TestWire','This story carries plenty of stored text, comfortably past the thin threshold, so a grounded gist is worth queueing when the page is viewed for the first time and the head backlog will never reach it because the story is invisible to the feed.','world',1,0)",
+            [],
+        )
+        .unwrap();
+        conn.query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{id}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    let conn = rusqlite::Connection::open(srv.home.join("rainbow.sqlite3")).unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1, "viewing the page enqueued one summary job");
+    // A thin story is never enqueued: no text to ground a gist on.
+    let thin: i64 = {
+        conn.execute(
+            "INSERT INTO stories(url,title,source,body,topic,published,significance) VALUES('https://example.com/ondemand-thin','Thin on-demand target','TestWire','too short','world',1,0)",
+            [],
+        )
+        .unwrap();
+        conn.query_row("SELECT MAX(id) FROM stories", [], |r| r.get(0))
+            .unwrap()
+    };
+    let page = req(&srv.base, "GET", &format!("/story/{thin}"), &[], None).unwrap();
+    assert_eq!(page.status, 200);
+    let n2: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind='summary' AND payload=?1",
+            [thin.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n2, 0, "thin stories are never enqueued");
+}
+
+#[test]
 fn http_model_judged_duplicate_merges_in_feed_and_lists_related() {
     // S05: a cached model "same" verdict merges the near-duplicate out of
     // the feed and lists it as another version on the story page. The pair

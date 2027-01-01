@@ -46,18 +46,18 @@ to change the default or flip the live config; agents do not do that on their ow
 
 | Experiment | Options | Default until decided | Owner decision | Date |
 |---|---|---|---|---|
-| `gravity` | off vs on (adjacency ordering) | off | pending | |
-| `forms` | off vs on (Brief/Long read/Lead) | off | pending | |
-| `quiet_marker` | off vs on ("Earlier than this morning") | off | pending | |
-| `voices` | off vs on (`voice: source \| system` + font split) | off | pending | |
-| `charts` | off vs on (code-drawn SVG bars/timeline) | off | pending | |
-| `ask_questions` | off vs on (suggested questions) | off | pending | |
-| `ask_stream` | off vs on (SSE streaming) | off | pending | |
-| `content_visibility` | off vs on (offscreen card skipping) | off | pending | |
-| `prefetch` | off vs on (next-page prefetch) | off | pending | |
-| `header_autohide` | off vs on (hide on scroll down) | off | pending | |
-| `why_view` | off vs on (structured Why this?) | off | pending | |
-| `mobile_headlines` | off vs on (narrow-screen text-wrap approach) | off | pending | |
+| `gravity` | off vs on (adjacency ordering) | off | keep on (owner 2027-01-01: feed seems good) | 2027-01-01 |
+| `forms` | off vs on (Brief/Long read/Lead) | off | off (owner 2027-01-01: prefers consistency) | 2027-01-01 |
+| `quiet_marker` | off vs on ("Earlier than this morning") | off | keep on (owner 2027-01-01; subtle by design, likes the day markers) | 2027-01-01 |
+| `voices` | off vs on (`voice: source \| system` + font split) | off | keep on (owner 2027-01-01) | 2027-01-01 |
+| `charts` | off vs on (code-drawn SVG bars/timeline) | off | enabled for live testing (owner 2027-01-01); pending | |
+| `ask_questions` | off vs on (suggested questions) | off | keep on (owner 2027-01-01) | 2027-01-01 |
+| `ask_stream` | off vs on (SSE streaming) | off | keep on (owner 2027-01-01) | 2027-01-01 |
+| `content_visibility` | off vs on (offscreen card skipping) | off | enabled for live testing (owner 2027-01-01); pending | |
+| `prefetch` | off vs on (next-page prefetch) | off | enabled for live testing (owner 2027-01-01); pending | |
+| `header_autohide` | off vs on (hide on scroll down) | off | keep on (owner 2027-01-01: likes it) | 2027-01-01 |
+| `why_view` | off vs on (structured Why this?) | off | keep on (owner 2027-01-01) | 2027-01-01 |
+| `mobile_headlines` | off vs on (narrow-screen text-wrap approach) | off | keep on (owner 2027-01-01: likes it) | 2027-01-01 |
 | `significance` | narrow markers vs evaluated broadening | narrow (owner decision 1) | pending | |
 | `ask_scope` | global vs story-scoped | global (eval recommends) | pending | |
 | `summary_upgrade` | extractive terminal vs upgrade path | terminal (eval recommends A) | pending | |

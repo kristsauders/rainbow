@@ -71,7 +71,7 @@ function readerHtml(d){
     '<button class="btn" data-action="save" data-id="'+d.id+'">Save</button>'+
     '<button class="btn" data-action="listen" data-id="'+d.id+'">Listen</button>'+
     '<a class="btn" href="/story/'+d.id+'">Full page</a></div>'+
-    '<details class="panel tools"><summary>Reader tools</summary><div class="feedback-row"><span class="fb-label">Was this useful?</span>'+
+    '<details class="panel tools" open><summary>Reader tools</summary><div class="feedback-row"><span class="fb-label">Was this useful?</span>'+
     '<button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="useful">More like this</button>'+
     '<button class="btn" data-action="feedback" data-id="'+d.id+'" data-kind="not-useful">Less like this</button></div>'+
     why+'</details></div>';
