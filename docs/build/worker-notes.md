@@ -1695,9 +1695,14 @@ owner live testing).
      `enqueue_thumb_jobs_excludes_blocked_candidates_before_limit`.
   3. Reader/story images had `max-width:100%` only, so a portrait lead image
      (800x1200 exists in the store) filled most of a phone screen. Added
-     `max-height:70vh` (intrinsic ratio preserved under the ceilings). Feed
-     card thumbs were already capped at 16:9 cover; the tall image the owner
-     saw was the story/reader view.
+     `max-height:70vh` (intrinsic ratio preserved under the ceilings). The
+     feed cards had their own bug, found on the owner's second report and
+     fixed in the follow-up commit: the `width`/`height` attributes reserved
+     the box before load but count as an explicit height, which disables
+     `aspect-ratio:16/9`, so the box rendered at the attribute height and
+     `object-fit:cover` cropped a tall box. `height:auto` in the rule lets
+     the aspect-ratio win; verified 358x201 (exact 16:9) at 390x844 in
+     headless Chrome.
   4. Model budgets raised per owner instruction: cluster 1000 -> 2000/day
      (~57 calls/h observed, would exhaust by late afternoon), figures 500 ->
      1500/day (830-story backlog at ~31 calls/h, would exhaust mid-afternoon
