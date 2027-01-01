@@ -51,6 +51,7 @@ Progress log and claim table for the cloud plan
 | C05 | c05 worker session 2027-01-01 | done; evidence below |
 | C06 | c06 worker session 2027-01-01 | done; evidence below |
 | C07 | c07 worker session 2027-01-01 | done; evidence below |
+| C08 | c08 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -705,3 +706,96 @@ Append one block per completed or blocked task:
   note (2) said C06 would reuse `remote_summary_reply` and the reason
   codes: done - the pipeline reuses the whole summary path unchanged,
   so those reason codes still apply to the model call.
+
+### C08 — Sealed render cache and CDN cache headers (done)
+- Files: crates/rainbow-cli/src/sealed_cache.rs (new),
+  crates/rainbow-cli/src/router.rs, crates/rainbow-cli/src/lib.rs,
+  crates/rainbow-cli/src/render.rs, crates/rainbow-cli/src/tests/cloud.rs,
+  crates/rainbow-cli/tests/cloud_http.rs, scripts/cloud_check.sh,
+  docs/build/cloud-status.tsv.
+- What changed: the cloud build now seals its public pages. Each
+  cacheable page (`/`, `/feed` incl. `?page=`/`?topic=`, sealed
+  `/story/{id}`, `/topics`, `/about`) renders once per window into a
+  bounded in-memory cache keyed by window index plus a data fingerprint,
+  and every visitor in the window gets the exact same bytes with a
+  strong ETag and the Front Door-friendly contract
+  `Cache-Control: public, max-age=<window>, stale-while-revalidate=<2*window>`
+  (`cloud.cache_window_secs`, default 300). Relative times render from
+  the window's render clock, never the request clock, so nothing in a
+  page varies per request. A matching `If-None-Match` is a 304 (GET and
+  HEAD, single candidate, list or wildcard) carrying the validator and
+  cache headers but no body. The cache is an LRU capped at 64 entries
+  and clears on window rollover; a diagnostic `X-Rainbow-Cache:
+  hit|miss` header makes the state observable over HTTP. Story pages
+  are sealed only in the post-discard state (C06 follow-up): the
+  current-revision gist is stored and the body cleared, so sealed bytes
+  can never carry a pre-gist body snapshot; an unsealed story renders
+  fresh under the default no-cache. `/search`, `/healthz` and the admin
+  surface are never cached; hashed assets keep their immutable headers;
+  the origin never compresses; no cached page sets a cookie. The whole
+  cache is `#[cfg(feature = "cloud")]` - the local build does not
+  compile it and local sealed semantics are unchanged.
+- Decision / deviation from card: (1) Cache keys: feed/topics pages key
+  on `route?query|window index|global fingerprint`, where the
+  fingerprint is one aggregate SQL query over `stories` (count, max id,
+  revision sum) and `story_summaries` (count, max rowid) - any ingest,
+  revision bump, gist commit or C06 discard rotates it, which is the
+  card's "refresh on new ingest". Story pages key on
+  `/story/{id}|window index|per-story fingerprint` (sha256 of
+  id|revision|published|title|source|topic|gist), so a story change
+  rotates that page even when the aggregate barely moves. `/` and
+  `/feed` share one entry; `?refresh=`/`?anchor=` targets are never
+  cached (they mutate or redirect the visit). (2) The fingerprint query
+  fails open to a unique per-call value: on a query error the page
+  renders fresh instead of being served from a stale key. (3) A cache
+  hit skips all handler work, visit recomposition and head warming
+  included - the fast path is the point; head warming still runs on the
+  miss after each data change, and visit-ordering staleness is bounded
+  by the window rollover (`head_refresh_secs` defaults to 0, so visit
+  recomposition on data change is immediate anyway). (4) Added the
+  `X-Rainbow-Cache` diagnostic header (reversible; it makes the bounded
+  cache HTTP-observable and is the C08 section's handle on the cache
+  states). (5) `cloud_topics_html` grew a `now_ts` parameter so the
+  cloud render path takes the window clock; the two c03 unit tests pin
+  a fixed clock. The local render path is untouched. (6) LRU capacity
+  64: the feed, the topic feeds in wide use and the hottest story pages
+  fit many times over; beyond that the least recently used page drops
+  and re-renders byte-identical. (7) The benchmark records render p95
+  and hit p95 but asserts nothing - C21 owns the perf budgets.
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli; cargo test --workspace ok (503
+  pass, 0 fail - the c08 tests are cloud-gated, so the local count is
+  unchanged); validate_build ok (46 packets); check_packet ok;
+  validate_cloud_build ok; cloud_check ok (exit 0, 147 checks incl. the
+  new C08 section); check_public ok.
+- End-to-end: `bash scripts/cloud_check.sh` C08 section on a fresh temp
+  home: the fixture story starts unsealed (body stored, no gist) and
+  stays no-cache without an ETag; after sealing it the way the C06
+  pipeline leaves it (gist stored, body cleared), the feed goes
+  miss -> hit, six cacheable paths are byte-identical across requests,
+  four pages carry the exact window contract, the ETag is a quoted
+  SHA-256, a matching If-None-Match is a 304 and a mismatching one a
+  full 200, search and health stay uncached, the hashed asset keeps its
+  immutable headers, the origin never compresses, and no cached page
+  sets a cookie. Benchmark on 60 distinct sealed story pages:
+  origin render p95 = 1.21 ms, cached hit p95 = 1.21 ms (debug build,
+  loopback; recorded, not asserted - C21 owns the budgets).
+- New tests: c08_cache_is_a_bounded_lru,
+  c08_cache_clears_on_window_rollover,
+  c08_window_clock_is_constant_within_the_window,
+  c08_feed_fingerprint_tracks_ingest_and_gists,
+  c08_story_seals_only_after_gist_and_discard,
+  c08_etag_is_the_strong_hash_of_the_bytes (rainbow-cli cloud lib);
+  c08_two_requests_same_window_identical, c08_etag_304,
+  c08_cache_control_present, c08_cache_bounded (cloud_http).
+- Follow-ups noticed: (1) Known blind spots, both window-bounded and
+  matching the pre-existing F18 behaviour: a title-only edit without a
+  revision bump and a same-revision gist replacement change neither
+  aggregate fingerprint, so the feed/topics pages can stay stale for up
+  to one window (story pages rotate immediately via the per-story
+  fingerprint). (2) The `X-Rainbow-Cache` header is a diagnostic; drop
+  it if the edge team prefers a bare contract. (3) C21 should assert the
+  perf budgets against this cache (the benchmark numbers here are the
+  starting point, debug build). (4) The 107 `tests/http.rs` local tests
+  still fail under `--features cloud` for the pre-existing C07 posture
+  reason (C06 note (1)); unchanged here and outside the gate.

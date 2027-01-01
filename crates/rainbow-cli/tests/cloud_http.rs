@@ -569,6 +569,263 @@ fn c03_topic_filter_is_client_side_only() {
     );
 }
 
+// ---- C08: the sealed render cache and the CDN cache headers ----
+
+/// One named header value out of the (lowercased) response header block.
+#[cfg(feature = "cloud")]
+fn header_of(resp: &Resp, name: &str) -> Option<String> {
+    resp.headers
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{name}: ")).map(str::to_string))
+}
+
+/// Story 1 sealed the way the C06 pipeline leaves it: the gist stored
+/// and the body cleared, so the story page is sealable (C08 seal rule).
+#[cfg(feature = "cloud")]
+fn seed_sealed_story1(home: &Path) {
+    seed_gist(home);
+    let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+    conn.execute("UPDATE stories SET body='' WHERE id=1", [])
+        .unwrap();
+}
+
+/// `count` extra stories in the sealed (post-discard) state: gist stored,
+/// body cleared. Returns their ids, for the bounded-cache flood.
+#[cfg(feature = "cloud")]
+fn seed_sealed_stories(home: &Path, count: usize) -> Vec<i64> {
+    let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..count {
+        conn.execute(
+            "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+             VALUES(?1,?2,'','','Flood Fixture (synthetic)','science','en',1760000000,3,1,1,0,1760000000)",
+            rusqlite::params![
+                format!("https://fixture.invalid/flood-{i}"),
+                format!("Flood fixture story {i}")
+            ],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT OR REPLACE INTO story_summaries
+                (story_id, revision, body, model, citations, timeline, sentence_citations, created)
+             VALUES (?1, 1, 'Flood fixture gist: the bounded cache stays bounded.',
+                     'extractive', '[]', '[]', '[]', 1760000000)",
+            [id],
+        )
+        .unwrap();
+        ids.push(id);
+    }
+    ids
+}
+
+/// C08: every visitor in a window gets the exact same bytes. Two
+/// requests to each cacheable page return byte-identical HTML and the
+/// same strong `ETag`, and a presented (server-ignored) cookie changes
+/// nothing - the cached page carries no per-request content.
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_two_requests_same_window_identical() {
+    let home = temp_home("c08-identical");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    seed_sealed_story1(&home);
+    for path in [
+        "/",
+        "/feed",
+        "/feed?page=1",
+        "/feed?topic=science",
+        "/story/1",
+        "/topics",
+        "/about",
+    ] {
+        let a = req(&srv.base, "GET", path);
+        let b = req(&srv.base, "GET", path);
+        assert_eq!(a.status, 200, "{path} answers");
+        assert_eq!(a.body, b.body, "{path} same window, same bytes");
+        assert_eq!(
+            header_of(&a, "etag"),
+            header_of(&b, "etag"),
+            "{path} same validator"
+        );
+        // A different client state (cookie, ignored) gets the same bytes.
+        let c = req_with(&srv.base, "GET", path, &[("Cookie", "anything=1")]);
+        assert_eq!(c.body, a.body, "{path} visitor-independent");
+        assert!(
+            !c.headers.contains("set-cookie"),
+            "{path} cached page sets no cookie"
+        );
+    }
+}
+
+/// C08: the strong `ETag` validates. A matching `If-None-Match` is a 304
+/// with no body and the validator kept; a mismatching one is a full 200.
+/// HEAD follows the same rule.
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_etag_304() {
+    let home = temp_home("c08-etag");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    seed_sealed_story1(&home);
+    for path in ["/feed", "/story/1", "/topics"] {
+        let r = req(&srv.base, "GET", path);
+        assert_eq!(r.status, 200);
+        let etag = header_of(&r, "etag").unwrap_or_else(|| panic!("{path} carries an ETag"));
+        // Strong ETag: the quoted SHA-256 of the exact bytes served.
+        let hash = etag.trim_matches('"');
+        assert_eq!(hash.len(), 64, "{path} ETag is a SHA-256 hex digest");
+        assert!(
+            hash.chars().all(|c| c.is_ascii_hexdigit()),
+            "{path} hex digest"
+        );
+        // Validator match: 304, no body, validator kept.
+        let nm = req_with(&srv.base, "GET", path, &[("If-None-Match", &etag)]);
+        assert_eq!(nm.status, 304, "{path} If-None-Match is a 304");
+        assert!(nm.body.is_empty(), "{path} 304 carries no body");
+        assert_eq!(
+            header_of(&nm, "etag").as_deref(),
+            Some(etag.as_str()),
+            "{path} 304 keeps the validator"
+        );
+        // A list containing the validator matches too.
+        let listed = req_with(
+            &srv.base,
+            "GET",
+            path,
+            &[("If-None-Match", &format!("\"deadbeef\", {etag}"))],
+        );
+        assert_eq!(listed.status, 304, "{path} list match is a 304");
+        // Mismatch: the full representation.
+        let wrong = req_with(&srv.base, "GET", path, &[("If-None-Match", "\"deadbeef\"")]);
+        assert_eq!(wrong.status, 200, "{path} mismatch is a 200");
+        assert_eq!(wrong.body, r.body, "{path} mismatch serves the bytes");
+        // HEAD with a matching validator is a 304 as well.
+        let head_nm = req_with(&srv.base, "HEAD", path, &[("If-None-Match", &etag)]);
+        assert_eq!(head_nm.status, 304, "{path} HEAD validates too");
+    }
+}
+
+/// C08: the CDN contract on the wire. Cacheable pages carry the window
+/// headers and an `ETag`; search and health stay uncached; hashed assets
+/// keep their immutable headers; nothing sets a cookie.
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_cache_control_present() {
+    let home = temp_home("c08-headers");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    seed_sealed_story1(&home);
+    // The window contract (default window 300 s: CLOUD_CONFIG carries no
+    // [cloud] override): public, max-age=window, stale-while-revalidate
+    // = 2*window, plus the strong ETag.
+    for path in ["/feed", "/story/1", "/topics", "/about"] {
+        let r = req(&srv.base, "GET", path);
+        assert_eq!(r.status, 200, "{path} answers");
+        assert!(
+            r.headers
+                .contains("cache-control: public, max-age=300, stale-while-revalidate=600"),
+            "{path} carries the window contract, got: {}",
+            r.headers
+        );
+        assert!(r.headers.contains("etag:"), "{path} carries an ETag");
+        assert!(!r.headers.contains("set-cookie"), "{path} sets no cookie");
+    }
+    // Search and health are never cached (C08 card: do not cache
+    // admin/search/health); they keep the plain no-cache default and
+    // carry no validator.
+    for path in ["/search", "/search?q=moon", "/healthz"] {
+        let r = req(&srv.base, "GET", path);
+        assert!(
+            r.headers.contains("cache-control: no-cache"),
+            "{path} stays no-cache"
+        );
+        assert!(!r.headers.contains("etag:"), "{path} carries no ETag");
+    }
+    // An unsealed story (body stored, no gist - the fixture default) is
+    // never cached: it renders fresh under the default no-cache.
+    let unsealed_home = temp_home("c08-unsealed");
+    let unsealed = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &unsealed_home,
+        Some(CLOUD_CONFIG),
+    );
+    let story = req(&unsealed.base, "GET", "/story/1");
+    assert_eq!(story.status, 200);
+    assert!(
+        story.headers.contains("cache-control: no-cache"),
+        "unsealed story is not cached"
+    );
+    assert!(
+        !story.headers.contains("etag:"),
+        "unsealed story has no ETag"
+    );
+    // Hashed assets keep their immutable headers (already in place;
+    // pinned here as part of the CDN contract).
+    let css = req(&srv.base, "GET", "/assets/ui.css");
+    assert!(
+        css.headers
+            .contains("cache-control: public, max-age=31536000, immutable")
+    );
+}
+
+/// C08: the cache is bounded. A flood of distinct sealed story pages
+/// past the LRU cap evicts the earliest entry, which then re-renders -
+/// byte-identical - instead of being served from an ever-growing cache.
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_cache_bounded() {
+    let home = temp_home("c08-bounded");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    seed_sealed_story1(&home);
+    // First request: rendered and sealed (miss); second: from the cache
+    // (hit), same bytes.
+    let first = req(&srv.base, "GET", "/story/1");
+    assert_eq!(first.status, 200);
+    assert_eq!(
+        header_of(&first, "x-rainbow-cache").as_deref(),
+        Some("miss"),
+        "the first request renders"
+    );
+    let second = req(&srv.base, "GET", "/story/1");
+    assert_eq!(
+        header_of(&second, "x-rainbow-cache").as_deref(),
+        Some("hit"),
+        "the second request is served from the sealed cache"
+    );
+    assert_eq!(first.body, second.body);
+    // Flood the cache with distinct sealed story pages, well past the
+    // 64-entry cap.
+    let ids = seed_sealed_stories(&home, 80);
+    assert_eq!(ids.len(), 80);
+    for id in &ids {
+        let r = req(&srv.base, "GET", &format!("/story/{id}"));
+        assert_eq!(r.status, 200, "flood page /story/{id} answers");
+    }
+    // The bounded LRU evicted story 1: it re-renders, byte-identical,
+    // rather than living forever in the cache.
+    let after = req(&srv.base, "GET", "/story/1");
+    assert_eq!(
+        header_of(&after, "x-rainbow-cache").as_deref(),
+        Some("miss"),
+        "the flood evicted story 1 (bounded LRU)"
+    );
+    assert_eq!(first.body, after.body, "the re-render is byte-identical");
+}
+
 // ---- the local half: the default build, run by the workspace gate ----
 
 #[cfg(not(feature = "cloud"))]

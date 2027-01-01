@@ -121,7 +121,9 @@ fn c03_cloud_topics_page_has_picker_chip_and_cards() {
         )
         .unwrap();
     }
-    let html = crate::render::cloud_topics_html(&conn);
+    // C08: the page renders relative times from the clock it is given
+    // (the sealed cache passes the window clock); the unit test pins one.
+    let html = crate::render::cloud_topics_html(&conn, 1_760_000_000);
     // Picker, chip and cards are all server-rendered.
     assert!(html.contains("id=\"topic-picker\""), "picker present");
     assert!(html.contains("id=\"topic-chip\""), "chip present");
@@ -167,7 +169,7 @@ fn c03_cloud_topics_page_empty_state_has_no_picker() {
     use rainbow_store::SCHEMA;
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA).unwrap();
-    let html = crate::render::cloud_topics_html(&conn);
+    let html = crate::render::cloud_topics_html(&conn, 1_760_000_000);
     assert!(html.contains("No topics yet"), "empty state");
     assert!(!html.contains("topic-picker"), "no picker without topics");
     assert!(!html.contains("topic-chip"), "no chip without topics");
@@ -962,4 +964,210 @@ fn c06_retention_prunes_cloud_stories_per_config() {
         .query_row("SELECT COUNT(*) FROM article_texts", [], |r| r.get(0))
         .unwrap();
     assert_eq!(articles, 1, "the old stored text cascades away");
+}
+
+// ---- C08: the sealed render cache (cloud-plan.md §3.2) ----
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_cache_is_a_bounded_lru() {
+    use super::sealed_cache::{MAX_ENTRIES, SealedCache};
+    // Filling past the cap evicts the least recently used entries and
+    // holds the cap: the cache is bounded, not a memory leak.
+    let cache = SealedCache::new();
+    for i in 0..=MAX_ENTRIES {
+        cache.put(
+            &format!("k{i}"),
+            1,
+            std::sync::Arc::from("body"),
+            format!("\"e{i}\""),
+        );
+    }
+    assert_eq!(cache.len(), MAX_ENTRIES, "the cap holds");
+    assert!(!cache.has("k0", 1), "the oldest entry is evicted first");
+    assert!(
+        cache.has(&format!("k{MAX_ENTRIES}"), 1),
+        "the newest entry stays"
+    );
+    // A touch rescues an entry: the touched page survives the flood,
+    // the untouched older one is evicted.
+    let cache = SealedCache::new();
+    cache.put("a", 1, std::sync::Arc::from("body"), "\"ea\"".to_string());
+    cache.put("b", 1, std::sync::Arc::from("body"), "\"eb\"".to_string());
+    assert!(cache.get("a", 1).is_some(), "a is sealed");
+    for i in 2..=MAX_ENTRIES {
+        cache.put(
+            &format!("k{i}"),
+            1,
+            std::sync::Arc::from("body"),
+            format!("\"e{i}\""),
+        );
+    }
+    assert!(cache.has("a", 1), "the touched entry survives");
+    assert!(!cache.has("b", 1), "the untouched older entry is evicted");
+    // The exact bytes come back out under the key.
+    let (body, etag) = cache.get("a", 1).expect("a is still sealed");
+    assert_eq!(&*body, "body");
+    assert_eq!(etag, "\"ea\"");
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_cache_clears_on_window_rollover() {
+    use super::sealed_cache::SealedCache;
+    let cache = SealedCache::new();
+    cache.put("old", 5, std::sync::Arc::from("body"), "\"e5\"".to_string());
+    assert!(cache.has("old", 5));
+    // A new window clears the old one: only the current window's entries
+    // can ever be served again (the card's "clear on window").
+    cache.put(
+        "new",
+        6,
+        std::sync::Arc::from("body2"),
+        "\"e6\"".to_string(),
+    );
+    assert_eq!(cache.len(), 1, "the old window is cleared");
+    assert!(!cache.has("old", 5));
+    assert!(cache.has("new", 6));
+    // A stale-window get is a miss even for a held key.
+    assert!(cache.get("new", 5).is_none(), "wrong window is a miss");
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_window_clock_is_constant_within_the_window() {
+    use super::sealed_cache::{DEFAULT_WINDOW_SECS, window_for, window_secs};
+    // The render clock is the window's start instant: every relative
+    // time on a page sealed in the window renders from it, so the bytes
+    // are identical for every visitor in the window.
+    let w = window_for(1_760_000_123, 300);
+    assert_eq!(w.secs, 300);
+    assert_eq!(w.clock % 300, 0, "the clock is a window boundary");
+    assert!(
+        1_760_000_123 - w.clock < 300,
+        "the clock is inside the window"
+    );
+    assert_eq!(
+        window_for(w.clock, 300).index,
+        w.index,
+        "the window start is in its own window"
+    );
+    // The next window rotates: a new index and a later clock.
+    let next = window_for(w.clock + 300, 300);
+    assert_eq!(next.index, w.index + 1);
+    assert_eq!(next.clock, w.clock + 300);
+    // The config knob is consumed, with the plan default and a positive
+    // clamp (C07 refuses malformed values at validate/startup; the read
+    // path still clamps).
+    let (entries, _) = parse_config("profile = \"cloud\"\n[cloud]\ncache_window_secs = \"60\"\n");
+    assert_eq!(window_secs(&entries), 60);
+    let (entries, _) = parse_config("profile = \"cloud\"\n");
+    assert_eq!(window_secs(&entries), DEFAULT_WINDOW_SECS);
+    let (entries, _) = parse_config("profile = \"cloud\"\n[cloud]\ncache_window_secs = \"0\"\n");
+    assert_eq!(
+        window_secs(&entries),
+        DEFAULT_WINDOW_SECS,
+        "non-positive clamps to the default"
+    );
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_feed_fingerprint_tracks_ingest_and_gists() {
+    use super::sealed_cache::feed_fingerprint;
+    use rainbow_store::SCHEMA;
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let base = feed_fingerprint(&conn);
+    // A new story rotates the key: the "refresh on new ingest" path.
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES('https://fixture.invalid/fp-1','Fixture fingerprint story','','','Fixture Wire (synthetic)','science','en',1760000000,3,1,1,0,0)",
+        [],
+    )
+    .unwrap();
+    let after_ingest = feed_fingerprint(&conn);
+    assert_ne!(base, after_ingest, "a new story changes the fingerprint");
+    // The C06 gist commit (and the discard in the same transaction)
+    // rotates it too.
+    super::store_summary(&conn, 1, 1, "a fixture gist", "extractive", "[]");
+    let after_gist = feed_fingerprint(&conn);
+    assert_ne!(
+        after_ingest, after_gist,
+        "a gist commit changes the fingerprint"
+    );
+    // A revision bump rotates it.
+    conn.execute("UPDATE stories SET revision=2 WHERE id=1", [])
+        .unwrap();
+    assert_ne!(
+        after_gist,
+        feed_fingerprint(&conn),
+        "a revision bump changes the fingerprint"
+    );
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_story_seals_only_after_gist_and_discard() {
+    use super::sealed_cache::story_fingerprint;
+    use rainbow_store::SCHEMA;
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO stories(url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+         VALUES('https://fixture.invalid/seal-1','Fixture seal story','','A fictional fixture body that has not been discarded yet.','Fixture Wire (synthetic)','science','en',1760000000,3,1,1,0,0)",
+        [],
+    )
+    .unwrap();
+    let story = super::get_story(&conn, 1).unwrap();
+    // Pre-gist (the body is still stored): not sealable - sealed bytes
+    // must never carry a pre-gist body snapshot (C06 follow-up).
+    assert!(
+        story_fingerprint(&conn, &story).is_none(),
+        "body present: unsealed"
+    );
+    // The C06 discard transaction: gist stored AND body cleared.
+    super::store_summary(&conn, 1, 1, "a fixture gist", "extractive", "[]");
+    conn.execute("UPDATE stories SET body='' WHERE id=1", [])
+        .unwrap();
+    let sealed = super::get_story(&conn, 1).unwrap();
+    let fp = story_fingerprint(&conn, &sealed).expect("sealed after gist+discard");
+    // Per story revision (plan §3.2): a revision bump orphans the gist
+    // until the next pipeline run, so the page unseals again.
+    conn.execute("UPDATE stories SET revision=2 WHERE id=1", [])
+        .unwrap();
+    let bumped = super::get_story(&conn, 1).unwrap();
+    assert!(
+        story_fingerprint(&conn, &bumped).is_none(),
+        "a new revision awaits its gist"
+    );
+    // A gist change rotates the fingerprint even at the same revision.
+    conn.execute("UPDATE stories SET revision=1 WHERE id=1", [])
+        .unwrap();
+    super::store_summary(&conn, 1, 1, "a different fixture gist", "extractive", "[]");
+    let registed = super::get_story(&conn, 1).unwrap();
+    let fp2 = story_fingerprint(&conn, &registed).expect("sealed again");
+    assert_ne!(fp, fp2, "a gist change rotates the key");
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c08_etag_is_the_strong_hash_of_the_bytes() {
+    // The ETag is the strong hash of the exact bytes served (plan §3.2),
+    // quoted per HTTP semantics.
+    let body = "<!doctype html>fixture sealed page";
+    let etag = super::sealed_cache::etag_for(body);
+    assert_eq!(etag, format!("\"{}\"", super::auth::sha256_hex(body)));
+    // If-None-Match matching: one candidate of a list, the wildcard, or
+    // the exact value; a mismatch never matches.
+    assert!(super::sealed_cache::if_none_match_matches(&etag, &etag));
+    assert!(super::sealed_cache::if_none_match_matches(
+        &format!("\"deadbeef\", {etag}"),
+        &etag
+    ));
+    assert!(super::sealed_cache::if_none_match_matches("*", &etag));
+    assert!(!super::sealed_cache::if_none_match_matches(
+        "\"deadbeef\"",
+        &etag
+    ));
 }

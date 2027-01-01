@@ -873,8 +873,12 @@ fn topic_blurb(topic: &str) -> String {
 /// no cookie, and the page is byte-identical for every visitor in the
 /// window. Without JS every story stays visible, and the `?topic=` links
 /// on the cards remain the server-side path.
+///
+/// C08: the relative times render from `now_ts`, which the sealed cache
+/// passes as the window's render clock, so every visitor in a window
+/// gets the same bytes; the unit tests pin a fixed clock.
 #[cfg(feature = "cloud")]
-pub(crate) fn cloud_topics_html(conn: &Connection) -> String {
+pub(crate) fn cloud_topics_html(conn: &Connection, now_ts: i64) -> String {
     use std::fmt::Write as _;
     let tiles = topic_tiles(conn);
     if tiles.is_empty() {
@@ -889,7 +893,6 @@ pub(crate) fn cloud_topics_html(conn: &Connection) -> String {
     let stories = load_stories_lite(conn);
     let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
     let gists = gists_for(conn, &ids);
-    let now_ts = now();
     let mut rows = String::new();
     for (t, n, _, _) in &tiles {
         let _ = write!(

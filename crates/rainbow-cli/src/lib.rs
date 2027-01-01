@@ -58,6 +58,9 @@ mod budget;
 // stays unchanged.
 #[cfg(feature = "cloud")]
 mod cloud_pipeline;
+// C08: the sealed render cache and CDN cache-header contract. Cloud-only:
+// the local build never compiles it, so local sealed semantics are
+// unchanged.
 mod commands;
 mod health;
 mod ingest;
@@ -66,6 +69,8 @@ mod media;
 mod proxy;
 mod render;
 mod router;
+#[cfg(feature = "cloud")]
+pub(crate) mod sealed_cache;
 mod stats;
 mod visit;
 use visit::{
@@ -4665,6 +4670,49 @@ fn respond_bytes_extra(
     }
     let _ = stream.write_all(body);
 }
+/// C08: serve sealed page bytes under the CDN contract (cloud-plan.md
+/// §3.2): the strong `ETag`, `Cache-Control: public, max-age=<window>,
+/// stale-while-revalidate=<2*window>`, and a 304 when the request's
+/// `If-None-Match` matches. `cache_state` labels the response for
+/// diagnostics (`hit` = served from the sealed cache, `miss` = rendered
+/// fresh this request); it carries no content. Compression is left to
+/// the edge (no double compress), and nothing here sets a cookie.
+#[cfg(feature = "cloud")]
+pub(crate) fn serve_sealed_html(
+    stream: &mut TcpStream,
+    body: &str,
+    etag: &str,
+    window_secs: i64,
+    cache_state: &str,
+    if_none_match: Option<&str>,
+) {
+    if if_none_match.is_some_and(|inm| sealed_cache::if_none_match_matches(inm, etag)) {
+        respond_sealed_not_modified(stream, etag, window_secs, cache_state);
+        return;
+    }
+    let extra = format!(
+        "ETag: {etag}\r\nCache-Control: public, max-age={window_secs}, stale-while-revalidate={}\r\nX-Rainbow-Cache: {cache_state}\r\n",
+        window_secs.saturating_mul(2)
+    );
+    respond_with_extra(stream, 200, "text/html; charset=utf-8", body, &extra);
+}
+
+/// C08: the 304 twin of [`serve_sealed_html`]: validators and cache
+/// directives only, never a body (a 304 has none, HEAD or not).
+#[cfg(feature = "cloud")]
+fn respond_sealed_not_modified(
+    stream: &mut TcpStream,
+    etag: &str,
+    window_secs: i64,
+    cache_state: &str,
+) {
+    let header = format!(
+        "HTTP/1.1 304 Not Modified\r\n{SECURITY_HEADERS}ETag: {etag}\r\nCache-Control: public, max-age={window_secs}, stale-while-revalidate={}\r\nX-Rainbow-Cache: {cache_state}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        window_secs.saturating_mul(2)
+    );
+    let _ = stream.write_all(header.as_bytes());
+}
+
 /// T87: open a server-sent-events response: the usual security headers,
 /// `text/event-stream`, no caching, and the /api/ route label. The caller
 /// then writes `data:` events with `sse_event` and simply returns to close

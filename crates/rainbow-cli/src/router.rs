@@ -98,6 +98,40 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// C08: store a freshly rendered page under the sealed cache key (when
+/// this request was planned cacheable) and serve it with the CDN
+/// contract; without a plan the page goes out under the default
+/// no-cache, exactly as before C08. The strong `ETag` is the hash of
+/// the exact bytes stored, so the cached bytes and the served bytes can
+/// never drift apart.
+#[cfg(feature = "cloud")]
+fn sealed_render_response(
+    stream: &mut TcpStream,
+    html: &str,
+    sealed: Option<&crate::sealed_cache::SealedPlan>,
+    headers: &std::collections::HashMap<String, String>,
+) {
+    let Some(plan) = sealed else {
+        respond(stream, 200, "text/html; charset=utf-8", html);
+        return;
+    };
+    let etag = crate::sealed_cache::etag_for(html);
+    crate::sealed_cache::cache().put(
+        &plan.key,
+        plan.window.index,
+        std::sync::Arc::from(html),
+        etag.clone(),
+    );
+    crate::serve_sealed_html(
+        stream,
+        html,
+        &etag,
+        plan.window.secs,
+        "miss",
+        headers.get("if-none-match").map(String::as_str),
+    );
+}
+
 #[allow(clippy::too_many_lines)]
 fn handle_inner(stream: &mut TcpStream) {
     let (method, target, body, headers) = match parse_request(stream) {
@@ -257,6 +291,37 @@ fn handle_inner(stream: &mut TcpStream) {
     if method == "GET" || method == "HEAD" {
         if path == "/" || path == "/feed" {
             let params = query_params(&target);
+            // C08: the sealed render cache (cloud build only). A hit
+            // serves the window's exact bytes and skips per-request work
+            // entirely; a miss falls through to the handler below, which
+            // renders at the window clock and stores the bytes under this
+            // request's key. ?refresh=/?anchor= are never cached (they
+            // mutate or redirect the visit).
+            #[cfg(feature = "cloud")]
+            let sealed = crate::sealed_cache::plan_feed(&conn, &target, path.as_str(), &params);
+            #[cfg(feature = "cloud")]
+            if let Some(plan) = &sealed
+                && let Some((body, etag)) =
+                    crate::sealed_cache::cache().get(&plan.key, plan.window.index)
+            {
+                crate::serve_sealed_html(
+                    stream,
+                    &body,
+                    &etag,
+                    plan.window.secs,
+                    "hit",
+                    headers.get("if-none-match").map(String::as_str),
+                );
+                return;
+            }
+            // Relative times render from the window clock under the
+            // cache, so every visitor in a window gets identical bytes;
+            // uncacheable targets (and the local build) keep the request
+            // clock.
+            #[cfg(feature = "cloud")]
+            let render_now = sealed.as_ref().map_or_else(now, |p| p.window.clock);
+            #[cfg(not(feature = "cloud"))]
+            let render_now = now();
             // Topic browse view (improvements task): ?topic=<t> lists one
             // topic in the learned feed order; a browse list, not sealed.
             if let Some(topic) = params.get("topic").filter(|t| !t.is_empty()) {
@@ -267,8 +332,11 @@ fn handle_inner(stream: &mut TcpStream) {
                     .max(1);
                 let html = page(
                     &format!("Feed · {topic}"),
-                    &topic_feed_html(&conn, topic, pg, now()),
+                    &topic_feed_html(&conn, topic, pg, render_now),
                 );
+                #[cfg(feature = "cloud")]
+                sealed_render_response(stream, &html, sealed.as_ref(), &headers);
+                #[cfg(not(feature = "cloud"))]
                 respond(stream, 200, "text/html; charset=utf-8", &html);
                 return;
             }
@@ -325,7 +393,7 @@ fn handle_inner(stream: &mut TcpStream) {
             let (visit_ids, _visit_created) = active_visit(&conn).unwrap_or_default();
             let ids = visit_page_ids(&visit_ids, pg);
             let stories = load_stories_by_ids(&conn, &ids);
-            let cards = render_feed_cards(&conn, &stories, now());
+            let cards = render_feed_cards(&conn, &stories, render_now);
             let db_stories: i64 = conn
                 .query_row("SELECT COUNT(*) FROM stories", [], |r| r.get(0))
                 .unwrap_or(0);
@@ -383,6 +451,9 @@ fn handle_inner(stream: &mut TcpStream) {
                 &format!("{welcome}{empty}{exhausted}{cards}{next}"),
                 &prefetch,
             );
+            #[cfg(feature = "cloud")]
+            sealed_render_response(stream, &html, sealed.as_ref(), &headers);
+            #[cfg(not(feature = "cloud"))]
             respond(stream, 200, "text/html; charset=utf-8", &html);
             return;
         }
@@ -591,14 +662,37 @@ fn handle_inner(stream: &mut TcpStream) {
             // source, relative time, topic, gist, "Read at source"); the
             // full reader below is a local surface and is compiled out of
             // the cloud build (absent, not hidden).
+            //
+            // C08: sealed render cache. Only the post-discard state is
+            // sealable (the current-revision gist stored, the body
+            // cleared - see sealed_cache::story_fingerprint), so sealed
+            // bytes never carry a pre-gist body snapshot; an unsealed
+            // story renders fresh under the default no-cache. Relative
+            // times render from the window clock, so every visitor in a
+            // window gets the same bytes.
             #[cfg(feature = "cloud")]
             {
-                respond(
-                    stream,
-                    200,
-                    "text/html; charset=utf-8",
-                    &cloud_story_html(&conn, &s, now()),
+                let plan = crate::sealed_cache::plan_story(&conn, &s);
+                if let Some(plan) = &plan
+                    && let Some((body, etag)) =
+                        crate::sealed_cache::cache().get(&plan.key, plan.window.index)
+                {
+                    crate::serve_sealed_html(
+                        stream,
+                        &body,
+                        &etag,
+                        plan.window.secs,
+                        "hit",
+                        headers.get("if-none-match").map(String::as_str),
+                    );
+                    return;
+                }
+                let html = cloud_story_html(
+                    &conn,
+                    &s,
+                    plan.as_ref().map_or_else(now, |p| p.window.clock),
                 );
+                sealed_render_response(stream, &html, plan.as_ref(), &headers);
                 return;
             }
             #[cfg(not(feature = "cloud"))]
@@ -818,14 +912,27 @@ fn handle_inner(stream: &mut TcpStream) {
             // C03: the cloud topics page is the client-side topic picker
             // (cloud-plan.md §3.4); the local page keeps its tiles below,
             // byte-identical.
+            //
+            // C08: sealed like the feed - rendered once per window at the
+            // window clock and served byte-identical to every visitor.
             #[cfg(feature = "cloud")]
             {
-                respond(
-                    stream,
-                    200,
-                    "text/html; charset=utf-8",
-                    &cloud_topics_html(&conn),
-                );
+                let plan = crate::sealed_cache::plan_topics(&conn);
+                if let Some((body, etag)) =
+                    crate::sealed_cache::cache().get(&plan.key, plan.window.index)
+                {
+                    crate::serve_sealed_html(
+                        stream,
+                        &body,
+                        &etag,
+                        plan.window.secs,
+                        "hit",
+                        headers.get("if-none-match").map(String::as_str),
+                    );
+                    return;
+                }
+                let html = cloud_topics_html(&conn, plan.window.clock);
+                sealed_render_response(stream, &html, Some(&plan), &headers);
                 return;
             }
             #[cfg(not(feature = "cloud"))]
@@ -1051,9 +1158,27 @@ fn handle_inner(stream: &mut TcpStream) {
         // Stub here; C12 writes the full page (philosophy, how gists are
         // made, privacy promise, attribution, opt-out contact, local
         // download link).
+        //
+        // C08: sealed like the rest of the public surface (the plan's CDN
+        // rules cache /about). The page is static - no time content - so
+        // it keys on the window alone.
         #[cfg(feature = "cloud")]
         if path == "/about" {
-            respond(stream, 200, "text/html; charset=utf-8", &about_html());
+            let plan = crate::sealed_cache::plan_about();
+            if let Some((body, etag)) =
+                crate::sealed_cache::cache().get(&plan.key, plan.window.index)
+            {
+                crate::serve_sealed_html(
+                    stream,
+                    &body,
+                    &etag,
+                    plan.window.secs,
+                    "hit",
+                    headers.get("if-none-match").map(String::as_str),
+                );
+                return;
+            }
+            sealed_render_response(stream, &about_html(), Some(&plan), &headers);
             return;
         }
         // C01: saved items are per-user server state; the cloud has none.

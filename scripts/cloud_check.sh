@@ -27,6 +27,7 @@ C04_HOME=""
 C05_HOME=""
 C06_HOME=""
 C07_HOME=""
+C08_HOME=""
 
 # Build the cloud binary locked (no manifest drift), with the cloud
 # feature: that is the only build the rainbow-cloud target means (C01).
@@ -39,7 +40,8 @@ C01_HOME=$(mktemp -d)
 cleanup() {
   if [ -n "${srv:-}" ]; then kill "$srv" 2>/dev/null || true; fi
   if [ -n "${c06_srv:-}" ]; then kill "$c06_srv" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"}
+  if [ -n "${c08_srv:-}" ]; then kill "$c08_srv" 2>/dev/null || true; fi
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"}
 }
 trap cleanup EXIT
 
@@ -671,8 +673,218 @@ fi
 kill "$c06_srv" 2>/dev/null || true
 wait "$c06_srv" 2>/dev/null || true
 
-# Placeholder checks land with C08 (sealed cache),
-# C09 (headers), C10 (admin), C11 (logs). Keep this list in sync with
+# ---- C08: the sealed render cache and the CDN cache headers ----
+
+# The sealed cache (cloud build only) renders each public page once per
+# window and serves byte-identical bytes with a strong ETag and the
+# window contract (cloud-plan.md §3.2). The checks run against a fresh
+# home: the fixture story starts unsealed (body stored, no gist - the
+# pre-pipeline state) and is then sealed the way the C06 pipeline leaves
+# it (gist stored, body cleared in the same transaction), which is the
+# only state a story page may be cached in.
+C08_HOME=$(mktemp -d)
+printf 'profile = "cloud"\n[scheduler]\nenabled = "false"\n' > "$C08_HOME/config.toml"
+step "c08 init (fixture corpus)" env RAINBOW_HOME="$C08_HOME" "$CLOUD_BIN" init
+c08_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+env RAINBOW_HOME="$C08_HOME" "$CLOUD_BIN" serve "127.0.0.1:$c08_port" >"$C08_HOME/serve.log" 2>&1 &
+c08_srv=$!
+up=0
+for _ in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:$c08_port/healthz"; then up=1; break; fi
+  sleep 0.1
+done
+if [ "$up" -ne 1 ]; then
+  echo "FAIL: c08 serve did not start (see $C08_HOME/serve.log)"
+  fail=1
+fi
+
+# Header/body helpers bound to the C08 server (the C02 helpers are bound
+# to the C02 server's $port). Extra curl arguments pass through.
+c08_headers() { curl -sS -o /dev/null -D - "http://127.0.0.1:$c08_port$1" "${@:2}"; }
+c08_hash() { curl -sS "http://127.0.0.1:$c08_port$1" | sha256sum | cut -d' ' -f1; }
+
+# 1. The unsealed story page is never cached: the fixture story still
+# carries its body and has no gist (the pre-pipeline state), so it
+# renders fresh under the default no-cache with no validator (C08 card:
+# story pages are cached only after the gist is stored and the body
+# cleared; sealed bytes must never carry a pre-gist body snapshot).
+if c08_headers /story/1 | grep -qi '^cache-control: no-cache' \
+  && ! c08_headers /story/1 | grep -qi '^etag:'; then
+  echo "cloud_check: c08 unsealed story page is not cached"
+else
+  echo "FAIL: c08 unsealed story page must stay no-cache without an ETag"
+  fail=1
+fi
+
+# 2. Seal story 1 the way the C06 pipeline leaves it (gist stored, body
+# cleared in the same transaction).
+sqlite3 "$C08_HOME/rainbow.sqlite3" \
+  "INSERT OR REPLACE INTO story_summaries
+     (story_id, revision, body, model, citations, timeline, sentence_citations, created)
+   VALUES (1, 1, 'Fixture gist: researchers revisit archived lunar samples.',
+           'extractive', '[]', '[]', '[]', 0);
+   UPDATE stories SET body='' WHERE id=1;"
+
+# 3. The cache is observable: the first sealed request renders (miss),
+# the next is served from the cache (hit). The diagnostic header never
+# carries content.
+c08_first=$(c08_headers /feed | tr -d '\r' | awk -F': ' 'tolower($1)=="x-rainbow-cache" {print $2; exit}')
+c08_second=$(c08_headers /feed | tr -d '\r' | awk -F': ' 'tolower($1)=="x-rainbow-cache" {print $2; exit}')
+if [ "$c08_first" = "miss" ] && [ "$c08_second" = "hit" ]; then
+  echo "cloud_check: c08 the feed goes miss -> hit within the window"
+else
+  echo "FAIL: c08 feed cache states were \"$c08_first\" then \"$c08_second\", want miss then hit"
+  fail=1
+fi
+
+# 4. Same window, same bytes: two requests to each cacheable page are
+# byte-identical (the miss-rendered page and the cached page included).
+c08_ok=1
+for c08_path in / /feed "/feed?topic=science" /story/1 /topics /about; do
+  a=$(c08_hash "$c08_path")
+  b=$(c08_hash "$c08_path")
+  if [ "$a" != "$b" ]; then
+    echo "FAIL: c08 $c08_path differs between requests in the same window"
+    fail=1
+    c08_ok=0
+  fi
+done
+if [ "$c08_ok" -eq 1 ]; then
+  echo "cloud_check: c08 same window, byte-identical pages (/ /feed ?topic= /story/1 /topics /about)"
+fi
+
+# 5. The window contract on the wire: public, max-age=window,
+# stale-while-revalidate=2*window (default window 300 s).
+for c08_path in /feed /story/1 /topics /about; do
+  if c08_headers "$c08_path" | tr -d '\r' | grep -qi '^cache-control: public, max-age=300, stale-while-revalidate=600$'; then
+    echo "cloud_check: c08 $c08_path carries the window contract"
+  else
+    echo "FAIL: c08 $c08_path missing the window Cache-Control"
+    fail=1
+  fi
+done
+
+# 6. The ETag is a strong hash of the bytes and validates: a matching
+# If-None-Match is a 304 with no body, a mismatching one a full 200.
+c08_etag=$(c08_headers /feed | tr -d '\r' | awk -F': ' 'tolower($1)=="etag" {print $2; exit}')
+if [ -n "$c08_etag" ] && printf '%s' "$c08_etag" | grep -Eq '^"[0-9a-f]{64}"$'; then
+  echo "cloud_check: c08 the ETag is a quoted SHA-256 of the bytes"
+else
+  echo "FAIL: c08 ETag is not a strong SHA-256 hash: \"$c08_etag\""
+  fail=1
+fi
+c08_code=$(curl -sS -o /dev/null -w '%{http_code}' -H "If-None-Match: $c08_etag" "http://127.0.0.1:$c08_port/feed")
+if [ "$c08_code" = "304" ]; then
+  echo "cloud_check: c08 If-None-Match is a 304"
+else
+  echo "FAIL: c08 If-None-Match returned $c08_code, want 304"
+  fail=1
+fi
+c08_code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'If-None-Match: "deadbeef"' "http://127.0.0.1:$c08_port/feed")
+if [ "$c08_code" = "200" ]; then
+  echo "cloud_check: c08 a mismatching validator is a full 200"
+else
+  echo "FAIL: c08 mismatching validator returned $c08_code, want 200"
+  fail=1
+fi
+
+# 7. Search and health are never cached; the hashed asset keeps its
+# immutable headers; the origin never compresses (the edge does).
+c08_uncached=1
+for c08_path in /search "/search?q=moon" /healthz; do
+  if c08_headers "$c08_path" | grep -qi '^cache-control: public' \
+    || c08_headers "$c08_path" | grep -qi '^etag:'; then
+    echo "FAIL: c08 $c08_path must not be cached"
+    fail=1
+    c08_uncached=0
+  fi
+done
+if [ "$c08_uncached" -eq 1 ]; then
+  echo "cloud_check: c08 search and health stay uncached"
+fi
+if c08_headers /assets/ui.css | tr -d '\r' | grep -qi '^cache-control: public, max-age=31536000, immutable$'; then
+  echo "cloud_check: c08 the hashed asset keeps its immutable headers"
+else
+  echo "FAIL: c08 /assets/ui.css lost its immutable headers"
+  fail=1
+fi
+if c08_headers /feed -H 'Accept-Encoding: gzip' | grep -qi '^content-encoding:'; then
+  echo "FAIL: c08 the origin compressed a response (the edge does it)"
+  fail=1
+else
+  echo "cloud_check: c08 the origin never compresses"
+fi
+
+# 8. No cookie on any cached page (plan invariant: no cookies ever).
+c08_cookie=1
+for c08_path in /feed /story/1 /topics /about; do
+  if c08_headers "$c08_path" | grep -qi '^set-cookie:'; then
+    echo "FAIL: c08 $c08_path sets a cookie"
+    fail=1
+    c08_cookie=0
+  fi
+done
+if [ "$c08_cookie" -eq 1 ]; then
+  echo "cloud_check: c08 no cached page sets a cookie"
+fi
+
+# 9. The unit and HTTP test halves of the C08 contract.
+step "c08 cache unit tests" cargo test -p rainbow-cli --features cloud --lib c08_
+step "c08 HTTP tests" cargo test -p rainbow-cli --features cloud --test cloud_http c08_
+
+# 10. Benchmark (recorded, not asserted - C21 owns the budgets): p95 of
+# the origin render (cache miss) and of the cached hit. 60 distinct
+# sealed story pages are seeded first; each first request renders, each
+# repeat is served from the bounded cache.
+sqlite3 "$C08_HOME/rainbow.sqlite3" <<'SQL'
+DELETE FROM stories WHERE id BETWEEN 1000 AND 1059;
+DELETE FROM story_summaries WHERE story_id BETWEEN 1000 AND 1059;
+SQL
+for i in $(seq 0 59); do
+  id=$((1000 + i))
+  sqlite3 "$C08_HOME/rainbow.sqlite3" \
+    "INSERT INTO stories(id,url,title,summary,body,source,topic,lang,published,significance,independent,revision,corrected,created)
+     VALUES($id,'https://fixture.invalid/bench-$i','Bench fixture story $i','','','Fixture Wire (synthetic)','science','en',1760000000,3,1,1,0,1760000000);
+     INSERT INTO story_summaries(story_id,revision,body,model,citations,timeline,sentence_citations,created)
+     VALUES($id,1,'Bench fixture gist: the sealed cache stays bounded.','extractive','[]','[]','[]',1760000000);"
+done
+c08_bench=$(python3 - "$c08_port" <<'PYEOF'
+import http.client
+import sys
+import time
+
+port = int(sys.argv[1])
+
+
+def req(path):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    start = time.perf_counter()
+    conn.request("GET", path)
+    resp = conn.getresponse()
+    resp.read()
+    ms = (time.perf_counter() - start) * 1000
+    conn.close()
+    return ms
+
+
+def p95(samples):
+    samples = sorted(samples)
+    return samples[min(len(samples) - 1, int(len(samples) * 0.95))]
+
+
+paths = [f"/story/{1000 + i}" for i in range(60)]
+misses = [req(p) for p in paths]  # each first request renders
+hits = [req(p) for p in paths]  # each repeat is a cache hit
+print(f"render_p95={p95(misses):.2f}ms hit_p95={p95(hits):.2f}ms")
+PYEOF
+)
+echo "cloud_check: c08 benchmark $c08_bench"
+
+kill "$c08_srv" 2>/dev/null || true
+wait "$c08_srv" 2>/dev/null || true
+
+# Placeholder checks land with C09 (headers),
+# C10 (admin), C11 (logs). Keep this list in sync with
 # docs/build/cloud-work.md.
 
 exit "$fail"
