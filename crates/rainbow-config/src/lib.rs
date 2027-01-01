@@ -187,6 +187,22 @@ pub fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
                         "daily_limit",
                         "model",
                         "api_key",
+                        // C05: the gist call shape (cloud-plan.md §6):
+                        // provider preferences, the output cap, sampling,
+                        // the input char cap, the retry/backoff policy,
+                        // the monthly spend cap and the unit prices used
+                        // to estimate spend when a provider reports none.
+                        "max_tokens",
+                        "temperature",
+                        "provider_sort",
+                        "data_collection",
+                        "allow_fallbacks",
+                        "input_max_chars",
+                        "retries",
+                        "retry_backoff_secs",
+                        "monthly_cap_usd",
+                        "estimate_prompt_usd_per_1k",
+                        "estimate_completion_usd_per_1k",
                     ]
                     .contains(&key.rsplit('.').next().unwrap_or("")))
                 || (key.starts_with("agent.") && key.ends_with(".strategy"))
@@ -345,6 +361,56 @@ mod tests {
             "model.summary.api_key".to_string(),
             "c04-not-a-reference".to_string()
         )));
+    }
+
+    #[test]
+    fn c05_summary_model_keys_parsed() {
+        // C05: the gist call-shape keys under [model] are known keys with
+        // their values intact (the adapter clamps and defaults them).
+        let (entries, unknown) = parse_config(
+            "profile = \"cloud\"\n\
+             [agent]\nsummary.strategy = \"model\"\n\
+             [model]\n\
+             summary.endpoint = \"https://openrouter.ai/api/v1\"\n\
+             summary.model = \"deepseek/deepseek-v4.1-flash\"\n\
+             summary.api_key = \"env:OPENROUTER_API_KEY\"\n\
+             summary.max_tokens = \"1024\"\n\
+             summary.temperature = \"0.2\"\n\
+             summary.provider_sort = \"price\"\n\
+             summary.data_collection = \"deny\"\n\
+             summary.allow_fallbacks = \"true\"\n\
+             summary.input_max_chars = \"6000\"\n\
+             summary.retries = \"1\"\n\
+             summary.retry_backoff_secs = \"2\"\n\
+             summary.monthly_cap_usd = \"25\"\n\
+             summary.estimate_prompt_usd_per_1k = \"0.0001\"\n\
+             summary.estimate_completion_usd_per_1k = \"0.0002\"\n",
+        );
+        assert!(unknown.is_empty(), "C05 keys are known: {unknown:?}");
+        for (key, want) in [
+            ("model.summary.max_tokens", "1024"),
+            ("model.summary.temperature", "0.2"),
+            ("model.summary.provider_sort", "price"),
+            ("model.summary.data_collection", "deny"),
+            ("model.summary.allow_fallbacks", "true"),
+            ("model.summary.input_max_chars", "6000"),
+            ("model.summary.retries", "1"),
+            ("model.summary.retry_backoff_secs", "2"),
+            ("model.summary.monthly_cap_usd", "25"),
+            ("model.summary.estimate_prompt_usd_per_1k", "0.0001"),
+            ("model.summary.estimate_completion_usd_per_1k", "0.0002"),
+        ] {
+            assert!(
+                entries.contains(&(key.to_string(), want.to_string())),
+                "{key} = {want} parsed"
+            );
+        }
+        // A typo under [model] still lands in the unknown list.
+        let (_, unknown) = parse_config("[model]\nsummary.tokens_max = \"1\"\n");
+        assert!(
+            unknown.contains(&"model.summary.tokens_max".to_string()),
+            "typos are surfaced: {unknown:?}"
+        );
     }
 
     #[test]

@@ -21,8 +21,10 @@ step() {
   fi
 }
 
-# Cleanup grows with each task's temp homes (C04 adds C04_HOME below).
+# Cleanup grows with each task's temp homes (C04 adds C04_HOME, C05 adds
+# C05_HOME below).
 C04_HOME=""
+C05_HOME=""
 
 # Build the cloud binary locked (no manifest drift), with the cloud
 # feature: that is the only build the rainbow-cloud target means (C01).
@@ -34,7 +36,7 @@ CLOUD_BIN=target/release/rainbow-cloud
 C01_HOME=$(mktemp -d)
 cleanup() {
   if [ -n "${srv:-}" ]; then kill "$srv" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"}
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"}
 }
 trap cleanup EXIT
 
@@ -313,6 +315,120 @@ else
   echo "FAIL: c04 fallback gist missing or empty (length \"$c04_body\")"
   fail=1
 fi
+
+# ---- C05: efficiency, budgets, retries, usage (mock-only; never the internet) ----
+
+# The C05 contract is unit-tested with an injected mock transport
+# (rainbow-llm: settings, retries, payload shape), the budget telemetry
+# and the pipeline fallback with in-memory stores (rainbow-cli), and the
+# config keys in rainbow-config. All run only under the cloud feature
+# (or are build-independent), and every key name here is deliberately
+# absurd so no environment can satisfy it.
+step "c05 config key tests" cargo test -p rainbow-config c05_
+step "c05 adapter unit tests" cargo test -p rainbow-llm --features cloud c05_
+step "c05 pipeline unit tests" cargo test -p rainbow-cli --features cloud c05_
+
+# Temp-home end-to-end: the budget gates and the cap telemetry, with no
+# key available so nothing can leave the box. Three scenarios on one
+# home: (A) a full daily claim stops the model call before key
+# resolution, (B) month spend at 84% of the $25 cap logs
+# budget_near_limit, (C) spend past the cap logs budget_exhausted.
+C05_HOME=$(mktemp -d)
+cat >"$C05_HOME/config.toml" <<'EOF'
+profile = "cloud"
+[scheduler]
+enabled = "false"
+[agent]
+summary.strategy = "model"
+[model]
+summary.endpoint = "https://openrouter.ai/api/v1"
+summary.model = "deepseek/deepseek-v4.1-flash"
+summary.api_key = "env:RAINBOW_C05_E2E_KEY_MUST_BE_UNSET"
+summary.daily_limit = "1"
+EOF
+step "c05 init (fixture corpus)" env RAINBOW_HOME="$C05_HOME" "$CLOUD_BIN" init
+c05_day=$(( $(date +%s) / 86400 ))
+# (A) the daily claim is already full: the model call never runs.
+sqlite3 "$C05_HOME/rainbow.sqlite3" \
+  "INSERT INTO budget_claims(task,day,used) VALUES('summary',$c05_day,1);
+   UPDATE stories SET body='A fictional fixture story about the moon landing anniversary. Researchers describe a fresh analysis of archived lunar samples, and what the new look at the samples could still teach about the early solar system. The review of the archived lunar material continues.' WHERE id=1;"
+step "c05 enqueue summary (full budget)" env RAINBOW_HOME="$C05_HOME" "$CLOUD_BIN" enqueue summary 1
+c05_a_rc=0
+c05_a_out=$(env RAINBOW_HOME="$C05_HOME" "$CLOUD_BIN" worker once 2>&1) || c05_a_rc=$?
+if [ "$c05_a_rc" -ne 0 ]; then
+  echo "FAIL: c05 budget-stop worker run exited $c05_a_rc: $c05_a_out"
+  fail=1
+fi
+if printf '%s' "$c05_a_out" | grep -q "daily budget exhausted"; then
+  echo "cloud_check: c05 full daily budget stops the model call"
+else
+  echo "FAIL: c05 budget-stop output lacks the reason: $c05_a_out"
+  fail=1
+fi
+c05_a_model=$(sqlite3 "$C05_HOME/rainbow.sqlite3" \
+  "SELECT model FROM story_summaries WHERE story_id=1;")
+if [ "$c05_a_model" = "extractive" ]; then
+  echo "cloud_check: c05 budget stop falls back to extractive"
+else
+  echo "FAIL: c05 budget-stop summary model is \"$c05_a_model\", want extractive"
+  fail=1
+fi
+c05_a_used=$(sqlite3 "$C05_HOME/rainbow.sqlite3" \
+  "SELECT used FROM budget_claims WHERE task='summary' AND day=$c05_day;")
+if [ "$c05_a_used" = "1" ]; then
+  echo "cloud_check: c05 the hard daily cap never overshoots"
+else
+  echo "FAIL: c05 daily budget used is \"$c05_a_used\", want 1"
+  fail=1
+fi
+
+# (B) month spend at 84% of the cap: budget_near_limit, then the
+# key-less remote attempt still falls back to extractive.
+sed -i 's/summary.daily_limit = "1"/summary.daily_limit = "5"/' "$C05_HOME/config.toml"
+sqlite3 "$C05_HOME/rainbow.sqlite3" \
+  "INSERT INTO model_usage(task,story_id,model,prompt_tokens,completion_tokens,cost,created) VALUES('summary',1,'m',100,10,21.0,strftime('%s','now'));
+   UPDATE stories SET body='A fictional fixture story about the river restoration. Volunteers report the first salmon return in a decade, and what the cleaned waterway could mean for the estuary. The survey of the restored reaches continues through the season.' WHERE id=2;"
+step "c05 enqueue summary (near limit)" env RAINBOW_HOME="$C05_HOME" "$CLOUD_BIN" enqueue summary 2
+c05_b_rc=0
+c05_b_out=$(env RAINBOW_HOME="$C05_HOME" "$CLOUD_BIN" worker once 2>&1) || c05_b_rc=$?
+if [ "$c05_b_rc" -ne 0 ]; then
+  echo "FAIL: c05 near-limit worker run exited $c05_b_rc: $c05_b_out"
+  fail=1
+fi
+if printf '%s' "$c05_b_out" | grep -q "budget_near_limit"; then
+  echo "cloud_check: c05 near-limit spend logs budget_near_limit"
+else
+  echo "FAIL: c05 near-limit output lacks the event: $c05_b_out"
+  fail=1
+fi
+if printf '%s' "$c05_b_out" | grep -q "reason=missing_api_key"; then
+  echo "cloud_check: c05 the key-less remote attempt falls back by reason code"
+else
+  echo "FAIL: c05 near-limit output lacks the key reason: $c05_b_out"
+  fail=1
+fi
+
+# (C) spend past the cap: budget_exhausted.
+sqlite3 "$C05_HOME/rainbow.sqlite3" \
+  "UPDATE model_usage SET cost=26.0 WHERE task='summary';
+   UPDATE stories SET body='A fictional fixture story about the night train service. The operator confirms the winter schedule keeps the sleeper connection, and what the restored route could mean for regional travel. The timetable review closes at the end of the month.' WHERE id=3;"
+step "c05 enqueue summary (cap reached)" env RAINBOW_HOME="$C05_HOME" "$CLOUD_BIN" enqueue summary 3
+c05_c_rc=0
+c05_c_out=$(env RAINBOW_HOME="$C05_HOME" "$CLOUD_BIN" worker once 2>&1) || c05_c_rc=$?
+if [ "$c05_c_rc" -ne 0 ]; then
+  echo "FAIL: c05 exhausted worker run exited $c05_c_rc: $c05_c_out"
+  fail=1
+fi
+if printf '%s' "$c05_c_out" | grep -q "budget_exhausted"; then
+  echo "cloud_check: c05 spend past the cap logs budget_exhausted"
+else
+  echo "FAIL: c05 exhausted output lacks the event: $c05_c_out"
+  fail=1
+fi
+
+# The C05 eval script runs offline by default (fixture corpus, no API);
+# its --live half is C19's bounded live eval with the owner's token.
+step "c05 eval script (fixture mode)" python3 scripts/eval_cloud_gist.py
 
 # Placeholder checks land with C06 (gist pipeline), C08 (sealed cache),
 # C09 (headers), C10 (admin), C11 (logs). Keep this list in sync with

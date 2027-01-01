@@ -48,6 +48,7 @@ Progress log and claim table for the cloud plan
 | C02 | c02 worker session 2027-01-01 | done; evidence below |
 | C03 | c03 worker session 2027-01-01 | done; evidence below |
 | C04 | c04 worker session 2027-01-01 | done; evidence below |
+| C05 | c05 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -403,3 +404,108 @@ Append one block per completed or blocked task:
   only. (4) C19 verifies the live API shape and pins the model slug.
   (5) The cloud doctor line ("no model tasks" on a cloud profile) is
   still open from C01.
+
+### C05 — OpenRouter efficiency, budgets, retries, usage (done)
+- Files: crates/rainbow-llm/src/remote.rs,
+  crates/rainbow-config/src/lib.rs, crates/rainbow-store/src/lib.rs,
+  crates/rainbow-cli/src/lib.rs, crates/rainbow-cli/src/budget.rs (new),
+  crates/rainbow-cli/src/tests/cloud.rs, crates/rainbow-cli/src/tests/misc.rs,
+  scripts/eval_cloud_gist.py (new), scripts/cloud_check.sh,
+  docs/build/cloud-status.tsv.
+- What changed: the cloud gist call is now config-driven and bounded.
+  `gist_call_settings` reads the whole call shape from `model.summary.*`
+  (max_tokens, temperature, provider_sort, data_collection,
+  allow_fallbacks, input_max_chars, retries, retry_backoff_secs,
+  monthly_cap_usd, estimate unit prices) with defaults and clamps, so a
+  malformed config can never widen the request or the spend.
+  `remote_gist_call` runs the call in a bounded retry loop (transport,
+  429, 5xx and invalid output get the remaining attempts with a doubling
+  backoff capped at 60 s; key/endpoint/model/oversize errors never
+  retry); the C04 `remote_chat_completion` stays as the single-attempt
+  wrapper so its tests are unchanged. The remote input is sanitized
+  (boilerplate strips, capped at `input_max_chars`, cleaned text under
+  160 chars skips the model; the local path is untouched). Spend is
+  recorded as actual (provider-reported) or estimate (unit prices, new
+  `model_usage.estimated` column via idempotent migration). Budget
+  exhaustion gets visibility per cloud-plan §9: reason-coded
+  `budget_near_limit` (80% of cap) and `budget_exhausted` (100%) log
+  events with a transition latch, plus month-to-date spend, backlog
+  count and a telemetry JSON block for C10. `eval_cloud_gist.py` runs
+  offline on a fictional fixture corpus by default and does a bounded
+  `--live` eval (owner token from env, caps on calls/spend) on request.
+- Decision / deviation from card: (1) The hard daily cap IS the existing
+  E04 atomic `budget_claims` claim taken before each remote call
+  (`resolve_summary_strategy` -> `claim_or_extractive`); C05 tests and
+  pins it rather than rebuilding it, and retries never re-claim (one
+  claim per job, jobs map 1:1 to calls). (2) The $25/month cap is
+  enforced key-side on the OpenRouter key and *tracked* here: the
+  telemetry warns and reports, it never blocks a call on its own (a
+  second brake would fight the key-side cap). (3) The batch/`:batch`
+  route is NOT used: the current OpenRouter batch API shape could not
+  be verified from an implementation session (docs offline, no network
+  calls allowed), and an unverified cheaper route is not worth the
+  risk; the decision is recorded in the remote.rs module doc and C19
+  re-checks the docs with the owner's token before any batch work.
+  (4) The model slug stays the C04 placeholder
+  `deepseek/deepseek-v4.1-flash`; C19 pins the real slug after the live
+  eval. (5) Telemetry lives in a cloud-only module (`budget.rs`), so
+  the local binary never compiles it and stays byte-identical in
+  behavior (C22 non-regression). (6) "One call per story/cluster, skip
+  unchanged revisions and duplicates" is satisfied by the existing
+  enqueue dedupe/revision mechanisms; C05 pins them with a test.
+  Cross-story clustering is C06's scope. (7) The admin-stats rendering
+  of the numbers is C10's job (C10 consumes `budget_telemetry_json`);
+  C05 supplies the data and the log events.
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli and rainbow-llm; cargo test
+  --workspace ok (493 pass local, 0 fail; +2 over C04: the config parse
+  test and the migration test, which compile in both builds);
+  rainbow-cli cloud-feature lib 350 pass; rainbow-llm cloud feature
+  12 pass; validate_build ok (46 packets); check_packet ok;
+  validate_cloud_build ok (25 packets); cloud_check ok (exit 0, 104
+  checks incl. the new C05 steps); check_public ok.
+- End-to-end: `bash scripts/cloud_check.sh` temp home (config
+  `profile = "cloud"`, scheduler off, summary strategy model, remote
+  endpoint allowlisted, `summary.api_key =
+  "env:RAINBOW_C05_E2E_KEY_MUST_BE_UNSET"`, all keyless so nothing can
+  leave the box): (A) daily budget pre-filled to its limit -> `worker
+  once` logs "daily budget exhausted", stores an extractive gist, and
+  the claim never overshoots; (B) a month-usage row at 21.00 USD (84%
+  of the 25 cap) -> the worker logs `budget_near_limit` with spend/cap/
+  percent, then falls back by `reason=missing_api_key`; (C) spend moved
+  to 26.00 USD -> the worker logs `budget_exhausted`.
+  `python3 scripts/eval_cloud_gist.py` prints the offline fixture table
+  (6 fictional stories: normal, boilerplate-trailing, over-cap, thin
+  skip, dated sequence, roundup) and exits 0; `--live` without
+  `OPENROUTER_API_KEY` refuses with exit 2 and a plain message.
+- New tests: c05_gist_settings_defaults_and_clamps,
+  c05_retry_respects_429_then_succeeds, c05_retries_are_bounded,
+  c05_non_retryable_errors_do_not_retry,
+  c05_invalid_reply_gets_one_repair_retry,
+  c05_payload_carries_configured_shape (rainbow-llm src/remote.rs,
+  cloud feature); c05_daily_budget_stop_falls_back_extractive,
+  c05_remote_input_is_cleaned_and_capped,
+  c05_usage_cost_prefers_reported_then_estimate,
+  c05_store_model_usage_records_row,
+  c05_dedupe_skips_duplicates_and_unchanged_revisions (rainbow-cli
+  src/tests/cloud.rs, cloud feature); c05_month_spend_sums_current_
+  month_only, c05_budget_state_thresholds,
+  c05_monthly_cap_default_and_override,
+  c05_gist_backlog_counts_awaiting_stories,
+  c05_telemetry_json_has_the_owner_numbers,
+  c05_note_budget_event_latches_per_state (rainbow-cli src/budget.rs,
+  cloud feature); c05_migrate_adds_model_usage_estimated_column
+  (rainbow-cli src/tests/misc.rs, both builds);
+  c05_summary_model_keys_parsed (rainbow-config).
+- Follow-ups noticed: (1) C10 renders the budget block from
+  `budget_telemetry_json` on the admin port (the card's "visible in
+  admin stats" half). (2) C19 pins the real model slug and re-checks
+  the batch route + pricing docs with the owner's token; the eval
+  script's placeholder unit prices get real numbers then. (3) The
+  daily claim is consumed even when the cleaned input turns out too
+  thin to call the model (claim-first semantics from E04); harmless at
+  the default limit of 10/day but worth a look if the owner ever runs
+  thin stories through the cloud path. (4) `model_usage` retention is
+  still an owner decision (C04 follow-up, unchanged). (5) C06's
+  fetch->summarize->discard pipeline reuses `remote_summary_reply` and
+  the reason codes as C04 noted.

@@ -252,6 +252,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_article_fts(conn)?;
         add_story_figures_table(conn)?;
         add_story_figures_spec_column(conn)?;
+        add_model_usage_estimated_column(conn)?;
         ensure_indexes(conn);
         // Stories that predate the title-token index (or were inserted
         // outside insert_story) get their tokens here; cheap when the
@@ -280,6 +281,7 @@ pub fn migrate(path: &Path, conn: &Connection) -> Result<(), String> {
         add_article_fts(conn)?;
         add_story_figures_table(conn)?;
         add_story_figures_spec_column(conn)?;
+        add_model_usage_estimated_column(conn)?;
         ensure_indexes(conn);
         // Stories that predate the title-token index (or were inserted
         // outside insert_story) get their tokens here; cheap when the
@@ -464,11 +466,36 @@ pub fn add_story_figures_spec_column(conn: &Connection) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// C05: `model_usage` predates the spend estimate/actual distinction.
+/// `estimated` marks rows whose cost was derived from the configured unit
+/// prices because the provider reported none (actuals keep 0). Existing
+/// databases gain the column idempotently; new ones get it from the
+/// CREATE TABLE above.
+pub fn add_model_usage_estimated_column(conn: &Connection) -> Result<(), String> {
+    let cols: Vec<String> = conn
+        .prepare("PRAGMA table_info(model_usage)")
+        .map_err(|e| e.to_string())?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    if !cols.iter().any(|c| c == "estimated") {
+        conn.execute(
+            "ALTER TABLE model_usage ADD COLUMN estimated INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("add model_usage.estimated: {e}"))?;
+    }
+    Ok(())
+}
 /// The full table set. Every statement is `IF NOT EXISTS`, so `migrate`
 /// applies it idempotently on every run and new databases get the whole
 /// set. C04 adds `model_usage`: per-call provider token/cost rows (never
 /// prompt or response bodies) that C05's budget accounting and C10's spend
-/// stats read; retention/pruning of the table is a follow-up there.
+/// stats read; C05 adds its `estimated` column (a spend figure derived
+/// from unit prices when the provider reports no cost, vs an actual);
+/// retention/pruning of the table is still a follow-up.
 pub const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS pairings(id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT DEFAULT '', created INTEGER NOT NULL, expires INTEGER NOT NULL, revoked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', enabled INTEGER DEFAULT 1, etag TEXT DEFAULT '', last_modified TEXT DEFAULT '', last_checked INTEGER DEFAULT 0, last_status TEXT DEFAULT '', next_retry INTEGER DEFAULT 0, fail_count INTEGER DEFAULT 0, note TEXT DEFAULT '');
@@ -486,7 +513,7 @@ CREATE TABLE IF NOT EXISTS diary(id INTEGER PRIMARY KEY, version INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS embeddings(model TEXT NOT NULL, story_id INTEGER NOT NULL, revision INTEGER NOT NULL, vector TEXT NOT NULL, dim INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(model, story_id));
 CREATE TABLE IF NOT EXISTS assets(id INTEGER PRIMARY KEY, story_id INTEGER NOT NULL, kind TEXT NOT NULL, path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, credit TEXT DEFAULT '', alt TEXT DEFAULT '', origin_url TEXT DEFAULT '', licensed INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS budget_claims(task TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(task, day));
-CREATE TABLE IF NOT EXISTS model_usage(id INTEGER PRIMARY KEY, task TEXT NOT NULL, story_id INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, cost REAL, created INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS model_usage(id INTEGER PRIMARY KEY, task TEXT NOT NULL, story_id INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, cost REAL, estimated INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, topic TEXT DEFAULT 'world', provenance TEXT DEFAULT '', stage TEXT NOT NULL DEFAULT 'found', created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS browser_log(id INTEGER PRIMARY KEY, url TEXT NOT NULL, ok INTEGER DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS experiments(id INTEGER PRIMARY KEY, topic TEXT NOT NULL, delta INTEGER NOT NULL, started INTEGER NOT NULL, evaluated INTEGER DEFAULT 0, state TEXT NOT NULL DEFAULT 'live', created INTEGER NOT NULL);

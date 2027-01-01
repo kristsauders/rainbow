@@ -2919,6 +2919,35 @@ fn w03_migrate_adds_sentence_citation_columns_to_old_tables() {
 }
 
 #[test]
+fn c05_migrate_adds_model_usage_estimated_column() {
+    // C05: a live DB whose model_usage predates the spend estimate/actual
+    // distinction gains the column idempotently; existing rows default to
+    // 0 (an actual), and a second migrate is a no-op.
+    let db = TempDb::new("c05-estimated");
+    {
+        let conn = Connection::open(db.path()).unwrap();
+        conn.execute_batch(
+                "CREATE TABLE model_usage(id INTEGER PRIMARY KEY, task TEXT NOT NULL, story_id INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, cost REAL, created INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO model_usage(task,story_id,model,prompt_tokens,completion_tokens,cost,created) VALUES('summary',1,'m',10,5,0.0003,1);",
+            )
+            .unwrap();
+    }
+    let conn = Connection::open(db.path()).unwrap();
+    migrate(db.path(), &conn).unwrap();
+    let (has, cost, estimated): (i64, Option<f64>, i64) = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM pragma_table_info('model_usage') WHERE name='estimated'), cost, estimated FROM model_usage WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(has, 1, "model_usage gains estimated");
+    assert_eq!(cost, Some(0.0003), "the reported cost survives");
+    assert_eq!(estimated, 0, "old rows stay actuals");
+    migrate(db.path(), &conn).unwrap(); // idempotent
+}
+
+#[test]
 fn w02_config_validation_and_redaction() {
     let (entries, unknown) = parse_config(
         "[ui]\ntheme = \"dark\"\nlayout = \"index\"\n[ingest]\nmax_per_feed = \"20\"\nbogus = \"x\"\n",

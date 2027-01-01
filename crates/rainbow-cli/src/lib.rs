@@ -45,11 +45,13 @@ use rainbow_llm::{
 // C04: the remote-provider adapter exists only in the cloud build; the
 // local binary never compiles the remote path.
 #[cfg(feature = "cloud")]
-use rainbow_llm::remote::{
-    ModelUsage, is_openrouter_endpoint, remote_chat_completion, remote_provider_selected,
-};
+use rainbow_llm::remote::{ModelUsage, is_openrouter_endpoint, remote_provider_selected};
 use rainbow_store::{bound_story_revisions, insert_story, migrate};
 mod auth;
+// C05: the cloud budget telemetry (cloud-plan.md §9). Cloud-only: the
+// local build never compiles it, so the local binary stays unchanged.
+#[cfg(feature = "cloud")]
+mod budget;
 mod commands;
 mod health;
 mod ingest;
@@ -2023,31 +2025,46 @@ fn summary_source(entries: &[(String, String)]) -> Option<SummarySource> {
     provider_for(entries, "summary").map(SummarySource::Local)
 }
 
-/// C04: run the allowlisted remote provider for one summary. Every
-/// failure (missing key, transport, parse) is logged as a reason code
-/// only - never the key, never a prompt or response body - and returns
-/// None so the caller falls back to the extractive gist. On success the
-/// reply's usage is recorded for C05's budget accounting.
+/// C04/C05: run the allowlisted remote provider for one summary, with
+/// the config-driven call shape (cloud-plan.md §6): bounded retries on
+/// transport/429/5xx/invalid output, the configured `max_tokens` and
+/// temperature. Every failure (missing key, transport, parse) is logged
+/// as a reason code only - never the key, never a prompt or response
+/// body - and returns None so the caller falls back to the extractive
+/// gist. On success the reply's usage is recorded for the spend
+/// accounting (estimate when the provider reports no cost) and the
+/// monthly cap state is re-checked for the §9 telemetry.
 #[cfg(feature = "cloud")]
 fn remote_summary_reply(
     conn: &Connection,
     story_id: i64,
     entries: &[(String, String)],
-    pr: &Provider,
     sys: &str,
     user: &str,
 ) -> Option<String> {
+    let settings = rainbow_llm::remote::gist_call_settings(entries, "summary");
     let api_key = config_value(entries, "model.summary.api_key");
-    match remote_chat_completion(
-        &pr.endpoint,
-        &pr.model,
+    match rainbow_llm::remote::remote_gist_call(
+        &settings,
         sys,
         user,
         api_key.as_deref(),
         rainbow_llm::remote::curl_transport,
     ) {
         Ok(reply) => {
-            store_model_usage(conn, "summary", story_id, &pr.model, &reply.usage);
+            let (cost, estimated) = usage_cost(&reply.usage, &settings);
+            store_model_usage(
+                conn,
+                "summary",
+                story_id,
+                &settings.model,
+                &reply.usage,
+                cost,
+                estimated,
+            );
+            // The spend just moved; the cap events (cloud-plan.md §9)
+            // check here so a crossing is logged the moment it happens.
+            budget::note_monthly_budget(conn, entries, now());
             Some(reply.text)
         }
         Err(e) => {
@@ -2061,10 +2078,75 @@ fn remote_summary_reply(
     }
 }
 
-/// C04: append one provider-usage row (tokens/cost only - never prompt or
-/// response bodies) so C05's budget accounting and C10's spend stats have
-/// the raw material for the $25/month cap. Best-effort: a store failure
-/// must not lose the gist it describes.
+/// C05: the spend figure for one call. The provider-reported cost wins
+/// (actual); with no reported cost, the configured unit prices estimate
+/// it from the tokens; with neither, the spend stays unknown (None)
+/// rather than guessed. The bool marks estimate vs actual for the
+/// accounting rows.
+#[cfg(feature = "cloud")]
+fn usage_cost(
+    usage: &ModelUsage,
+    settings: &rainbow_llm::remote::RemoteCallSettings,
+) -> (Option<f64>, bool) {
+    if let Some(cost) = usage.cost {
+        return (Some(cost), false);
+    }
+    if let (Some(p), Some(c)) = (
+        settings.estimate_prompt_usd_per_1k,
+        settings.estimate_completion_usd_per_1k,
+    ) {
+        // Token counts are small relative to f64's mantissa; the cost
+        // figure is an estimate, so the targeted allow matches the
+        // repo's convention for display-grade float math.
+        #[allow(clippy::cast_precision_loss)]
+        let estimate =
+            usage.prompt_tokens as f64 / 1000.0 * p + usage.completion_tokens as f64 / 1000.0 * c;
+        return (Some(estimate), true);
+    }
+    (None, false)
+}
+
+/// C05: the user message for one remote gist call (cloud-plan.md §6
+/// token economy): title + cleaned, capped article text. The boilerplate
+/// strips that the story page uses run first, and the text is capped at
+/// the configured input char cap. None when the cleaned text is too thin
+/// to ground a gist: no model spend on placeholders or boilerplate-only
+/// bodies. The local path keeps the full stored text unchanged.
+#[cfg(feature = "cloud")]
+fn remote_summary_user(
+    entries: &[(String, String)],
+    conn: &Connection,
+    s: &Story,
+    body: &str,
+) -> Option<String> {
+    let settings = rainbow_llm::remote::gist_call_settings(entries, "summary");
+    // cloud-plan.md §9: the budget-exhaustion visibility fires wherever a
+    // model gist is attempted, so the cap state is said plainly even when
+    // the attempt then fails.
+    budget::note_monthly_budget(conn, entries, now());
+    let cleaned = readable_body(body, &s.title);
+    if cleaned.trim().chars().count() < 160 {
+        return None;
+    }
+    let text: String = cleaned
+        .trim()
+        .chars()
+        .take(settings.input_max_chars)
+        .collect();
+    Some(format!(
+        "Story {} (revision {}): {}\n\nText:\n{}",
+        s.id,
+        s.revision,
+        s.title.trim(),
+        text
+    ))
+}
+
+/// C04/C05: append one provider-usage row (tokens/cost only - never prompt
+/// or response bodies) so the spend accounting and C10's spend stats have
+/// the raw material for the $25/month cap. `estimated` marks a cost
+/// derived from unit prices rather than reported by the provider.
+/// Best-effort: a store failure must not lose the gist it describes.
 #[cfg(feature = "cloud")]
 fn store_model_usage(
     conn: &Connection,
@@ -2072,17 +2154,20 @@ fn store_model_usage(
     story_id: i64,
     model: &str,
     usage: &ModelUsage,
+    cost: Option<f64>,
+    estimated: bool,
 ) {
     if conn
         .execute(
-            "INSERT INTO model_usage(task,story_id,model,prompt_tokens,completion_tokens,cost,created) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO model_usage(task,story_id,model,prompt_tokens,completion_tokens,cost,estimated,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 task,
                 story_id,
                 model,
                 usage.prompt_tokens,
                 usage.completion_tokens,
-                usage.cost,
+                cost,
+                i64::from(estimated),
                 now()
             ],
         )
@@ -2110,41 +2195,60 @@ fn generate_summary_with(
         c.story_id = s.id;
         c.revision = s.revision;
     }
-    let (strategy, _) = resolve_summary_strategy(entries, conn, "summary", now());
+    let (strategy, budget_reason) = resolve_summary_strategy(entries, conn, "summary", now());
+    if let Some(reason) = budget_reason {
+        // E04/C05: an honest, reason-coded fallback line (the daily
+        // budget is spent); never a secret, never a body.
+        eprintln!("summary: {reason}; using extractive gist");
+    }
     if strategy == "model"
         && let Some(source) = summary_source(entries)
         && let Some((_, sys)) = prompt_for("summary")
     {
-        let user = format!(
+        // C05: the cloud remote path sanitizes and caps its input
+        // (cloud-plan.md §6) and fires the budget-exhaustion visibility;
+        // the local path keeps the full stored text unchanged.
+        #[cfg(feature = "cloud")]
+        let user = match &source {
+            SummarySource::Remote(_) => remote_summary_user(entries, conn, s, &body),
+            SummarySource::Local(_) => Some(format!(
+                "Story {} (revision {}): {}\n\nText:\n{}",
+                s.id, s.revision, s.title, body
+            )),
+        };
+        #[cfg(not(feature = "cloud"))]
+        let user = Some(format!(
             "Story {} (revision {}): {}\n\nText:\n{}",
             s.id, s.revision, s.title, body
-        );
-        let reply = match &source {
-            SummarySource::Local(pr) => chat_completion(&pr.endpoint, &pr.model, sys, &user),
-            #[cfg(feature = "cloud")]
-            SummarySource::Remote(pr) => remote_summary_reply(conn, s.id, entries, pr, sys, &user),
-        };
-        if let Some(reply) = reply
-            && reply.trim() != "INSUFFICIENT"
-            // F2: summary@3 replies are JSON {summary, timeline}; the
-            // timeline arrives already grounded entry by entry. An
-            // unparseable reply falls through to the extractive gist.
-            && let Some((summary, timeline)) = parse_summary_reply(&reply, &body)
-        {
-            let model = match &source {
-                SummarySource::Local(pr) => pr.model.clone(),
+        ));
+        if let Some(user) = user {
+            let reply = match &source {
+                SummarySource::Local(pr) => chat_completion(&pr.endpoint, &pr.model, sys, &user),
                 #[cfg(feature = "cloud")]
-                SummarySource::Remote(pr) => pr.model.clone(),
+                SummarySource::Remote(_) => remote_summary_reply(conn, s.id, entries, sys, &user),
             };
-            let kept = guard_summary_sentences(&summary, &body);
-            if !kept.is_empty() {
-                return Some((
-                    kept.join(" "),
-                    model,
-                    citations_json(&cites),
-                    timeline,
-                    model_sentence_citations(&kept, &cites),
-                ));
+            if let Some(reply) = reply
+                && reply.trim() != "INSUFFICIENT"
+                // F2: summary@3 replies are JSON {summary, timeline}; the
+                // timeline arrives already grounded entry by entry. An
+                // unparseable reply falls through to the extractive gist.
+                && let Some((summary, timeline)) = parse_summary_reply(&reply, &body)
+            {
+                let model = match &source {
+                    SummarySource::Local(pr) => pr.model.clone(),
+                    #[cfg(feature = "cloud")]
+                    SummarySource::Remote(pr) => pr.model.clone(),
+                };
+                let kept = guard_summary_sentences(&summary, &body);
+                if !kept.is_empty() {
+                    return Some((
+                        kept.join(" "),
+                        model,
+                        citations_json(&cites),
+                        timeline,
+                        model_sentence_citations(&kept, &cites),
+                    ));
+                }
             }
         }
     }
