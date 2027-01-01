@@ -72,6 +72,9 @@ step "cloud accepts profile = cloud" \
 # 4. Serve the public read surface: health and feed answer; every route
 # C02 lists as removed 404s (the local handlers are compiled out).
 printf 'profile = "cloud"\n[scheduler]\nenabled = "false"\n' > "$C01_HOME/config.toml"
+# C02: seed the fixture corpus (idempotent) so /story/1 has a page to
+# serve and the card checks have a story to look at.
+step "cloud init (fixture corpus)" env RAINBOW_HOME="$C01_HOME" "$CLOUD_BIN" init
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 env RAINBOW_HOME="$C01_HOME" "$CLOUD_BIN" serve "127.0.0.1:$port" >"$C01_HOME/serve.log" 2>&1 &
 srv=$!
@@ -106,11 +109,98 @@ expect_status "cloud /what-changed 404" 404 GET /what-changed
 expect_status "cloud /stats 404" 404 GET /stats
 expect_status "cloud /media/1 404" 404 GET /media/1
 expect_status "cloud POST /api/save 404" 404 POST /api/save
+
+# ---- C02: the full route matrix, the nav and the cloud page variants ----
+
+# Body helpers: the page must (or must not) carry a literal string.
+expect_body() {
+  local name="$1" needle="$2" path="$3"
+  if curl -fsS "http://127.0.0.1:$port$path" | grep -qF "$needle"; then
+    echo "cloud_check: $name"
+  else
+    echo "FAIL: $name (missing \"$needle\" at $path)"
+    fail=1
+  fi
+}
+expect_body_absent() {
+  local name="$1" needle="$2" path="$3"
+  if curl -fsS "http://127.0.0.1:$port$path" | grep -qF "$needle"; then
+    echo "FAIL: $name (found \"$needle\" at $path)"
+    fail=1
+  else
+    echo "cloud_check: $name"
+  fi
+}
+
+# The registered cloud surface answers 200 (cloud-plan.md section 2).
+expect_status "cloud /" 200 GET /
+expect_status "cloud /feed?page=1" 200 GET "/feed?page=1"
+expect_status "cloud /feed?topic=science" 200 GET "/feed?topic=science"
+expect_status "cloud /story/1" 200 GET /story/1
+expect_status "cloud /topics" 200 GET /topics
+expect_status "cloud /search" 200 GET /search
+expect_status "cloud /search?q=moon" 200 GET "/search?q=moon"
+expect_status "cloud /about" 200 GET /about
+expect_status "cloud /assets/ui.css" 200 GET /assets/ui.css
+expect_status "cloud /assets/ui.js" 200 GET /assets/ui.js
+expect_status "cloud /assets/boot.js" 200 GET /assets/boot.js
+expect_status "cloud /assets/manifest.webmanifest" 200 GET /assets/manifest.webmanifest
+expect_status "cloud /assets/icon.svg" 200 GET /assets/icon.svg
+
+# The rest of the removed surface 404s (not 403, not a redirect leak).
+expect_status "cloud /sources/export 404" 404 GET /sources/export
+expect_status "cloud /api/story/1 404" 404 GET /api/story/1
+expect_status "cloud /api/trends 404" 404 GET /api/trends
+expect_status "cloud /api/saved 404" 404 GET /api/saved
+expect_status "cloud /api/preferences 404" 404 GET /api/preferences
+expect_status "cloud /api/sources 404" 404 GET /api/sources
+expect_status "cloud /api/listen/1 404" 404 GET /api/listen/1
+expect_status "cloud POST /api/ask 404" 404 POST /api/ask
+expect_status "cloud POST /api/feedback 404" 404 POST /api/feedback
+expect_status "cloud POST /api/seen 404" 404 POST /api/seen
+expect_status "cloud /story/999999 404" 404 GET /story/999999
+
+# The cloud nav is exactly Feed, Topics, Search, About.
+nav=$(curl -fsS "http://127.0.0.1:$port/feed" | grep -o '<nav aria-label="Main">.*</nav>')
+want='<nav aria-label="Main"><a href="/feed">Feed</a><a href="/topics">Topics</a><a href="/search">Search</a><a href="/about">About</a></nav>'
+if [ "$nav" = "$want" ]; then
+  echo "cloud_check: cloud nav is exactly Feed/Topics/Search/About"
+else
+  echo "FAIL: cloud nav mismatch: $nav"
+  fail=1
+fi
+
+# Cloud feed cards: story link, topic link, no reader actions, no body.
+expect_body "cloud feed card links the story" 'href="/story/1"' /feed
+expect_body "cloud feed card links the topic" '<a href="/feed?topic=science">science</a>' /feed
+expect_body_absent "cloud feed has no reader actions" 'data-action' /feed
+expect_body_absent "cloud feed has no article body" 'fresh analysis of archived lunar material' /feed
+expect_body_absent "cloud feed has no images" '/media/' /feed
+
+# Cloud story variant: title, source, gist link out, no body or tools.
+expect_body "cloud story shows the title" 'Moon landing anniversary' /story/1
+expect_body "cloud story shows the source" 'Fixture Wire (synthetic)' /story/1
+expect_body "cloud story links the original" 'Read at source' /story/1
+expect_body "cloud story links the topic" '<a href="/feed?topic=science">science</a>' /story/1
+expect_body_absent "cloud story has no article body" 'fresh analysis of archived lunar material' /story/1
+expect_body_absent "cloud story has no reader tools" 'data-action' /story/1
+expect_body_absent "cloud story has no buttons" '<button' /story/1
+expect_body_absent "cloud story has no images" '/media/' /story/1
+
+# Cloud search serves gist cards, not article text.
+expect_body "cloud search matches a title" 'href="/story/1"' "/search?q=moon"
+expect_body_absent "cloud search has no article text" 'fresh analysis of archived lunar material' "/search?q=moon"
+
 kill "$srv" 2>/dev/null || true
 wait "$srv" 2>/dev/null || true
 
-# Placeholder checks land with C02 (route matrix), C06 (gist pipeline),
-# C08 (sealed cache), C09 (headers), C10 (admin), C11 (logs). Keep this
-# list in sync with docs/build/cloud-work.md.
+# The same matrix runs as HTTP tests in both build profiles: the cloud
+# half under the feature (plus the nav contract unit test), the local
+# non-regression half via the workspace gate.
+step "c02 cloud HTTP tests" cargo test -p rainbow-cli --features cloud c02_
+
+# Placeholder checks land with C06 (gist pipeline), C08 (sealed cache),
+# C09 (headers), C10 (admin), C11 (logs). Keep this list in sync with
+# docs/build/cloud-work.md.
 
 exit "$fail"

@@ -65,31 +65,52 @@ pub(crate) fn topic_feed_html(conn: &Connection, topic: &str, pg: usize, now_ts:
     let total = ordered.len();
     let ids: Vec<i64> = ordered.iter().map(|s| s.id).collect();
     let gists = gists_for(conn, &ids);
-    let reads = read_map(conn);
-    let forms = feature_enabled(&config_entries(), "forms");
-    let thumbs = if feature_enabled(&config_entries(), "images") {
-        thumbs_for(conn, &ids)
-    } else {
-        HashMap::new()
-    };
+    // C02: the cloud topic view renders the same gist cards as the cloud
+    // feed; the local view keeps its reader cards (lead form, actions,
+    // thumbs) unchanged.
+    #[cfg(feature = "cloud")]
     let mut cards = String::new();
-    for (i, s) in ordered
+    #[cfg(feature = "cloud")]
+    for s in ordered
         .iter()
         .skip((pg - 1).saturating_mul(PAGE_SIZE))
         .take(PAGE_SIZE)
-        .enumerate()
     {
-        cards.push_str(&card_inner(
+        cards.push_str(&cloud_card_inner(
             s,
-            now_ts,
-            i == 0 && pg == 1,
-            false,
             gists.get(&s.id).map(String::as_str),
-            changed_since_read(&reads, s),
-            card_form(s, i == 0 && pg == 1, forms),
-            thumbs.get(&s.id).copied(),
+            now_ts,
         ));
     }
+    #[cfg(not(feature = "cloud"))]
+    let mut cards = {
+        let reads = read_map(conn);
+        let forms = feature_enabled(&config_entries(), "forms");
+        let thumbs = if feature_enabled(&config_entries(), "images") {
+            thumbs_for(conn, &ids)
+        } else {
+            HashMap::new()
+        };
+        let mut cards = String::new();
+        for (i, s) in ordered
+            .iter()
+            .skip((pg - 1).saturating_mul(PAGE_SIZE))
+            .take(PAGE_SIZE)
+            .enumerate()
+        {
+            cards.push_str(&card_inner(
+                s,
+                now_ts,
+                i == 0 && pg == 1,
+                false,
+                gists.get(&s.id).map(String::as_str),
+                changed_since_read(&reads, s),
+                card_form(s, i == 0 && pg == 1, forms),
+                thumbs.get(&s.id).copied(),
+            ));
+        }
+        cards
+    };
     if total == 0 {
         cards = format!(
             "<p class=\"empty\">No stories tagged {} yet. They appear here as sources publish them.</p>",
@@ -116,26 +137,43 @@ pub(crate) fn render_feed_cards(conn: &Connection, stories: &[Story], now_ts: i6
     let stories = dedupe_versions(conn, stories.to_vec());
     let ids: Vec<i64> = stories.iter().map(|s| s.id).collect();
     let gists = gists_for(conn, &ids);
-    let reads = read_map(conn);
-    let forms = feature_enabled(&config_entries(), "forms");
-    let thumbs = if feature_enabled(&config_entries(), "images") {
-        thumbs_for(conn, &ids)
-    } else {
-        HashMap::new()
-    };
+    // C02: the cloud feed renders gist cards (title/source/time/topic/
+    // gist/link) with no reader actions, no per-user read state and no
+    // images; the local feed keeps its cards byte-identical.
+    #[cfg(feature = "cloud")]
     let mut out = String::new();
-    for (i, s) in stories.iter().enumerate() {
-        out.push_str(&card_inner(
+    #[cfg(feature = "cloud")]
+    for s in &stories {
+        out.push_str(&cloud_card_inner(
             s,
-            now_ts,
-            i == 0,
-            false,
             gists.get(&s.id).map(String::as_str),
-            changed_since_read(&reads, s),
-            card_form(s, i == 0, forms),
-            thumbs.get(&s.id).copied(),
+            now_ts,
         ));
     }
+    #[cfg(not(feature = "cloud"))]
+    let out = {
+        let reads = read_map(conn);
+        let forms = feature_enabled(&config_entries(), "forms");
+        let thumbs = if feature_enabled(&config_entries(), "images") {
+            thumbs_for(conn, &ids)
+        } else {
+            HashMap::new()
+        };
+        let mut out = String::new();
+        for (i, s) in stories.iter().enumerate() {
+            out.push_str(&card_inner(
+                s,
+                now_ts,
+                i == 0,
+                false,
+                gists.get(&s.id).map(String::as_str),
+                changed_since_read(&reads, s),
+                card_form(s, i == 0, forms),
+                thumbs.get(&s.id).copied(),
+            ));
+        }
+        out
+    };
     out
 }
 
@@ -176,6 +214,47 @@ pub(crate) fn boot_version() -> &'static str {
     V.get_or_init(|| asset_version(&layout_script())).as_str()
 }
 
+/// C02: the cloud header nav, exactly four items (cloud-plan.md §2):
+/// Feed, Topics, Search, About. The brand link and the client-side
+/// layout/theme controls stay in the cloud header too. This is the one
+/// contract both the cloud renderer and the c02 tests read, so the nav
+/// can never drift from the matrix. Unused in a local lib build (the
+/// local nav has its own item list), hence the narrow allowance.
+#[cfg_attr(not(feature = "cloud"), allow(dead_code))]
+pub(crate) const CLOUD_NAV_ITEMS: [(&str, &str); 4] = [
+    ("Feed", "/feed"),
+    ("Topics", "/topics"),
+    ("Search", "/search"),
+    ("About", "/about"),
+];
+
+/// The header nav. The local build keeps every local surface (the
+/// markup is unchanged, item for item); the cloud build renders exactly
+/// [`CLOUD_NAV_ITEMS`]. Brand link and layout/theme selects are added
+/// by `page_with_head` around this in both builds.
+pub(crate) fn nav_html() -> String {
+    use std::fmt::Write as _;
+    // C02: cloud nav is the four public items; local nav is unchanged.
+    #[cfg(feature = "cloud")]
+    let items: &[(&str, &str)] = &CLOUD_NAV_ITEMS;
+    #[cfg(not(feature = "cloud"))]
+    let items: &[(&str, &str)] = &[
+        ("Feed", "/feed"),
+        ("Topics", "/topics"),
+        ("Saved", "/saved"),
+        ("Sources", "/sources"),
+        ("Search", "/search"),
+        ("Changes", "/what-changed"),
+        ("Settings", "/settings"),
+    ];
+    let mut out = String::from("<nav aria-label=\"Main\">");
+    for (label, href) in items {
+        let _ = write!(out, "<a href=\"{href}\">{label}</a>");
+    }
+    out.push_str("</nav>");
+    out
+}
+
 pub(crate) fn page(title: &str, body: &str) -> String {
     page_with_head(title, body, "")
 }
@@ -204,8 +283,9 @@ pub(crate) fn page_with_head(title: &str, body: &str, head_extra: &str) -> Strin
         format!(r#" class="{}""#, body_cls.join(" "))
     };
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%2327272a'/%3E%3Crect%20x='8'%20y='10'%20width='16'%20height='4'%20rx='2'%20fill='%23fafafa'/%3E%3Crect%20x='8'%20y='18'%20width='10'%20height='4'%20rx='2'%20fill='%23a1a1aa'/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/ui.css?v={cssv}"><script src="/assets/boot.js?v={bootv}"></script>{pwa}{head_extra}</head><body{cv}><a class='skip' href='#main'>Skip to feed</a><header><a class="brand" href="/feed">Rainbow</a><nav aria-label="Main"><a href="/feed">Feed</a><a href="/topics">Topics</a><a href="/saved">Saved</a><a href="/sources">Sources</a><a href="/search">Search</a><a href="/what-changed">Changes</a><a href="/settings">Settings</a></nav><div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main id="main" tabindex="-1">{body}</main><script src="/assets/ui.js?v={jsv}" defer></script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Rainbow</title><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%2327272a'/%3E%3Crect%20x='8'%20y='10'%20width='16'%20height='4'%20rx='2'%20fill='%23fafafa'/%3E%3Crect%20x='8'%20y='18'%20width='10'%20height='4'%20rx='2'%20fill='%23a1a1aa'/%3E%3C/svg%3E"><link rel="stylesheet" href="/assets/ui.css?v={cssv}"><script src="/assets/boot.js?v={bootv}"></script>{pwa}{head_extra}</head><body{cv}><a class='skip' href='#main'>Skip to feed</a><header><a class="brand" href="/feed">Rainbow</a>{nav}<div class="controls"><label class="sr" for="layout">Layout</label><select id="layout" aria-label="Layout"><option value="reading">Reading</option><option value="index">Index</option></select><label class="sr" for="theme">Theme</label><select id="theme" aria-label="Theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div></header><main id="main" tabindex="-1">{body}</main><script src="/assets/ui.js?v={jsv}" defer></script></body></html>"#,
         title = esc(title),
+        nav = nav_html(),
         pwa = PWA_HEAD,
         head_extra = head_extra,
         cv = cv,
@@ -509,6 +589,247 @@ pub(crate) fn card_inner(
         meta = meta_line(s, now_ts, changed, reading_min),
         lede = lede,
         save_btn = save_btn,
+    )
+}
+
+/// C02: the cloud feed card — title (link to the story), source,
+/// relative time, topic, gist and the story link, and nothing else. No
+/// save/listen/read actions (the cloud keeps no per-user state), no
+/// images, no reader tools. The gist is the only story text a card may
+/// carry: the stored summary column can be the article's opening (feeds
+/// without a description store their lead there), so no summary
+/// fallback. `data-topic` carries the topic for the client-side
+/// filter (C03) without any server state.
+#[cfg(feature = "cloud")]
+pub(crate) fn cloud_card_inner(s: &Story, gist: Option<&str>, now_ts: i64) -> String {
+    use std::fmt::Write as _;
+    let lede = match gist.filter(|g| !g.trim().is_empty()) {
+        Some(g) => {
+            // Same sentence-aware truncation as the local card.
+            format!("<p class=\"lede\">{}</p>", esc(&truncate_lead(g, 320)))
+        }
+        None => String::new(),
+    };
+    let when = relative_time(s.published, now_ts);
+    let when_html = if when.is_empty() {
+        String::new()
+    } else {
+        let iso = iso_day(s.published);
+        if iso.is_empty() {
+            format!("<span>{}</span>", esc(&when))
+        } else {
+            format!("<time datetime=\"{iso}\">{}</time>", esc(&when))
+        }
+    };
+    let mut meta = format!("<span class=\"src\">{}</span>", esc(&s.source));
+    if !when_html.is_empty() {
+        let _ = write!(meta, "<span class=\"dot\">·</span>{when_html}");
+    }
+    let _ = write!(
+        meta,
+        "<span class=\"dot\">·</span><a href=\"/feed?topic={}\">{}</a>",
+        url_encode(&s.topic),
+        esc(&s.topic)
+    );
+    format!(
+        "<article class=\"card\" id=\"story-{id}\" data-topic=\"{topic_attr}\"><h2><a href=\"/story/{id}\">{title}</a></h2><p class=\"meta\">{meta}</p>{lede}</article>",
+        id = s.id,
+        topic_attr = esc(&s.topic),
+        title = esc(&s.title),
+    )
+}
+
+/// C02: the cloud story page (cloud-plan.md §2): title, source,
+/// relative time, topic, the gist and the "Read at source" link. No
+/// article body, no images, no reader tools, no feedback/save/ask/
+/// research/why — those are local-reader surfaces. Read-only: it never
+/// enqueues jobs and never touches per-user state. The gist panel keeps
+/// its grounding attribution; an absent gist stays absent (never
+/// fabricated).
+#[cfg(feature = "cloud")]
+pub(crate) fn cloud_story_html(conn: &Connection, s: &Story, now_ts: i64) -> String {
+    let when = relative_time(s.published, now_ts);
+    let when_html = if when.is_empty() {
+        String::new()
+    } else {
+        let iso = iso_day(s.published);
+        if iso.is_empty() {
+            format!("<span>{}</span>", esc(&when))
+        } else {
+            format!("<time datetime=\"{iso}\">{}</time>", esc(&when))
+        }
+    };
+    let gist = gist_html(conn, s, false);
+    // Only http(s) URLs become the link out (the same guard as the
+    // local "Open original" control); an unlinkable URL shows nothing.
+    let read_link = if is_linkable_url(&s.url) {
+        format!(
+            "<a class=\"btn primary\" href=\"{}\" target=\"_blank\" rel=\"noopener\">Read at source <span aria-hidden=\"true\">↗</span></a>",
+            esc(&s.url)
+        )
+    } else {
+        String::new()
+    };
+    let actions = if read_link.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"reader-actions\">{read_link}</div>")
+    };
+    page(
+        &s.title,
+        &format!(
+            "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1><div class=\"byline\"><span class=\"src\">{source}</span>{when_html}</div>{gist}{actions}</article>",
+            title = esc(&s.title),
+            source = esc(&s.source),
+            topic = esc(&s.topic),
+            topic_href = url_encode(&s.topic),
+            when_html = when_html,
+            gist = gist,
+            actions = actions,
+        ),
+    )
+}
+
+/// C02: the cloud search match set — story ids whose title, source or
+/// current-revision gist contains any query term, in significance/
+/// recency order and capped at the rank limit. The summary column is
+/// deliberately not read: it can be the article opening (feeds without
+/// a description store their lead there), and cloud search is title +
+/// gist + source only (cloud-plan.md §2).
+#[cfg(feature = "cloud")]
+fn cloud_search_rank_ids(conn: &Connection, terms: &[String]) -> Vec<i64> {
+    let mut ids = Vec::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT s.id, s.title, s.source,
+                (SELECT ss.body FROM story_summaries ss
+                  WHERE ss.story_id = s.id AND ss.revision = s.revision) AS gist
+         FROM stories s
+         ORDER BY s.significance DESC, s.published DESC, s.id DESC",
+    ) && let Ok(rows) = st.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    }) {
+        for row in rows.flatten() {
+            let (id, title, source, gist) = row;
+            let hay = format!("{title} {source} {}", gist.unwrap_or_default()).to_lowercase();
+            if terms.iter().any(|t| hay.contains(t)) {
+                ids.push(id);
+                if ids.len() >= crate::SEARCH_RANK_CAP {
+                    break;
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// C02: the cloud search page (cloud-plan.md §2): title + gist + source
+/// only. No article text is matched or served (see
+/// [`cloud_search_rank_ids`]); the results are the same gist cards as
+/// the feed. Deterministic lexical match in significance/recency order,
+/// paginated like the local search.
+#[cfg(feature = "cloud")]
+pub(crate) fn cloud_search_html(conn: &Connection, q: &str, page_num: usize) -> String {
+    use std::fmt::Write as _;
+    let terms: Vec<String> = if q.trim().is_empty() {
+        Vec::new()
+    } else {
+        crate::keywords(q.trim())
+    };
+    // Rank the whole match set (capped), then paginate the id list, so
+    // only one page of rows is ever rendered (same shape as local).
+    let ranked: Vec<i64> = if terms.is_empty() {
+        vec![]
+    } else {
+        cloud_search_rank_ids(conn, &terms)
+    };
+    let total = ranked.len();
+    let total_pages = total.div_ceil(crate::SEARCH_PAGE_SIZE);
+    let start = (page_num - 1).saturating_mul(crate::SEARCH_PAGE_SIZE);
+    // Map the ranked ids to body-less rows, keeping the rank order.
+    let lite = crate::load_stories_lite(conn);
+    let page_ids: Vec<i64> = if start < total {
+        ranked[start.min(total)..total.min(start.saturating_add(crate::SEARCH_PAGE_SIZE))].to_vec()
+    } else {
+        vec![]
+    };
+    let results: Vec<&Story> = page_ids
+        .iter()
+        .filter_map(|id| lite.iter().find(|s| s.id == *id))
+        .collect();
+    let result_ids: Vec<i64> = results.iter().map(|s| s.id).collect();
+    let gists = crate::gists_for(conn, &result_ids);
+    let now_ts = crate::now();
+    let mut cards = String::new();
+    for s in &results {
+        cards.push_str(&cloud_card_inner(
+            s,
+            gists.get(&s.id).map(String::as_str),
+            now_ts,
+        ));
+    }
+    // Honest count line (total matches, not just this page), as local.
+    let summary_line = if q.trim().is_empty() {
+        "Search titles, gists and sources.".to_string()
+    } else {
+        let base = if total >= crate::SEARCH_RANK_CAP {
+            format!("{}+ result(s)", crate::SEARCH_RANK_CAP)
+        } else {
+            format!("{total} result(s)")
+        };
+        if total_pages > 1 {
+            format!("{base}, page {page_num} of {total_pages}")
+        } else {
+            base
+        }
+    };
+    let mut pager = String::new();
+    if total_pages > 1 {
+        if page_num > 1 {
+            let _ = write!(
+                pager,
+                "<a class=\"btn\" href=\"/search?q={}&page={}\">Previous</a> ",
+                url_encode(q),
+                page_num - 1
+            );
+        }
+        if page_num < total_pages {
+            let _ = write!(
+                pager,
+                "<a class=\"btn\" href=\"/search?q={}&page={}\">Next</a>",
+                url_encode(q),
+                page_num + 1
+            );
+        }
+    }
+    let pager_html = if pager.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"pager\">{pager}</div>")
+    };
+    page(
+        "Search",
+        &format!(
+            "<div class=\"page-head\"><h1 class=\"page-title\">Search</h1><p>{summary_line}</p></div><form class=\"search-form\" method=\"get\"><input name=\"q\" value=\"{q}\" placeholder=\"Search the feed\" aria-label=\"Search\"><button>Search</button></form>{cards}{pager_html}",
+            q = esc(q),
+        ),
+    )
+}
+
+/// C02: the /about stub. The cloud nav links here from C02 on; C12
+/// replaces this with the full page (what the site is, how gists are
+/// made, the privacy promise, source attribution, opt-out/takedown
+/// contact and the local download link). Kept to plain placeholder copy
+/// so nothing is promised before it is written.
+#[cfg(feature = "cloud")]
+pub(crate) fn about_html() -> String {
+    page(
+        "About",
+        "<div class=\"page-head\"><h1 class=\"page-title\">About</h1></div><p>This page is being written. Rainbow is an anonymous news feed: every story carries a short gist and a link to the original. There are no accounts, no cookies and no tracking.</p>",
     )
 }
 

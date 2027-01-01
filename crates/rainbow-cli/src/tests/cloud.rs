@@ -60,3 +60,38 @@ fn c01_cloud_profile_rejects_images_on() {
         "bare cloud config is clean"
     );
 }
+
+#[test]
+fn c02_cloud_nav_items_are_the_four_public_pages() {
+    // C02: the cloud header nav contract. Both builds compile this list;
+    // the c02 HTTP tests compare the rendered nav against it, so the
+    // markup can never drift from the matrix.
+    assert_eq!(
+        crate::render::CLOUD_NAV_ITEMS,
+        [
+            ("Feed", "/feed"),
+            ("Topics", "/topics"),
+            ("Search", "/search"),
+            ("About", "/about"),
+        ]
+    );
+}
+
+#[cfg(not(feature = "cloud"))]
+#[test]
+fn c02_local_nav_markup_is_pinned() {
+    // C02: the local nav keeps every local surface, byte for byte — the
+    // cloud trim must not touch it.
+    let html = crate::page("T", "x");
+    let start = html.find("<nav aria-label=\"Main\">").expect("nav present");
+    let end = html[start..]
+        .find("</nav>")
+        .map(|e| start + e + "</nav>".len())
+        .expect("nav closed");
+    assert_eq!(
+        &html[start..end],
+        "<nav aria-label=\"Main\"><a href=\"/feed\">Feed</a><a href=\"/topics\">Topics</a>\
+         <a href=\"/saved\">Saved</a><a href=\"/sources\">Sources</a><a href=\"/search\">Search</a>\
+         <a href=\"/what-changed\">Changes</a><a href=\"/settings\">Settings</a></nav>"
+    );
+}

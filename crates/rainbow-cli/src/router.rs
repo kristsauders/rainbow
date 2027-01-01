@@ -33,6 +33,11 @@ use crate::{
     save_story, saved_ids, set_preference, settings_html, sources_html, sse_event, sse_open,
     stream_bounded, task_daily_limit, toggle_source, undo_diary, unsave_story,
 };
+// C02: the cloud route surface uses its own presentation seam (minimal
+// story page, gist-card search, /about stub); those live in render.rs
+// behind the same feature.
+#[cfg(feature = "cloud")]
+use crate::{about_html, cloud_search_html, cloud_story_html};
 
 /// Preference topics are learned labels, not free text: the API bounds
 /// them (after trimming) so a client cannot store arbitrarily large
@@ -349,17 +354,24 @@ fn handle_inner(stream: &mut TcpStream) {
             };
             // G26: first run (no real sources yet; serve seeds only the
             // synthetic fixture source) gets the welcome panel on page 1.
-            let real_sources: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM sources WHERE name <> 'Fixture Wire (synthetic)'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap_or(1);
-            let welcome = if pg == 1 && real_sources == 0 {
-                welcome_panel_html()
-            } else {
-                String::new()
+            // C02: the panel is a local-install surface (its form posts to
+            // a local-only route), so the cloud feed never shows it.
+            #[cfg(feature = "cloud")]
+            let welcome = String::new();
+            #[cfg(not(feature = "cloud"))]
+            let welcome = {
+                let real_sources: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sources WHERE name <> 'Fixture Wire (synthetic)'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(1);
+                if pg == 1 && real_sources == 0 {
+                    welcome_panel_html()
+                } else {
+                    String::new()
+                }
             };
             let html = page_with_head(
                 "Feed",
@@ -463,6 +475,11 @@ fn handle_inner(stream: &mut TcpStream) {
             respond_not_found(stream, &path);
             return;
         }
+        // C02: the story JSON API carries the full body, why, research,
+        // assets and timeline (local reader surfaces), and the cloud story
+        // page is server-rendered; the cloud build compiles the route out,
+        // so it 404s (cloud-plan.md §2: the cloud surface is the pages).
+        #[cfg(not(feature = "cloud"))]
         if let Some(rest) = path.strip_prefix("/api/story/")
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
@@ -565,155 +582,172 @@ fn handle_inner(stream: &mut TcpStream) {
             && let Ok(id) = rest.parse::<i64>()
             && let Some(s) = get_story(&conn, id)
         {
-            let full_body = display_body(&conn, &s);
-            // T82: two-voices metadata on the page. With the flag on, the
-            // publisher's containers carry data-voice="source" and the
-            // generated ones data-voice="system"; with the flag off every
-            // hook is empty and the markup is unchanged.
-            let voices = feature_enabled(&config_entries(), "voices");
-            let dv = |v: &str| {
-                if voices {
-                    format!(" data-voice=\"{v}\"")
+            // C02: the cloud story page is the minimal gist variant (title,
+            // source, relative time, topic, gist, "Read at source"); the
+            // full reader below is a local surface and is compiled out of
+            // the cloud build (absent, not hidden).
+            #[cfg(feature = "cloud")]
+            {
+                respond(
+                    stream,
+                    200,
+                    "text/html; charset=utf-8",
+                    &cloud_story_html(&conn, &s, now()),
+                );
+                return;
+            }
+            #[cfg(not(feature = "cloud"))]
+            {
+                let full_body = display_body(&conn, &s);
+                // T82: two-voices metadata on the page. With the flag on, the
+                // publisher's containers carry data-voice="source" and the
+                // generated ones data-voice="system"; with the flag off every
+                // hook is empty and the markup is unchanged.
+                let voices = feature_enabled(&config_entries(), "voices");
+                let dv = |v: &str| {
+                    if voices {
+                        format!(" data-voice=\"{v}\"")
+                    } else {
+                        String::new()
+                    }
+                };
+                // G6: one cached SAME set and one related-list scan for the
+                // whole request.
+                let same = model_same_set(&conn);
+                let rel = related_versions_same(&conn, &s, &same);
+                let deck_src = deck_summary(&s, &full_body);
+                let deck = if deck_src.is_empty() {
+                    String::new()
+                } else {
+                    format!("<p class=\"deck\"{}>{}</p>", dv("system"), esc(&deck_src))
+                };
+                let when = relative_time(s.published, now());
+                let when_html = if when.is_empty() {
+                    String::new()
+                } else {
+                    let iso = iso_day(s.published);
+                    if iso.is_empty() {
+                        format!("<span>{}</span>", esc(&when))
+                    } else {
+                        // Semantic date: the visible text stays the friendly
+                        // relative/short form, machines get the exact day.
+                        format!("<time datetime=\"{iso}\">{}</time>", esc(&when))
+                    }
+                };
+                let badge = if s.corrected {
+                    "<span class=\"badge\">Corrected</span>"
+                } else {
+                    ""
+                };
+                let related = related_html(&rel);
+                let background = background_html(&conn, &s, &same);
+                let quotes = quotes_for(&conn, &s);
+                let quotes_html = quotes_html_for(&quotes, &s.source);
+                let changed = what_changed_html(&conn, &s);
+                let read_next = read_next_html(&conn, &s);
+                let read_time = reading_time(&full_body)
+                    .map_or_else(String::new, |m| format!("<span>{m} min</span>"));
+                let gist = gist_html(&conn, &s, voices);
+                // Owner 2027-01-01: on-demand gist. Viewing a story whose text
+                // is thick but has no current-revision summary enqueues one. The
+                // head backlog only reaches visible stories, so search hits and
+                // deep links used to stay gist-less forever. Queue-only, deduped
+                // per story per day; the job worker picks it up in seconds and
+                // the gist appears on the next load. The daily model budget still
+                // gates actual model calls; thin stories are never enqueued.
+                if summary_for(&conn, s.id, s.revision).is_none()
+                    && full_body.chars().count() >= 160
+                    && !job_active_or_failed_today(&conn, "summary", &s.id.to_string(), now())
+                {
+                    let _ = enqueue_job(&conn, "summary", &s.id.to_string());
+                }
+                let comparison = comparison_html(&conn, &s, &rel);
+                let moved = gravity_move_reason(&conn, s.id);
+                // T93: with the flag on, the reader-tools "Why this story?"
+                // section becomes a disclosure of plain stored-reason lines;
+                // off, the T78 paragraph stays exactly as before.
+                let why_section = if feature_enabled(&config_entries(), "why_view") {
+                    use std::fmt::Write as _;
+                    let mut items = String::new();
+                    for l in why_structured(&conn, &s, &rel, moved.as_deref()) {
+                        let _ = write!(items, "<li>{}</li>", esc(&l));
+                    }
+                    format!(
+                        "<details class=\"tool why-view\"{dv_why}><summary>Why this story?</summary><ul>{items}</ul><p class=\"note\">Plain reasons from what the feed stores: significance, topic learning, cluster status, and any ordering move. No scores, no model opinions.</p></details>",
+                        dv_why = dv("system"),
+                        items = items
+                    )
+                } else {
+                    format!(
+                        "<section class=\"tool\"><h2>Why this story?</h2><p class=\"why\"{dv_why}>{why}</p></section>",
+                        dv_why = dv("system"),
+                        why = why_clustered(&s, &rel, moved.as_deref())
+                    )
+                };
+                // T86: quiet suggested-question buttons inside the ask form;
+                // empty when the flag is off, so the markup is unchanged.
+                let suggested = if feature_enabled(&config_entries(), "ask_questions") {
+                    use std::fmt::Write as _;
+                    let mut out = String::new();
+                    for q in suggested_questions_for(&conn, &s) {
+                        let _ = write!(
+                            out,
+                            "<button type=\"button\" class=\"ghost\" data-action=\"ask-suggested\" data-q=\"{}\">{}</button>",
+                            esc(&q),
+                            esc(&q)
+                        );
+                    }
+                    out
                 } else {
                     String::new()
-                }
-            };
-            // G6: one cached SAME set and one related-list scan for the
-            // whole request.
-            let same = model_same_set(&conn);
-            let rel = related_versions_same(&conn, &s, &same);
-            let deck_src = deck_summary(&s, &full_body);
-            let deck = if deck_src.is_empty() {
-                String::new()
-            } else {
-                format!("<p class=\"deck\"{}>{}</p>", dv("system"), esc(&deck_src))
-            };
-            let when = relative_time(s.published, now());
-            let when_html = if when.is_empty() {
-                String::new()
-            } else {
-                let iso = iso_day(s.published);
-                if iso.is_empty() {
-                    format!("<span>{}</span>", esc(&when))
+                };
+                // T87: mark the ask form when streaming is on, so the client
+                // reads /api/ask/stream instead of the one-shot endpoint.
+                let ask_stream = if feature_enabled(&config_entries(), "ask_stream") {
+                    " data-ask-stream=\"on\""
                 } else {
-                    // Semantic date: the visible text stays the friendly
-                    // relative/short form, machines get the exact day.
-                    format!("<time datetime=\"{iso}\">{}</time>", esc(&when))
-                }
-            };
-            let badge = if s.corrected {
-                "<span class=\"badge\">Corrected</span>"
-            } else {
-                ""
-            };
-            let related = related_html(&rel);
-            let background = background_html(&conn, &s, &same);
-            let quotes = quotes_for(&conn, &s);
-            let quotes_html = quotes_html_for(&quotes, &s.source);
-            let changed = what_changed_html(&conn, &s);
-            let read_next = read_next_html(&conn, &s);
-            let read_time = reading_time(&full_body)
-                .map_or_else(String::new, |m| format!("<span>{m} min</span>"));
-            let gist = gist_html(&conn, &s, voices);
-            // Owner 2027-01-01: on-demand gist. Viewing a story whose text
-            // is thick but has no current-revision summary enqueues one. The
-            // head backlog only reaches visible stories, so search hits and
-            // deep links used to stay gist-less forever. Queue-only, deduped
-            // per story per day; the job worker picks it up in seconds and
-            // the gist appears on the next load. The daily model budget still
-            // gates actual model calls; thin stories are never enqueued.
-            if summary_for(&conn, s.id, s.revision).is_none()
-                && full_body.chars().count() >= 160
-                && !job_active_or_failed_today(&conn, "summary", &s.id.to_string(), now())
-            {
-                let _ = enqueue_job(&conn, "summary", &s.id.to_string());
+                    ""
+                };
+                let html = page(
+                    &s.title,
+                    &format!(
+                        "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\" open><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section>{why_section}<section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"{ask_stream}><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required>{suggested}<button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
+                        title = esc(&s.title),
+                        dv_h1 = dv("source"),
+                        dv_prose = dv("source"),
+                        dv_ans = dv("system"),
+                        suggested = suggested,
+                        ask_stream = ask_stream,
+                        source = esc(&s.source),
+                        topic = esc(&s.topic),
+                        topic_href = url_encode(&s.topic),
+                        rev = s.revision,
+                        when_html = when_html,
+                        read_time = read_time,
+                        badge = badge,
+                        deck = deck,
+                        open_original = open_original_button(&s.url),
+                        paras = paragraphs(&readable_body(&full_body, &s.title)),
+                        notice = correction_notice(&conn, &s),
+                        assets = assets_html(&conn, s.id),
+                        timeline = story_timeline(&conn, &s),
+                        changed = changed,
+                        why_section = why_section,
+                        figures = figures_html_for_story(&conn, &s),
+                        related = related,
+                        comparison = comparison,
+                        gist = gist,
+                        research_initial = research_result(&conn, s.id).map_or_default(|r| esc(r
+                            .get("answer")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""))),
+                        topic_attr = esc(&s.topic),
+                        id = s.id,
+                    ),
+                );
+                respond(stream, 200, "text/html; charset=utf-8", &html);
+                return;
             }
-            let comparison = comparison_html(&conn, &s, &rel);
-            let moved = gravity_move_reason(&conn, s.id);
-            // T93: with the flag on, the reader-tools "Why this story?"
-            // section becomes a disclosure of plain stored-reason lines;
-            // off, the T78 paragraph stays exactly as before.
-            let why_section = if feature_enabled(&config_entries(), "why_view") {
-                use std::fmt::Write as _;
-                let mut items = String::new();
-                for l in why_structured(&conn, &s, &rel, moved.as_deref()) {
-                    let _ = write!(items, "<li>{}</li>", esc(&l));
-                }
-                format!(
-                    "<details class=\"tool why-view\"{dv_why}><summary>Why this story?</summary><ul>{items}</ul><p class=\"note\">Plain reasons from what the feed stores: significance, topic learning, cluster status, and any ordering move. No scores, no model opinions.</p></details>",
-                    dv_why = dv("system"),
-                    items = items
-                )
-            } else {
-                format!(
-                    "<section class=\"tool\"><h2>Why this story?</h2><p class=\"why\"{dv_why}>{why}</p></section>",
-                    dv_why = dv("system"),
-                    why = why_clustered(&s, &rel, moved.as_deref())
-                )
-            };
-            // T86: quiet suggested-question buttons inside the ask form;
-            // empty when the flag is off, so the markup is unchanged.
-            let suggested = if feature_enabled(&config_entries(), "ask_questions") {
-                use std::fmt::Write as _;
-                let mut out = String::new();
-                for q in suggested_questions_for(&conn, &s) {
-                    let _ = write!(
-                        out,
-                        "<button type=\"button\" class=\"ghost\" data-action=\"ask-suggested\" data-q=\"{}\">{}</button>",
-                        esc(&q),
-                        esc(&q)
-                    );
-                }
-                out
-            } else {
-                String::new()
-            };
-            // T87: mark the ask form when streaming is on, so the client
-            // reads /api/ask/stream instead of the one-shot endpoint.
-            let ask_stream = if feature_enabled(&config_entries(), "ask_stream") {
-                " data-ask-stream=\"on\""
-            } else {
-                ""
-            };
-            let html = page(
-                &s.title,
-                &format!(
-                    "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1{dv_h1}>{title}</h1>{deck}<div class=\"byline\"><span class=\"src\">{source}</span>{when_html}{read_time}<span>revision {rev}</span>{badge}</div>{notice}{assets}{gist}{comparison}{quotes_html}{timeline}{changed}<div class=\"prose\"{dv_prose}>{paras}</div>{figures}{related}{background}<div class=\"reader-actions\">{open_original}<button class=\"btn\" data-action=\"save\" data-id=\"{id}\">Save</button><button class=\"btn\" data-action=\"story-listen\" data-id=\"{id}\">Listen</button></div>{read_next}<details class=\"panel tools\" open><summary>Reader tools</summary><section class=\"tool\"><h2>Was this useful?</h2><div class=\"feedback-row\"><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"useful\">More like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"not-useful\">Less like this</button><button class=\"btn\" data-action=\"feedback\" data-id=\"{id}\" data-kind=\"too-many\">Too many like it</button></div><p class=\"note\">Show more or less of <strong>{topic}</strong>: <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"1\">More</button> <button class=\"ghost\" data-action=\"topic-weight\" data-topic=\"{topic_attr}\" data-delta=\"-1\">Less</button></p><div id=\"fb-ans\"></div></section>{why_section}<section class=\"tool\"><h2>Ask about this story</h2><form data-action=\"ask\"{ask_stream}><input id=\"q\" aria-label=\"Question about this story\" placeholder=\"What should I know?\" required>{suggested}<button>Ask</button></form><div id=\"ans\"{dv_ans}></div></section><section class=\"tool\"><h2>Go deeper</h2><p><button class=\"btn\" data-action=\"research\">Gather related evidence</button></p><div id=\"res\">{research_initial}</div></section></details></article>",
-                    title = esc(&s.title),
-                    dv_h1 = dv("source"),
-                    dv_prose = dv("source"),
-                    dv_ans = dv("system"),
-                    suggested = suggested,
-                    ask_stream = ask_stream,
-                    source = esc(&s.source),
-                    topic = esc(&s.topic),
-                    topic_href = url_encode(&s.topic),
-                    rev = s.revision,
-                    when_html = when_html,
-                    read_time = read_time,
-                    badge = badge,
-                    deck = deck,
-                    open_original = open_original_button(&s.url),
-                    paras = paragraphs(&readable_body(&full_body, &s.title)),
-                    notice = correction_notice(&conn, &s),
-                    assets = assets_html(&conn, s.id),
-                    timeline = story_timeline(&conn, &s),
-                    changed = changed,
-                    why_section = why_section,
-                    figures = figures_html_for_story(&conn, &s),
-                    related = related,
-                    comparison = comparison,
-                    gist = gist,
-                    research_initial = research_result(&conn, s.id).map_or_default(|r| esc(r
-                        .get("answer")
-                        .and_then(Value::as_str)
-                        .unwrap_or(""))),
-                    topic_attr = esc(&s.topic),
-                    id = s.id,
-                ),
-            );
-            respond(stream, 200, "text/html; charset=utf-8", &html);
-            return;
         }
         // Owner 2027-01-01: aggregate operational stats for judging live
         // experiments. Route labels collapse story ids to `{id}`; no
@@ -814,158 +848,191 @@ fn handle_inner(stream: &mut TcpStream) {
             return;
         }
         if path == "/search" {
-            let params = query_params(&target);
-            let q = params.get("q").cloned().unwrap_or_default();
-            let terms = keywords(&q);
-            // G14: 1-based page number; saturating math keeps a huge
-            // page= value from overflowing.
-            let page_num = params
-                .get("page")
-                .and_then(|p| p.parse::<usize>().ok())
-                .unwrap_or(1)
-                .max(1);
-            // Rank the whole match set (capped), then paginate the id
-            // list so only one page of rows is ever loaded.
-            let ranked: Vec<i64> = if q.trim().is_empty() {
-                vec![]
-            } else {
-                let mut fts = search_fts(&conn, &q, SEARCH_RANK_CAP);
-                // T48/F4: fetched article text is searchable too, because
-                // the story page already displays it. Feed-text hits stay
-                // first; article-only hits follow, deduplicated, each
-                // list keeping its bm25 order.
-                for id in search_article_fts(&conn, &q, SEARCH_RANK_CAP) {
-                    if !fts.contains(&id) {
-                        fts.push(id);
-                    }
-                }
-                if fts.is_empty() {
-                    let emb: Vec<i64> = search_ranked(&conn, &q, EMBEDDING_MODEL, SEARCH_RANK_CAP)
-                        .into_iter()
-                        .filter(|id| {
-                            // Hashed embeddings can share a random bucket with
-                            // an unrelated query and return junk "matches" when
-                            // FTS found nothing. Keep an embedding fallback hit
-                            // only when the story actually contains a query term.
-                            get_story(&conn, *id).is_some_and(|s| {
-                                let hay =
-                                    format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
-                                terms.iter().any(|t| hay.contains(t))
-                            })
-                        })
-                        .collect();
-                    if emb.is_empty() {
-                        // T48/F4: the lexical fallback ranks the FULL store,
-                        // so significance-0 hits survive (feed_order would
-                        // drop them once substantive stories exist).
-                        load_stories_sorted(&conn)
-                            .into_iter()
-                            .filter(|s| {
-                                let hay =
-                                    format!("{} {} {}", s.title, s.summary, s.body).to_lowercase();
-                                terms.iter().any(|t| hay.contains(t))
-                            })
-                            .map(|s| s.id)
-                            .collect()
-                    } else {
-                        emb
-                    }
+            // C02: cloud search matches and serves title + gist + source
+            // only (cloud-plan.md §2); no article text is read or served.
+            // The local full-text search below is compiled out with it.
+            #[cfg(feature = "cloud")]
+            {
+                let params = query_params(&target);
+                let q = params.get("q").cloned().unwrap_or_default();
+                let page_num = params
+                    .get("page")
+                    .and_then(|p| p.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                respond(
+                    stream,
+                    200,
+                    "text/html; charset=utf-8",
+                    &cloud_search_html(&conn, &q, page_num),
+                );
+                return;
+            }
+            #[cfg(not(feature = "cloud"))]
+            {
+                let params = query_params(&target);
+                let q = params.get("q").cloned().unwrap_or_default();
+                let terms = keywords(&q);
+                // G14: 1-based page number; saturating math keeps a huge
+                // page= value from overflowing.
+                let page_num = params
+                    .get("page")
+                    .and_then(|p| p.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                // Rank the whole match set (capped), then paginate the id
+                // list so only one page of rows is ever loaded.
+                let ranked: Vec<i64> = if q.trim().is_empty() {
+                    vec![]
                 } else {
-                    fts
+                    let mut fts = search_fts(&conn, &q, SEARCH_RANK_CAP);
+                    // T48/F4: fetched article text is searchable too, because
+                    // the story page already displays it. Feed-text hits stay
+                    // first; article-only hits follow, deduplicated, each
+                    // list keeping its bm25 order.
+                    for id in search_article_fts(&conn, &q, SEARCH_RANK_CAP) {
+                        if !fts.contains(&id) {
+                            fts.push(id);
+                        }
+                    }
+                    if fts.is_empty() {
+                        let emb: Vec<i64> =
+                            search_ranked(&conn, &q, EMBEDDING_MODEL, SEARCH_RANK_CAP)
+                                .into_iter()
+                                .filter(|id| {
+                                    // Hashed embeddings can share a random bucket with
+                                    // an unrelated query and return junk "matches" when
+                                    // FTS found nothing. Keep an embedding fallback hit
+                                    // only when the story actually contains a query term.
+                                    get_story(&conn, *id).is_some_and(|s| {
+                                        let hay = format!("{} {} {}", s.title, s.summary, s.body)
+                                            .to_lowercase();
+                                        terms.iter().any(|t| hay.contains(t))
+                                    })
+                                })
+                                .collect();
+                        if emb.is_empty() {
+                            // T48/F4: the lexical fallback ranks the FULL store,
+                            // so significance-0 hits survive (feed_order would
+                            // drop them once substantive stories exist).
+                            load_stories_sorted(&conn)
+                                .into_iter()
+                                .filter(|s| {
+                                    let hay = format!("{} {} {}", s.title, s.summary, s.body)
+                                        .to_lowercase();
+                                    terms.iter().any(|t| hay.contains(t))
+                                })
+                                .map(|s| s.id)
+                                .collect()
+                        } else {
+                            emb
+                        }
+                    } else {
+                        fts
+                    }
+                };
+                let total = ranked.len();
+                let total_pages = total.div_ceil(SEARCH_PAGE_SIZE);
+                let start = (page_num - 1).saturating_mul(SEARCH_PAGE_SIZE);
+                let page_ids: &[i64] = if start < total {
+                    &ranked[start.min(total)..total.min(start.saturating_add(SEARCH_PAGE_SIZE))]
+                } else {
+                    &[]
+                };
+                let results = stories_for_ranked_ids(&conn, page_ids);
+                let now_ts = now();
+                let result_ids: Vec<i64> = results.iter().map(|s| s.id).collect();
+                let gists = gists_for(&conn, &result_ids);
+                let reads = read_map(&conn);
+                let mut cards = String::new();
+                for s in &results {
+                    // T48: snippets come from the body the story page itself
+                    // displays (the full article text when one is stored).
+                    let snip = safe_snippet(&display_body(&conn, s), &terms, 60);
+                    cards.push_str(
+                        &card_inner(
+                            s,
+                            now_ts,
+                            false,
+                            false,
+                            gists.get(&s.id).map(String::as_str),
+                            changed_since_read(&reads, s),
+                            // T79: forms are a feed feature; search results
+                            // keep the plain card.
+                            None,
+                            // Owner 2027-01-01: lead images stay a feed
+                            // feature; search keeps the plain card.
+                            None,
+                        )
+                        .replace(
+                            "</article>",
+                            &format!("<p class=\"snippet\">{snip}</p></article>"),
+                        ),
+                    );
                 }
-            };
-            let total = ranked.len();
-            let total_pages = total.div_ceil(SEARCH_PAGE_SIZE);
-            let start = (page_num - 1).saturating_mul(SEARCH_PAGE_SIZE);
-            let page_ids: &[i64] = if start < total {
-                &ranked[start.min(total)..total.min(start.saturating_add(SEARCH_PAGE_SIZE))]
-            } else {
-                &[]
-            };
-            let results = stories_for_ranked_ids(&conn, page_ids);
-            let now_ts = now();
-            let result_ids: Vec<i64> = results.iter().map(|s| s.id).collect();
-            let gists = gists_for(&conn, &result_ids);
-            let reads = read_map(&conn);
-            let mut cards = String::new();
-            for s in &results {
-                // T48: snippets come from the body the story page itself
-                // displays (the full article text when one is stored).
-                let snip = safe_snippet(&display_body(&conn, s), &terms, 60);
-                cards.push_str(
-                    &card_inner(
-                        s,
-                        now_ts,
-                        false,
-                        false,
-                        gists.get(&s.id).map(String::as_str),
-                        changed_since_read(&reads, s),
-                        // T79: forms are a feed feature; search results
-                        // keep the plain card.
-                        None,
-                        // Owner 2027-01-01: lead images stay a feed
-                        // feature; search keeps the plain card.
-                        None,
-                    )
-                    .replace(
-                        "</article>",
-                        &format!("<p class=\"snippet\">{snip}</p></article>"),
+                // G14: honest count line (total matches, not just this page)
+                // and a page indicator when there is more than one page.
+                let summary_line = if q.trim().is_empty() {
+                    "Search titles, summaries and full text.".to_string()
+                } else {
+                    let base = if total >= SEARCH_RANK_CAP {
+                        format!("{SEARCH_RANK_CAP}+ result(s)")
+                    } else {
+                        format!("{total} result(s)")
+                    };
+                    if total_pages > 1 {
+                        format!("{base}, page {page_num} of {total_pages}")
+                    } else {
+                        base
+                    }
+                };
+                // G14: Next/Previous controls, only when they go somewhere.
+                let mut pager = String::new();
+                if total_pages > 1 {
+                    if page_num > 1 {
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut pager,
+                            format_args!(
+                                "<a class=\"btn\" href=\"/search?q={}&page={}\">Previous</a> ",
+                                url_encode(&q),
+                                page_num - 1
+                            ),
+                        );
+                    }
+                    if page_num < total_pages {
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut pager,
+                            format_args!(
+                                "<a class=\"btn\" href=\"/search?q={}&page={}\">Next</a>",
+                                url_encode(&q),
+                                page_num + 1
+                            ),
+                        );
+                    }
+                }
+                let pager_html = if pager.is_empty() {
+                    String::new()
+                } else {
+                    format!("<div class=\"pager\">{pager}</div>")
+                };
+                let html = page(
+                    "Search",
+                    &format!(
+                        "<div class=\"page-head\"><h1 class=\"page-title\">Search</h1><p>{summary_line}</p></div><form class=\"search-form\" method=\"get\"><input name=\"q\" value=\"{q}\" placeholder=\"Search stored stories\" aria-label=\"Search\"><button>Search</button></form>{cards}{pager_html}",
+                        q = esc(&q),
                     ),
                 );
+                respond(stream, 200, "text/html; charset=utf-8", &html);
+                return;
             }
-            // G14: honest count line (total matches, not just this page)
-            // and a page indicator when there is more than one page.
-            let summary_line = if q.trim().is_empty() {
-                "Search titles, summaries and full text.".to_string()
-            } else {
-                let base = if total >= SEARCH_RANK_CAP {
-                    format!("{SEARCH_RANK_CAP}+ result(s)")
-                } else {
-                    format!("{total} result(s)")
-                };
-                if total_pages > 1 {
-                    format!("{base}, page {page_num} of {total_pages}")
-                } else {
-                    base
-                }
-            };
-            // G14: Next/Previous controls, only when they go somewhere.
-            let mut pager = String::new();
-            if total_pages > 1 {
-                if page_num > 1 {
-                    let _ = std::fmt::Write::write_fmt(
-                        &mut pager,
-                        format_args!(
-                            "<a class=\"btn\" href=\"/search?q={}&page={}\">Previous</a> ",
-                            url_encode(&q),
-                            page_num - 1
-                        ),
-                    );
-                }
-                if page_num < total_pages {
-                    let _ = std::fmt::Write::write_fmt(
-                        &mut pager,
-                        format_args!(
-                            "<a class=\"btn\" href=\"/search?q={}&page={}\">Next</a>",
-                            url_encode(&q),
-                            page_num + 1
-                        ),
-                    );
-                }
-            }
-            let pager_html = if pager.is_empty() {
-                String::new()
-            } else {
-                format!("<div class=\"pager\">{pager}</div>")
-            };
-            let html = page(
-                "Search",
-                &format!(
-                    "<div class=\"page-head\"><h1 class=\"page-title\">Search</h1><p>{summary_line}</p></div><form class=\"search-form\" method=\"get\"><input name=\"q\" value=\"{q}\" placeholder=\"Search stored stories\" aria-label=\"Search\"><button>Search</button></form>{cards}{pager_html}",
-                    q = esc(&q),
-                ),
-            );
-            respond(stream, 200, "text/html; charset=utf-8", &html);
+        }
+        // C02: /about is the one new cloud nav item (cloud-plan.md §2).
+        // Stub here; C12 writes the full page (philosophy, how gists are
+        // made, privacy promise, attribution, opt-out contact, local
+        // download link).
+        #[cfg(feature = "cloud")]
+        if path == "/about" {
+            respond(stream, 200, "text/html; charset=utf-8", &about_html());
             return;
         }
         // C01: saved items are per-user server state; the cloud has none.
@@ -1147,6 +1214,10 @@ fn handle_inner(stream: &mut TcpStream) {
             );
             return;
         }
+        // C02: /api/trends is not part of the public cloud surface (the
+        // registered routes are the pages, cloud-plan.md §2); the cloud
+        // build compiles it out, so it 404s. Local keeps it.
+        #[cfg(not(feature = "cloud"))]
         if path == "/api/trends" {
             // detect_trends reads only topic and source; never load bodies.
             let stories = load_stories_lite(&conn);

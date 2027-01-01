@@ -1,0 +1,507 @@
+//! C02: the cloud route surface over a real socket, and the local
+//! non-regression half. The cloud half spawns the `rainbow-cloud` binary
+//! (only meaningful when the crate is built with `--features cloud`, which
+//! `scripts/cloud_check.sh` does) against a temp home with the fixture
+//! corpus seeded by `init`; the local half spawns the `rainbow` binary and
+//! asserts every local route and surface still answers, so trimming the
+//! cloud build can never quietly break the local reader.
+//!
+//! Both halves speak raw HTTP over TCP (same pattern as `http.rs`), so
+//! status lines and markup are checked exactly as a browser sees them.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct Server {
+    child: Child,
+    base: String,
+    home: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn temp_home(tag: &str) -> PathBuf {
+    let home = std::env::temp_dir().join(format!(
+        "rainbow-c02-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+/// Seeds a home (`init`) with the given binary and config, then serves it
+/// on an ephemeral port. Returns once /healthz answers.
+fn start(bin: &str, home: &Path, config: Option<&str>) -> Server {
+    if let Some(config) = config {
+        std::fs::write(home.join("config.toml"), config).unwrap();
+    }
+    let out = Command::new(bin)
+        .args(["init"])
+        .env("RAINBOW_HOME", home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .output()
+        .expect("run init");
+    assert!(
+        out.status.success(),
+        "init: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let port = free_port();
+    let child = Command::new(bin)
+        .args(["serve", &format!("127.0.0.1:{port}")])
+        .env("RAINBOW_HOME", home)
+        .env("RAINBOW_SCHEDULER_ENABLED", "false")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let base = format!("http://127.0.0.1:{port}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if probe(port) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Server {
+        child,
+        base,
+        home: home.to_path_buf(),
+    }
+}
+
+/// A live /healthz GET, without panicking while the server is still
+/// coming up.
+fn probe(port: u16) -> bool {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let head =
+        format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if s.write_all(head.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 32];
+    matches!(s.read(&mut buf), Ok(n) if n > 0 && &buf[..5] == b"HTTP/")
+}
+
+struct Resp {
+    status: u16,
+    body: String,
+}
+
+fn req(base: &str, method: &str, path: &str) -> Resp {
+    let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let head =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    s.write_all(head.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    let headers = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+    let status: u16 = headers
+        .split_whitespace()
+        .nth(1)
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(0);
+    Resp {
+        status,
+        body: String::from_utf8_lossy(&raw[split + 4..]).into_owned(),
+    }
+}
+
+/// The `<nav aria-label="Main">…</nav>` substring of a page, or "" when
+/// the page has no nav.
+fn nav_of(html: &str) -> &str {
+    let Some(start) = html.find("<nav aria-label=\"Main\">") else {
+        return "";
+    };
+    let Some(end) = html[start..]
+        .find("</nav>")
+        .map(|e| start + e + "</nav>".len())
+    else {
+        return "";
+    };
+    &html[start..end]
+}
+
+/// Story 1 is the fixture "Moon landing anniversary" story (science,
+/// Fixture Wire). Insert a stored gist for it so the cloud story and feed
+/// can be checked against a real gist row; the fixtures carry no summary
+/// of their own.
+#[cfg(feature = "cloud")]
+fn seed_gist(home: &Path) {
+    let conn = rusqlite::Connection::open(home.join("rainbow.sqlite3")).unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO story_summaries
+            (story_id, revision, body, model, citations, timeline, sentence_citations, created)
+         VALUES (1, 1, 'Fixture gist: researchers revisit archived lunar samples.',
+                 'extractive', '[]', '[]', '[]', 0)",
+        [],
+    )
+    .unwrap();
+}
+
+#[cfg(feature = "cloud")]
+const CLOUD_CONFIG: &str = "profile = \"cloud\"\n[scheduler]\nenabled = \"false\"\n";
+
+// ---- the cloud half: only compiled when the crate carries the feature ----
+
+// The matrix test is split into per-surface helpers so each stays a
+// focused list of assertions; `c02_cloud_route_matrix` is the gate name
+// the C02 card and cloud_check.sh run.
+
+#[cfg(feature = "cloud")]
+fn matrix_registered(srv: &Server) {
+    // The registered cloud surface answers 200 (cloud-plan.md §2).
+    for path in [
+        "/healthz",
+        "/",
+        "/feed",
+        "/feed?page=1",
+        "/feed?topic=science",
+        "/story/1",
+        "/topics",
+        "/search",
+        "/search?q=moon",
+        "/about",
+        "/assets/ui.css",
+        "/assets/ui.js",
+        "/assets/boot.js",
+        "/assets/manifest.webmanifest",
+        "/assets/icon.svg",
+    ] {
+        let r = req(&srv.base, "GET", path);
+        assert_eq!(r.status, 200, "cloud route {path} must answer 200");
+    }
+}
+
+#[cfg(feature = "cloud")]
+fn matrix_removed(srv: &Server) {
+    // Every removed route 404s (not 403, not a redirect leak).
+    for (method, path) in [
+        ("GET", "/saved"),
+        ("GET", "/sources"),
+        ("GET", "/sources/export"),
+        ("GET", "/settings"),
+        ("GET", "/preferences"),
+        ("GET", "/pair"),
+        ("GET", "/what-changed"),
+        ("GET", "/stats"),
+        ("GET", "/media/1"),
+        ("GET", "/api/story/1"),
+        ("GET", "/api/trends"),
+        ("GET", "/api/saved"),
+        ("GET", "/api/preferences"),
+        ("GET", "/api/sources"),
+        ("GET", "/api/listen/1"),
+        ("POST", "/api/save"),
+        ("POST", "/api/ask"),
+        ("POST", "/api/feedback"),
+        ("POST", "/api/seen"),
+        ("GET", "/admin"),
+        ("GET", "/diary"),
+        ("GET", "/story/999999"),
+        ("GET", "/nope"),
+    ] {
+        let r = req(&srv.base, method, path);
+        assert_eq!(
+            r.status, 404,
+            "{method} {path} must be 404 in the cloud build"
+        );
+    }
+}
+
+#[cfg(feature = "cloud")]
+fn matrix_nav(srv: &Server) {
+    // The cloud nav is exactly Feed, Topics, Search, About (C02 card).
+    let feed = req(&srv.base, "GET", "/feed");
+    assert_eq!(
+        nav_of(&feed.body),
+        "<nav aria-label=\"Main\"><a href=\"/feed\">Feed</a><a href=\"/topics\">Topics</a>\
+         <a href=\"/search\">Search</a><a href=\"/about\">About</a></nav>"
+    );
+    for page in ["/feed", "/topics", "/search", "/about", "/story/1"] {
+        let html = req(&srv.base, "GET", page).body;
+        assert!(
+            nav_of(&html).contains(">About</a>"),
+            "{page} carries the About item"
+        );
+        for banned in [">Saved<", ">Sources<", ">Changes<", ">Settings<"] {
+            assert!(
+                !nav_of(&html).contains(banned),
+                "{page} nav must not carry {banned}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "cloud")]
+fn matrix_cards(srv: &Server) {
+    // Cloud feed cards: title/source/time/topic/gist/link and nothing
+    // else — no reader actions, no images, no article body.
+    let feed = req(&srv.base, "GET", "/feed");
+    assert!(feed.body.contains("id=\"story-1\""), "story card present");
+    assert!(
+        feed.body.contains("data-topic=\"science\""),
+        "topic carried"
+    );
+    assert!(
+        feed.body.contains("<a href=\"/story/1\">"),
+        "card links to the story page"
+    );
+    assert!(
+        feed.body
+            .contains("<a href=\"/feed?topic=science\">science</a>"),
+        "cacheable ?topic= link on the card"
+    );
+    assert!(
+        feed.body
+            .contains("Fixture gist: researchers revisit archived lunar samples."),
+        "the stored gist leads the card"
+    );
+    assert!(
+        !feed
+            .body
+            .contains("fresh analysis of archived lunar material"),
+        "the article body never reaches the cloud feed"
+    );
+    assert!(
+        !feed.body.contains("overnight noise complaints"),
+        "the summary column (an article opening when a feed carries no description) never reaches the cloud feed"
+    );
+    assert!(
+        !feed.body.contains("data-action"),
+        "no reader actions on cloud cards"
+    );
+    assert!(!feed.body.contains("/media/"), "no images on cloud cards");
+    // The topic browse view renders the same gist cards.
+    let topic = req(&srv.base, "GET", "/feed?topic=science");
+    assert_eq!(topic.status, 200);
+    assert!(
+        topic.body.contains("id=\"story-1\""),
+        "topic view lists the story"
+    );
+    assert!(
+        topic
+            .body
+            .contains("Fixture gist: researchers revisit archived lunar samples."),
+        "topic view carries the gist"
+    );
+    assert!(
+        !topic.body.contains("data-action"),
+        "no reader actions on topic cards"
+    );
+    // The /topics tiles use cacheable ?topic= URLs.
+    let topics = req(&srv.base, "GET", "/topics");
+    assert!(
+        topics.body.contains("href=\"/feed?topic=science\""),
+        "topic tiles link ?topic="
+    );
+}
+
+#[cfg(feature = "cloud")]
+fn matrix_search(srv: &Server) {
+    // Cloud search matches title + gist + source only and serves the
+    // same gist cards; a body-only phrase must not match.
+    let hit = req(&srv.base, "GET", "/search?q=lunar");
+    assert_eq!(hit.status, 200);
+    assert!(hit.body.contains("id=\"story-1\""), "title match");
+    let gist_hit = req(&srv.base, "GET", "/search?q=revisit");
+    assert!(
+        gist_hit.body.contains("id=\"story-1\""),
+        "gist match (the word only appears in the stored gist)"
+    );
+    let body_only = req(&srv.base, "GET", "/search?q=dust+lanes");
+    assert!(
+        !body_only.body.contains("id=\"story-1\""),
+        "article-body text is not searched"
+    );
+    // The phrase only exists in story 1's auto-filled summary column
+    // (the article opening); with the summary out of the haystack it
+    // must not match.
+    let summary_only = req(&srv.base, "GET", "/search?q=fresh+analysis");
+    assert!(
+        !summary_only.body.contains("id=\"story-1\""),
+        "the summary column (article text) is not searched"
+    );
+    assert!(
+        !hit.body.contains("data-action"),
+        "search results are cloud cards"
+    );
+}
+
+#[cfg(feature = "cloud")]
+fn matrix_story(srv: &Server) {
+    // Cloud story variant: title, source, relative time, topic, gist and
+    // the "Read at source" link — no body, no images, no reader tools.
+    let story = req(&srv.base, "GET", "/story/1");
+    assert_eq!(story.status, 200);
+    assert!(
+        story
+            .body
+            .contains("Moon landing anniversary prompts new look at lunar samples"),
+        "story title"
+    );
+    assert!(story.body.contains("Fixture Wire (synthetic)"), "source");
+    assert!(
+        story.body.contains("<time datetime="),
+        "relative time with a semantic day"
+    );
+    assert!(
+        story
+            .body
+            .contains("<a href=\"/feed?topic=science\">science</a>"),
+        "topic link"
+    );
+    assert!(
+        story
+            .body
+            .contains("Fixture gist: researchers revisit archived lunar samples."),
+        "the stored gist renders"
+    );
+    assert!(
+        story.body.contains("Read at source")
+            && story
+                .body
+                .contains("href=\"https://fixture.rainbow.local/story-1\""),
+        "Read at source links the original"
+    );
+    assert!(
+        !story
+            .body
+            .contains("fresh analysis of archived lunar material"),
+        "no article body on the cloud story"
+    );
+    for banned in [
+        "<button",
+        "data-action",
+        "/media/",
+        ">Save<",
+        "Listen",
+        "Research",
+        "feedback",
+    ] {
+        assert!(
+            !story.body.contains(banned),
+            "cloud story must not carry {banned}"
+        );
+    }
+}
+
+#[cfg(feature = "cloud")]
+#[test]
+fn c02_cloud_route_matrix() {
+    let home = temp_home("cloud");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    seed_gist(&home);
+    matrix_registered(&srv);
+    matrix_removed(&srv);
+    matrix_nav(&srv);
+    matrix_cards(&srv);
+    matrix_search(&srv);
+    matrix_story(&srv);
+    // /about is the C02 stub the nav links to.
+    let about = req(&srv.base, "GET", "/about");
+    assert!(about.body.contains("About"), "about page");
+    assert!(
+        about.body.contains("no accounts"),
+        "privacy promise in plain words"
+    );
+}
+
+// ---- the local half: the default build, run by the workspace gate ----
+
+#[cfg(not(feature = "cloud"))]
+#[test]
+fn c02_local_routes_unchanged() {
+    let home = temp_home("local");
+    let srv = start(env!("CARGO_BIN_EXE_rainbow"), &home, None);
+
+    // Every local route still answers 200 (C02: the cloud trim must not
+    // touch the local reader).
+    for path in [
+        "/healthz",
+        "/",
+        "/feed",
+        "/feed?topic=science",
+        "/story/1",
+        "/topics",
+        "/search",
+        "/saved",
+        "/sources",
+        "/sources/export",
+        "/settings",
+        "/preferences",
+        "/pair",
+        "/what-changed",
+        "/stats",
+        "/api/story/1",
+        "/api/trends",
+        "/api/saved",
+        "/assets/ui.css",
+    ] {
+        let r = req(&srv.base, "GET", path);
+        assert_eq!(r.status, 200, "local route {path} must still answer 200");
+    }
+
+    // The local nav keeps all seven items, byte for byte.
+    let feed = req(&srv.base, "GET", "/feed");
+    assert_eq!(
+        nav_of(&feed.body),
+        "<nav aria-label=\"Main\"><a href=\"/feed\">Feed</a><a href=\"/topics\">Topics</a>\
+         <a href=\"/saved\">Saved</a><a href=\"/sources\">Sources</a><a href=\"/search\">Search</a>\
+         <a href=\"/what-changed\">Changes</a><a href=\"/settings\">Settings</a></nav>"
+    );
+
+    // Local cards keep their reader actions; the local story keeps the
+    // full body and the reader tools.
+    assert!(
+        feed.body.contains("data-action"),
+        "local feed cards keep reader actions"
+    );
+    let story = req(&srv.base, "GET", "/story/1");
+    assert!(
+        story
+            .body
+            .contains("fresh analysis of archived lunar material"),
+        "local story keeps the article body"
+    );
+    assert!(
+        story.body.contains("data-action"),
+        "local story keeps reader tools"
+    );
+}

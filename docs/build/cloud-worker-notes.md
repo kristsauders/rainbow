@@ -45,6 +45,7 @@ Progress log and claim table for the cloud plan
 |---|---|---|
 | C00 | host session 2027-01-01 | done; evidence below |
 | C01 | c01 worker session 2027-01-01 | done; evidence below |
+| C02 | c02 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -173,3 +174,70 @@ Append one block per completed or blocked task:
   cloud config template, extends the posture list (remote host allowlist,
   ask/research strategies) and cloud `init`; `rainbow doctor` does not
   report `profile` yet (not in C01 scope).
+
+### C02 — Cloud route surface and navigation (done)
+- Files: crates/rainbow-cli/src/render.rs, src/router.rs, src/lib.rs,
+  src/tests/cloud.rs, tests/cloud_http.rs (new), scripts/cloud_check.sh,
+  docs/build/cloud-status.tsv.
+- What changed: the cloud build now registers only `/`, `/feed`,
+  `/story/{id}`, `/topics`, `/search`, `/about`, `/healthz` and the static
+  assets; everything else 404s (handlers compiled out, not hidden). New
+  `/about` stub for C12 to fill. Cloud nav is exactly Feed/Topics/Search/
+  About (brand link and layout/theme selects kept); local nav markup is
+  unchanged and pinned by a test. Cloud story page is the minimal gist
+  variant (title, source, relative time, topic, gist, "Read at source");
+  cloud feed/topic/search cards carry title/source/time/topic/gist/link
+  with no reader actions, no images and no per-user state. `/topics` and
+  card topic links use cacheable `?topic=` URLs. cloud_check.sh grew from
+  15 to 58 checks and now also runs the c02 HTTP tests under the feature.
+- Decision / deviation from card: (1) C01 left `/api/trends` for C02 to
+  decide: it is not in the registered cloud route list, so the cloud build
+  compiles it out (404); local keeps it. (2) `/api/story/{id}` is also
+  gated out of the cloud build (C01 had left it): it serves the full body,
+  paragraphs, why/research and assets — an article-text leak; the cloud
+  story page is server-rendered, so the JSON API has no cloud consumer.
+  (3) Discovered while testing: `insert_story_body` fills an empty
+  summary with the article's first 280 chars, so the stored summary
+  column can be article text. Cloud cards therefore carry the stored gist
+  only (no summary fallback), and cloud search matches title + source +
+  gist only; a body-only phrase and a summary-only phrase both fail to
+  match, pinned by tests. (4) The cloud feed drops the first-run welcome
+  panel (a local-install surface whose form posts to a local-only route).
+  (5) The crate-scoped cloud dead-code allowance from C01 stays: shared
+  local-only helpers still compile in the cloud build. (6) Tests spawn the
+  real binaries over TCP (same pattern as tests/http.rs) instead of an
+  in-process server: the cloud half needs the feature-built binary, and
+  one file covers both halves via cfg.
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  `--features cloud` on rainbow-cli; cargo test --workspace ok (488 pass,
+  0 fail; +3 over C01: the cloud-matrix test only compiles under the
+  feature); validate_build ok (46 packets); check_packet ok;
+  validate_cloud_build ok (25 packets); cloud_check ok (58 checks);
+  check_public ok.
+- End-to-end: `bash scripts/cloud_check.sh` in a temp home (config
+  `profile = "cloud"`, scheduler off, `init` seeds the fixture corpus):
+  `/`, `/feed`, `/feed?page=1`, `/feed?topic=science`, `/story/1`,
+  `/topics`, `/search`, `/search?q=moon`, `/about`, healthz and the five
+  checked assets all 200; `/saved`, `/sources`, `/sources/export`,
+  `/settings`, `/preferences`, `/pair`, `/what-changed`, `/stats`,
+  `/media/1`, `/api/story/1`, `/api/trends`, `/api/saved`,
+  `/api/preferences`, `/api/sources`, `/api/listen/1`, POST `/api/save`,
+  POST `/api/ask`, POST `/api/feedback`, POST `/api/seen`, `/admin`,
+  `/diary`, `/story/999999` all 404; nav HTML exactly the four items;
+  story/feed/search pages carry the gist and "Read at source" and no
+  article or summary text. Byte-identity check: built the C01 baseline
+  binary in a temp worktree and diffed 18 rendered pages (feed, topic
+  view, story, topics, search, saved, sources, settings, preferences,
+  pair, what-changed, stats, the story/trends APIs, the assets) between
+  baseline and this branch: identical except `/stats`, which reports live
+  request counters (each server had served a different probe history).
+- New tests: c02_cloud_route_matrix (tests/cloud_http.rs, cloud build),
+  c02_local_routes_unchanged (tests/cloud_http.rs, local build),
+  c02_cloud_nav_items_are_the_four_public_pages and
+  c02_local_nav_markup_is_pinned (src/tests/cloud.rs, both builds).
+- Follow-ups noticed: C03's client-side topic filter can use the cards'
+  `data-topic` attribute (already rendered); C08's sealed cache should
+  treat `/feed?topic=` as a cacheable variant per the card; C12 writes
+  the real /about page (the stub promises nothing beyond "no accounts, no
+  cookies, no tracking"); `rainbow doctor` still does not report
+  `profile` (C01 follow-up, still out of scope).
