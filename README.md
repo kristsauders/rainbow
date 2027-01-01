@@ -29,6 +29,16 @@ Either way the read path never waits on a model.
 
 - **One feed, your sources.** Install 51 verified feeds or add your own RSS,
   Atom or JSON Feed. Nothing decides what you see or when.
+- **Pictures without the tracking.** Stories can carry a lead image that
+  Rainbow fetches and stores itself, re-encoded to a bounded size: the
+  publisher never learns who is reading, and a dead publisher link never
+  empties your feed.
+- **It tells you why a story is here.** Every story can carry a short
+  honest explanation of its place in the feed: what it scored on, what
+  related coverage moved it.
+- **Install it as an app.** One tap adds Rainbow to your phone or desktop
+  home screen and it runs like a native app. No account, no store, no
+  phone-home.
 - **Major events first, then what matters to you.** Significance is
   transparent code (documented-impact keywords, 0-100), then your learned
   taste, then freshness. A visit freezes its page order so the feed never
@@ -70,6 +80,10 @@ Score significance: major-event keywords -> 0-100
 Rank & seal pages: major first, then your learned taste,
    |  then fresh; pages are pinned so the feed never
    |  reshuffles under you mid-read
+   v
+Lead images (optional): fetched and stored server-side,
+   |  re-encoded and size-capped; the publisher never
+   |  sees the reader, dead links never empty the feed
    v
 One endless feed: fast, minimal —
       no ads, no trackers, no time-spent optimization
@@ -129,10 +143,13 @@ calls on a deploy.
 
 Working local release. One Rust binary plus a SQLite data folder: conditional
 feed ingest, sealed feed pages, Reading and Index layouts with light/dark
-themes, full-screen story reader with gist and coverage comparison, opt-in
+themes, server-stored lead images, home-screen web app, full-screen story
+reader with gist and coverage comparison, opt-in
 full-text extraction, search, topic browsing, saved, feedback-driven
-preferences, Ask and research jobs, OPML source packs, pairing, backup and
-restore, automatic retention. Screenshots above come from the built-in fixture corpus, which is
+preferences, Ask and research jobs, community threads where they add
+context, OPML source packs, pairing, backup and
+restore, automatic retention, and a small `/stats` page showing request
+latency and model budgets. Screenshots above come from the built-in fixture corpus, which is
 synthetic; no real article content is shipped.
 
 ## Going deeper
