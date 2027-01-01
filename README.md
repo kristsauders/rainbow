@@ -165,6 +165,8 @@ synthetic; no real article content is shipped.
   goals, and what the live instance measures
 - [`docs/cloud.md`](docs/cloud.md): what it would take to run Rainbow in
   the cloud, what it costs and how it scales
+- [`docs/legal-notes.md`](docs/legal-notes.md): the legality of aggregating
+  and serving news, by feature and by posture
 - [`docs/decisions.md`](docs/decisions.md): what is decided and what is
   proposed
 - [`ORIGINAL-BRIEF.md`](ORIGINAL-BRIEF.md): the north star, stored verbatim

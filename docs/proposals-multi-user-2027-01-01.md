@@ -2,10 +2,13 @@
 
 Status: proposal only, no code written. Nothing here is decided; the owner
 picks it up or drops it. It subsumes the open LAN mutation auth question
-(T06): accounts replace loopback trust on mutations. In the tiered access
-model in `docs/cloud.md`, this shape is tier 3 (account) feeding tier 4
-(paid ask); the anonymous and browser-local tiers need no part of it.
-Read `docs/cloud.md` (cost baseline) and the schema below first.
+(T06): accounts replace loopback trust on mutations. **2027-01-01 update:**
+the owner is converging on a simpler split instead, an anonymous free cloud
+feed (no accounts, no paid tier) plus a full-featured local reader, so this
+account/paid path is deferred; see `docs/cloud.md` and `docs/legal-notes.md`.
+It remains the path to tier 3 (account) feeding tier 4 (paid ask) if the
+product ever grows past that. Read `docs/cloud.md` (cost baseline) and the
+schema below first.
 
 ## Current state
 
