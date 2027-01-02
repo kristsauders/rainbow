@@ -82,13 +82,20 @@ var customDomainName = replace(domainName, '.', '-')
 // the template the single source of truth; if a line ever stops matching,
 // the VM osProfile user and the cloud-init user diverge and the first SSH
 // health check (C20) fails loudly instead of locking anyone out silently.
+//
+// C20 (2027-01-02): the public key replaces the exact list line, not the
+// bare token: the template's admin-readiness check greps authorized_keys
+// for the literal `__ADMIN_SSH_PUBLIC_KEY__` sentinel to detect an
+// unreplaced template. A whole-file replace rewrote the sentinel to the
+// real key too, so the grep matched and cloud-init skipped the SSH
+// hardening and ufw on the first boot (found live on the C20 deploy).
 var cloudInit = replace(
   replace(
     replace(
       replace(
         loadTextContent('../user-data.yaml'),
-        '__ADMIN_SSH_PUBLIC_KEY__',
-        adminSshPublicKey),
+        '      - __ADMIN_SSH_PUBLIC_KEY__',
+        '      - ${adminSshPublicKey}'),
       '__ADMIN_SSH_CIDR__',
       adminSshCidr),
     '  - name: admin # PLACEHOLDER: pick the admin username before deploy',
