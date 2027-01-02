@@ -208,8 +208,13 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-03-01' = {
     storageProfile: {
       imageReference: {
         publisher: 'Canonical'
-        offer: '0001-com-ubuntu-server-noble'
-        sku: '24_04-lts-gen2'
+        // C20 (2027-01-02): the former `0001-com-ubuntu-server-noble` /
+        // `24_04-lts-gen2` reference no longer validates; the live eastus
+        // catalog carries the 24.04 image as offer `ubuntu-24_04-lts`, sku
+        // `server` (the gen2 sku; gen1 is `server-gen1`), latest version
+        // 24.04.202612220, checked against the catalog at deploy time.
+        offer: 'ubuntu-24_04-lts'
+        sku: 'server'
         version: 'latest'
       }
       osDisk: {

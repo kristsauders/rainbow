@@ -23,3 +23,8 @@ rainbow-cloud-*-linux-*.tar.gz
 *.cdx.json
 /config.toml
 public-scan-deny
+
+# Filled deployment params are personal (admin IP, key references); only
+# the example file is tracked.
+deploy/cloud/azure/*params*.json
+!deploy/cloud/azure/params.example.json
