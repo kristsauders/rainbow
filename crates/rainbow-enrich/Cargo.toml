@@ -9,4 +9,4 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-rainbow-core = { path = "../rainbow-core", version = "0.2.0" }
+rainbow-core = { path = "../rainbow-core", version = "0.2.1" }

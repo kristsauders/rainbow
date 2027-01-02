@@ -511,26 +511,34 @@ is missing):
 | `CLOUD_SSH_KEY` | private half of the deploy key (ed25519, generated for this purpose; rotate per §9.5) |
 | `CLOUD_SSH_KNOWN_HOSTS` | the pinned `known_hosts` line for the origin |
 | `CLOUD_HOST` | the origin hostname (kept out of the public repo) |
-| `AZURE_CREDENTIALS` | optional service-principal JSON for the cache purge; without it the purge step skips loudly (§10.4) |
+| `AZURE_CREDENTIALS` | **required (C20 2027-01-02)**: service-principal JSON (appId, password, tenantId, subscriptionId) for the custom role `Meadow News CD deployer` scoped to the resource group. It opens the just-in-time SSH window (an NSG rule plus a ufw rule over VM run-command for the runner's egress IP only, closed in an `always()` step) and runs the cache purge (§10.4). Without it the deploy and rollback jobs fail at the first step, because the NSG and ufw admit SSH from the admin IP only, not from GitHub's runner ranges. |
 
 Repository **vars** (non-secret): `CLOUD_SSH_USER` (default
 `rainbow-deploy`), `CLOUD_SITE_URL` (default `https://meadow.news`),
 `CLOUD_RESOURCE_GROUP`, `CLOUD_AFD_PROFILE`, `CLOUD_AFD_ENDPOINT`
-(the purge targets).
+(the purge targets), `CLOUD_VM_NAME`, `CLOUD_NSG_NAME` (the JIT SSH
+window targets).
 
 Not used by CI and must NOT be added: `OPENROUTER_API_KEY` - the owner
 sets it on the host in `/etc/rainbow/cloud.env` (600); the model key
 never rides CI. `CLOUDFLARE_API_TOKEN` exists only if the Cloudflare
 fallback edge is ever used (§10.4).
 
-**Azure credential scoping (if `AZURE_CREDENTIALS` is used):** a service
-principal scoped to the Front Door resource group, with the least role
-that allows the purge action (a custom role with
-`Microsoft.Cdn/profiles/afdEndpoints/read` + the purge action is
-tighter than Contributor; verify the exact action string against the
-current docs at C16/C20 setup, as with every Azure surface). The SP
-secret is created with `az ad sp create-for-rbac` and rotated like any
-other secret (§9.5).
+**Azure credential scoping (`AZURE_CREDENTIALS`, C20 2027-01-02):** a
+service principal scoped to the resource group with the custom role
+**Meadow News CD deployer** (actions: `Microsoft.Network/networkSecurityGroups/read`,
+`Microsoft.Network/networkSecurityGroups/securityRules/read|write|delete`,
+`Microsoft.Compute/virtualMachines/read`,
+`Microsoft.Compute/virtualMachines/runCommand/action`,
+`Microsoft.Cdn/profiles/read`,
+`Microsoft.Cdn/profiles/afdEndpoints/read`,
+`Microsoft.Cdn/profiles/afdEndpoints/purge/action`,
+`Microsoft.Resources/subscriptions/resourceGroups/read`). The role
+definition is created at subscription scope with an assignable scope of
+the resource group (`az role definition create`), then
+`az ad sp create-for-rbac --name meadow-news-cd --role "Meadow News CD deployer"
+--scopes <RG id>`; the JSON secret carries appId, password, tenantId and
+subscriptionId. Rotate it like any other secret (§9.5).
 
 **Optional Azure OIDC path (documented, not required):** GitHub can
 federate to Azure with no stored secret at all - create a federated

@@ -125,11 +125,11 @@ dependencies = [
 
 [[package]]
 name = "rainbow-agent"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "rainbow-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rainbow-config",
  "rainbow-core",
@@ -147,26 +147,26 @@ dependencies = [
 
 [[package]]
 name = "rainbow-config"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "rainbow-core"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "rainbow-engine"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "rainbow-enrich"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rainbow-core",
 ]
 
 [[package]]
 name = "rainbow-extract"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rainbow-core",
  "serde_json",
@@ -174,11 +174,11 @@ dependencies = [
 
 [[package]]
 name = "rainbow-fetch"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "rainbow-intel"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rainbow-core",
  "serde_json",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "rainbow-llm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rainbow-config",
  "serde_json",
@@ -194,11 +194,11 @@ dependencies = [
 
 [[package]]
 name = "rainbow-server"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "rainbow-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rainbow-core",
  "rainbow-extract",
@@ -207,11 +207,11 @@ dependencies = [
 
 [[package]]
 name = "rainbow-tts"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "rainbow-ui"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "rusqlite"

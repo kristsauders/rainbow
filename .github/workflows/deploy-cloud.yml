@@ -24,11 +24,14 @@ name: CD deploy (cloud)
 #                         template: deploy/cloud/ssh/)
 #   CLOUD_SSH_KNOWN_HOSTS the pinned known_hosts line for the origin
 #   CLOUD_HOST            the origin hostname (kept out of the public repo)
-#   AZURE_CREDENTIALS     OPTIONAL service-principal JSON scoped to the
-#                         Front Door resource group, for the cache purge;
-#                         without it the purge step skips loudly (the edge
-#                         TTL self-heals). The Azure OIDC alternative is
-#                         documented in the runbook and not required.
+#   AZURE_CREDENTIALS     REQUIRED (C20): service-principal JSON scoped to
+#                         the resource group with the custom role
+#                         "Meadow News CD deployer" (role definition in the
+#                         runbook section 10.3: NSG rule for the JIT SSH
+#                         window, VM run-command for the host ufw rule, AFD
+#                         endpoint purge). The deploy and rollback jobs use
+#                         it to open port 22 for the runner's egress IP only
+#                         for the length of the job, then close it.
 # Not used by CI, and must NOT be added: OPENROUTER_API_KEY (the owner
 # sets it on the host in /etc/rainbow/cloud.env; the key never rides CI).
 # CLOUDFLARE_API_TOKEN exists only if the Cloudflare fallback edge is
@@ -230,6 +233,51 @@ jobs:
         with:
           subject-path: rainbow-cloud-*-linux-*.tar.gz
 
+      - name: Open a just-in-time SSH window for this runner
+        id: jit
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          CLOUD_RESOURCE_GROUP: ${{ vars.CLOUD_RESOURCE_GROUP }}
+          CLOUD_VM_NAME: ${{ vars.CLOUD_VM_NAME }}
+          CLOUD_NSG_NAME: ${{ vars.CLOUD_NSG_NAME }}
+        run: |
+          set -euo pipefail
+          # C20 (2027-01-02): the origin NSG and the host ufw admit SSH from
+          # the admin IP only, not from GitHub's runner ranges (thousands of
+          # CIDRs). Open port 22 for this runner's egress IP only, for the
+          # length of the job, and close it in the always() step below: an
+          # NSG rule (AllowGitHubDeploySsh, priority 105) plus a ufw rule
+          # added over VM run-command (the API makes the change as root; the
+          # run-command path is the same one the C20 deploy used).
+          if [ -z "${AZURE_CREDENTIALS:-}" ]; then
+            echo "::error::AZURE_CREDENTIALS is required for the JIT SSH window (runbook section 10.3)"
+            exit 1
+          fi
+          for name in CLOUD_RESOURCE_GROUP CLOUD_VM_NAME CLOUD_NSG_NAME; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::repository var $name is required for the JIT SSH window"
+              exit 1
+            fi
+          done
+          runner_ip=$(curl -fsS --max-time 15 https://api.ipify.org)
+          echo "runner_ip=$runner_ip" >> "$GITHUB_OUTPUT"
+          echo "runner egress IP: $runner_ip"
+          sp_appid=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["appId"])')
+          sp_secret=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+          sp_tenant=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tenantId"])')
+          sp_sub=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["subscriptionId"])')
+          az login --service-principal -u "$sp_appid" -p "$sp_secret" -t "$sp_tenant" >/dev/null
+          az account set --subscription "$sp_sub"
+          az network nsg rule create -g "$CLOUD_RESOURCE_GROUP" --nsg-name "$CLOUD_NSG_NAME" \
+            --name AllowGitHubDeploySsh --priority 105 --direction Inbound --access Allow \
+            --protocol Tcp --source-address-prefixes "$runner_ip/32" \
+            --source-port-ranges '*' --destination-address-prefixes '*' \
+            --destination-port-ranges 22 --output none
+          az vm run-command invoke -g "$CLOUD_RESOURCE_GROUP" -n "$CLOUD_VM_NAME" \
+            --command-id RunShellScript \
+            --scripts "ufw allow from $runner_ip to any port 22 proto tcp" --output none
+          echo "| JIT SSH window | open for $runner_ip |" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Deploy over SSH (forced command; pinned host key)
         env:
           CLOUD_HOST: ${{ secrets.CLOUD_HOST }}
@@ -400,6 +448,36 @@ jobs:
             exit 1
           fi
 
+      - name: Close the just-in-time SSH window
+        if: always() && steps.jit.outputs.runner_ip != ''
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          CLOUD_RESOURCE_GROUP: ${{ vars.CLOUD_RESOURCE_GROUP }}
+          CLOUD_VM_NAME: ${{ vars.CLOUD_VM_NAME }}
+          CLOUD_NSG_NAME: ${{ vars.CLOUD_NSG_NAME }}
+        run: |
+          set -uo pipefail
+          runner_ip="${{ steps.jit.outputs.runner_ip }}"
+          sp_appid=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["appId"])')
+          sp_secret=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+          sp_tenant=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tenantId"])')
+          sp_sub=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["subscriptionId"])')
+          az login --service-principal -u "$sp_appid" -p "$sp_secret" -t "$sp_tenant" >/dev/null
+          az account set --subscription "$sp_sub"
+          if az network nsg rule delete -g "$CLOUD_RESOURCE_GROUP" --nsg-name "$CLOUD_NSG_NAME" \
+              --name AllowGitHubDeploySsh --output none; then
+            echo "| JIT SSH window | NSG rule closed |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::could not delete the AllowGitHubDeploySsh NSG rule; delete it by hand"
+          fi
+          if az vm run-command invoke -g "$CLOUD_RESOURCE_GROUP" -n "$CLOUD_VM_NAME" \
+              --command-id RunShellScript \
+              --scripts "ufw --force delete allow from $runner_ip to any port 22 proto tcp" --output none; then
+            echo "| JIT SSH window | ufw rule closed |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::could not delete the ufw rule for $runner_ip; delete it by hand"
+          fi
+
   rollback:
     name: Roll back (manual)
     if: github.event_name == 'workflow_dispatch' && inputs.action == 'rollback'
@@ -423,6 +501,51 @@ jobs:
             echo "::error::rollback runs only via manual dispatch"
             exit 1
           fi
+
+      - name: Open a just-in-time SSH window for this runner
+        id: jit
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          CLOUD_RESOURCE_GROUP: ${{ vars.CLOUD_RESOURCE_GROUP }}
+          CLOUD_VM_NAME: ${{ vars.CLOUD_VM_NAME }}
+          CLOUD_NSG_NAME: ${{ vars.CLOUD_NSG_NAME }}
+        run: |
+          set -euo pipefail
+          # C20 (2027-01-02): the origin NSG and the host ufw admit SSH from
+          # the admin IP only, not from GitHub's runner ranges (thousands of
+          # CIDRs). Open port 22 for this runner's egress IP only, for the
+          # length of the job, and close it in the always() step below: an
+          # NSG rule (AllowGitHubDeploySsh, priority 105) plus a ufw rule
+          # added over VM run-command (the API makes the change as root; the
+          # run-command path is the same one the C20 deploy used).
+          if [ -z "${AZURE_CREDENTIALS:-}" ]; then
+            echo "::error::AZURE_CREDENTIALS is required for the JIT SSH window (runbook section 10.3)"
+            exit 1
+          fi
+          for name in CLOUD_RESOURCE_GROUP CLOUD_VM_NAME CLOUD_NSG_NAME; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::repository var $name is required for the JIT SSH window"
+              exit 1
+            fi
+          done
+          runner_ip=$(curl -fsS --max-time 15 https://api.ipify.org)
+          echo "runner_ip=$runner_ip" >> "$GITHUB_OUTPUT"
+          echo "runner egress IP: $runner_ip"
+          sp_appid=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["appId"])')
+          sp_secret=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+          sp_tenant=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tenantId"])')
+          sp_sub=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["subscriptionId"])')
+          az login --service-principal -u "$sp_appid" -p "$sp_secret" -t "$sp_tenant" >/dev/null
+          az account set --subscription "$sp_sub"
+          az network nsg rule create -g "$CLOUD_RESOURCE_GROUP" --nsg-name "$CLOUD_NSG_NAME" \
+            --name AllowGitHubDeploySsh --priority 105 --direction Inbound --access Allow \
+            --protocol Tcp --source-address-prefixes "$runner_ip/32" \
+            --source-port-ranges '*' --destination-address-prefixes '*' \
+            --destination-port-ranges 22 --output none
+          az vm run-command invoke -g "$CLOUD_RESOURCE_GROUP" -n "$CLOUD_VM_NAME" \
+            --command-id RunShellScript \
+            --scripts "ufw allow from $runner_ip to any port 22 proto tcp" --output none
+          echo "| JIT SSH window | open for $runner_ip |" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Roll back over SSH (forced command)
         env:
@@ -477,4 +600,34 @@ jobs:
             echo "::error::health check failed after rollback; inspect journalctl -u rainbow-cloud on the host"
             echo "| smoke: healthz | FAILED |" >> "$GITHUB_STEP_SUMMARY"
             exit 1
+          fi
+
+      - name: Close the just-in-time SSH window
+        if: always() && steps.jit.outputs.runner_ip != ''
+        env:
+          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
+          CLOUD_RESOURCE_GROUP: ${{ vars.CLOUD_RESOURCE_GROUP }}
+          CLOUD_VM_NAME: ${{ vars.CLOUD_VM_NAME }}
+          CLOUD_NSG_NAME: ${{ vars.CLOUD_NSG_NAME }}
+        run: |
+          set -uo pipefail
+          runner_ip="${{ steps.jit.outputs.runner_ip }}"
+          sp_appid=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["appId"])')
+          sp_secret=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+          sp_tenant=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tenantId"])')
+          sp_sub=$(printf '%s' "$AZURE_CREDENTIALS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["subscriptionId"])')
+          az login --service-principal -u "$sp_appid" -p "$sp_secret" -t "$sp_tenant" >/dev/null
+          az account set --subscription "$sp_sub"
+          if az network nsg rule delete -g "$CLOUD_RESOURCE_GROUP" --nsg-name "$CLOUD_NSG_NAME" \
+              --name AllowGitHubDeploySsh --output none; then
+            echo "| JIT SSH window | NSG rule closed |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::could not delete the AllowGitHubDeploySsh NSG rule; delete it by hand"
+          fi
+          if az vm run-command invoke -g "$CLOUD_RESOURCE_GROUP" -n "$CLOUD_VM_NAME" \
+              --command-id RunShellScript \
+              --scripts "ufw --force delete allow from $runner_ip to any port 22 proto tcp" --output none; then
+            echo "| JIT SSH window | ufw rule closed |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::could not delete the ufw rule for $runner_ip; delete it by hand"
           fi
