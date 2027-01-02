@@ -32,6 +32,11 @@ async function unsave(id,btn){
 }
 function syncSaved(){
   if(location.pathname==='/saved')return;
+  // Self-gate like the topics module: only pages that render save buttons
+  // (the local reader's feed, search and saved views) have anything to
+  // sync. The cloud surface renders no save buttons and never calls the
+  // local-only /api/saved endpoint.
+  if(!document.querySelector('button[data-action="save"]'))return;
   fetch('/api/saved').then(function(r){return r.ok?r.json():{ids:[]};}).then(function(d){
     (d.ids||[]).forEach(function(id){
       var c=document.getElementById('story-'+id);if(!c)return;

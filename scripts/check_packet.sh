@@ -169,6 +169,14 @@ PY
     bash deploy/cloud/security_check.sh \
       || echo "check_packet C17: dev-host findings above (expected off the origin VM)"
     ;;
+  C18)
+    # Local cloud demo harness + Chrome flow check. The demo runs in its
+    # non-interactive check mode from a temp home (start, curl the surface,
+    # stop - nothing is left running); the flow check needs Chrome and the
+    # Python websockets package and skips cleanly (exit 0) without them.
+    CLOUD_DEMO_CHECK=1 bash scripts/cloud_demo.sh
+    python3 scripts/cloud_flow_check.py
+    ;;
   X03)
     cargo test --workspace x03_ -- --nocapture
     ;;

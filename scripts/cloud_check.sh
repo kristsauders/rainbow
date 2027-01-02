@@ -1660,4 +1660,15 @@ step "c12 unit tests" cargo test -p rainbow-cli --features cloud --lib c12_
 step "c12 config knob tests" cargo test -p rainbow-config c12_
 step "c12 HTTP tests" cargo test -p rainbow-cli --features cloud --test cloud_http c12_
 
+# ---- C18: the local demo harness and the Chrome flow check ----
+# The demo runs in its non-interactive check mode from a throwaway home:
+# it starts the cloud binary and the loopback mock provider, curls the
+# whole surface (gists, links, no images, no cookies), then stops
+# everything - no server is left running and the live data dir is never
+# touched. The flow check is the real-Chrome CDP walk of the same
+# surface; it skips cleanly (exit 0) when Chrome or the websockets
+# package is absent, the same shape as the c09 CSP browser check above.
+step "c18 demo check mode (throwaway home)" env CLOUD_DEMO_CHECK=1 bash scripts/cloud_demo.sh
+step "c18 cloud flow check (real Chrome)" python3 scripts/cloud_flow_check.py
+
 exit "$fail"

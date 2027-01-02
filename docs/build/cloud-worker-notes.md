@@ -61,6 +61,7 @@ Progress log and claim table for the cloud plan
 | C15 | c15 worker session 2027-01-01 | done; evidence below |
 | C16 | c16 worker session 2027-01-01 | done; evidence below |
 | C17 | c17 worker session 2027-01-01 | done; evidence below |
+| C18 | c18 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -1637,3 +1638,89 @@ Append one block per completed or blocked task:
   installed); the jail template ships but the package install path is the
   origin's. (4) The rclone offsite path is written but unexercised (no rclone
   remote configured on this host); the local-directory path is fully proven.
+
+### C18 — Local demo harness, Chrome flow check, owner checklist (done)
+- Files: `scripts/cloud_demo.sh` (new), `scripts/mock_openrouter.py` (new),
+  `scripts/cloud_flow_check.py` (new), `docs/build/cloud-owner-checklist.md`
+  (new), `scripts/cloud_check.sh` (C18 section), `scripts/check_packet.sh`
+  (C18 case), `crates/rainbow-ui/src/js/20-save.js` + `70-init.js` (two
+  self-gates, see deviation 2).
+- What changed: the owner can now test the cloud product on this machine
+  with one command and no account. cloud_demo.sh builds a throwaway home
+  from the fixture corpus, runs the real gist pipeline over it, serves the
+  cloud binary on 127.0.0.1:8182 with the loopback mock provider standing
+  in for the contract, prints the URLs, and stops everything (including
+  the temp home) on Ctrl-C. cloud_flow_check.py walks the same surface in
+  real Chrome over CDP and asserts the whole C18 contract; the owner
+  checklist turns the plan's owner test into a walkthrough with a
+  sign-off section that gates C20.
+- Decision / deviation from card: (1) the mock provider is never wired
+  into the app's model path: the C04/C07 provider allowlist (exact
+  https openrouter.ai endpoint, no loopback, no env seam) is a security
+  property this card must not weaken, so the demo defaults to the app's
+  real extractive path (no key -> `missing_api_key` -> extractive gist),
+  exercises the mock in a clearly-labeled provider-contract step that
+  mirrors the app's transport shape (summary@3 system prompt, fixture
+  text, temperature 0.2, max_tokens, provider block), and runs bounded
+  live gists through the app's worker only when OPENROUTER_API_KEY is
+  set (daily cap 6, the demo's own bound). (2) The shared JS bundle had
+  two local-reader leaks on the cloud surface: `syncSaved()` fired
+  GET /api/saved on every page and the story page fired POST /api/read -
+  both 404 on the read-only cloud build, and those 404s are console
+  errors, which the card requires to be zero. Fixed with the bundle's
+  existing DOM-presence self-gating pattern (the topics module's shape):
+  both calls now skip on pages that render no save/listen buttons. The
+  local build always renders those buttons, so local behaviour is
+  unchanged (reading_flow_check green). This touches files beyond the
+  card's "scripts + checklist doc + tests" list, recorded here.
+  (3) The fixture bodies are under the 160-char summary floor (and one
+  story's body does not contain its title's words), so the demo appends
+  one clearly-synthetic, clearly-labelled continuation per story that
+  repeats the headline - the extractive grounding then always has an
+  anchor and the pipeline's discard step is exercised for real. (4) The
+  flow check expects n_stories-1 feed cards: the corpus's duplicate moon
+  story is a wire copy (independent=0) and the feed dedupes wire copies
+  by design; /topics shows all 12. (5) Page weights are recorded against
+  the C03 note budgets but the check fails only on gross regressions
+  (32KB CSS / 56KB JS guards): the shared bundle already sits a little
+  over the note budgets and C21 owns the final numbers.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 509 pass
+  0 fail; validate_build ok (46 packets); check_packet ok incl. the new
+  C18 case; validate_cloud_build ok (25 packets); cloud_check exit 0
+  (212 steps incl. the new C18 section); check_public clean. All exit
+  codes checked directly, no pipes masking.
+- End-to-end: `CLOUD_DEMO_CHECK=1 bash scripts/cloud_demo.sh` -> 12/12
+  gists (extractive, no key), bodies discarded, mock contract ok (valid
+  gist JSON; 401 without Authorization), feed/story/topics/about served,
+  no images, no cookies, /saved 404, exit 0. `python3
+  scripts/cloud_flow_check.py` -> ok: nav four items only, 11 cards all
+  with gist+link+topic, story gist+outbound link, sentinel body gone,
+  topic picker storage+filter+reload+show-all, about 7/7 sections+
+  download link, search answers, cookies 0, third-party 0, console
+  errors 0, CLS 0 (feed light/dark, mobile light/dark, topics cold; the
+  topics restore reload recorded at 0 too), weights css 25526B / boot
+  579B / ui.js 44096B, 6 screenshots under /tmp/opencode/cloud-flow/.
+  Interactive run under a pty: URLs printed, pages served, Ctrl-C
+  (SIGINT to the foreground process group) stopped server + mock, removed
+  the temp home, exited 130, nothing left running. (Backgrounding the
+  script from a non-interactive shell cannot trap SIGINT - POSIX says a
+  signal ignored at invocation cannot be trapped - so that launch shape
+  is not the owner's; the foreground terminal path is proven.)
+- New tests: none in Rust (harness card); the mechanical checks are the
+  check_packet.sh C18 case (demo check mode + flow check), the two new
+  steps in cloud_check.sh, and the runs above. The flow check itself is
+  the new regression test: it fails on nav drift, image reintroduction,
+  body leaks, cookie introduction, third-party requests, console errors,
+  CLS above zero on cold pages, and gross page-weight regressions.
+- Follow-ups noticed: (1) the keyboard shortcuts (j/k/s/l/x) are live on
+  cloud pages too; pressing s/l/x on a selected cloud card would POST a
+  local endpoint and toast a failure. No automated check presses keys on
+  the cloud surface; a small scoping of the shortcut layer to the local
+  surface is worth a later packet (C21/C22 era). (2) C21 owns the final
+  page-weight budgets - the bundle is ~44.7KB JS vs the 40KB note budget.
+  (3) The demo's bounded live-gist path (OPENROUTER_API_KEY set) was not
+  exercised here (no key on this host); C19's bounded eval is the real
+  test of that path, and the demo caps it at 6 calls/day regardless.
+  (4) Owner sign-off on docs/build/cloud-owner-checklist.md is the
+  remaining step before C20 (the plan gates deploy on it); the doc
+  carries the sign-off section.
