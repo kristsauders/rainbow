@@ -2257,3 +2257,24 @@ too narrow).
   perms, ci.yml action SHA pins, production environment branch policy
   (main + cloud-v*), Dependabot updates enabled. Host converged:
   hardening --check no drift, security_check 0 fail.
+
+### C20 releases 0.2.3/0.2.4 and rollback rehearsal (host session 2027-01-02, end)
+- cloud-v0.2.3 deployed end to end (cleanup: LEFT JOIN search query, dead
+  scaffolding removed); then the CD rollback job was rehearsed live
+  (workflow_dispatch action=rollback, 1 version): approved under the
+  production environment, the JIT SSH window opened, the forced command
+  flipped current 0.2.3 -> 0.2.2, the post-rollback smoke /healthz
+  passed, the window closed (NSG rules and ufw back to the admin-only
+  set, verified), edge healthz reported 0.2.2. cloud-v0.2.4 (same tree)
+  then returned forward to main; live = main.
+- CI note: the ci.yml action pin commit needed `with: toolchain: stable`
+  on the pinned dtolnay/rust-toolchain step (the action takes the
+  toolchain from the ref name; without the input it fails "toolchain is
+  a required input"); fixed in 45445b9. Latest CI runs green.
+- C20 status: everything verified live except the WAF policy, which is
+  blocked on Azure's approval of the subscription feature
+  Microsoft.Network/AllowFrontdoor (requested 2027-01-02 02:13 UTC,
+  ApprovalRequired, still Pending at the close of this session; the
+  origin's own read-only guard is active as the backstop). Open owner
+  items: OpenRouter key limit ($30 total vs the recorded $25/month),
+  offsite backup target/passphrase, optional main-branch ruleset.
