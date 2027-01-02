@@ -9,6 +9,6 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-rainbow-core = { path = "../rainbow-core", version = "0.2.4" }
-rainbow-extract = { path = "../rainbow-extract", version = "0.2.4" }
+rainbow-core = { path = "../rainbow-core", version = "0.2.5" }
+rainbow-extract = { path = "../rainbow-extract", version = "0.2.5" }
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }

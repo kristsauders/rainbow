@@ -725,7 +725,17 @@ fi
 
 # Header/body helpers bound to the C08 server (the C02 helpers are bound
 # to the C02 server's $port). Extra curl arguments pass through.
-c08_headers() { curl -sS -o /dev/null -D - "http://127.0.0.1:$c08_port$1" "${@:2}"; }
+# One retry when curl returns nothing (a transient runner hiccup once
+# failed the /topics window-contract check in CI while the same binary
+# passed every other /topics assertion and locally repeated cleanly).
+c08_headers() {
+  local out
+  out=$(curl -sS -o /dev/null -D - "http://127.0.0.1:$c08_port$1" "${@:2}" 2>/dev/null)
+  if [ -z "$out" ]; then
+    out=$(curl -sS -o /dev/null -D - "http://127.0.0.1:$c08_port$1" "${@:2}" 2>/dev/null)
+  fi
+  printf '%s' "$out"
+}
 c08_hash() { curl -sS "http://127.0.0.1:$c08_port$1" | sha256sum | cut -d' ' -f1; }
 
 # 1. The unsealed story page is never cached: the fixture story still
