@@ -357,8 +357,16 @@ fn matrix_cards(srv: &Server) {
         !feed.body.contains("overnight noise complaints"),
         "the summary column (an article opening when a feed carries no description) never reaches the cloud feed"
     );
+    // Owner 2027-01-01: the whole card is a tap target (data-action
+    // open-story, navigation only), but no reader actions.
     assert!(
-        !feed.body.contains("data-action"),
+        feed.body.contains("data-action=\"open-story\""),
+        "cloud cards are whole-card tap targets"
+    );
+    assert!(
+        !feed.body.contains("data-action=\"save\"")
+            && !feed.body.contains("data-action=\"listen\"")
+            && !feed.body.contains("data-action=\"hide\""),
         "no reader actions on cloud cards"
     );
     assert!(!feed.body.contains("/media/"), "no images on cloud cards");
@@ -376,7 +384,13 @@ fn matrix_cards(srv: &Server) {
         "topic view carries the gist"
     );
     assert!(
-        !topic.body.contains("data-action"),
+        topic.body.contains("data-action=\"open-story\""),
+        "topic cards are whole-card tap targets"
+    );
+    assert!(
+        !topic.body.contains("data-action=\"save\"")
+            && !topic.body.contains("data-action=\"listen\"")
+            && !topic.body.contains("data-action=\"hide\""),
         "no reader actions on topic cards"
     );
     // The /topics tiles use cacheable ?topic= URLs.
@@ -413,8 +427,14 @@ fn matrix_search(srv: &Server) {
         "the summary column (article text) is not searched"
     );
     assert!(
-        !hit.body.contains("data-action"),
+        hit.body.contains("data-action=\"open-story\""),
         "search results are cloud cards"
+    );
+    assert!(
+        !hit.body.contains("data-action=\"save\"")
+            && !hit.body.contains("data-action=\"listen\"")
+            && !hit.body.contains("data-action=\"hide\""),
+        "no reader actions on search results"
     );
 }
 
