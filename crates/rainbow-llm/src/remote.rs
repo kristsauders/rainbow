@@ -652,6 +652,12 @@ pub fn curl_invocation(req: &RemoteRequest<'_>) -> (Vec<String>, String) {
     let argv = vec![
         "curl".to_string(),
         "-sS".to_string(),
+        // C20 (2027-01-02, live finding on the first deploy): curl reads
+        // the stdin config (the auth header) only with `-K -`; without it
+        // the header stayed unread and every live call went out
+        // unauthenticated (OpenRouter 401).
+        "-K".to_string(),
+        "-".to_string(),
         "--proto".to_string(),
         "=https".to_string(),
         "--proto-redir".to_string(),
@@ -1010,6 +1016,9 @@ mod tests {
         assert!(config.contains(&format!("header = \"Authorization: Bearer {FAKE_KEY}\"")));
         // Protocol pinning, verification defaults and bounds are present.
         let has_pair = |a: &str, b: &str| argv.windows(2).any(|w| w[0] == a && w[1] == b);
+        // C20: curl must read the stdin config (the auth header) - the
+        // missing `-K -` made every live call unauthenticated (401).
+        assert!(has_pair("-K", "-"), "curl reads the stdin config: {argv:?}");
         assert!(has_pair("--proto", "=https"));
         assert!(has_pair("--proto-redir", "=https"));
         assert!(has_pair(
