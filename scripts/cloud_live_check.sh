@@ -359,8 +359,10 @@ if [ -n "$SSH_TARGET" ]; then
     bad "host: admin stats command failed ($(tr '\n' ' ' <"$OUT/host-stats.err" | cut -c1-160))"
   fi
 
-  # A backup snapshot exists (the daily timer drills it).
-  if ssh_run 'sudo -n ls /var/lib/rainbow/backups/*.sqlite3 2>/dev/null | head -1' >"$OUT/host-backup.txt" 2>/dev/null \
+  # A backup snapshot exists (the daily timer drills it). `find` runs
+  # under sudo: a shell glob would expand as the unprivileged SSH user,
+  # who cannot read the 750 backups directory (C20 live run).
+  if ssh_run 'sudo -n find /var/lib/rainbow/backups -maxdepth 1 -name "*.sqlite3" | head -1' >"$OUT/host-backup.txt" 2>/dev/null \
      && [ -s "$OUT/host-backup.txt" ]; then
     ok "host: a backup snapshot exists ($(head -1 "$OUT/host-backup.txt"))"
   else
