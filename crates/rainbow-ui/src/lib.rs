@@ -11,6 +11,12 @@ pub const JS: &str = include_str!(concat!(env!("OUT_DIR"), "/ui.js"));
 /// Home-screen web app (owner 2027-01-01): manifest, icons and the head
 /// hooks that make "Add to Home Screen" work on iOS and Chrome. The icons
 /// draw the favicon design (rounded slate tile, two bars) at install sizes.
+/// The manifest is brand-swapped at compile time (C24): the cloud build
+/// embeds the Meadow News manifest, the local build the Rainbow one, the
+/// same way render.rs swaps BRAND.
+#[cfg(feature = "cloud")]
+pub const PWA_MANIFEST: &str = include_str!("pwa/manifest-cloud.webmanifest");
+#[cfg(not(feature = "cloud"))]
 pub const PWA_MANIFEST: &str = include_str!("pwa/manifest.webmanifest");
 pub const PWA_ICON_SVG: &str = include_str!("pwa/icon.svg");
 pub const PWA_ICON_192: &[u8] = include_bytes!("pwa/icon-192.png");

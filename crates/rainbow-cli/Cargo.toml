@@ -22,7 +22,8 @@ path = "src/cloud_main.rs"
 # behaviour is never available to local users through config flags.
 # C04: the cloud feature also enables the remote-provider adapter in
 # rainbow-llm, so the local binary never compiles the remote path.
-cloud = ["rainbow-llm/cloud"]
+# C24: and the Meadow News PWA manifest in rainbow-ui.
+cloud = ["rainbow-llm/cloud", "rainbow-ui/cloud"]
 
 [dependencies]
 # Internal crates carry an explicit version requirement next to the path

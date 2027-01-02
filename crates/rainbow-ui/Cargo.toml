@@ -7,3 +7,9 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# C24 brand rename (pre-C20): the cloud build embeds the Meadow News PWA
+# manifest; the local build keeps Rainbow. Compile-time like the BRAND
+# constant in rainbow-cli, presentation only - the code stays `rainbow`.
+cloud = []

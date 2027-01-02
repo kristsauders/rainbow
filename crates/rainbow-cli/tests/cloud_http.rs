@@ -2063,6 +2063,27 @@ fn external_urls(html: &str) -> Vec<String> {
     out
 }
 
+/// C24 brand rename (pre-C20 follow-up): the cloud build embeds the
+/// Meadow News PWA manifest, so "Add to Home Screen" installs the public
+/// brand. The local build keeps the Rainbow manifest (its own serving
+/// test in http.rs covers that surface).
+#[cfg(feature = "cloud")]
+#[test]
+fn c24_cloud_manifest_carries_the_public_brand() {
+    let home = temp_home("c24-manifest");
+    let srv = start(env!("CARGO_BIN_EXE_rainbow-cloud"), &home, Some(C12_CONFIG));
+    let m = req(&srv.base, "GET", "/assets/manifest.webmanifest");
+    assert_eq!(m.status, 200);
+    assert!(
+        m.body.contains("\"name\": \"Meadow News\""),
+        "the public brand as the install name"
+    );
+    assert!(
+        !m.body.contains("Rainbow"),
+        "no Rainbow brand in the cloud manifest"
+    );
+}
+
 /// C12: the card's HTTP acceptance test. /about carries the philosophy,
 /// the gist method, the privacy promises, the download link and the
 /// contact link - and nothing third-party.
