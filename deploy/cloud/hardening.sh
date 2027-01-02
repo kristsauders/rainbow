@@ -404,8 +404,10 @@ step_perms() {
   # Directories first, then the secrets file inside them.
   fix_perms /etc/rainbow 750 root:root
   fix_perms /etc/rainbow/cloud.env 600 rainbow:rainbow
-  fix_perms /var/lib/rainbow 750 rainbow:rainbow
-  fix_perms /var/lib/rainbow/backups 750 rainbow:rainbow
+  # F21: the app's own backup path tightens the data home to 0700
+  # (private), so hardening expects the stricter 0700 too.
+  fix_perms /var/lib/rainbow 700 rainbow:rainbow
+  fix_perms /var/lib/rainbow/backups 700 rainbow:rainbow
   fix_perms /opt/rainbow 755 root:root
   fix_perms /opt/rainbow/releases 755 root:root
   if [ -d /etc/rainbow ]; then

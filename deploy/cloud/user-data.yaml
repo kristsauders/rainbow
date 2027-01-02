@@ -88,7 +88,7 @@ runcmd:
   # 1. The service user: system account, no shell, no home data (its data
   #    dir is /var/lib/rainbow, owned by it).
   - sh -c 'id -u rainbow >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/rainbow --shell /usr/sbin/nologin rainbow'
-  - sh -c 'install -d -o rainbow -g rainbow -m 750 /var/lib/rainbow /var/lib/rainbow/backups'
+  - sh -c 'install -d -o rainbow -g rainbow -m 700 /var/lib/rainbow /var/lib/rainbow/backups'
   - sh -c 'install -d -o root -g root -m 755 /opt/rainbow/releases'
   - sh -c 'install -d -o root -g root -m 750 /etc/rainbow'
 

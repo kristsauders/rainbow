@@ -73,8 +73,8 @@ check_perms() { # path, want-mode, want-owner
     say FAIL "$path is '$cur', want '$mode $owner'"
   fi
 }
-check_perms /var/lib/rainbow 750 rainbow:rainbow
-check_perms /var/lib/rainbow/backups 750 rainbow:rainbow
+check_perms /var/lib/rainbow 700 rainbow:rainbow
+check_perms /var/lib/rainbow/backups 700 rainbow:rainbow
 check_perms /etc/rainbow 750 root:root
 check_perms /etc/rainbow/cloud.env 600 rainbow:rainbow
 check_perms /opt/rainbow 755 root:root
