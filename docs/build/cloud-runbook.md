@@ -230,11 +230,11 @@ stats` rollup lines; the weekly spend/route review is §9.3.
 
 The two layers split the job because a host firewall cannot match Azure
 service tags. **The NSG must stay AFD-only**: if it ever admits 443 from
-the internet, a direct client can set its own `X-Forwarded-For` (the app
-keys the rate-limit bucket on the last `X-Forwarded-For` entry when
-`cloud.trust_forwarded_for` is on - the entry the edge appends - so a
-direct client could make that entry anything), which bypasses the C09
-`/search` limit - see the origin bypass check in §9.4.
+the internet, a direct client can set its own forwarding headers (when
+`cloud.trust_forwarded_for` is on the app keys the rate-limit bucket on
+`X-Azure-SocketIP` or the last `X-Forwarded-For` entry, which only the
+edge is supposed to set), which bypasses the C09 `/search` limit - see
+the origin bypass check in §9.4.
 
 ## 8. Verification after any change
 
@@ -362,10 +362,11 @@ only the edge reaches the origin.
 **Origin bypass (the critical one).** The NSG must admit inbound 443 only
 from `AzureFrontDoor.Backend` (plus SSH from the admin IP). If it ever
 admits 443 from the internet, a direct client can (a) bypass the edge
-cache/WAF and (b) set its own `X-Forwarded-For` bucket key: the app keys
-the bucket on the last `X-Forwarded-For` entry (`cloud.trust_forwarded_for`)
-- the socket IP Azure Front Door appends - so a direct client could make
-that entry anything and the C09 `/search` limit is bypassable.
+cache/WAF and (b) set its own bucket key: with `cloud.trust_forwarded_for`
+on the app keys the bucket on `X-Azure-SocketIP` (or the last
+`X-Forwarded-For` entry), which only the edge is supposed to set, so a
+direct client could make that entry anything and the C09 `/search` limit
+is bypassable.
 
 ```sh
 # NSG side: the 443 allow rule's source must be the service tag.

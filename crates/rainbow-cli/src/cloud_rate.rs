@@ -8,12 +8,16 @@
 //!   catch-all, the backstop for anything else abusable (unsealed story
 //!   pages, `?refresh=`, floods of 404s).
 //!
-//! The client key is the peer address, or the first `X-Forwarded-For`
-//! entry **only** when `cloud.trust_forwarded_for` is on - the chosen
+//! The client key is the peer address, or the trusted edge's forwarded
+//! client IP **only** when `cloud.trust_forwarded_for` is on - the chosen
 //! edge is Azure Front Door Standard (owner decision 2027-01-01) and the
 //! origin's NSG admits nothing else (C16), so the only sender of
-//! forwarded headers is the edge itself. Addresses live in memory as map
-//! keys only: never logged, never persisted, never sent anywhere
+//! forwarded headers is the edge itself. Under Front Door the key is
+//! `X-Azure-SocketIP` (the real client IP; not forgeable, a live capture
+//! showed it ignores a client-sent X-Forwarded-For), else the last
+//! X-Forwarded-For entry (plain appending proxies), else the peer.
+//! Addresses live in memory as map keys only: never logged, never
+//! persisted, never sent anywhere
 //! (cloud-plan.md §4/§9). The buckets are bounded like the sealed cache:
 //! past [`MAX_TRACKED_CLIENTS`] the oldest entry is evicted.
 //!
@@ -153,28 +157,42 @@ pub(crate) fn global_rate_per_min() -> u32 {
         .unwrap_or(DEFAULT_GLOBAL_RATE_PER_MIN)
 }
 
-/// The rate-limit client key: the peer address, or the first
-/// `X-Forwarded-For` entry when the edge trust switch is on and it parses
-/// as an address. A missing peer falls back to loopback (the same
-/// fail-safe as the local limiter). The address is a map key only - it is
-/// never logged or persisted.
+/// The client key for the rate limiters when the edge trust switch is on.
+///
+/// C20 audit (2027-01-02, live finding): Azure Front Door does not simply
+/// append the client to `X-Forwarded-For`. A packet capture on the origin
+/// showed:
+///
+///   X-Forwarded-For: <client-supplied entries...>, <real client IP>, <2a01:111:...AFD POP IPv6>
+///   X-Azure-SocketIP: <real client IP>   (same in every request)
+///
+/// The POP IPv6 varies per request, so neither the first entry (client
+/// controlled - rotating one bypassed the /search bucket live) nor the
+/// last entry (the varying POP address) is a usable key. `X-Azure-SocketIP`
+/// is the address that opened the TCP connection to the edge; Microsoft
+/// documents it as not forgeable, and the capture showed it ignores a
+/// client-sent X-Forwarded-For. So: prefer it when present and parseable;
+/// otherwise fall back to the last X-Forwarded-For entry (what a plain
+/// appending proxy sets); otherwise the peer address. A missing peer and
+/// no usable header is the loopback fail-safe.
 pub(crate) fn client_key(
     headers: &HashMap<String, String>,
     peer: Option<IpAddr>,
     trust_ff: bool,
 ) -> IpAddr {
     let fallback = peer.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    // C20 audit (2027-01-02, live finding): Azure Front Door APPENDS the
-    // client socket IP to any inbound X-Forwarded-For header (MS docs:
-    // "if there's an existing XFF header, Front Door appends the client
-    // socket IP to it"). The FIRST entry is therefore client-controlled
-    // and spoofable - rotating a made-up first entry bypassed the C09
-    // /search bucket live. The LAST entry is the socket IP the edge
-    // observed (and equals the sole entry when no header was sent).
-    if trust_ff
-        && let Some(last) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.rsplit(',').next())
+    if !trust_ff {
+        return fallback;
+    }
+    if let Some(ip) = headers
+        .get("x-azure-socketip")
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+    {
+        return ip;
+    }
+    if let Some(last) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.rsplit(',').next())
         && let Ok(ip) = last.trim().parse::<IpAddr>()
     {
         return ip;
@@ -252,19 +270,41 @@ mod tests {
         );
         // Untrusted (the default): the peer is the key, the header ignored.
         assert_eq!(client_key(&headers, peer, false), peer_ip);
-        // Trusted: the LAST entry (the socket IP the edge appended) is
-        // the key. The first entry is client-controlled behind Azure
-        // Front Door, which appends the socket IP to any inbound XFF.
+        // Trusted without the Azure header: the last XFF entry (what a
+        // plain appending proxy sets) is the key, not the client-spoofable
+        // first one.
         assert_eq!(
             client_key(&headers, peer, true),
             IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))
         );
-        // A single entry (no client-supplied header) is still the key.
+        // C20 audit: Azure Front Door's real shape - client-supplied
+        // entries, the real client IP, then the varying AFD POP IPv6 -
+        // plus X-Azure-SocketIP carrying the real client. The socket IP
+        // wins; rotating the client-supplied XFF entries cannot change it.
+        let mut afd = HashMap::new();
+        afd.insert(
+            "x-forwarded-for".to_string(),
+            "203.0.113.50, 192.0.2.9, 2a01:111:2054:26f:0:afd:aaf:6d09".to_string(),
+        );
+        afd.insert("x-azure-socketip".to_string(), "2001:db8::7".to_string());
+        assert_eq!(
+            client_key(&afd, peer, true),
+            IpAddr::V6("2001:db8::7".parse().unwrap())
+        );
+        // A single XFF entry (no client-supplied header) is still the key.
         let mut single = HashMap::new();
         single.insert("x-forwarded-for".to_string(), "198.51.100.7".to_string());
         assert_eq!(
             client_key(&single, peer, true),
             IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7))
+        );
+        // An unparseable socket header falls back to the XFF path.
+        let mut bad_sock = afd.clone();
+        bad_sock.insert("x-azure-socketip".to_string(), "not-an-ip".to_string());
+        assert_eq!(
+            client_key(&bad_sock, peer, true),
+            IpAddr::V6("2a01:111:2054:26f:0:afd:aaf:6d09".parse().unwrap()),
+            "an unparseable socket header falls through to the last XFF entry"
         );
         // A malformed header falls back to the peer, never to a guess.
         let mut bad = HashMap::new();

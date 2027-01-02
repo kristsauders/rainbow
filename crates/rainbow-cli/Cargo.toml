@@ -29,18 +29,18 @@ cloud = ["rainbow-llm/cloud", "rainbow-ui/cloud"]
 # Internal crates carry an explicit version requirement next to the path
 # (cargo-deny's wildcard ban, C14); the workspace version is 0.1.0 and a
 # mismatch fails resolution loudly rather than silently.
-rainbow-core = { path = "../rainbow-core", version = "0.2.1" }
-rainbow-fetch = { path = "../rainbow-fetch", version = "0.2.1" }
-rainbow-extract = { path = "../rainbow-extract", version = "0.2.1" }
-rainbow-config = { path = "../rainbow-config", version = "0.2.1" }
-rainbow-store = { path = "../rainbow-store", version = "0.2.1" }
-rainbow-llm = { path = "../rainbow-llm", version = "0.2.1" }
-rainbow-enrich = { path = "../rainbow-enrich", version = "0.2.1" }
-rainbow-intel = { path = "../rainbow-intel", version = "0.2.1" }
+rainbow-core = { path = "../rainbow-core", version = "0.2.2" }
+rainbow-fetch = { path = "../rainbow-fetch", version = "0.2.2" }
+rainbow-extract = { path = "../rainbow-extract", version = "0.2.2" }
+rainbow-config = { path = "../rainbow-config", version = "0.2.2" }
+rainbow-store = { path = "../rainbow-store", version = "0.2.2" }
+rainbow-llm = { path = "../rainbow-llm", version = "0.2.2" }
+rainbow-enrich = { path = "../rainbow-enrich", version = "0.2.2" }
+rainbow-intel = { path = "../rainbow-intel", version = "0.2.2" }
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }
 serde_json = "1"
 signal-hook = "0.3"
-rainbow-ui = { path = "../rainbow-ui", version = "0.2.1" }
+rainbow-ui = { path = "../rainbow-ui", version = "0.2.2" }
 
 [dev-dependencies]
 rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }
