@@ -631,18 +631,29 @@ Owner rule and repo hard rule: **no third-party monitoring agents on the
 origin** - nothing is installed on the box, no agent phones home, and no
 reader data leaves the service. Monitoring is external and aggregate:
 
-- Point a hosted uptime service (owner's choice) at
-  `https://meadow.news/healthz`: HTTPS GET, every 1-5 minutes, alert
-  after 2-3 consecutive failures. The probe carries no query, no
-  cookies; `/healthz` returns the minimal `{"ok":true,...}` JSON and
-  nothing else (C10), so the probe reveals no internals.
-- Optionally add a second probe at `https://meadow.news/feed` to catch
+- **Set up (C20, 2027-01-02):** `.github/workflows/uptime-probe.yml`, a
+  scheduled GitHub Actions workflow running on GitHub-hosted runners
+  (external, no account with a third party, nothing on the origin). It
+  probes `https://www.meadow.news/healthz` (HTTPS GET, must answer
+  `"ok":true`) and `https://www.meadow.news/feed` (HEAD: 200, HSTS, no
+  `Set-Cookie`) every ~5 minutes (GitHub cron granularity; scheduled runs
+  can lag under load). Two consecutive failed probes turn the run red,
+  which is the alert (GitHub's failed-workflow notification reaches the
+  repository owner); a healthy probe resets the counter. The counter
+  rides the Actions cache, so one transient blip does not alert. Run it
+  by hand with `gh workflow run uptime-probe.yml` (or Actions UI).
+  A hosted uptime service can replace it at the owner's choice.
+- Runbook contract for any probe: HTTPS GET of `/healthz`, every 1-5
+  minutes, alert after 2-3 consecutive failures. The probe carries no
+  query, no cookies; `/healthz` returns the minimal `{"ok":true,...}` JSON
+  and nothing else (C10), so the probe reveals no internals.
+- Optionally add a second probe at `https://www.meadow.news/feed` to catch
   edge-level failures the health probe (which can be edge-cached or
-  origin-served) would mask.
+  origin-served) would mask (the workflow above already HEADs /feed).
 - Do NOT probe the admin surface (loopback-only, never exposed) and do
   not add query parameters (search text would reach the edge).
-- Alerts go to the owner through the uptime service's channel (email or
-  push); nothing is stored on the host.
+- Alerts go to the owner (GitHub failed-workflow email here); nothing is
+  stored on the host.
 - After a deploy the CD smoke already checks `/healthz` through the edge
   (§10.5); the uptime probe is the continuous layer on top.
 

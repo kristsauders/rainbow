@@ -2189,13 +2189,37 @@ too narrow).
   73 passed, 1 expected failure (no edge `x-cache` on a direct origin
   fetch); the full run against the public URL is pending edge rollout +
   GoDaddy DNS.
-- Owner steps still open for C20 closure: at GoDaddy add TXT
-  `_dnsauth.www` = the custom-domain validation token and CNAME `www`
-  pointing at the endpoint FQDN, then forward the bare domain 301 to
-  https://www.meadow.news; point a hosted uptime probe at
-  https://www.meadow.news/healthz; choose the offsite backup target and
-  passphrase (runbook section 5); optionally add required reviewers on
-  the `production` environment.
+- Custom domain and DNS (2027-01-02, after the owner set the GoDaddy
+  records): TXT `_dnsauth.www` and CNAME `www` confirmed on the domain's
+  own nameservers; the apex 301-forwards to https://www.meadow.news over
+  both http and https. Azure still showed `Pending` after the TXT was
+  live; an empty PATCH on the custom-domain API (the documented
+  revalidate trigger) moved it to Approved, the managed certificate
+  deployed (~10 min `InProgress`), and https://www.meadow.news then
+  answered 200 with a valid certificate. `scripts/cloud_live_check.sh
+  --url https://www.meadow.news --ssh ...`: 82 passed, 0 failed (same
+  check set as the edge run, now on the public domain; the budget line
+  showed the first live spend, $0.01 of $25).
+- Uptime probe set up: `.github/workflows/uptime-probe.yml`, scheduled
+  every ~5 minutes on GitHub-hosted runners (external, aggregate, no
+  third-party account, nothing installed on the origin): GET /healthz
+  must answer ok:true and HEAD /feed must be 200 + HSTS + no cookie.
+  Two consecutive failed probes fail the run (the owner's GitHub
+  notification); a healthy probe resets the counter (Actions cache).
+  First manual dispatch: success. Runbook section 11 updated.
+- GitHub production environment protection: the owner is now the
+  required reviewer for `production` (runbook section 10: deploys wait
+  for owner approval). The first CD deploy still needs a version bump
+  first: 0.1.0 was installed manually through the runbook manual flow
+  and the installer refuses to reinstall an existing version; a bump
+  plus a `cloud-v<version>` tag (or workflow_dispatch deploy) exercises
+  the whole CD chain.
+- Owner steps still open for C20 closure: choose the offsite backup
+  target and passphrase (runbook section 5); the WAF policy still waits
+  on the `Microsoft.Network/AllowFrontdoor` feature (registered, still
+  Pending); optional AZURE_CREDENTIALS service principal for the CD
+  purge step (without it the purge skips loudly and the edge TTL
+  self-heals); owner sign-off on the live site.
 - New tests: `c20_fresh_cloud_serve_does_not_seed_fixture_stories`,
   `c20_stdin_config_pipe_closes_after_write`, the `-K -` assertion in
   `c04_key_not_in_argv_or_error`. Gate green on every commit: fmt,
