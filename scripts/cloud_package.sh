@@ -40,6 +40,7 @@ install -m 644 deploy/cloud/rainbow-cloud.service \
                 deploy/cloud/rainbow-cloud-backup.timer "$PKG/systemd/"
 install -m 755 deploy/cloud/cloud-install.sh \
                deploy/cloud/cloud-backup.sh \
+               deploy/cloud/cloud-backup-offsite.sh \
                scripts/cloud_deploy.sh "$PKG/scripts/"
 install -m 644 deploy/cloud/user-data.yaml "$PKG/cloud-init/user-data.yaml"
 # C15: the forced-command wrapper travels with the release so a host can

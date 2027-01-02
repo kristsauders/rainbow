@@ -3,8 +3,10 @@
 # release as the unprivileged rainbow user; the DB backup lands in
 # /var/lib/rainbow/backups (inside the data dir), and the script proves
 # each snapshot restores with `rainbow-cloud drill` before keeping it.
-# Offsite copy of the public-data backups is a deploy-pipeline concern
-# (C15); this unit owns the on-box snapshot + drill.
+# C17: when the owner configured an offsite target (/etc/rainbow/
+# backup.env or unit env), the same run also makes an encrypted,
+# drill-verified offsite copy; unconfigured, the step prints instructions
+# and passes. This unit owns the on-box snapshot + drill + offsite step.
 
 [Unit]
 Description=Rainbow cloud DB backup and restore drill

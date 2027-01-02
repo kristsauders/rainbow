@@ -143,6 +143,32 @@ PY
       echo "check_packet C16: az not found; skipping bicep build (run it where az is available)"
     fi
     ;;
+  C17)
+    # Production hardening + backup/restore drill. The syntax floor is
+    # bash -n (shellcheck where available, noted when not); the temp-home
+    # backup/restore drill must pass for real (binary + DB round-trip).
+    # The host tools then run in report mode: their findings on a dev
+    # host are printed, not gated - convergence is an origin-VM property
+    # (the runbook says when each must pass clean).
+    bash -n deploy/cloud/hardening.sh
+    bash -n deploy/cloud/security_check.sh
+    bash -n deploy/cloud/cloud-backup-offsite.sh
+    bash -n scripts/cloud_backup_drill.sh
+    if command -v shellcheck >/dev/null 2>&1; then
+      shellcheck deploy/cloud/hardening.sh deploy/cloud/security_check.sh \
+                 deploy/cloud/cloud-backup-offsite.sh deploy/cloud/cloud-backup.sh \
+                 scripts/cloud_backup_drill.sh
+    else
+      echo "check_packet C17: shellcheck not installed; bash -n is the floor"
+    fi
+    bash scripts/cloud_backup_drill.sh
+    echo "check_packet C17: hardening --check (report mode on this host)"
+    bash deploy/cloud/hardening.sh --check \
+      || echo "check_packet C17: dev-host drift above (expected off the origin VM)"
+    echo "check_packet C17: security checklist (report mode on this host)"
+    bash deploy/cloud/security_check.sh \
+      || echo "check_packet C17: dev-host findings above (expected off the origin VM)"
+    ;;
   X03)
     cargo test --workspace x03_ -- --nocapture
     ;;

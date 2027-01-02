@@ -60,6 +60,7 @@ Progress log and claim table for the cloud plan
 | C14 | c14 worker session 2027-01-01 | done; evidence below |
 | C15 | c15 worker session 2027-01-01 | done; evidence below |
 | C16 | c16 worker session 2027-01-01 | done; evidence below |
+| C17 | c17 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -1572,3 +1573,67 @@ Append one block per completed or blocked task:
   Cloudflare and origin-side probes) stays future work, recorded in the
   Cloudflare doc. (4) cloud_check.sh does not run the C16 case on every
   PR (same policy as C15's dry-run); CI runs the suite-only path.
+
+### C17 — Production hardening, backup/restore, secret rotation runbook (done)
+- Files: `docs/build/cloud-runbook.md` (completed), `deploy/cloud/hardening.sh`
+  (new), `deploy/cloud/security_check.sh` (new),
+  `deploy/cloud/cloud-backup-offsite.sh` (new), `scripts/cloud_backup_drill.sh`
+  (new), `deploy/cloud/cloud-backup.sh` + `rainbow-cloud-backup.service`
+  (offsite hook), `scripts/cloud_package.sh` (stages the offsite script),
+  `scripts/check_packet.sh` (C17 case).
+- What changed: day-2 ops are now written, scripted and drilled. The runbook
+  covers every card item (first boot, deploy, rollback, journalctl logs, admin
+  stats via SSH tunnel, backup/restore drill, secret rotation, disk-full, DB
+  corruption, provider outage/budget exhaustion, CDN misconfig/origin bypass,
+  uptime monitor, OS upgrade cadence, destroy/deprovision). hardening.sh is
+  idempotent with a report-only `--check` mode; security_check.sh is a
+  read-only perms/ports/services checklist; cloud_backup_drill.sh proves the
+  backup chain in a temp home and prints live instructions; the offsite copy
+  step encrypts (gpg AES256, passphrase via stdin never argv), copies to the
+  owner's target, then decrypt-and-drills the copy back so an offsite backup
+  is only claimed when proven restorable.
+- Decision / deviation from card: (1) the offsite copy lives in its own
+  packaged script (`cloud-backup-offsite.sh`) called by both the timer path
+  and the drill's `--offsite` mode, rather than inline in cloud-backup.sh -
+  one source of truth, and the card's "offsite copy with encryption if
+  enabled" needed a home both callers share. Unconfigured it prints setup
+  instructions and exits 0 (the card says an offsite target is never
+  required); configured-but-broken fails loudly. (2) The container dry-run
+  used the local open-webui Debian 12 image (the only bash+apt image present;
+  nothing pulled) - same precedent as C13/C14 for incompatible local images;
+  hardening.sh is a plain host script (no image override), the container run
+  mounts the repo read-only and invokes it directly. (3) shellcheck
+  is NOT installed on this host, so bash -n is the floor (card says "where
+  available"); noted in the evidence. (4) security_check.sh port audit treats
+  any 127.0.0.0/8 address as loopback (systemd-resolved on 127.0.0.53), and
+  the admin port 8183 must be loopback-only; other non-loopback listeners are
+  FAILs. (5) Runbook §10 (CD pipeline) numbering kept stable because past
+  evidence references §10.3/§10.4/§10.6; new sections are §9 (incidents),
+  §11 (uptime), §12 (OS cadence), §13 (destroy).
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 509 pass 0 fail;
+  validate_build ok (46 packets); check_packet ok incl. the new C17 case;
+  validate_cloud_build ok (25 packets); cloud_check exit 0; check_public clean.
+- End-to-end (temp home, no root, no network): `scripts/cloud_backup_drill.sh`
+  -> 4 ok 0 FAIL (init seeded 12 fixture stories, backup verified, drill
+  restored 12, restore into a second home kept 12). Offsite configured run in
+  a temp home -> encrypted + copied + decrypted + drilled ok; a stub binary
+  that fails the drill -> the bad copy is removed from the target and the
+  script exits 1; rotation with KEEP=1 prunes to 1 copy. hardening.sh apply
+  run twice in the container -> second run changes nothing (idempotent),
+  --check converges; host `--check` reports dev-host drift (expected off the
+  origin VM). security_check.sh on the dev host -> findings reported, exit 1
+  (expected; convergence is an origin-VM property). cloud-backup.sh end-to-end
+  in a temp home -> backup + drill + offsite-unconfigured instructions, exit 0.
+- New tests: none in Rust (infrastructure card); the mechanical checks are the
+  check_packet.sh C17 case (bash -n on all four scripts, shellcheck where
+  available, the real drill run, and the two host tools in report mode) and
+  the runs above.
+- Follow-ups noticed: (1) the origin VM does not exist yet, so hardening
+  apply and the live backup timer are proven only in the container/temp home
+  - C20's live-verification list should run `hardening.sh` + the backup timer
+  on the real host. (2) The offsite target and passphrase are the owner's to
+  choose; the runbook §9.5/§5 documents the shapes but no target is invented.
+  (3) fail2ban is optional (`--with-fail2ban`) and untested here (not
+  installed); the jail template ships but the package install path is the
+  origin's. (4) The rclone offsite path is written but unexercised (no rclone
+  remote configured on this host); the local-directory path is fully proven.
