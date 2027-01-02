@@ -75,7 +75,7 @@ example; the filled-in copy is personal):
 | --- | --- | --- |
 | `location` | `westeurope` | regional resources; Front Door itself is global |
 | `vmSize` | `Standard_B1s` | `Standard_B1ms` / `Standard_B2s` allowed |
-| `adminUsername` | `admin` | substituted into the shared cloud-init template |
+| `adminUsername` | `meadowadmin` | substituted into the shared cloud-init template. The deploy API refuses `admin` (disallowed-username list), so the default moved 2027-01-02. |
 | `adminSshPublicKey` | (required) | PUBLIC key only, never private |
 | `adminSshCidr` | (required) | e.g. a `/32`; example uses RFC 5737 doc space |
 | `domainName` | `meadow.news` | see section 5 for the apex constraint |

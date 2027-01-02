@@ -36,10 +36,13 @@ param location string = 'westeurope'
 ])
 param vmSize string = 'Standard_B1s'
 
+// C20 (2027-01-02): the deploy API refuses the old default `admin`
+// (disallowed-username list, aka.ms/vmosprofile); the params file carries
+// the concrete value.
 @description('Admin username created by the cloud-init template. This template substitutes it into deploy/cloud/user-data.yaml, so the two cannot drift.')
 @minLength(1)
 @maxLength(32)
-param adminUsername string = 'admin'
+param adminUsername string = 'meadowadmin'
 
 @description('Admin SSH PUBLIC key (replaces __ADMIN_SSH_PUBLIC_KEY__ in the cloud-init template). Never a private key.')
 param adminSshPublicKey string
@@ -114,6 +117,7 @@ resource nsgRuleAfd 'Microsoft.Network/networkSecurityGroups/securityRules@2024-
     access: 'Allow'
     priority: 100
     sourceAddressPrefix: 'AzureFrontDoor.Backend'
+    sourcePortRange: '*'
     destinationAddressPrefix: '*'
     destinationPortRange: '443'
   }
@@ -129,6 +133,7 @@ resource nsgRuleSsh 'Microsoft.Network/networkSecurityGroups/securityRules@2024-
     access: 'Allow'
     priority: 110
     sourceAddressPrefix: adminSshCidr
+    sourcePortRange: '*'
     destinationAddressPrefix: '*'
     destinationPortRange: '22'
   }
@@ -232,6 +237,18 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-03-01' = {
       adminUsername: adminUsername
       linuxConfiguration: {
         disablePasswordAuthentication: true
+        // C20 (2027-01-02): the VM resource must declare its credential at
+        // the ARM level (the API refuses a Linux profile with neither SSH
+        // keys nor a password; cloud-init alone does not count). Same
+        // public key the cloud-init template substitutes; both land in
+        // authorized_keys and duplicate entries are harmless.
+        ssh: {
+          publicKeys: [
+            {
+              keyData: adminSshPublicKey
+            }
+          ]
+        }
       }
       customData: base64(cloudInit)
     }
@@ -280,7 +297,13 @@ resource afdCustomDomain 'Microsoft.Cdn/profiles/customDomains@2026-10-01' = {
   properties: {
     hostName: domainName
     tlsSettings: {
-      certificateType: 'AzureFirstPartyManagedCertificate'
+      // C20 (2027-01-02): the deploy API rejects
+      // AzureFirstPartyManagedCertificate here; ManagedCertificate is the
+      // managed-certificate type this profile accepts (CLI example shape,
+      // checked against the cdn extension's model at deploy time). The
+      // certificate issues once the GoDaddy TXT validation lands (SETUP
+      // section 5).
+      certificateType: 'ManagedCertificate'
       minimumTlsVersion: 'TLS12'
     }
   }

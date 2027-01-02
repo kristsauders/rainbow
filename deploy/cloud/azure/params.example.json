@@ -9,7 +9,7 @@
       "value": "Standard_B1s"
     },
     "adminUsername": {
-      "value": "admin"
+      "value": "meadowadmin"
     },
     "adminSshPublicKey": {
       "value": "ssh-ed25519 AAAA...REPLACE-WITH-YOUR-PUBLIC-KEY... you@example.invalid"
