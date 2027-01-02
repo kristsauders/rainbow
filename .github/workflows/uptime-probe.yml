@@ -1,0 +1,95 @@
+name: Uptime probe (Meadow News)
+
+# C20: the external uptime probe (cloud-runbook.md section 11).
+#
+# GitHub-hosted runners make the request from outside the origin - no
+# agent on the box, no reader data involved, no account with a third
+# party: one HTTPS GET of /healthz and one HEAD of /feed every ~5 minutes
+# (GitHub's cron granularity). The probe carries no query and no cookies;
+# /healthz is the minimal {"ok":true,...} JSON and the feed probe reads
+# headers only.
+#
+# Alerting: two consecutive failed probes turn the run red, which is what
+# reaches the owner (GitHub's failed-workflow notification); a healthy
+# probe resets the counter. The counter rides the Actions cache (per-run
+# key, restored by prefix), so a single transient blip does not alert.
+#
+# Run manually: workflow_dispatch.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restore the consecutive-failure counter
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .uptime-state
+          key: uptime-state-${{ github.run_id }}
+          restore-keys: |
+            uptime-state-
+
+      - name: Probe https://www.meadow.news
+        id: probe
+        run: |
+          set -uo pipefail
+          base="https://www.meadow.news"
+          ok=1
+          health=$(curl -fsS --max-time 20 "$base/healthz" 2>/dev/null || true)
+          echo "healthz: $health"
+          if ! printf '%s' "$health" | grep -q '"ok":true'; then
+            echo "::warning::/healthz did not answer ok:true"
+            ok=0
+          fi
+          headers=$(curl -sSI --max-time 20 "$base/feed" 2>/dev/null | tr -d '\r' || true)
+          if ! printf '%s' "$headers" | grep -qi '^HTTP/.* 200' \
+             || ! printf '%s' "$headers" | grep -qi '^strict-transport-security:' \
+             || printf '%s' "$headers" | grep -qi '^set-cookie:'; then
+            echo "::warning::/feed through the edge is unhealthy"
+            ok=0
+          fi
+          prev=0
+          if [ -f .uptime-state/failures ]; then
+            prev=$(cat .uptime-state/failures 2>/dev/null || echo 0)
+          fi
+          case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+          mkdir -p .uptime-state
+          if [ "$ok" -eq 1 ]; then
+            echo 0 > .uptime-state/failures
+            echo "probe ok (previous consecutive failures: $prev)"
+            echo "fail=0" >> "$GITHUB_OUTPUT"
+          else
+            n=$((prev + 1))
+            echo "$n" > .uptime-state/failures
+            echo "probe FAILED (consecutive failed probes: $n)"
+            echo "healthz: $health" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$n" -ge 2 ]; then
+              echo "fail=1" >> "$GITHUB_OUTPUT"
+            else
+              echo "fail=0" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Save the counter
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .uptime-state
+          key: uptime-state-${{ github.run_id }}
+
+      - name: Alert on the second consecutive failure
+        if: steps.probe.outputs.fail == '1'
+        run: |
+          echo "::error::Meadow News uptime probe failing (2+ consecutive failed probes)"
+          exit 1
