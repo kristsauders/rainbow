@@ -2084,6 +2084,47 @@ fn c24_cloud_manifest_carries_the_public_brand() {
     );
 }
 
+/// C20 (live finding on the first deploy, 2027-01-02): a fresh cloud home
+/// must not serve the fictional fixture corpus. `serve` does not seed in
+/// the cloud build; the public feed carries only really ingested stories.
+/// The demo and the checks still seed explicitly with `init`.
+#[cfg(feature = "cloud")]
+#[test]
+fn c20_fresh_cloud_serve_does_not_seed_fixture_stories() {
+    let home = temp_home("c20-fresh-serve");
+    std::fs::write(home.join("config.toml"), C12_CONFIG).unwrap();
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rainbow-cloud"))
+        .args(["serve", &format!("127.0.0.1:{port}")])
+        .env("RAINBOW_HOME", &home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !probe(port) {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("fresh cloud serve did not start");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let feed = req(&format!("http://127.0.0.1:{port}"), "GET", "/feed");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(feed.status, 200, "the empty feed still renders");
+    assert!(
+        !feed.body.contains("class=\"card\""),
+        "a fresh cloud home serves no fixture card"
+    );
+    assert!(
+        !feed.body.contains("Fixture Wire") && !feed.body.contains("Moon landing anniversary"),
+        "no fictional fixture story reaches the public feed"
+    );
+}
+
 /// C12: the card's HTTP acceptance test. /about carries the philosophy,
 /// the gist method, the privacy promises, the download link and the
 /// contact link - and nothing third-party.

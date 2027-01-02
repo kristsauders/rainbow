@@ -5566,9 +5566,19 @@ fn serve_listening_line(bind: &str) {
     );
 }
 
+/// C20: the cloud build never seeds the fictional fixture corpus on serve
+/// (the public feed carries only ingested stories; the demo and the checks
+/// seed explicitly with `init`). The local build keeps first-launch seed.
+fn seed_on_serve(conn: &Connection) {
+    #[cfg(not(feature = "cloud"))]
+    seed(conn);
+    #[cfg(feature = "cloud")]
+    let _ = conn;
+}
+
 fn serve(bind: &str) {
     let conn = open_db();
-    seed(&conn);
+    seed_on_serve(&conn);
     drop(conn);
     warn_unknown_config_keys();
     let listener = match TcpListener::bind(bind) {
