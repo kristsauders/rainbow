@@ -100,6 +100,32 @@ fn c02_local_nav_markup_is_pinned() {
     );
 }
 
+#[cfg(not(feature = "cloud"))]
+#[test]
+fn c22_feature_flag_list_is_the_original_twelve_in_order() {
+    // C22: the /stats feature contract is frozen - the original twelve
+    // flags, in the original order. Cloud work must not add, drop or
+    // reorder one unnoticed (the defaults live in rainbow-config: an
+    // absent flag is off; the temp-home E2E pins the fresh-home values).
+    assert_eq!(
+        crate::router::KNOWN_FEATURES,
+        [
+            "gravity",
+            "forms",
+            "voices",
+            "ask_questions",
+            "ask_stream",
+            "content_visibility",
+            "prefetch",
+            "header_autohide",
+            "why_view",
+            "mobile_headlines",
+            "lemmy_threads",
+            "images",
+        ]
+    );
+}
+
 #[cfg(feature = "cloud")]
 #[test]
 fn c03_cloud_topics_page_has_picker_chip_and_cards() {

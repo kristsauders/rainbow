@@ -193,6 +193,16 @@ PY
     python3 -c "import ast; ast.parse(open('scripts/cloud_perf_paint.py').read())"
     bash scripts/cloud_perf_check.sh
     ;;
+  C22)
+    # Local-profile non-regression: the temp-home E2E re-proves the full
+    # local surface after the cloud work (route/menu inventory, media
+    # route, ask/research, pairing, preferences/diary, the feature-flag
+    # list and defaults, local config behavior, local headers and binary
+    # size). The real-Chrome reading flow (reading_flow_check.py) runs
+    # separately in the gate (G17 case); this case adds the local
+    # inventory. The script fails loudly on any missing check.
+    bash scripts/cloud_local_regression.sh
+    ;;
   X03)
     cargo test --workspace x03_ -- --nocapture
     ;;

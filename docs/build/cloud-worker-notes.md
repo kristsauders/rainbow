@@ -63,6 +63,7 @@ Progress log and claim table for the cloud plan
 | C17 | c17 worker session 2027-01-01 | done; evidence below |
 | C18 | c18 worker session 2027-01-01 | done; evidence below |
 | C21 | c21 worker session 2027-01-01 | done; evidence below |
+| C22 | c22 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -1823,3 +1824,90 @@ Append one block per completed or blocked task:
   UI-scoping item, not a perf one - the paint check shows 0 console
   errors because it never presses them). (3) A 1 h/24 h soak on the origin
   is the owner's call once a live host exists (the knob is ready).
+
+### C22 — Local-profile non-regression verification (done)
+- Files: scripts/cloud_local_regression.sh (new), scripts/check_packet.sh
+  (C22 case), crates/rainbow-cli/src/router.rs (KNOWN_FEATURES is now
+  pub(crate) for the pin test), crates/rainbow-cli/src/tests/cloud.rs
+  (new test), docs/build/cloud-status.tsv.
+- What changed: the local non-regression harness and its proof run.
+  cloud_local_regression.sh builds a throwaway home (the live data dir is
+  never touched), serves the release local binary and asserts the whole
+  local inventory: the route/menu (Feed/Topics/Saved/Sources/Search/
+  Changes/Settings, the nav order, the story page, /stats, /sources/export,
+  the local APIs, every static asset and the 404s); the images media route
+  (a licensed fixture serves byte-exact with Range support; unlicensed and
+  unknown assets 404; the story page carries the picture); the ask/research
+  controls and APIs (the extractive research job completes); the pairing
+  page and the one-time-code flow; preferences and the diary round-trip;
+  the twelve feature flags (all off by default, live config reads); the
+  local config behavior (init template, validate, profile refusals, local
+  permissiveness about profile = "cloud"); the local header block with no
+  cloud-only header leak and the local sealed semantics (byte-identical
+  repeat pages under no-cache); the cloud-only routes staying 404 and the
+  brand staying Rainbow; and the binary size against the C01 baseline and
+  the 4.5 MB CI budget.
+- Decision / deviation from card: (1) The task text's "CSP is cloud-only"
+  needs a nuance the evidence records: the local build has carried a
+  no-inline CSP since I07/T32, before any cloud work; what C09 added is
+  the cloud-only extension set (form-action, HSTS, COOP/CORP, the wider
+  Permissions-Policy). The check proves the local block is exactly the
+  pre-C09 one and carries none of the C09 additions, so the local headers
+  are unchanged and no fix was justified. (2) Binary size difference
+  found and recorded: 4,447,736 B against the C01 baseline 4,433,400 B
+  (+14,336 B, +0.3%). The growth is the shared JS/CSS bundle added after
+  C01 (C03 topics picker, C12 footer CSS, C18 self-gates) - the same
+  figure C21 recorded - not cloud-only code; it stays inside the
+  4,500,000 B CI budget and the ~4.2 MiB docs/performance.md note
+  (4.24 MiB). The card's actual concern (cloud-only code affecting local
+  output) is ruled out by the header/route/brand checks and by the local
+  binary containing none of the cloud-only strings. (3) KNOWN_FEATURES
+  became pub(crate) so the new unit test can pin it; behavior unchanged.
+  The /stats wire order of the features object is serde_json's sorted
+  map; the code contract (the original twelve, in order) is what the test
+  pins, and the E2E pins the set and the fresh-home defaults. (4) The
+  media fixture is a locally generated 2x2 JPEG embedded as base64 in the
+  script (synthetic; no ffmpeg dependency in the check). (5) The C22
+  check_packet case runs the regression script only; reading_flow_check.py
+  already runs in the gate list and as the G17 case.
+- Gate: fmt ok; clippy -D warnings ok (workspace) and ok again with
+  --features cloud on rainbow-cli; cargo test --workspace ok (510 pass,
+  0 fail; +1 over C21: the flag-list pin); validate_build ok (46 packets);
+  check_packet ok incl. the new C22 case (72 checks inside);
+  validate_cloud_build ok (25 packets); cloud_check ok (exit 0, 212
+  checks); check_public clean; reading_flow_check ok in real Chrome
+  (console errors 0, CLS 0, first paint 104 ms desktop / 40 ms mobile,
+  six screenshots under /tmp/opencode/reading-flow). Every exit code
+  checked directly, no pipes masking.
+- End-to-end: bash scripts/cloud_local_regression.sh in a temp home
+  (release binary, scheduler off): 72/72 ok. Highlights: the nav is
+  exactly the seven local items in order; the media fixture serves
+  byte-exact (image/jpeg) with 206 + Content-Range on a range request,
+  unlicensed 404, /story/1 carries src="/media/1"; ask answers and the
+  research job completes with "Evidence for revision"; the pairing code
+  mints the HttpOnly SameSite=Strict rainbow_pair cookie and is one-time
+  (bad code 403, reuse 403); /api/topic/adjust round-trips to the
+  preferences page and the diary; /stats on a fresh home reports exactly
+  the twelve flags all off, images = "on" flips exactly that flag and the
+  restore flips it back; validate refuses profile = "banana" and an
+  unknown key (exit 2) and accepts profile = "cloud"; /feed carries the
+  local header block and none of HSTS/COOP/CORP/form-action/
+  X-Rainbow-Cache/ETag/Server/public Cache-Control; repeat /feed?page=1
+  is byte-identical under no-cache; /about, /privacy and /robots.txt 404;
+  the brand stays Rainbow with no cloud footer; --help exits 0. Binary
+  4,447,736 B (+14,336 B vs the C01 baseline, within budget); the local
+  binary contains none of Meadow News / X-Rainbow-Cache /
+  Strict-Transport-Security / Cross-Origin-Opener-Policy /
+  stale-while-revalidate / admin/stats. The live data dir was not written
+  to; the temp home is removed on exit.
+- New tests: c22_feature_flag_list_is_the_original_twelve_in_order
+  (rainbow-cli src/tests/cloud.rs, local build). The mechanical regression
+  test is scripts/cloud_local_regression.sh, wired into check_packet.sh as
+  the C22 case.
+- Follow-ups noticed: (1) The +14 KB binary growth since C01 is shared-
+  asset growth; C23's final budget review is the place for a strict local
+  size target if the owner wants one (the CI gate has headroom). (2) The
+  C18/C21 keyboard-shortcut scoping item (s/l/x still active on cloud
+  pages) stays open, unchanged. (3) The 106 pre-existing tests/http.rs
+  failures under --features cloud (C10 follow-up 1) remain untouched and
+  outside the gate.

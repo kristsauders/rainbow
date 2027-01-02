@@ -67,7 +67,7 @@ fn preference_topic_error() -> String {
 /// simply not reported. C01: `/stats` is local-only (the cloud exposes no
 /// public stats), so the list is compiled out with it.
 #[cfg(not(feature = "cloud"))]
-const KNOWN_FEATURES: [&str; 12] = [
+pub(crate) const KNOWN_FEATURES: [&str; 12] = [
     "gravity",
     "forms",
     "voices",
