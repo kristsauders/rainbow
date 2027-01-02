@@ -2278,3 +2278,10 @@ too narrow).
   origin's own read-only guard is active as the backstop). Open owner
   items: OpenRouter key limit ($30 total vs the recorded $25/month),
   offsite backup target/passphrase, optional main-branch ruleset.
+
+- Release path detail: cloud-v0.2.4 failed its cloud-checks step on one
+  flaky `/topics` window-contract probe (a transient empty response on
+  the runner; the same binary passed every other `/topics` assertion and
+  repeated cleanly locally). `c08_headers` in cloud_check.sh now retries
+  once on an empty response; cloud-v0.2.5 ships the same tree with that
+  retry and returns live to main after the rollback rehearsal.
