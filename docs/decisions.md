@@ -1580,3 +1580,25 @@ answer. The first four change what he will experience or something he decided.
 - **Status:** accepted (owner model choice 2027-01-01, confirmed by the
   bounded eval). `summary@3` is unchanged, so no new prompt-version record
   is needed for G29.
+
+## 2027-01-01 — Cloud gist adapter: reasoning control lands (C19 follow-up)
+
+- **What:** the required pre-C20 follow-up from the C19 entry above:
+  `rainbow-llm::remote` now sends `reasoning: {effort}` on the gist call.
+  New config key `model.summary.reasoning_effort`, closed set
+  `none`/`low`/`medium`/`high`/`max` (case-insensitive); anything else,
+  including an absent key, sends no reasoning control, so models that do
+  not take one are untouched. The tracked cloud template sets
+  `summary.reasoning_effort = "none"` (the eval-validated production
+  shape), and `c07_cloud_config_valid` pins it so the control cannot be
+  dropped from the template silently.
+- **Why:** the pinned model reasons by default; with reasoning on, the
+  production 1024-token cap returns empty content (measured in C19),
+  which would degrade every gist to the extractive fallback.
+- **Alternatives:** hardcoding effort "none" in the adapter (rejected:
+  the decision entry requires config-driven, clamped shape, and the
+  Qwen3.5-9B fallback would need it changed); defaulting to "none" when
+  absent (rejected: would force the control onto models that do not take
+  one, unverified outside the eval).
+- **Status:** accepted (implements the accepted C19 decision; no new
+  prompt version, no ranking/threshold change, no guard touched).

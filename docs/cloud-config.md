@@ -76,12 +76,13 @@ The cloud configures one provider for the one model task:
 | `agent.summary.strategy` | `"model"` (the only task allowed to be). |
 | `agent.{ask,research,comparison,figures,cluster}.strategy` | `"extractive"` (posture). |
 | `model.summary.endpoint` | The allowlisted remote base, exactly. |
-| `model.summary.model` | Pinned slug. Placeholder today (`deepseek/deepseek-v4.1-flash`, owner's DeepSeek V4.1 Flash choice); C19 pins the real slug after the bounded live eval. |
+| `model.summary.model` | Pinned slug, live-verified by the C19 bounded eval (2027-01-01): `deepseek/deepseek-v4.1-flash`, the undated alias. |
 | `model.summary.api_key` | A *reference*, never a raw key: `env:VAR` or a mode-600 secret file path. Raw values are refused by the resolver (C04). Default env var: `OPENROUTER_API_KEY`. |
 | `model.summary.monthly_cap_usd` | The owner-confirmed `$25`/month cap (2027-01-01). Enforced key-side on the OpenRouter key; tracked here for the exhaustion telemetry (C05, cloud-plan.md §9). |
 | `model.summary.provider_sort` | `"price"` (owner decision). |
 | `model.summary.data_collection` | `"deny"` (owner decision): providers that log data are not routed to. |
 | `model.summary.allow_fallbacks` | `"true"`. |
+| `model.summary.reasoning_effort` | C19 follow-up (owner decision 2027-01-01): the pinned model reasons by default, and with reasoning on the production token cap returns empty gists; `"none"` disables thinking (eval-validated: fits the cap, cheaper, quality equal or better). Closed set `none`/`low`/`medium`/`high`/`max`, case-insensitive; anything else, including an absent key, sends no reasoning control. |
 | `model.summary.max_tokens`, `temperature`, `input_max_chars`, `retries`, `retry_backoff_secs` | The C05 call shape; every value has a default and a clamp, so a malformed config can never widen the request or the spend. |
 | `model.summary.daily_limit` | Hard daily brake on top of the monthly cap. |
 | `model.summary.estimate_prompt_usd_per_1k`, `estimate_completion_usd_per_1k` | Unit prices for spend estimates when the provider reports no cost (C05). |

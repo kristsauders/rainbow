@@ -90,6 +90,14 @@ pub struct RemoteCallSettings {
     pub max_tokens: u32,
     /// Sampling temperature.
     pub temperature: f64,
+    /// C19 follow-up (required before C20): the reasoning control. The
+    /// pinned model reasons by default, and with reasoning on the
+    /// production token cap returns empty content (measured, C19). When
+    /// set, the adapter sends `reasoning: {effort: <v>}`; the value is
+    /// restricted to the closed set below and anything else reads as
+    /// unset. Unset sends no reasoning key, so models that do not take
+    /// one are untouched.
+    pub reasoning_effort: Option<String>,
     /// Provider routing sort (owner decision: price).
     pub provider_sort: String,
     /// Provider data-collection posture (owner decision: deny).
@@ -198,6 +206,12 @@ pub fn gist_call_settings(entries: &[(String, String)], task: &str) -> RemoteCal
             0.0,
             2.0,
         ),
+        // C19: closed set of OpenRouter reasoning efforts, lowercased;
+        // anything else (including absent) sends no reasoning key.
+        reasoning_effort: cfg_field(entries, task, "reasoning_effort")
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .filter(|v| matches!(v.as_str(), "none" | "low" | "medium" | "high" | "max")),
         provider_sort: cfg_field(entries, task, "provider_sort")
             .map(str::trim)
             .filter(|v| !v.is_empty())
@@ -332,7 +346,7 @@ pub fn remote_gist_call(
     // cloud-plan.md §6: price-sorted routing that denies data collection,
     // fallbacks allowed (owner decision 2027-01-01), with the C05 config
     // shape. C19 verifies the live API shape and records the date.
-    let payload = json!({
+    let mut payload = json!({
         "model": settings.model,
         "messages": [
             {"role": "system", "content": system},
@@ -346,6 +360,13 @@ pub fn remote_gist_call(
             "allow_fallbacks": settings.allow_fallbacks
         }
     });
+    // C19 follow-up (owner decision 2027-01-01): the pinned model reasons
+    // by default, and with reasoning on the production cap returns empty
+    // content; the eval-validated shape sends effort "none". Only the
+    // closed set reaches the wire (parsed in gist_call_settings).
+    if let Some(effort) = settings.reasoning_effort.as_deref() {
+        payload["reasoning"] = json!({"effort": effort});
+    }
     let body = payload.to_string().into_bytes();
     let auth_header = format!("Authorization: Bearer {key}");
     let attempts = settings.max_attempts.max(1);
@@ -754,6 +775,7 @@ pub fn remote_chat_completion(
         model: model.to_string(),
         max_tokens: GIST_MAX_TOKENS,
         temperature: GIST_TEMPERATURE,
+        reasoning_effort: None,
         provider_sort: "price".to_string(),
         data_collection: "deny".to_string(),
         allow_fallbacks: true,
@@ -1100,6 +1122,11 @@ mod tests {
         assert_eq!(payload["provider"]["sort"], "price");
         assert_eq!(payload["provider"]["data_collection"], "deny");
         assert_eq!(payload["provider"]["allow_fallbacks"], true);
+        // The one-shot shape carries no reasoning control.
+        assert!(
+            payload.get("reasoning").is_none(),
+            "no reasoning key when unset"
+        );
     }
 
     #[test]
@@ -1207,6 +1234,7 @@ mod tests {
             model: "deepseek/deepseek-v4.1-flash".to_string(),
             max_tokens: GIST_MAX_TOKENS,
             temperature: GIST_TEMPERATURE,
+            reasoning_effort: None,
             provider_sort: "price".to_string(),
             data_collection: "deny".to_string(),
             allow_fallbacks: true,
@@ -1237,6 +1265,7 @@ mod tests {
         assert_eq!(s.provider_sort, "price");
         assert_eq!(s.data_collection, "deny");
         assert!(s.allow_fallbacks);
+        assert_eq!(s.reasoning_effort, None, "no control when unset");
         // One retry by default: at most one repair attempt (§6).
         assert_eq!(s.max_attempts, 2);
         assert_eq!(s.retry_backoff_ms, 2000);
@@ -1254,6 +1283,7 @@ mod tests {
              summary.provider_sort = \"price\"\n\
              summary.data_collection = \"deny\"\n\
              summary.allow_fallbacks = \"false\"\n\
+             summary.reasoning_effort = \"none\"\n\
              summary.input_max_chars = \"3000\"\n\
              summary.retries = \"2\"\n\
              summary.retry_backoff_secs = \"5\"\n\
@@ -1267,6 +1297,7 @@ mod tests {
         assert_eq!(s.max_tokens, 1024);
         assert_eq!(s.temperature, 0.0);
         assert!(!s.allow_fallbacks);
+        assert_eq!(s.reasoning_effort.as_deref(), Some("none"));
         assert_eq!(s.input_max_chars, 3000);
         assert_eq!(s.max_attempts, 3);
         assert_eq!(s.retry_backoff_ms, 5000);
@@ -1305,6 +1336,51 @@ mod tests {
         assert_eq!(s.max_tokens, GIST_MAX_TOKENS);
         assert_eq!(s.temperature, GIST_TEMPERATURE);
         assert_eq!(s.max_attempts, 2);
+
+        // C19: the reasoning effort is a closed set, case-insensitive;
+        // anything else reads as unset (no reasoning key on the wire).
+        let effort = |v: &str| {
+            let mut entries = entries_from(
+                "[model]\nsummary.endpoint = \"https://openrouter.ai/api/v1\"\n\
+                 summary.model = \"m\"\n",
+            );
+            entries.push(("model.summary.reasoning_effort".to_string(), v.to_string()));
+            gist_call_settings(&entries, "summary").reasoning_effort
+        };
+        assert_eq!(effort("none").as_deref(), Some("none"));
+        assert_eq!(effort(" HIGH ").as_deref(), Some("high"));
+        assert_eq!(effort("ultra"), None);
+        assert_eq!(effort(""), None);
+    }
+
+    /// C19 follow-up (required before C20): the eval-validated call shape
+    /// turns thinking off. The adapter must send `reasoning: {effort}`
+    /// from config; the pinned model reasons by default and with it on the
+    /// production cap returns empty content (owner decision 2027-01-01).
+    #[test]
+    fn c19_reasoning_control_reaches_the_wire() {
+        let tight = TempSecret::new("c19-reasoning", FAKE_KEY, 0o600);
+        let captured: RefCell<Option<Captured>> = RefCell::new(None);
+        let mut settings = c05_settings(1, 0);
+        settings.reasoning_effort = Some("none".to_string());
+        remote_gist_call(
+            &settings,
+            "sys",
+            "user",
+            Some(tight.path().to_str().unwrap()),
+            |req| {
+                *captured.borrow_mut() = Some(Captured {
+                    url: req.url.to_string(),
+                    body: req.body.clone(),
+                    auth_header: req.auth_header.clone(),
+                });
+                Ok(c05_ok_reply())
+            },
+        )
+        .unwrap();
+        let req = captured.borrow().clone().expect("mock received a request");
+        let payload: Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(payload["reasoning"]["effort"], "none");
     }
 
     #[test]

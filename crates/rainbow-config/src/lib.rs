@@ -515,8 +515,12 @@ pub fn parse_config(text: &str) -> (Vec<(String, String)>, Vec<String>) {
                         // the input char cap, the retry/backoff policy,
                         // the monthly spend cap and the unit prices used
                         // to estimate spend when a provider reports none.
+                        // C19 follow-up: the reasoning control (the pinned
+                        // model reasons by default; effort "none" is the
+                        // eval-validated production shape).
                         "max_tokens",
                         "temperature",
+                        "reasoning_effort",
                         "provider_sort",
                         "data_collection",
                         "allow_fallbacks",
@@ -687,6 +691,13 @@ mod tests {
         assert_eq!(
             config_value(&entries, "model.summary.data_collection").as_deref(),
             Some("deny")
+        );
+        // C19 follow-up pinned: the pinned model reasons by default, and
+        // with reasoning on the production token cap returns empty gists;
+        // the eval-validated production shape disables thinking.
+        assert_eq!(
+            config_value(&entries, "model.summary.reasoning_effort").as_deref(),
+            Some("none")
         );
         // The one permitted endpoint, on the allowlist; summary is the
         // only model task and every other one stays extractive.

@@ -1823,6 +1823,39 @@ Append one block per completed or blocked task:
   $25/month cap, the daily job cap and the extractive fallback bound the
   risk regardless.
 
+
+### C19 follow-up — reasoning control lands in the adapter (done, host session 2027-01-02)
+- Files: crates/rainbow-llm/src/remote.rs (new `reasoning_effort` field on
+  `RemoteCallSettings`, parsed in `gist_call_settings`, sent as
+  `reasoning: {effort}` in the gist payload), crates/rainbow-config/src/lib.rs
+  (key known + template pin), data/config.cloud.toml (new
+  `summary.reasoning_effort = "none"`), docs/cloud-config.md,
+  docs/decisions.md (new entry), this file.
+- What changed: the REQUIRED pre-C20 follow-up from C19 landed. The adapter
+  now sends the reasoning control from config: closed set
+  none/low/medium/high/max, case-insensitive; anything else, including an
+  absent key, sends no reasoning key, so models that do not take one are
+  untouched. The tracked template sets "none" (the eval-validated
+  production shape) and `c07_cloud_config_valid` pins the value so the
+  control cannot be dropped silently.
+- Why this shape: the decision entry requires config-driven and clamped;
+  hardcoding "none" would break the Qwen3.5-9B fallback if the owner
+  revisits, and defaulting to "none" when absent would force the control
+  onto models that do not take one (unverified outside the eval).
+- Tests: `c19_reasoning_control_reaches_the_wire` (payload carries
+  `reasoning.effort = "none"` through the mock transport), closed-set
+  parsing cases inside `c05_gist_settings_defaults_and_clamps` (none,
+  " HIGH " -> high, "ultra"/"" -> unset), payload-absence assertion in
+  `c04_usage_parsed_from_mock_reply`, template pin in
+  `c07_cloud_config_valid`.
+- Gate: fmt, clippy -D warnings, cargo test --workspace, validate_build,
+  check_packet, validate_cloud_build, cloud_check, check_public all green
+  (evidence in the commit message); no live API calls (the control shape
+  was already live-verified by the C19 probes).
+- Follow-ups: none from this change. C20 deploy is unblocked on the model
+  side; the remaining C20 gates are owner items (DNS cutover strings,
+  offsite backup target, live VM approval).
+
 ### C21 — Performance, load, failure and soak verification (done)
 - Files: scripts/cloud_perf_check.sh (new), scripts/cloud_perf_load.py
   (new), scripts/cloud_perf_paint.py (new), scripts/check_packet.sh (C21

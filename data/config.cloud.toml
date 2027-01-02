@@ -48,9 +48,14 @@ cluster.strategy = "extractive"
 # version-freezing. C19 finding: this model reasons by default - with
 # reasoning on, the 1024 cap below returns empty gists; the eval-validated
 # shape disables thinking (effort "none"), which fits the cap and costs
-# less. The adapter must send that control: a required pre-C20 follow-up.
+# less. The adapter sends that control from the key below (C19 follow-up,
+# landed before C20).
 summary.endpoint = "https://openrouter.ai/api/v1"
 summary.model = "deepseek/deepseek-v4.1-flash"
+# C19 follow-up (owner decision 2027-01-01): reasoning control for the
+# gist call. Only the closed set none/low/medium/high/max is accepted;
+# anything else (including an absent key) sends no reasoning control.
+summary.reasoning_effort = "none"
 # Key reference only: env var name or a mode-600 secret file path. A raw
 # key pasted here is refused, not used.
 summary.api_key = "env:OPENROUTER_API_KEY"
