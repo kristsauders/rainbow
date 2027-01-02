@@ -683,6 +683,17 @@ pub fn curl_invocation(req: &RemoteRequest<'_>) -> (Vec<String>, String) {
     (argv, config)
 }
 
+/// C20: write the stdin config and CLOSE the pipe. `take()` moves the
+/// handle into this function so it drops on return (EOF); the earlier
+/// `as_mut()` left the pipe open and curl (`-K -`) waited on stdin
+/// forever instead of sending the request.
+fn feed_stdin_config(child: &mut std::process::Child, config: &str) -> Result<(), RemoteError> {
+    let mut stdin = child.stdin.take().ok_or(RemoteError::Transport)?;
+    stdin
+        .write_all(config.as_bytes())
+        .map_err(|_| RemoteError::Transport)
+}
+
 /// C04: the production transport. Runs curl with the auth header only in
 /// its stdin config, reads the response with a hard cap (body + the
 /// 3-digit status), and reports every failure as a reason code without
@@ -695,15 +706,7 @@ pub fn curl_transport(req: &RemoteRequest<'_>) -> Result<RemoteResponse, RemoteE
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|_| RemoteError::Transport)?;
-    {
-        // Write the config and close stdin: curl reads it before the
-        // request goes out. The config is one short line, so no pipe
-        // deadlock is possible against the stdout read below.
-        let stdin = child.stdin.as_mut().ok_or(RemoteError::Transport)?;
-        stdin
-            .write_all(config.as_bytes())
-            .map_err(|_| RemoteError::Transport)?;
-    }
+    feed_stdin_config(&mut child, &config)?;
     let mut stdout = child.stdout.take().ok_or(RemoteError::Transport)?;
     // Body cap + the 3-digit status tail. A read that stops exactly at
     // the limit is probed for one more byte to tell "fits" from
@@ -1360,6 +1363,33 @@ mod tests {
         assert_eq!(effort(" HIGH ").as_deref(), Some("high"));
         assert_eq!(effort("ultra"), None);
         assert_eq!(effort(""), None);
+    }
+
+    /// C20: the stdin config feed must close the pipe (EOF) after writing.
+    /// Before the fix curl with `-K -` waited on stdin forever (a hang,
+    /// not even a timeout) because the parent kept the pipe open.
+    #[test]
+    fn c20_stdin_config_pipe_closes_after_write() {
+        let mut child = Command::new("sh")
+            .args(["-c", "cat >/dev/null; exit 0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sh");
+        feed_stdin_config(&mut child, "header = \"Authorization: Bearer x\"\n").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("the stdin pipe stayed open: the child blocked waiting for EOF");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// C19 follow-up (required before C20): the eval-validated call shape
