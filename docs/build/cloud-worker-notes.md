@@ -2139,14 +2139,32 @@ too narrow).
   types, linkToDefaultDomain), custom domain attached to the route with
   `az afd route update --formatted-custom-domains` (the route create
   alone left customDomains empty - recorded in SETUP.md). The default
-  `*.azurefd.net` hostname was still answering MS's "Page not found:
-  configuration not ready" 404 (`x-cache: CONFIG_NOCACHE`,
-  `deploymentStatus: NotStarted`) at the time of writing; Microsoft
-  documents 10-30+ minutes for a fresh profile to roll out. WAF policy
-  creation fails with `Policy ArmResourceId has incorrect formatting`
-  while the subscription feature `Microsoft.Network/AllowFrontdoor` is
-  Pending, so the feature was registered and the WAF rules are waiting
-  for it (the SETUP.md note records the prerequisite).
+  `*.azurefd.net` hostname answered MS's "Page not found: configuration
+  not ready" 404 (`x-cache: CONFIG_NOCACHE`, `deploymentStatus:
+  NotStarted`) for about 25 minutes (Microsoft documents 10-30+ minutes
+  for a fresh profile; a route re-save was done in the meantime and the
+  edge came alive on its own). WAF policy creation fails with `Policy
+  ArmResourceId has incorrect formatting` while the subscription feature
+  `Microsoft.Network/AllowFrontdoor` is Pending, so the feature was
+  registered and the WAF rules are waiting for it (the SETUP.md note
+  records the prerequisite).
+- Edge live finding (fixed): the first edge request that reached the
+  origin got 403 "forbidden host" - the local I07 Host guard (loopback /
+  private LAN only) also ran in the cloud build, where Front Door sends
+  the public hostname. The guard is now local-build only (the cloud
+  surface is GET/HEAD, cookieless, stateless, reachable only from the
+  edge); `c20_cloud_accepts_public_host_headers` covers it. After the
+  fix the edge served 200 - `/healthz`, `/feed` with `x-cache:
+  TCP_HIT` on the warm request, the story page, the 404s - and the full
+  `scripts/cloud_live_check.sh` run against the edge hostname with
+  `--ssh` passed 82 checks, 0 failed (TLS/HSTS/CSP/cookies, /healthz
+  keys, cards with no images/reader actions, sealed-window cache + warm
+  HIT + byte identity, uncached /search, /about + /privacy copy, story
+  outbound link, removed routes + mutation verbs, host service/timer,
+  admin stats budget line + backlog + version match, backup snapshot
+  present, IP-free journal lines). The same script's backup probe was
+  fixed on the run (find under sudo; the unprivileged shell glob could
+  not read the 750 backups dir).
 - CD pipeline surface (runbook section 10): deploy user `rainbow-deploy`
   created on the host with the forced-command wrapper at
   `/usr/local/bin/rainbow-deploy`, the pinned sudoers entry, and an
