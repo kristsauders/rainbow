@@ -657,8 +657,12 @@ pub(crate) fn cloud_card_inner(s: &Story, gist: Option<&str>, now_ts: i64) -> St
         url_encode(&s.topic),
         esc(&s.topic)
     );
+    // Owner 2027-01-01: the whole card is a tap target like the local
+    // feed (data-action open-story, handled in 60-listeners.js: it
+    // navigates unless the click landed on a nested link, so the topic
+    // link and the headline keep their own targets).
     format!(
-        "<article class=\"card\" id=\"story-{id}\" data-topic=\"{topic_attr}\"><h2><a href=\"/story/{id}\">{title}</a></h2><p class=\"meta\">{meta}</p>{lede}</article>",
+        "<article class=\"card\" id=\"story-{id}\" data-topic=\"{topic_attr}\" data-action=\"open-story\" data-id=\"{id}\"><h2><a href=\"/story/{id}\">{title}</a></h2><p class=\"meta\">{meta}</p>{lede}</article>",
         id = s.id,
         topic_attr = esc(&s.topic),
         title = esc(&s.title),

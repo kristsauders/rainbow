@@ -90,6 +90,9 @@ function initAutoHide(){
 }
 var __seenObs=null,__seenSent={};
 function observeSeenCards(){
+  // Seen-marking is a local reader feature: cloud cards carry no save
+  // button and /api/seen does not exist there (C18 gate idiom).
+  if(!document.querySelector('button[data-action="save"],button[data-action="unsave"]'))return;
   if(!('IntersectionObserver' in window))return;
   if(!__seenObs){
     __seenObs=new IntersectionObserver(function(entries){

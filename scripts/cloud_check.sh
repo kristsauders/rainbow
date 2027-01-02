@@ -193,10 +193,14 @@ else
   fail=1
 fi
 
-# Cloud feed cards: story link, topic link, no reader actions, no body.
+# Cloud feed cards: story link, topic link, whole-card tap target
+# (owner 2027-01-01), no reader actions, no body.
 expect_body "cloud feed card links the story" 'href="/story/1"' /feed
 expect_body "cloud feed card links the topic" '<a href="/feed?topic=science">science</a>' /feed
-expect_body_absent "cloud feed has no reader actions" 'data-action' /feed
+expect_body "cloud feed card is a whole-card tap target" 'data-action="open-story"' /feed
+expect_body_absent "cloud feed has no save action" 'data-action="save"' /feed
+expect_body_absent "cloud feed has no listen action" 'data-action="listen"' /feed
+expect_body_absent "cloud feed has no hide action" 'data-action="hide"' /feed
 expect_body_absent "cloud feed has no article body" 'fresh analysis of archived lunar material' /feed
 expect_body_absent "cloud feed has no images" '/media/' /feed
 

@@ -43,6 +43,7 @@ document.addEventListener('click',function(ev){
   var el=ev.target.closest('[data-action]');if(!el)return;
   var a=el.getAttribute('data-action');var id=parseInt(el.getAttribute('data-id')||'',10);
   if(a==='open-sheet'){ev.preventDefault();openSheet(ev,id,el);}
+  else if(a==='open-story'){if(!ev.target.closest('a'))location.href='/story/'+id;}
   else if(a==='save'){save(id,el);} else if(a==='unsave'){unsave(id,el);}
   else if(a==='listen'||a==='story-listen'){speakStory(id);}
   else if(a==='listen-jump'){jumpListen(id,parseInt(el.getAttribute('data-idx')||'0',10));}

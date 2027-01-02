@@ -1911,3 +1911,30 @@ Append one block per completed or blocked task:
   pages) stays open, unchanged. (3) The 106 pre-existing tests/http.rs
   failures under --features cloud (C10 follow-up 1) remain untouched and
   outside the gate.
+## 2027-01-01 (host session): owner-requested whole-card tap on cloud
+
+Owner tested the C18 demo from a phone and asked for the local feed's
+tap-anywhere-on-a-card behaviour on the cloud feed (headline-only was
+too narrow).
+
+- Decision: mirror the local idiom. Cloud cards now carry
+  `data-action="open-story" data-id=...` and 60-listeners.js navigates
+  to `/story/{id}` unless the click landed on a nested link, so the
+  headline and the topic link keep their own targets. Chosen over the
+  stretched-link CSS pattern, which would add ~160 B to the shared
+  ui.css and break the hard 25 KiB CSS note (25,526 B today); the JS
+  route adds ~200 B to the shared bundle (soft note, already over,
+  C23 owns the final budgets) and works only where the reader bundle
+  runs, degrading to the plain headline link without JS.
+- Side effect found and fixed: the seen-observer (40-feed.js) keys off
+  the card `data-id`, so adding the attribute woke it up and it started
+  POSTing to the local-only `/api/seen` on cloud pages (console errors,
+  caught by the C18 Chrome walk). observeSeenCards now returns early
+  when the page has no save/unsave button - the C18 gate idiom. Local
+  reading_flow_check re-run: seen-marking intact (seen=23).
+- Checks: cloud_check.sh card section re-scoped (whole-card tap target
+  present; save/listen/hide still absent); cloud_flow_check.py walks a
+  real click on a card gist and asserts navigation to the story page.
+  Full gate green: fmt, clippy -D warnings, 510 tests, validate_build,
+  check_packet, validate_cloud_build, cloud_check (incl. Chrome flow),
+  check_public, contrast unaffected, reading_flow_check ok.

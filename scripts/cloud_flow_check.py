@@ -319,6 +319,28 @@ async def main():
             cls_seen["feed_desktop_light"] = st["cls"]
             await shot("feed-desktop-light")
 
+            # Owner 2027-01-01: the whole card is a tap target like the
+            # local feed - clicking the gist (not the headline) opens the
+            # story page; the nested topic link keeps its own target.
+            tap = json.loads(await cdp.ev(
+                "(function(){var c=document.querySelectorAll('main .card')[1];"
+                "if(!c)return 'null';var l=c.querySelector('p.lede');if(!l)return 'null';"
+                "var id=c.id.replace('story-','');l.click();return JSON.stringify({id:id});})()"
+            ))
+            assert tap != "null", "no card lede to tap"
+            ended = False
+            for _ in range(60):
+                try:
+                    if await cdp.ev("location.pathname") == "/story/" + tap["id"]:
+                        ended = True
+                        break
+                except Exception:
+                    pass  # execution context torn down mid-navigation
+                await asyncio.sleep(0.1)
+            assert ended, f"tapping the card gist did not navigate to /story/{tap['id']}"
+            assert await cdp.ev("!!document.querySelector('.gist .gist-body')"), \
+                "the story page opened by the card tap has no gist"
+
             # ---- 2. the story page: gist, outbound link, no body ----
             await visit("/story/1")
             gist = await cdp.ev(
