@@ -2225,3 +2225,35 @@ too narrow).
   `c04_key_not_in_argv_or_error`. Gate green on every commit: fmt,
   clippy (local + cloud), 511 workspace tests, validate_build,
   check_packet, validate_cloud_build, cloud_check, check_public.
+
+### C20 audit + CD 0.2.1/0.2.2 (host session 2027-01-02, later)
+- CD end to end: cloud-v0.2.0 failed at the SSH step (GitHub runners
+  cannot reach the NSG/ufw-restricted port 22). The deploy and rollback
+  jobs now open a just-in-time SSH window for the runner's egress IP
+  (NSG rule AllowGitHubDeploySsh + ufw rule via VM run-command) and
+  close it in an always() step; AZURE_CREDENTIALS is a service principal
+  with the custom role "Meadow News CD deployer" (NSG rule write/delete,
+  VM run-command, AFD purge, reads) scoped to the resource group. New
+  vars CLOUD_VM_NAME, CLOUD_NSG_NAME. cloud-v0.2.1 (audit fixes + JIT
+  window) and cloud-v0.2.2 (X-Azure-SocketIP key + swipe) deployed end
+  to end: build/test/scan, release + attestation, forced-command install
+  with checksum pin, purge, smoke (healthz, feed, headers, about, admin
+  stats over SSH), JIT window closed (rules removed, verified).
+- Rate-limit key fix: first XFF entry was client-spoofable through AFD
+  (live: rotating XFF bypassed /search); a capture showed AFD sends
+  XFF "<client entries>, <real ip>, <varying AFD POP IPv6>" and
+  X-Azure-SocketIP = the real client IP. client_key now prefers
+  X-Azure-SocketIP, falls back to the last XFF entry, then the peer.
+  Live after 0.2.2: 30x200 then 429; rotating XFF stays 429.
+- Swipe next/previous story on the cloud story page restored (owner
+  request): cloud_story_html emits data-prev/data-next from the active
+  visit list (feed_neighbors), 46-swipe.js navigates like the local
+  sheet gesture.
+- Security audit written to docs/build/cloud-security-audit-2027-01-02.md
+  (findings F1-F12, open items O1-O7: WAF blocked on the Azure
+  AllowFrontdoor feature approval; OpenRouter key limit is $30 total vs
+  the recorded $25/month; offsite backup target owner; main branch
+  protection optional). Fixed: security_check ufw case, installer 750
+  perms, ci.yml action SHA pins, production environment branch policy
+  (main + cloud-v*), Dependabot updates enabled. Host converged:
+  hardening --check no drift, security_check 0 fail.

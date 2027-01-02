@@ -32,7 +32,7 @@ decision or blocked on Azure.
 
 | # | Severity | Finding | Status |
 |---|---|---|---|
-| F1 | High | Rate-limit client key took the FIRST `X-Forwarded-For` entry. Azure Front Door preserves client-supplied XFF entries and appends, so a client could rotate a fake first entry and bypass the C09 `/search` limit (30/min) through the edge — reproduced live (40/40 200 with rotating XFF vs 429 without). | Fixed (0.2.2): key is `X-Azure-SocketIP`, verified from a live packet capture (it ignores a client-sent XFF); falls back to the last XFF entry, then the peer. Verified on the origin: 30 then 429 with rotating first entries. |
+| F1 | High | Rate-limit client key took the FIRST `X-Forwarded-For` entry. Azure Front Door preserves client-supplied XFF entries and appends, so a client could rotate a fake first entry and bypass the C09 `/search` limit (30/min) through the edge — reproduced live (40/40 200 with rotating XFF vs 429 without). | Fixed (0.2.2): key is `X-Azure-SocketIP`, verified from a live packet capture (it ignores a client-sent XFF); falls back to the last XFF entry, then the peer. Verified on the origin: 30 then 429 with rotating first entries; verified live through the edge after the 0.2.2 deploy: plain burst 30x200 + 10x429, then a rotating-XFF burst 40x429 (the bucket for our real IP stays empty), plain again 429. |
 | F2 | Medium | The first fix attempt used the LAST XFF entry; a capture showed Front Door sends `<client entries>, <real client IP>, <varying 2a01:111:... POP IPv6>`, so the last entry varied per request and the bucket never filled through the edge. | Fixed in F1's final shape (`X-Azure-SocketIP` first). |
 | F3 | Medium | CD could not SSH to the origin: NSG and ufw admit SSH from the admin IP only, GitHub runner ranges are ~5,800 CIDRs. The first cloud-v0.2.0 deploy failed at that step. | Fixed (0.2.1): just-in-time SSH window — a per-run NSG rule (`AllowGitHubDeploySsh`, the runner's `/32`) plus a ufw rule via VM run-command, closed in an `always()` step. Verified: the 0.2.1 and 0.2.2 releases deployed end to end and the cleanup removed both rules. |
 | F4 | Low | A fresh cloud home seeded the fictional fixture corpus on first serve (public feed showed fixture stories until the first ingest). | Fixed: cloud `serve` no longer seeds (local keeps its first-launch seed); test `c20_fresh_cloud_serve_does_not_seed_fixture_stories`. |
@@ -130,8 +130,9 @@ decision or blocked on Azure.
   in-memory, bounded client table (4096), never logged; key =
   `X-Azure-SocketIP` (see F1/F2). Verified on the origin: 30 requests
   then 429, unchanged by rotating client-supplied XFF entries.
-  (Through the edge the same 30-then-429 behaviour is verified after
-  the 0.2.2 deploy.)
+  Through the edge after the 0.2.2 deploy: plain burst 30x200 then
+  429; a rotating-XFF burst stays 429 (spoofed first entries no longer
+  reset the bucket).
 - Admin plane: second listener bound to `127.0.0.1` only (`admin_bind_addr`
   is the single constructor), never registered on the public port; the
   SSH tunnel is the only path; `RAINBOW_ADMIN_TOKEN` optional
@@ -200,3 +201,44 @@ decision or blocked on Azure.
    unit (cosmetic — `systemd-analyze` 4.3 OK).
 5. Re-run `scripts/cloud_live_check.sh --url https://www.meadow.news --ssh
    <admin>@<origin>` after any edge or config change (runbook §8).
+
+## Second pass (same day): hostile-input probes
+
+Run after the 0.2.1/0.2.2 fixes landed, against the live edge:
+
+- path traversal / dot segments / double slash / `..%2f` / `%2e%2e` ->
+  404 (routes are matched literally; no filesystem path is derived from
+  a URL). `/story/0`, `/story/-1`, a huge id -> 404.
+- reflected XSS probe in `/search?q="><script>...` -> the query is
+  echoed HTML-escaped, no script element in the response; `/feed`
+  ignores unknown query parameters (nothing reflected).
+- CRLF in the query -> no header injection; response headers clean.
+- all non-GET/HEAD verbs (POST/PUT/DELETE/PATCH/OPTIONS/TRACE) -> 405
+  with the Allow list; request bodies refused.
+- unknown paths -> 404; removed routes -> 404; `/admin/*` -> 404 on the
+  public port.
+- Host header: requests with an unlisted Host do not route at the edge;
+  the origin is reachable only through the edge (NSG), and the cloud
+  build accepts the public Host by design (the local-only I07 guard was
+  the thing relaxed).
+- a packet capture on the origin confirmed the edge-supplied headers:
+  Host is the public hostname, X-Azure-SocketIP is the real client IP,
+  and client-supplied X-Forwarded-For entries are preserved only as
+  leading, untrusted entries (never used as the rate-limit key).
+- keep-alive HTTP/2 requests through the edge: `/feed` TTFB p50 12 ms
+  (p95 19 ms), `/healthz` 25 ms, `/about` 28 ms, `/search` 32 ms
+  (p95 118 ms) - see the performance report.
+
+Residual risk notes (nothing found that grants access or changes state):
+
+- The WAF policy remains the one missing edge control (O1); the origin's
+  own read-only guard (GET/HEAD only, no bodies, token buckets, sealed
+  cache) is the protection in the meantime.
+- The origin's rate limiting is per-client in memory; a distributed
+  attacker with many IPs can still send many requests - bounded by the
+  edge cache on public pages, the 1 vCPU origin and the AFD edge, not a
+  dedicated DDoS service (Front Door Standard includes the platform's
+  DDoS protection).
+- `X-Azure-SocketIP` is trusted because only Front Door can reach the
+  origin (the NSG is the security boundary; the runbook's origin-bypass
+  check is the guard to keep).
