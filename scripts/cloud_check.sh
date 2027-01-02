@@ -54,7 +54,12 @@ cleanup() {
   if [ -n "${c11_srv:-}" ]; then kill "$c11_srv" 2>/dev/null || true; fi
   if [ -n "${c12_srv:-}" ]; then kill "$c12_srv" 2>/dev/null || true; fi
   if [ -n "${c12_srv2:-}" ]; then kill "$c12_srv2" 2>/dev/null || true; fi
-  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"} ${C10_HOME:+"$C10_HOME"} ${C10_HOME2:+"$C10_HOME2"} ${C11_HOME:+"$C11_HOME"} ${C11_HOME2:+"$C11_HOME2"} ${C12_HOME:+"$C12_HOME"} ${C12_HOME2:+"$C12_HOME2"}
+  # The killed servers may still be flushing WAL files into their temp
+  # home when the rm starts; a retried, never-failing rm keeps a cleanup
+  # race from overriding the script's real exit status (seen once in CI:
+  # "rm: cannot remove '...': Directory not empty" after the final step).
+  sleep 0.2
+  rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"} ${C10_HOME:+"$C10_HOME"} ${C10_HOME2:+"$C10_HOME2"} ${C11_HOME:+"$C11_HOME"} ${C11_HOME2:+"$C11_HOME2"} ${C12_HOME:+"$C12_HOME"} ${C12_HOME2:+"$C12_HOME2"} 2>/dev/null || rm -rf "$C01_HOME" ${C04_HOME:+"$C04_HOME"} ${C05_HOME:+"$C05_HOME"} ${C06_HOME:+"$C06_HOME"} ${C07_HOME:+"$C07_HOME"} ${C08_HOME:+"$C08_HOME"} ${C09_HOME:+"$C09_HOME"} ${C10_HOME:+"$C10_HOME"} ${C10_HOME2:+"$C10_HOME2"} ${C11_HOME:+"$C11_HOME"} ${C11_HOME2:+"$C11_HOME2"} ${C12_HOME:+"$C12_HOME"} ${C12_HOME2:+"$C12_HOME2"} 2>/dev/null || true
 }
 trap cleanup EXIT
 
