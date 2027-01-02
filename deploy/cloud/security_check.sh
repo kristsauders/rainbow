@@ -234,7 +234,9 @@ if have ufw; then
   if [ "$(id -u)" -eq 0 ]; then
     if ufw status 2>/dev/null | grep -q '^Status: active'; then
       say ok "ufw is active (default-deny enforced)"
-      ufw status 2>/dev/null | grep -q 'Deny (incoming)' \
+      # C20 audit: the short `ufw status` omits the default policy line
+      # (only `verbose` prints it), so the old check always warned.
+      ufw status verbose 2>/dev/null | grep -q 'Deny (incoming)' \
         || say WARN "ufw default incoming policy not 'deny' (check: ufw status verbose)"
     else
       say FAIL "ufw present but not active"

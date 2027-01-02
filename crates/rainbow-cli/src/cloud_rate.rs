@@ -164,11 +164,18 @@ pub(crate) fn client_key(
     trust_ff: bool,
 ) -> IpAddr {
     let fallback = peer.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    // C20 audit (2027-01-02, live finding): Azure Front Door APPENDS the
+    // client socket IP to any inbound X-Forwarded-For header (MS docs:
+    // "if there's an existing XFF header, Front Door appends the client
+    // socket IP to it"). The FIRST entry is therefore client-controlled
+    // and spoofable - rotating a made-up first entry bypassed the C09
+    // /search bucket live. The LAST entry is the socket IP the edge
+    // observed (and equals the sole entry when no header was sent).
     if trust_ff
-        && let Some(first) = headers
+        && let Some(last) = headers
             .get("x-forwarded-for")
-            .and_then(|v| v.split(',').next())
-        && let Ok(ip) = first.trim().parse::<IpAddr>()
+            .and_then(|v| v.rsplit(',').next())
+        && let Ok(ip) = last.trim().parse::<IpAddr>()
     {
         return ip;
     }
@@ -245,9 +252,18 @@ mod tests {
         );
         // Untrusted (the default): the peer is the key, the header ignored.
         assert_eq!(client_key(&headers, peer, false), peer_ip);
-        // Trusted: the first entry (the original client) is the key.
+        // Trusted: the LAST entry (the socket IP the edge appended) is
+        // the key. The first entry is client-controlled behind Azure
+        // Front Door, which appends the socket IP to any inbound XFF.
         assert_eq!(
             client_key(&headers, peer, true),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))
+        );
+        // A single entry (no client-supplied header) is still the key.
+        let mut single = HashMap::new();
+        single.insert("x-forwarded-for".to_string(), "198.51.100.7".to_string());
+        assert_eq!(
+            client_key(&single, peer, true),
             IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7))
         );
         // A malformed header falls back to the peer, never to a guess.

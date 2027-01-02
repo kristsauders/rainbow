@@ -182,7 +182,7 @@ install_tarball() {
   # First bootstraps (idempotent; safe on upgrades).
   mkdir -p "$PREFIX/releases" "$DATA_HOME" "$DATA_HOME/backups"
   app_chown "$DATA_HOME" "$DATA_HOME/backups" 2>/dev/null || true
-  install -d -m 755 "$(dirname "$ENV_FILE")"
+  install -d -m 750 "$(dirname "$ENV_FILE")"
   if [ ! -e "$ENV_FILE" ]; then
     # Comment-only placeholder: no secret ever ships in the package. The
     # operator/deploy step writes OPENROUTER_API_KEY into it (600).
