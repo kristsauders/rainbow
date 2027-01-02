@@ -10,4 +10,4 @@ workspace = true
 
 [dependencies]
 serde_json = "1"
-rainbow-core = { path = "../rainbow-core", version = "0.2.3" }
+rainbow-core = { path = "../rainbow-core", version = "0.2.4" }
