@@ -26,12 +26,16 @@
 #   CLOUD_DEMO_CHECK=1 bash scripts/cloud_demo.sh   # non-interactive smoke (CI)
 # Env:
 #   CLOUD_DEMO_PORT        public port (default 8182)
+#   CLOUD_DEMO_BIND        bind address (default 127.0.0.1; 0.0.0.0 for
+#                          LAN/phone testing - anyone on the network can
+#                          then read the demo, so stop it when done)
 #   CLOUD_DEMO_ADMIN_PORT  loopback admin port (default 8183)
 #   RAINBOW_CLOUD_BIN      cloud binary override
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PORT="${CLOUD_DEMO_PORT:-8182}"
+BIND="${CLOUD_DEMO_BIND:-127.0.0.1}"
 ADMIN_PORT="${CLOUD_DEMO_ADMIN_PORT:-8183}"
 CHECK_MODE="${CLOUD_DEMO_CHECK:-0}"
 
@@ -225,7 +229,7 @@ assert v.get("usage", {}).get("prompt_tokens", 0) >= 0
 fi
 
 # ---- the cloud server on the demo port ----
-env RAINBOW_HOME="$HOME_DIR" "$BIN" serve "127.0.0.1:$PORT" >"$HOME_DIR/serve.log" 2>&1 &
+env RAINBOW_HOME="$HOME_DIR" "$BIN" serve "$BIND:$PORT" >"$HOME_DIR/serve.log" 2>&1 &
 srv=$!
 up=0
 for _ in $(seq 1 100); do
@@ -287,8 +291,13 @@ fi
 
 # ---- interactive: print the URLs, follow the checklist, Ctrl-C stops ----
 say ""
-say "The cloud demo is running. Open:"
+say "The cloud demo is running on $BIND:$PORT. Open:"
 say "  feed:    $base/feed"
+if [ "$BIND" = "0.0.0.0" ]; then
+  lan_ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [ -n "$lan_ip" ] && say "  from the LAN/phone: http://${lan_ip}:${PORT}/feed"
+  say "  (anyone on this network can read the demo; Ctrl-C when done)"
+fi
 say "  topics:  $base/topics   (the topic picker stays in your browser)"
 say "  search:  $base/search"
 say "  about:   $base/about    (and /privacy, linked from the footer)"
