@@ -289,6 +289,11 @@ if [ -n "$story_id" ]; then
   else
     bad "story page carries an image"
   fi
+  if grep -qE 'data-(prev|next)="[0-9]+"' "$OUT/story.b"; then
+    ok "story page carries the swipe next/previous neighbours"
+  else
+    bad "story page has no data-prev/data-next swipe neighbours"
+  fi
   for action in save listen hide feedback; do
     if body_has story "data-action=\"$action\""; then
       bad "story page carries a reader action: $action"
