@@ -1,6 +1,8 @@
 //! Presentation seam (G19 step 3, moved verbatim out of main.rs): feed
 //! cards, catch-up digest, day markers, relative time and the page shell.
 
+#[cfg(feature = "cloud")]
+use crate::active_visit;
 use crate::{
     CSS, EvidencePassage, JS, PAGE_SIZE, PWA_HEAD, STARTER_OPML, Story, WELCOME_PACKS,
     article_fetch_config, background_for, changed_since_read, clean_summary, comparison_for,
@@ -669,6 +671,22 @@ pub(crate) fn cloud_card_inner(s: &Story, gist: Option<&str>, now_ts: i64) -> St
     )
 }
 
+/// C20 follow-up (owner 2027-01-02): the previous and next story ids around
+/// `id` in the feed order - the active visit list that /feed pages slice, so
+/// swipe left/right on a cloud story page moves through the same order the
+/// feed shows (the local reader sheet's own swipe does the same over the
+/// page's cards). `(None, None)` when the id is not in the list.
+#[cfg(feature = "cloud")]
+pub(crate) fn feed_neighbors(ids: &[i64], id: i64) -> (Option<i64>, Option<i64>) {
+    match ids.iter().position(|x| *x == id) {
+        Some(i) => (
+            i.checked_sub(1).and_then(|j| ids.get(j).copied()),
+            ids.get(i + 1).copied(),
+        ),
+        None => (None, None),
+    }
+}
+
 /// C02: the cloud story page (cloud-plan.md §2): title, source,
 /// relative time, topic, the gist and the "Read at source" link. No
 /// article body, no images, no reader tools, no feedback/save/ask/
@@ -705,10 +723,18 @@ pub(crate) fn cloud_story_html(conn: &Connection, s: &Story, now_ts: i64) -> Str
     } else {
         format!("<div class=\"reader-actions\">{read_link}</div>")
     };
+    // C20 follow-up (owner 2027-01-02): swipe left/right moves to the next /
+    // previous story in the feed order (the active visit list). The data
+    // attributes carry the neighbour ids; they are absent at the ends or
+    // when the story is not in the visit (the shared JS no-ops then).
+    let (visit_ids, _) = active_visit(conn).unwrap_or_default();
+    let (prev_id, next_id) = feed_neighbors(&visit_ids, s.id);
+    let prev_attr = prev_id.map_or_else(String::new, |id| format!(" data-prev=\"{id}\""));
+    let next_attr = next_id.map_or_else(String::new, |id| format!(" data-next=\"{id}\""));
     page(
         &s.title,
         &format!(
-            "<article class=\"article\"><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1><div class=\"byline\"><span class=\"src\">{source}</span>{when_html}</div>{gist}{actions}</article>",
+            "<article class=\"article\"{prev_attr}{next_attr}><p class=\"kicker\"><a href=\"/feed\">← Feed</a><span class=\"sep\">·</span><a href=\"/feed?topic={topic_href}\">{topic}</a></p><h1>{title}</h1><div class=\"byline\"><span class=\"src\">{source}</span>{when_html}</div>{gist}{actions}</article>",
             title = esc(&s.title),
             source = esc(&s.source),
             topic = esc(&s.topic),

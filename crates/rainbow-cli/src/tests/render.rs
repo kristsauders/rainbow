@@ -1413,3 +1413,18 @@ fn card_inner_renders_the_stored_lead_image_lazily() {
     let without = card_inner(&s, 1000, false, false, None, false, None, None);
     assert!(!without.contains("<img"), "no asset, no img tag");
 }
+
+/// C20 follow-up (owner 2027-01-02): the swipe neighbours on the cloud
+/// story page are the previous / next ids in the active visit list (the
+/// feed order); ends and unknown ids have none.
+#[cfg(feature = "cloud")]
+#[test]
+fn c20_feed_neighbors_are_the_adjacent_visit_ids() {
+    use crate::render::feed_neighbors;
+    let ids = [10_i64, 20, 30, 40];
+    assert_eq!(feed_neighbors(&ids, 10), (None, Some(20)));
+    assert_eq!(feed_neighbors(&ids, 20), (Some(10), Some(30)));
+    assert_eq!(feed_neighbors(&ids, 40), (Some(30), None));
+    assert_eq!(feed_neighbors(&ids, 99), (None, None));
+    assert_eq!(feed_neighbors(&[], 1), (None, None));
+}

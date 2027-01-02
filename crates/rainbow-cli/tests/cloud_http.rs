@@ -2152,6 +2152,47 @@ fn c20_cloud_accepts_public_host_headers() {
     }
 }
 
+/// C20 follow-up (owner 2027-01-02): the cloud story page carries the
+/// previous / next story ids from the active visit list so the swipe
+/// gesture can move through the feed order (the cloud equivalent of the
+/// local reader sheet's swipe).
+#[cfg(feature = "cloud")]
+#[test]
+fn c20_cloud_story_page_carries_swipe_neighbors() {
+    let home = temp_home("c20-swipe");
+    let srv = start(
+        env!("CARGO_BIN_EXE_rainbow-cloud"),
+        &home,
+        Some(CLOUD_CONFIG),
+    );
+    seed_gist(&home);
+    let feed = req(&srv.base, "GET", "/feed");
+    assert_eq!(feed.status, 200);
+    let pos = feed
+        .body
+        .find("id=\"story-")
+        .expect("a feed card to start from");
+    let rest = &feed.body[pos + "id=\"story-".len()..];
+    let end = rest.find('"').expect("card id terminator");
+    let first: i64 = rest[..end].parse().expect("numeric story id");
+    let story = req(&srv.base, "GET", &format!("/story/{first}"));
+    assert_eq!(story.status, 200);
+    let npos = story
+        .body
+        .find("data-next=\"")
+        .expect("the first feed story has a next neighbour");
+    let nrest = &story.body[npos + "data-next=\"".len()..];
+    let nend = nrest.find('"').expect("data-next terminator");
+    let next: i64 = nrest[..nend].parse().expect("numeric next id");
+    assert_ne!(next, first);
+    let next_story = req(&srv.base, "GET", &format!("/story/{next}"));
+    assert_eq!(next_story.status, 200);
+    assert!(
+        next_story.body.contains(&format!("data-prev=\"{first}\"")),
+        "the next story points back to the first"
+    );
+}
+
 /// C12: the card's HTTP acceptance test. /about carries the philosophy,
 /// the gist method, the privacy promises, the download link and the
 /// contact link - and nothing third-party.
