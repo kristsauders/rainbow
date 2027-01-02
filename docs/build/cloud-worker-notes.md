@@ -62,6 +62,7 @@ Progress log and claim table for the cloud plan
 | C16 | c16 worker session 2027-01-01 | done; evidence below |
 | C17 | c17 worker session 2027-01-01 | done; evidence below |
 | C18 | c18 worker session 2027-01-01 | done; evidence below |
+| C19 | c19 worker session 2027-01-01 | done; evidence below |
 | C21 | c21 worker session 2027-01-01 | done; evidence below |
 | C22 | c22 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
@@ -1726,6 +1727,101 @@ Append one block per completed or blocked task:
   (4) Owner sign-off on docs/build/cloud-owner-checklist.md is the
   remaining step before C20 (the plan gates deploy on it); the doc
   carries the sign-off section.
+
+### C19 — Bounded real OpenRouter eval and model decision (done)
+- Files: `scripts/eval_cloud_gist.py` (a `--model` flag + defensive
+  null/empty-content handling in quality_checks), `data/config.cloud.toml`
+  (model-section comment only; slug and the $25/month cap unchanged),
+  `docs/decisions.md` (the decision entry), this file and
+  `docs/build/cloud-status.tsv`. No app-code change; no fetch guard,
+  access rule, grounding check or privacy limit touched; the prompt is
+  unchanged (`summary@3`).
+- What changed: the card's bounded live eval ran on the owner-provided key
+  (loaded into the eval subprocess env only; never printed, never
+  committed) under hard caps `--max-calls 20 --max-spend-usd 0.50`
+  (whichever binds first; neither ever bound: 5 calls per candidate, a
+  fraction of the spend cap). Three candidates ran on the same five
+  non-thin fictional fixtures (normal/boilerplate/long/dated/roundup; the
+  thin fixture skips the model by design), plus targeted reasoning probes.
+  Decision: DeepSeek V4.1 Flash, reasoning off - recorded in
+  `docs/decisions.md` (2027-01-01) with slug, prompt version, settings,
+  budgets and the price caveat. Budget defaults are the owner's and stay:
+  $25/month cap, daily job cap 500, measured per-gist cost ~$0.0002.
+- Eval table (2027-01-01; eval shape = the C05 call shape: max_tokens
+  2048, temperature 0.2, no reasoning control, price-sorted providers,
+  data_collection deny; quality columns are the script's heuristics -
+  grounding is recorded, not gated; caps never bound):
+
+  | candidate | parse | grounded | timeline | cost / latency | verdict |
+  | --- | --- | --- | --- | --- | --- |
+  | DeepSeek V4.1 Flash `deepseek/deepseek-v4.1-flash` (reasoning on by default) | 5/5 | 4/5 (the plain-news fixture misses the heuristic) | 5/5 | ~$0.0010 total (~$0.0002/gist), 0.8-10.8 s | chosen model class |
+  | Qwen3.5-9B (non-reasoning, 0 reasoning tokens) | 5/5 | 4/5 (the dated fixture misses the heuristic) | 5/5 | ~$0.0002 total, 0.3-0.5 s | viable cheaper fallback if the owner revisits |
+  | Qwen3.7 Flash (heavy reasoning; 1094 reasoning tokens measured on the probed fixture) | 3/5 - the normal and dated fixtures reply empty content | 3/5 | 3/5 | ~$0.0012 total, 11.7-22.4 s | rejected |
+
+- Reasoning probes (the production decision hinges on these): the model
+  metadata carries `reasoning: {default_enabled: true,
+  default_effort: "high", supported_efforts: [max, high, low, none]}` -
+  thinking is ON by default. At the production `max_tokens` 1024 with
+  reasoning on, DeepSeek returns EMPTY content (`finish=length`, all 1024
+  tokens spent reasoning); at 2048 with reasoning on it is ok (which is
+  why the 2048-cap eval run parsed); at 1024 with reasoning off
+  (`effort: "none"`) it is ok in 92-176 completion tokens. Decision:
+  production keeps the 1024 cap and turns thinking off - fits the cap with
+  room, costs less, quality equal or better. Raising max_tokens to 2048+
+  is the alternative correction; it pays for reasoning tokens and risks
+  the $25 cap at volume. Both corrections are in the decision entry.
+- Decision / deviations from the card: (1) The card says "update
+  config.cloud.toml template model slug": the template already carried the
+  owner's chosen class slug `deepseek/deepseek-v4.1-flash` (the C04
+  placeholder); the eval live-verified it against the model list
+  (2027-01-01) and it is the undated alias, so the slug value is
+  unchanged - only the section comment now records the pin, the
+  price-check date and the reasoning finding (no '@' is possible in the
+  template anyway: c07_cloud_config_valid forbids it). (2) The required
+  adapter follow-up is recorded, not fixed: `rainbow-llm::remote` sends no
+  reasoning control, so as shipped it would hit the empty-content case at
+  the production cap. Out of C19 scope (the card's file list is decisions,
+  config template, eval-script refinements, worker notes); it must land
+  before C20. (3) Eval-script refinements kept minimal: the `--model`
+  flag compares fallback candidates without touching the pinned default,
+  and an empty model reply is now a recorded quality failure instead of a
+  crash. No reasoning flag was added (scope discipline); the reasoning-off
+  evidence comes from the probes above. (4) Batch (the C05 open question):
+  re-checked 2027-01-01 - the live model list carries `:batch` variants
+  (DeepSeek V4.1 Flash batch is ~half price) but the submit/poll flow
+  cannot be verified without creating a real batch job (a spend/side-effect
+  call) and the docs URLs returned 404, so the C05 decision stands: not
+  using batch, date recorded. (5) The prompt is unchanged (`summary@3`),
+  so no new G29 prompt-version record is needed; the G29 test passes
+  against the new decision entry.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace 511 pass
+  0 fail; validate_build ok (46 packets); check_packet ok;
+  validate_cloud_build ok (25 packets); check_public clean; cloud_check
+  exit 0 (the demo check and the Chrome flow check included); the G29
+  test passes specifically
+  (g29_every_prompt_version_has_a_decision_entry). All exit codes checked
+  directly, no pipes masking. Record: an earlier cloud_check run this
+  session was red on the C18 demo check - cloud_demo.sh had not been
+  updated for the whole-card tap target (4c4d55b) - the tap-target
+  session fixed it in 5b0ac55 and the fresh run above is green.
+- End-to-end: the three eval runs above plus the reasoning probes (owner
+  key via env only; caps 20 calls / $0.50 per run, never bound; ~$0.002
+  spent across everything). The eval table is the card's acceptance
+  evidence; no secrets, no article text beyond the fictional fixtures, and
+  no eval output was committed.
+- New tests: none (eval card). G29 validates the decision entry;
+  c07_cloud_config_valid still passes on the updated template comment.
+- Follow-ups: (1) REQUIRED before C20: `rainbow-llm::remote` must send the
+  reasoning control (effort "none", config-driven and clamped like the
+  rest of the call shape) - otherwise every production gist returns empty
+  content at the 1024 cap and degrades to the extractive fallback (the
+  model would be paid for and produce nothing). Recorded in the decision
+  entry and the config comment. (2) Batch stays unused; re-check when the
+  OpenRouter batch docs are reachable. (3) Prices are OpenRouter list
+  prices checked 2027-01-01
+  (`docs/build/openrouter-pricing-2027-01-01.md`) and move often; the
+  $25/month cap, the daily job cap and the extractive fallback bound the
+  risk regardless.
 
 ### C21 — Performance, load, failure and soak verification (done)
 - Files: scripts/cloud_perf_check.sh (new), scripts/cloud_perf_load.py

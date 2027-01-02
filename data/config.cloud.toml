@@ -42,9 +42,13 @@ cluster.strategy = "extractive"
 
 [model]
 # The one permitted remote provider: exact-host allowlist (C04), https
-# only. Placeholder model slug (owner chose the DeepSeek V4.1 Flash class,
-# price-sorted providers, data_collection deny); C19 pins the exact slug
-# after the bounded live eval.
+# only. Model slug pinned by C19's bounded live eval (2027-01-01): owner
+# chose DeepSeek V4.1 Flash, price-sorted providers, data_collection deny.
+# Undated alias (tracks the latest V4.1 Flash); dated snapshots exist for
+# version-freezing. C19 finding: this model reasons by default - with
+# reasoning on, the 1024 cap below returns empty gists; the eval-validated
+# shape disables thinking (effort "none"), which fits the cap and costs
+# less. The adapter must send that control: a required pre-C20 follow-up.
 summary.endpoint = "https://openrouter.ai/api/v1"
 summary.model = "deepseek/deepseek-v4.1-flash"
 # Key reference only: env var name or a mode-600 secret file path. A raw

@@ -1526,3 +1526,57 @@ answer. The first four change what he will experience or something he decided.
 - **Status:** accepted (owner direction 2027-01-01). The flag is gone
   from KNOWN_FEATURES and the live config; experiments.md records the
   experiment as removed.
+
+## 2027-01-01 — Cloud gist model: DeepSeek V4.1 Flash, reasoning off (C19)
+
+- **What (C19):** the cloud gist model is pinned to **DeepSeek V4.1 Flash**
+  via OpenRouter (slug `deepseek/deepseek-v4.1-flash`, the undated alias,
+  live-verified against the model list on 2027-01-01), price-sorted
+  providers with `data_collection: deny` and fallbacks allowed (owner
+  decisions, 2027-01-01). Prompt version stays `summary@3`; no prompt
+  change. Call settings: temperature 0.2, cleaned input capped at 6000
+  chars, `max_tokens` 1024, retries 1 (2 s backoff), daily job cap 500,
+  and a **$25/month spend cap** (owner-confirmed) enforced key-side and
+  tracked by the C05 budget telemetry.
+- **Eval (bounded, owner token, 2027-01-01):** `scripts/eval_cloud_gist.py
+  --live` ran the 5 non-thin fictional fixtures under hard caps
+  (`--max-calls 20 --max-spend-usd 0.50`; neither bound bit: 5 calls, a
+  fraction of the spend cap). DeepSeek V4.1 Flash: 5/5 parse, 4/5 grounding
+  heuristic, 5/5 timeline contract, ~$0.0010 total, 0.8-10.8 s latency.
+  Cheaper fallback candidates on the same fixtures and caps: **Qwen3.5-9B**
+  5/5 parse, 4/5 grounded, 5/5 timeline, ~$0.0002, 0.3-0.5 s
+  (non-reasoning) - a viable cheaper alternative if the owner revisits;
+  **Qwen3.7 Flash** only 3/5 parse (two empty-content replies), 3/5
+  grounded, 11.7-22.4 s - rejected (heavy reasoning, hits the token cap).
+  Full table in `docs/build/cloud-worker-notes.md`.
+- **Critical settings finding:** DeepSeek V4.1 Flash is a reasoning model
+  with thinking **on by default** (effort "high"). With reasoning left on
+  and the production `max_tokens` 1024, it spends the whole cap on reasoning
+  and returns **empty content** (`finish=length`, measured), which would
+  degrade every gist to the extractive fallback. Two corrections, both
+  eval-validated: disable thinking (`reasoning: {effort: "none"}`), which
+  fits the 1024 cap with room to spare (92-176 tokens measured), is cheaper,
+  and kept quality equal or better; or raise `max_tokens` to 2048+, which
+  works but pays for reasoning tokens and risks the $25 cap at high volume.
+  The plan already prefers disabling thinking, so the decision is
+  **reasoning off**.
+- **Required follow-up (found, not fixed here; C19 stayed in card scope):**
+  the C04/C05 remote adapter (`rainbow-llm::remote`) sends no reasoning
+  control, so as shipped it would hit the empty-content case above with the
+  template config. Before C20 deploys, the adapter must send
+  `reasoning: {effort: "none"}` (config-driven and clamped like the rest of
+  the call shape). Recorded in the config template comment and the worker
+  notes. No guard, grounding check or privacy limit was touched.
+- **Batch route:** re-checked 2027-01-01. The live model list carries
+  `:batch` variants (DeepSeek V4.1 Flash batch is ~half price), but the
+  submit/poll flow cannot be verified without creating a batch job (a
+  spend/side-effect call) and the docs URLs returned 404, so the C05
+  decision stands: **not using batch**. The standard route is already well
+  inside the cap with reasoning off.
+- **Price caveat:** prices are OpenRouter list prices checked 2027-01-01
+  (`docs/build/openrouter-pricing-2027-01-01.md`) and move often; the whole
+  eval spent ~$0.002 across all candidates. The $25/month cap, the daily job
+  cap and the extractive fallback bound the risk regardless.
+- **Status:** accepted (owner model choice 2027-01-01, confirmed by the
+  bounded eval). `summary@3` is unchanged, so no new prompt-version record
+  is needed for G29.

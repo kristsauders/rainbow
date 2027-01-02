@@ -42,8 +42,10 @@ import urllib.request
 # Mirrors summary@3 in crates/rainbow-llm/src/lib.rs. Keep in sync.
 SYSTEM = """Write a short factual summary (2-4 sentences) of the supplied story text. State only facts present in the text: no opinions, no speculation, no added context. Then decide whether a timeline genuinely helps: add one ONLY if the piece reports a real sequence of two or more distinct dated developments - an unfolding event (including its schedule of upcoming dates), a multi-stage process, or a dated chronology - where the ordered list adds real clarity. A piece that reports today's news inside an ongoing event and also gives that event's dated schedule or history qualifies. Do NOT add a timeline for a single announcement, a one-off event, an opinion, essay, review or list, or any piece with fewer than two distinct dated developments; in those cases set "timeline" to "NONE". When you do add one: 2-5 short entries, each a date (as written in the text) followed by one factual line; every entry must add new information, and no two entries may state the same fact with different wording or dates. Every date, number and name in a timeline entry must appear verbatim in the text. Reply with JSON only: {"summary": "...", "timeline": ["..."]} or {"summary": "...", "timeline": "NONE"}. If the text is too thin to summarize faithfully, reply with exactly INSUFFICIENT."""
 
-# The C05 call shape (cloud-plan.md section 6). The live slug and prices
-# are pinned by C19 after the owner's bounded live eval; the placeholder
+# The C05 call shape (cloud-plan.md section 6). C19 live-verified the
+# default slug against the OpenRouter model list on 2027-01-01 and ran
+# the bounded eval (see docs/decisions.md); --model overrides it to
+# compare a cheaper fallback candidate on the same fixture set. The
 # unit prices below are conservative estimates used only to bound spend
 # when a provider reply omits usage cost.
 ENDPOINT = "https://openrouter.ai/api/v1"
@@ -205,10 +207,10 @@ def extractive_baseline(fixture: dict) -> str:
     return " ".join(parts[:2])
 
 
-def live_call(user: str, api_key: str, timeout: float = 120.0):
+def live_call(user: str, api_key: str, model: str, timeout: float = 120.0):
     """One OpenRouter chat completion. Returns (reply_dict, error_str)."""
     payload = {
-        "model": MODEL,
+        "model": model,
         "messages": [
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": user},
@@ -260,7 +262,12 @@ def estimate_cost(result: dict) -> float:
 
 def quality_checks(fixture: dict, result: dict):
     """parse_ok, sentence count, grounding heuristic, timeline contract."""
-    text = result["text"].strip()
+    text = (result.get("text") or "").strip()
+    if not text:
+        # A reasoning model can reply with null/empty content (all tokens
+        # spent on reasoning). That is a quality failure, not a crash.
+        return {"parse_ok": False, "sentences": 0, "grounded": False,
+                "timeline_ok": False, "note": "empty content"}
     if text == "INSUFFICIENT":
         return {"parse_ok": True, "sentences": 0, "grounded": True,
                 "timeline_ok": False, "note": "INSUFFICIENT"}
@@ -309,11 +316,15 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--live", action="store_true",
                     help="call OpenRouter (needs OPENROUTER_API_KEY in env)")
+    ap.add_argument("--model", default=MODEL,
+                    help="OpenRouter model slug for the live eval "
+                         "(default: the pinned summary model)")
     ap.add_argument("--max-calls", type=int, default=6,
                     help="cap on live calls (default 6)")
     ap.add_argument("--max-spend-usd", type=float, default=0.25,
                     help="cap on live spend in USD (default 0.25)")
     args = ap.parse_args()
+    model = args.model
 
     api_key = None
     if args.live:
@@ -349,7 +360,7 @@ def main() -> int:
         return 0
 
     # ---- Live mode: bounded calls, tokens/cost/latency/quality ----
-    print(f"\n== live mode: {MODEL} via {ENDPOINT} (bounded) ==")
+    print(f"\n== live mode: {model} via {ENDPOINT} (bounded) ==")
     live_rows = []
     calls = 0
     spend = 0.0
@@ -361,7 +372,7 @@ def main() -> int:
             live_rows.append([fx["name"], "-", "-", "-", "-", "-", "-",
                               f"budget stop (calls={calls}, spend={spend:.4f})"])
             continue
-        result, err = live_call(user, api_key)
+        result, err = live_call(user, api_key, model)
         calls += 1
         if err:
             live_rows.append([fx["name"], "ERR", "-", "-", "-", "-", "-", err])
@@ -383,9 +394,10 @@ def main() -> int:
         ])
     print_table(["fixture", "latency", "prompt", "compl", "cost_usd",
                  "parse", "quality", "note"], live_rows)
-    print(f"\ncalls={calls} spend_usd={spend:.4f} "
+    print(f"\nmodel={model} calls={calls} spend_usd={spend:.4f} "
           f"(caps: {args.max_calls} calls, {args.max_spend_usd:.2f} USD; "
-          "* = unit-price estimate, C19 pins real prices)")
+          "* = unit-price estimate where the provider reply omitted usage "
+          "cost)")
     print("No files written; this output is a measurement, not a gate.")
     return 0
 
