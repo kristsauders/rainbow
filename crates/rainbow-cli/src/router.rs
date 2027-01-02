@@ -226,10 +226,21 @@ fn handle_inner(stream: &mut TcpStream) {
     let host_header = headers
         .get("host")
         .map_or_else(String::new, |h| h.trim().to_string());
-    let host = host_without_port(&host_header);
-    if !is_local_host(&host) {
-        respond(stream, 403, "text/plain", "forbidden host");
-        return;
+    // C20 (2027-01-02, live finding on the first edge deploy): the local
+    // I07 guard rejected the public hostname Front Door sends (the site
+    // host www.meadow.news, or the endpoint's *.azurefd.net default host)
+    // with 403 "forbidden host", so the edge could not serve the origin.
+    // The guard's job (cross-site/cross-port mutation and DNS rebinding
+    // against a local app) does not exist in the cloud build: GET/HEAD
+    // only, no cookies, no per-user state, reachable only from the edge
+    // (NSG). The local build keeps the guard unchanged.
+    #[cfg(not(feature = "cloud"))]
+    {
+        let host = host_without_port(&host_header);
+        if !is_local_host(&host) {
+            respond(stream, 403, "text/plain", "forbidden host");
+            return;
+        }
     }
     // C09: the read-only public boundary (cloud-plan.md §4). Only GET and
     // HEAD are accepted on any route - everything else (POST, OPTIONS,

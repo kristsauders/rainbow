@@ -2067,3 +2067,119 @@ too narrow).
   Full gate green: fmt, clippy -D warnings, 510 tests, validate_build,
   check_packet, validate_cloud_build, cloud_check (incl. Chrome flow),
   check_public, contrast unaffected, reading_flow_check ok.
+
+
+### C20 — Deploy to chosen host and live verification (doing, host session 2027-01-02)
+- Owner sign-off (2027-01-02): Option A chosen (site at www.meadow.news +
+  GoDaddy 301 forward from the bare domain), go-ahead for the Azure
+  resources, the OpenRouter key reused from the owner's local project
+  (never printed or committed), SSH keypair generated for the VM admin.
+- What was provisioned (Azure, resource group `meadow-news-cloud`):
+  Standard_B1s VM (Ubuntu 24.04 gen2, eastus after westeurope refused new
+  customers on the subscription), VNet + subnet, NSG (443 only from
+  AzureFrontDoor.Backend; SSH only from the admin /32), static public IP,
+  NIC, Front Door Standard profile `meadow-afd` + endpoint, custom domain
+  `www-meadow-news` (ManagedCertificate, TLS12), RG monthly budget alert
+  ($60, 80%/100%). Template fixes found live and pushed:
+  - imageReference now Canonical `ubuntu-24_04-lts` / sku `server`
+    (the old `0001-com-ubuntu-server-noble` offer no longer validates);
+  - adminUsername default `meadowadmin` (the API refuses `admin`);
+  - NSG rules carry explicit `sourcePortRange: '*'` (the API requires it);
+  - the VM `linuxConfiguration.ssh.publicKeys` entry carries the admin key
+    with an explicit `path` (the API requires both; cloud-init alone is
+    not a credential);
+  - the AFD custom domain uses `ManagedCertificate` (the API rejects
+    `AzureFirstPartyManagedCertificate` on this profile);
+  - the bicep cloud-init `replace()` now substitutes the exact key list
+    line, not the bare `__ADMIN_SSH_PUBLIC_KEY__` token: the old
+    whole-file replace rewrote the readiness-check sentinel itself, so
+    cloud-init reported the placeholder unreplaced and skipped sshd
+    hardening + ufw on first boot. The host was then converged with
+    `hardening.sh --ssh-cidr <admin>/32` (idempotent; report, apply,
+    `security_check.sh` clean 16 ok / 0 fail) and the app user's
+    passwordless sudo was added via `az vm run-command` (the deploy
+    script's `sudo -n` path assumed it).
+- App install and host state (C13 package, version 0.1.0, built from
+  main; the first install used the runbook's manual flow because the
+  forced-command driver needs a release to call):
+  - `/opt/rainbow/releases/0.1.0` + `current`, unit enabled and active,
+    backup timer enabled and active; a manual backup run created
+    `rainbow-cloud-<stamp>.sqlite3` and drilled it; offsite step prints
+    setup instructions (owner target/passphrase still open).
+  - On-host config (`/var/lib/rainbow/config.toml` from the template):
+    `base_url = "https://www.meadow.news"`, `contact_url` = the owner's
+    chosen contact (host config only, never in the repo), `download_url`
+    removed so /about shows the honest "first release not out yet"
+    placeholder.
+  - The OpenRouter key was written to `/etc/rainbow/cloud.env` (600,
+    rainbow:rainbow) over stdin only; the service reads it via the unit's
+    EnvironmentFile.
+  - Starter pack installed via `rainbow-cloud sources install` (51 real
+    sources; 51/51 healthy after the first ingest, ~1.1k stories). The
+    fresh home had served the 12 fictional fixture stories because
+    `serve()` called `seed()` unconditionally - fixed in code
+    (`seed_on_serve`: the cloud build never seeds, the local build keeps
+    its first-launch seed; demo/tests seed via `init`), DB reset, sources
+    reinstalled, ingest re-run; test
+    `c20_fresh_cloud_serve_does_not_seed_fixture_stories`.
+- Live model path: the first deploys showed every gist call failing with
+  `provider_http_error` (spend stayed $0, backlog grew). Root cause: the
+  C04 adapter's curl argv never carried `-K -`, so curl ignored the
+  stdin config (the Authorization header) and OpenRouter returned 401.
+  Adding `-K -` then exposed a second bug: the config was written with
+  `child.stdin.as_mut()` and the pipe was never closed, so curl waited
+  on stdin forever (a hung curl child). Fixed with `child.stdin.take()`
+  in `feed_stdin_config`; tests `c04_key_not_in_argv_or_error` (asserts
+  `-K -`) and `c20_stdin_config_pipe_closes_after_write`. Verified live
+  with the exact argv: 200, first model gist stored (1584 prompt + 106
+  completion tokens, cost $0.0001, reasoning effort none, one call).
+- Edge config (SETUP.md sections 6-8): origin group (no health probe by
+  design), origin (public IP, httpPort 443, HttpOnly), route (`/*`,
+  Http+Https, HttpOnly, httpsRedirect, UseQueryString cache + compression
+  types, linkToDefaultDomain), custom domain attached to the route with
+  `az afd route update --formatted-custom-domains` (the route create
+  alone left customDomains empty - recorded in SETUP.md). The default
+  `*.azurefd.net` hostname was still answering MS's "Page not found:
+  configuration not ready" 404 (`x-cache: CONFIG_NOCACHE`,
+  `deploymentStatus: NotStarted`) at the time of writing; Microsoft
+  documents 10-30+ minutes for a fresh profile to roll out. WAF policy
+  creation fails with `Policy ArmResourceId has incorrect formatting`
+  while the subscription feature `Microsoft.Network/AllowFrontdoor` is
+  Pending, so the feature was registered and the WAF rules are waiting
+  for it (the SETUP.md note records the prerequisite).
+- CD pipeline surface (runbook section 10): deploy user `rainbow-deploy`
+  created on the host with the forced-command wrapper at
+  `/usr/local/bin/rainbow-deploy`, the pinned sudoers entry, and an
+  ed25519 deploy key in its authorized_keys (forced command + restrict);
+  `rainbow-deploy stats` over SSH works (budget line, backlog, version,
+  DB size); the GitHub `production` environment was created with the
+  secrets CLOUD_SSH_KEY, CLOUD_SSH_KNOWN_HOSTS (unhashed pinned host
+  key), CLOUD_HOST and the vars CLOUD_SSH_USER, CLOUD_SITE_URL
+  (https://www.meadow.news), CLOUD_RESOURCE_GROUP, CLOUD_AFD_PROFILE,
+  CLOUD_AFD_ENDPOINT. Names only in the repo; no value recorded here.
+  Required reviewers for the production environment are the owner's
+  setting; the first CD deploy will be a `cloud-v0.1.0` tag or
+  workflow_dispatch when DNS is in place (the smoke checks
+  https://www.meadow.news).
+- Production verification: `scripts/cloud_live_check.sh` (new) covers
+  TLS/HSTS/CSP/zero cookies, minimal /healthz, gist cards with no
+  images/reader actions, the sealed-window contract + warm edge HIT,
+  uncached /search, /about + /privacy copy, the story page outbound
+  link, removed routes 404, and (with `--ssh`) service/timer, admin
+  stats budget line + version match, a backup snapshot and IP-free
+  journal lines. Debug run against the origin through an SSH tunnel:
+  73 passed, 1 expected failure (no edge `x-cache` on a direct origin
+  fetch); the full run against the public URL is pending edge rollout +
+  GoDaddy DNS.
+- Owner steps still open for C20 closure: at GoDaddy add TXT
+  `_dnsauth.www` = the custom-domain validation token and CNAME `www`
+  pointing at the endpoint FQDN, then forward the bare domain 301 to
+  https://www.meadow.news; point a hosted uptime probe at
+  https://www.meadow.news/healthz; choose the offsite backup target and
+  passphrase (runbook section 5); optionally add required reviewers on
+  the `production` environment.
+- New tests: `c20_fresh_cloud_serve_does_not_seed_fixture_stories`,
+  `c20_stdin_config_pipe_closes_after_write`, the `-K -` assertion in
+  `c04_key_not_in_argv_or_error`. Gate green on every commit: fmt,
+  clippy (local + cloud), 511 workspace tests, validate_build,
+  check_packet, validate_cloud_build, cloud_check, check_public.

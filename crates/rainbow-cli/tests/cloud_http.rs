@@ -2125,6 +2125,33 @@ fn c20_fresh_cloud_serve_does_not_seed_fixture_stories() {
     );
 }
 
+/// C20 (live finding on the first edge deploy, 2027-01-02): Front Door
+/// forwards the public Host (the site host or the endpoint's
+/// `*.azurefd.net` default host). The local I07 Host guard answered 403
+/// "forbidden host" to those, so the edge could not serve the origin.
+/// The cloud build accepts public hosts; the local build keeps its guard
+/// unchanged (its own tests cover that).
+#[cfg(feature = "cloud")]
+#[test]
+fn c20_cloud_accepts_public_host_headers() {
+    let home = temp_home("c20-public-host");
+    let srv = start(env!("CARGO_BIN_EXE_rainbow-cloud"), &home, Some(C12_CONFIG));
+    for host in [
+        "www.meadow.news",
+        "meadow-endpoint-vlm4wdnh7py2m-gpgahrh2gjg0aafz.z01.azurefd.net",
+    ] {
+        let r = raw_req(
+            &srv.base,
+            &format!("GET /feed HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+        );
+        assert_eq!(r.status, 200, "the public host {host} must be served");
+        assert!(
+            r.body.contains("class=\"card\""),
+            "the feed renders for {host}"
+        );
+    }
+}
+
 /// C12: the card's HTTP acceptance test. /about carries the philosophy,
 /// the gist method, the privacy promises, the download link and the
 /// contact link - and nothing third-party.

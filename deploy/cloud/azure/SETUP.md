@@ -205,7 +205,25 @@ az afd route create -g "$RG" --profile-name "$PROFILE" \
   --https-redirect Enabled \
   --link-to-default-domain Enabled \
   --cache-configuration '{"queryStringCachingBehavior":"UseQueryString","compressionSettings":{"isCompressionEnabled":true,"contentTypesToCompress":["text/html","text/css","application/javascript","application/json","image/svg+xml","application/xml"]}}'
+
+# 4. associate the custom domain with the route (C20 2027-01-02: the route
+#    create above left customDomains empty on the live deploy, so the
+#    www host cannot serve until it is attached; isActive turns true once
+#    the GoDaddy TXT validation + CNAME are in place)
+az afd route update -g "$RG" --profile-name "$PROFILE" \
+  --endpoint-name "$ENDPOINT" --route-name "$ROUTE" \
+  --formatted-custom-domains \
+  "[{id:/subscriptions/$SUB/resourceGroups/$RG/providers/Microsoft.Cdn/profiles/$PROFILE/customDomains/www-meadow-news}]"
 ```
+
+**Edge propagation (C20 live, 2027-01-02):** after a fresh profile, endpoint
+and route are created, the endpoint's `*.azurefd.net` hostname can keep
+answering MS's "Page not found: we weren't able to find your Azure Front
+Door Service configuration" page (404, `x-cache: CONFIG_NOCACHE`) with
+`deploymentStatus: NotStarted` for 10-30+ minutes while the configuration
+rolls out to the POPs. That is expected, not a config error: confirm the
+route/`patternsToMatch`/`originGroup`/`linkToDefaultDomain` are right, then
+wait and retry.
 
 **Health probe: deliberately omitted, and why.** AFD health probes use the
 same TCP ports as client traffic (80 for `Http`, 443 for `Https`) and
@@ -281,6 +299,14 @@ ENDPOINT=<afdEndpointName>
 # 1. the policy (Prevention mode; switch to Detection with
 #    `az network front-door waf-policy update -g $RG --name $WAF --mode Detection`
 #    if a rule ever false-positives)
+#    C20 2027-01-02: on a fresh subscription the create fails with
+#    "Policy ArmResourceId has incorrect formatting" while the
+#    Microsoft.Network/AllowFrontdoor feature is NotRegistered/Pending.
+#    Register it first, wait for Registered, then create:
+#      az feature register --namespace Microsoft.Network --name AllowFrontdoor
+#      az provider register -n Microsoft.Network
+#      az feature show --namespace Microsoft.Network --name AllowFrontdoor \
+#        --query properties.state -o tsv      # wait for "Registered"
 az network front-door waf-policy create -g "$RG" --name "$WAF" \
   --sku Standard_AzureFrontDoor --disabled false --mode Prevention
 
