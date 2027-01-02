@@ -177,6 +177,22 @@ PY
     CLOUD_DEMO_CHECK=1 bash scripts/cloud_demo.sh
     python3 scripts/cloud_flow_check.py
     ;;
+  C21)
+    # Performance, load and failure verification. The syntax floor is
+    # bash -n (shellcheck where available, noted when not) plus a parse of
+    # the two helper scripts; the live run then asserts the cloud-plan
+    # section 5 budgets in a temp home (loopback only; the soak is off
+    # unless --soak is passed, and Chrome/brotli skip cleanly).
+    bash -n scripts/cloud_perf_check.sh
+    if command -v shellcheck >/dev/null 2>&1; then
+      shellcheck scripts/cloud_perf_check.sh
+    else
+      echo "check_packet C21: shellcheck not installed; bash -n is the floor"
+    fi
+    python3 -c "import ast; ast.parse(open('scripts/cloud_perf_load.py').read())"
+    python3 -c "import ast; ast.parse(open('scripts/cloud_perf_paint.py').read())"
+    bash scripts/cloud_perf_check.sh
+    ;;
   X03)
     cargo test --workspace x03_ -- --nocapture
     ;;

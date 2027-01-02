@@ -62,6 +62,7 @@ Progress log and claim table for the cloud plan
 | C16 | c16 worker session 2027-01-01 | done; evidence below |
 | C17 | c17 worker session 2027-01-01 | done; evidence below |
 | C18 | c18 worker session 2027-01-01 | done; evidence below |
+| C21 | c21 worker session 2027-01-01 | done; evidence below |
 | C24 | host session 2027-01-01 | done; owner picked Meadow News / meadow.news |
 
 ## Progress log
@@ -1724,3 +1725,101 @@ Append one block per completed or blocked task:
   (4) Owner sign-off on docs/build/cloud-owner-checklist.md is the
   remaining step before C20 (the plan gates deploy on it); the doc
   carries the sign-off section.
+
+### C21 — Performance, load, failure and soak verification (done)
+- Files: scripts/cloud_perf_check.sh (new), scripts/cloud_perf_load.py
+  (new), scripts/cloud_perf_paint.py (new), scripts/check_packet.sh (C21
+  case), docs/build/cloud-status.tsv. No app-code change; .github/workflows/
+  cloud-perf.yml untouched (the C14 stub runs the script as-is now that it
+  exists; its skip logic is moot once landed).
+- What changed: the C21 verification harness. cloud_perf_check.sh builds
+  (if needed) and asserts the cloud-plan §5 budgets in a throwaway temp
+  home with a loopback server: binary size, cold start (worst of 3), idle
+  RSS, CPU idle, feed origin render p50/p95 (60 fingerprint-rotating
+  inserts, every request verified a cache miss), sealed-cache hit / ETag
+  304 / Cache-Control, feed + story HTML bytes (incl. a 21 KB-body story
+  that must stay a small page), css/js page weight (note budgets + C18's
+  gross guards), gzip -9 transfer proxy weights, Chrome first paint / CLS /
+  console errors via cloud_perf_paint.py (skips cleanly without Chrome or
+  websockets - the CI perf runner has neither), a bounded 3000-request
+  load test via cloud_perf_load.py (loopback only; fake TEST-NET-3 XFF
+  visitor pool so the C09 per-client buckets stay fully on, exactly as the
+  production topology intends; workers under MAX_CONNECTIONS), peak RSS
+  after load, and six failure drills. --soak adds a paced soak
+  (CLOUD_PERF_SOAK_SECS, default 300 s at ~5 rps), off by default.
+  check_packet.sh gains a C21 case (bash -n floor, python parses, live run).
+- Measurements (2027-01-01, this host, temp home, 12-story fixture corpus):
+
+  | Metric | Budget (cloud-plan §5) | Measured | Verdict |
+  |---|---|---|---|
+  | Cloud binary | ≤ 4.5 MB stripped, ≤ local | 4,410,616 B (local 4,447,736 B) | ok |
+  | Cold start to /healthz | < 300 ms | 4.5 ms worst of 3 | ok |
+  | Idle RSS | ≤ 40 MB typical | 6.4 MB | ok |
+  | Peak RSS during jobs | ≤ 96 MB | 16.2 MB after the load test | ok |
+  | CPU idle | no numeric budget in the table | 1.0-1.3% of one core (1 ms listener accept poll) | ok (< 2% asserted) |
+  | Feed render p95 (cache miss) | ≤ 50 ms | 7.8 ms (p50 6.4 ms; cached hit 1.7 ms) | ok |
+  | Feed HTML | ≤ 25 KB | 8,818 B | ok |
+  | Story HTML | ≤ 20 KB | 2,554 B (2,462 B with a 21 KB body) | ok |
+  | CSS | ≤ 25 KB | 25,526 B | ok under the C18 binary-KiB precedent |
+  | JS | ≤ 40 KB | 44,675 B (ui.js 44,096 + boot.js 579) | DEVIATION +3,715 B - C23 |
+  | First paint desktop / mobile | ≤ 150 / ≤ 100 ms | 52 / 24 ms (Chrome CDP) | ok |
+  | CLS | 0 | 0 / 0 | ok |
+  | Console errors | 0 | 0 | ok |
+  | Cache hit simulation | - | miss→hit verified, ETag 304, Cache-Control public max-age=300 swr=600 | ok |
+  | Load (bounded, local) | no numeric budget | 3000 requests, 0 errors, ~2,400 rps, p50 13.3 / p95 19.6 / p99 23.1 ms | ok |
+  | gzip -9 transfer proxy | - | feed 1,438 B, css 7,523 B, js 13,072 B (origin serves raw by the C08 contract; the edge compresses) | recorded |
+
+- Comparison to docs/performance.md (live local baselines): binary 4.2 MB →
+  4.41 MB cloud (≤ the local build); CSS 23 KB → 25.5 KB and JS 40 KB →
+  44.7 KB (the same shared bundle grew since the local baseline was
+  recorded); RSS 33 MB typical → 6.4 MB idle (the cloud fixture corpus is
+  12 stories vs ~4,000 locally); feed 27 ms avg → 7.8 ms origin-render p95
+  (fixture corpus + sealed cache); first paint 92/36 ms → 52/24 ms; CLS 0
+  and console errors 0 hold on both surfaces.
+- Failure drills (all ok): kill -9 the server and restart on the same home
+  (feed serves again); DB corrupt → `drill` rejects the corrupted archive
+  (integrity_check: malformed) → `backup`/`restore` round-trip (73 stories)
+  → the restored home serves the feed; disk-fill via a fake `df` under the
+  10 MiB floor → `ingest` refuses writes, the feed keeps serving; provider
+  timeout/429/500 → the rainbow-llm c05 mock-transport unit tests (retry
+  respects 429, bounded retries, non-retryable never retried) + the keyless
+  e2e (model strategy with the key unset logs missing_api_key and lands the
+  extractive gist) - a binary-level provider drill is impossible by design
+  because the C04/C07 allowlist refuses loopback endpoints, and that guard
+  was not weakened; budget exhaustion → the full daily claim stops the
+  model call (daily_budget_exhausted), the extractive gist lands, the cap
+  never overshoots, and the feed still serves; deploy rollback →
+  cloud_deploy_dryrun.sh 38/38 green.
+- Decision / deviation from card: (1) the JS bundle misses the 40 KB note
+  by 3,715 B and there is no cheap trim - build.rs concatenates one IIFE
+  shared by the local and cloud builds, so a cloud-only split is churn;
+  recorded for C23 per the card, with C18's gross guards (32,000/56,000 B)
+  asserted instead. (2) KB units follow C18's binary-KiB precedent
+  (25,600/40,960), under which the css fits the note. (3) The plan's table
+  carries no numeric CPU budget; the ~1% idle is the serve loop's 1 ms
+  listener accept poll (R1 finding 2); asserted < 2% and noted. (4) The
+  soak is 300 s by default (the card's 1 h/24h are available via
+  CLOUD_PERF_SOAK_SECS); off unless --soak. (5) wrk/k6 are not installed;
+  the load test is self-contained stdlib Python threads, bounded by request
+  count or duration. (6) brotli is not installed; gzip -9 weights recorded.
+- Gate: fmt ok; clippy -D warnings ok; cargo test --workspace ok;
+  validate_build ok (46 packets); check_packet ok incl. the new C21 case;
+  validate_cloud_build ok (25 packets); cloud_check exit 0; check_public
+  clean. cloud_perf_check.sh: 31 passed, 0 failed including the 300 s soak.
+- End-to-end: bash scripts/cloud_perf_check.sh (temp home under
+  /tmp/opencode, loopback port, live data dir untouched) exits 0; the
+  --soak run exits 0 (300 s paced: 1504 requests at 5.0 rps, p50 1.46 /
+  p95 2.56 ms, 0 errors, peak RSS 9752 KiB with no growth over the run);
+  the CLOUD_PERF_SOAK_SECS knob verified with a 10 s run; reports land in
+  /tmp/opencode/cloud-perf/ (never the repo). The cloud-perf.yml stub runs
+  the script unchanged and skips cleanly where Chrome/brotli are absent
+  (verified: this host has Chrome; the CI runner does not).
+- New tests: none (no app-code change; the provider drill runs the existing
+  c05_* unit tests).
+- Follow-ups noticed: (1) C23 owns the final page-weight budgets - the JS
+  is 3,715 B over the 40 KiB note today. (2) The keyboard shortcuts s/l/x
+  stay active on cloud pages but their endpoints (/api/saved, /api/read)
+  are removed there, so they answer an error toast (C18 follow-up; a
+  UI-scoping item, not a perf one - the paint check shows 0 console
+  errors because it never presses them). (3) A 1 h/24 h soak on the origin
+  is the owner's call once a live host exists (the knob is ready).
