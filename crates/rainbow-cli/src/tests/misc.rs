@@ -16,7 +16,6 @@ use rainbow_fetch::{
     resolve_public_target,
 };
 use rainbow_intel::{recorded_response, score_case};
-use rainbow_llm::call_with_retries;
 use rainbow_store::{SCHEMA, SCHEMA_VERSION, backfill_story_tokens, ensure_indexes};
 
 #[test]
@@ -2961,17 +2960,7 @@ fn w02_config_validation_and_redaction() {
 }
 
 #[test]
-fn w01_typed_ids_clock_and_fetch_errors() {
-    assert_eq!(format!("{:?}", StoryId(1)), "StoryId(1)");
-    assert_eq!(format!("{:?}", SourceId(1)), "SourceId(1)");
-    assert_eq!(
-        SubjectRef::story(7),
-        SubjectRef {
-            kind: "news.story",
-            id: 7
-        }
-    );
-    assert!(SystemClock::now() > 0);
+fn w01_fetch_errors_read_as_expected() {
     assert!(fetch_url("http://localhost/feed.xml", 5).is_err());
     assert_eq!(format!("{}", FetchError::Empty), "empty response");
     // HTTP statuses read as "HTTP <code>"; curl process exits read as
@@ -3696,40 +3685,6 @@ fn l01_weekly_worth_it_and_narrowing_alarm() {
         narrowing_alarm(&conn).is_some(),
         "11 world + 1 ai-tech is narrowing"
     );
-}
-
-#[test]
-fn e06_bounded_retries_stop_and_cancel() {
-    let mut attempts = 0;
-    let r: Result<i32, ()> = call_with_retries(
-        || None,
-        || {
-            attempts += 1;
-            if attempts < 3 { Err(()) } else { Ok(7) }
-        },
-    );
-    assert_eq!(r, Ok(7));
-    assert_eq!(attempts, 3);
-    let mut attempts = 0;
-    let r: Result<i32, ()> = call_with_retries(
-        || None,
-        || {
-            attempts += 1;
-            Err(())
-        },
-    );
-    assert!(r.is_err());
-    assert_eq!(attempts, 3, "never more than 3 attempts");
-    let mut attempts = 0;
-    let r: Result<i32, ()> = call_with_retries(
-        || Some(()),
-        || {
-            attempts += 1;
-            Ok(1)
-        },
-    );
-    assert!(r.is_err());
-    assert_eq!(attempts, 0, "cancelled before first attempt");
 }
 
 #[test]

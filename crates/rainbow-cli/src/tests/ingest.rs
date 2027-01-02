@@ -792,12 +792,9 @@ fn g12_source_input_caps_and_opml_import_validation() {
 
 #[test]
 fn r04_non_news_subject_crosses_ingest_to_feed() {
-    // Domain-agnostic seam: a music subject carries no news
+    // Domain-agnostic seam: a music-topic story carries no news
     // assumptions (no date/significance requirement) and the
     // generic feed query surfaces it like any other story.
-    let sub = SubjectRef::new("music.album", 42, "kind");
-    assert_eq!(sub.kind, "music.album");
-    assert_eq!(sub.id, 42);
     let dir = std::env::temp_dir().join(format!("rb-r04-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let conn = Connection::open(dir.join("t.sqlite3")).unwrap();

@@ -344,7 +344,6 @@ fn fetch_hop_by_hop_max(
 /// Fetch following redirects hop-by-hop: every `Location` is re-checked
 /// with `check_url` before the next request, so a public URL cannot
 /// bounce the fetch into a private address. Returns final headers + body.
-#[allow(dead_code)]
 pub fn fetch_url(url: &str, timeout_secs: u64) -> Result<String, FetchError> {
     let (status, _headers, body) = fetch_hop_by_hop(url, &[], timeout_secs)?;
     if !status.to_string().starts_with('2') {

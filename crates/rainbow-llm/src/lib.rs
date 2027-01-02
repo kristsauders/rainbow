@@ -360,29 +360,6 @@ pub fn strategy_for(entries: &[(String, String)], task: &str) -> &'static str {
         _ => "extractive",
     }
 }
-/// E06: bounded retries for model-backed calls. At most 2 retries
-/// (3 attempts total); cancellation is checked before each attempt
-/// via the `cancelled` predicate. Extractive fallback never retries.
-/// Seam until live model execution lands; exercised by tests.
-#[allow(dead_code)]
-pub fn call_with_retries<T, E>(
-    cancelled: impl Fn() -> Option<E>,
-    mut call: impl FnMut() -> Result<T, E>,
-) -> Result<T, E> {
-    for attempt in 0..3 {
-        if let Some(e) = cancelled() {
-            return Err(e);
-        }
-        match call() {
-            Ok(v) => return Ok(v),
-            Err(e) if attempt >= 2 => return Err(e),
-            Err(_) => {}
-        }
-    }
-    // Attempt 2 (the third and last) always returns from the match above.
-    unreachable!("retry loop always returns by the third attempt")
-}
-
 pub fn effective_strategy(entries: &[(String, String)], task: &str) -> &'static str {
     if strategy_for(entries, task) == "model" && provider_available(entries, task) {
         "model"

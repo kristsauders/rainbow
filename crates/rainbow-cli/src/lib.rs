@@ -225,39 +225,11 @@ fn now() -> i64 {
         .try_into()
         .unwrap_or(i64::MAX)
 }
-#[allow(dead_code)]
 /// W01 clock seam: all timestamps go through `now()` so tests can pin time.
 struct SystemClock;
-#[allow(dead_code)]
 impl SystemClock {
     fn now() -> i64 {
         now()
-    }
-}
-#[allow(dead_code)]
-/// Distinct typed IDs (W01): a story id is never a source id.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct StoryId(i64);
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)]
-struct SourceId(i64);
-#[allow(dead_code)]
-/// Domain-agnostic subject reference: kind distinguishes news/test domains.
-#[derive(Clone, PartialEq, Eq, Debug)]
-struct SubjectRef {
-    kind: &'static str,
-    id: i64,
-}
-#[allow(dead_code)]
-impl SubjectRef {
-    fn story(id: i64) -> Self {
-        Self {
-            kind: "news.story",
-            id,
-        }
-    }
-    fn new(kind: &'static str, id: i64, _domain: &str) -> Self {
-        Self { kind, id }
     }
 }
 fn data_dir() -> PathBuf {

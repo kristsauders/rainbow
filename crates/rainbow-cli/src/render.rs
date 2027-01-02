@@ -756,10 +756,10 @@ pub(crate) fn cloud_story_html(conn: &Connection, s: &Story, now_ts: i64) -> Str
 fn cloud_search_rank_ids(conn: &Connection, terms: &[String]) -> Vec<i64> {
     let mut ids = Vec::new();
     if let Ok(mut st) = conn.prepare(
-        "SELECT s.id, s.title, s.source,
-                (SELECT ss.body FROM story_summaries ss
-                  WHERE ss.story_id = s.id AND ss.revision = s.revision) AS gist
+        "SELECT s.id, s.title, s.source, ss.body
          FROM stories s
+         LEFT JOIN story_summaries ss
+           ON ss.story_id = s.id AND ss.revision = s.revision
          ORDER BY s.significance DESC, s.published DESC, s.id DESC",
     ) && let Ok(rows) = st.query_map([], |r| {
         Ok((
