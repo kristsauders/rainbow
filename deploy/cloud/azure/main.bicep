@@ -245,6 +245,8 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-03-01' = {
         ssh: {
           publicKeys: [
             {
+              // C20 (2027-01-02): this API requires an explicit path.
+              path: '/home/${adminUsername}/.ssh/authorized_keys'
               keyData: adminSshPublicKey
             }
           ]
