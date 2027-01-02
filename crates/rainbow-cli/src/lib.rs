@@ -2729,6 +2729,7 @@ struct EventKeys {
     url: String,
     source: String,
     tokens: Vec<String>,
+    published: i64,
 }
 
 fn keys_for(s: &Story) -> EventKeys {
@@ -2737,16 +2738,25 @@ fn keys_for(s: &Story) -> EventKeys {
         url: s.url.clone(),
         source: s.source.trim().to_lowercase(),
         tokens: title_tokens(&s.title),
+        published: s.published,
     }
 }
 
 /// The token rule on precomputed keys — identical to the rule
 /// `same_event` applies; `same_event` delegates so there is one rule.
+///
+/// Cross-source pairs need the 3-shared-token / 0.6-Jaccard floor (T08).
+/// Same-source pairs are stricter (owner 2027-01-01, after an `EdSource`
+/// re-slug showed the same article twice in the feed): identical title
+/// tokens AND an identical published timestamp mean one outlet published
+/// one article twice (re-slug, correction twin, or a double post). The
+/// timestamp keeps daily columns ("Morning news brief") and series parts
+/// ("...: Two" vs "...: Three") separate, and the identical-token floor
+/// keeps genuinely different same-outlet articles apart. Evaluated
+/// against live data 2027-01-01: 26 strict pairs, every one a true
+/// duplicate (docs/build/eval-same-source-dedupe-2027-01-01.md).
 fn same_event_keys(a: &EventKeys, b: &EventKeys) -> bool {
     if a.id == b.id || a.url == b.url {
-        return false;
-    }
-    if a.source == b.source {
         return false;
     }
     if a.tokens.len() < 3 || b.tokens.len() < 3 {
@@ -2754,14 +2764,19 @@ fn same_event_keys(a: &EventKeys, b: &EventKeys) -> bool {
     }
     let set_a: HashSet<&String> = a.tokens.iter().collect();
     let set_b: HashSet<&String> = b.tokens.iter().collect();
+    if a.source == b.source {
+        return set_a == set_b && a.published == b.published;
+    }
     let shared = set_a.intersection(&set_b).count();
     let union = set_a.union(&set_b).count();
     shared >= 3 && union > 0 && shared * 10 >= union * 6
 }
 
-/// T08: conservative event matching. Titles must share at least three
-/// meaningful words and a 0.6 Jaccard overlap, from different sources.
-/// Ambiguous pairs stay separate rather than merging guesses together.
+/// T08: conservative event matching. Cross-source pairs need at least
+/// three shared meaningful words and a 0.6 Jaccard overlap; same-source
+/// pairs merge only on identical title tokens and an identical published
+/// timestamp (one article published twice, owner 2027-01-01). Ambiguous
+/// pairs stay separate rather than merging guesses together.
 fn same_event(a: &Story, b: &Story) -> bool {
     same_event_keys(&keys_for(a), &keys_for(b))
 }

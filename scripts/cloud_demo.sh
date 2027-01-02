@@ -257,10 +257,11 @@ if [ "$CHECK_MODE" = "1" ]; then
   check_status 200 /feed
   check_body /feed 'class="card"'
   check_body /feed 'href="/story/1"'
-  if curl -fsS "$base/feed" | grep -q -e '<img' -e '/media/' -e 'data-action'; then
+  check_body /feed 'data-action="open-story"'
+  if curl -fsS "$base/feed" | grep -q -e '<img' -e '/media/' -e 'data-action="save"' -e 'data-action="listen"' -e 'data-action="hide"'; then
     bad "the feed carries an image, a media route or a reader action"
   else
-    say "the feed has no images and no reader actions"
+    say "the feed has no images and no reader actions (open-story tap target only)"
   fi
   check_status 200 /story/1
   check_body /story/1 'Read at source'

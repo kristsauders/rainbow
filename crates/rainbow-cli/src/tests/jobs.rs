@@ -1671,6 +1671,107 @@ fn t08_clusters_same_event_keeps_different_events_apart_and_counts_independent()
     assert!(html.contains("Copy B") && html.contains("revision 1"));
 }
 
+/// Owner 2027-01-01: the same article published twice by one outlet
+/// (re-slug, correction twin, double post) must be one feed card; daily
+/// columns and series parts from the same outlet must stay separate.
+#[test]
+fn t08_same_source_reslug_merges_but_columns_and_series_stay() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    let add = |url: &str, title: &str, source: &str, published: i64| -> i64 {
+        conn.execute(
+                "INSERT INTO stories(url,title,summary,body,source,topic,published,significance,independent) VALUES(?1,?2,'s','b',?3,'world',?4,10,1)",
+                params![url, title, source, published],
+            )
+            .unwrap();
+        conn.last_insert_rowid()
+    };
+    // The EdSource shape: same outlet, same title, same published time,
+    // different slug (article id 773008 in both URLs).
+    let original = add(
+        "https://ed.example/2026/old-slug/773008",
+        "Newsom opts California into federal scholarship tax credit program",
+        "EdSource",
+        1000,
+    );
+    let reslug = add(
+        "https://ed.example/2026/new-slug/773008",
+        "Newsom opts California into federal scholarship tax credit program",
+        "EdSource",
+        1000,
+    );
+    // Daily column: same title, different day - both stay.
+    let brief_mon = add(
+        "https://ed.example/2026/brief-mon",
+        "Morning news brief",
+        "EdSource",
+        2000,
+    );
+    let brief_tue = add(
+        "https://ed.example/2026/brief-tue",
+        "Morning news brief",
+        "EdSource",
+        2000 + 86_400,
+    );
+    // Series parts: different tokens - both stay.
+    let part_two = add(
+        "https://ed.example/2026/countdown-two",
+        "Counting down to 2027: two",
+        "EdSource",
+        3000,
+    );
+    let part_three = add(
+        "https://ed.example/2026/countdown-three",
+        "Counting down to 2027: three",
+        "EdSource",
+        3000,
+    );
+    backfill_story_tokens(&conn).unwrap();
+
+    assert!(same_event(
+        &get_story(&conn, original).unwrap(),
+        &get_story(&conn, reslug).unwrap()
+    ));
+    assert!(!same_event(
+        &get_story(&conn, brief_mon).unwrap(),
+        &get_story(&conn, brief_tue).unwrap()
+    ));
+    assert!(!same_event(
+        &get_story(&conn, part_two).unwrap(),
+        &get_story(&conn, part_three).unwrap()
+    ));
+
+    let kept: Vec<i64> = dedupe_versions(&conn, load_stories_sorted(&conn))
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(
+        kept.iter()
+            .filter(|id| **id == original || **id == reslug)
+            .count(),
+        1,
+        "one feed card for the reslug pair"
+    );
+    assert!(
+        kept.contains(&brief_mon) && kept.contains(&brief_tue),
+        "columns stay"
+    );
+    assert!(
+        kept.contains(&part_two) && kept.contains(&part_three),
+        "series parts stay"
+    );
+
+    // The story page shows the twin as a related version.
+    let related: Vec<i64> = related_versions(&conn, &get_story(&conn, original).unwrap())
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(
+        related.contains(&reslug),
+        "the reslug twin is a related version"
+    );
+}
+
 #[test]
 fn s05_cluster_seam_loose_floor_cache_and_merge() {
     let conn = Connection::open_in_memory().unwrap();
